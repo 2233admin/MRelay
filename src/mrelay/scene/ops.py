@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from __future__ import annotations
 
+from pathlib import Path
+
 import bpy
 from bpy.props import CollectionProperty, PointerProperty, StringProperty
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from ..project import logic as project_logic
 from . import logic
 
@@ -45,6 +47,14 @@ def _origins() -> dict[str, str | None]:
     return {s.name: (origin.name if (origin := _origin(s)) else None) for s in bpy.data.scenes}
 
 
+def _picked(value: str) -> Path:
+    root = prefs.project_root()
+    source = Path(bpy.path.abspath(value)).expanduser().resolve()
+    if source.suffix.lower() not in logic.SHEET_SUFFIXES:
+        raise ValueError("画板只接受图片或视频")
+    return project_logic.adopt(root, source, lambda folder: inside(folder, root))
+
+
 def _pictures(scene: bpy.types.Scene) -> list[bpy.types.Object]:
     return [o for o in scene.objects if o.get("mrelay_picture")]
 
@@ -69,7 +79,6 @@ def add_picture(scene: bpy.types.Scene, image) -> bpy.types.Object:
     for loop, coords in zip(uv.data, [(0, 0), (1, 0), (1, 1), (0, 1)], strict=True):
         loop.uv = coords
     material = bpy.data.materials.new(image.name)
-    material.use_nodes = True
     nodes, links = material.node_tree.nodes, material.node_tree.links
     nodes.clear()
     texture = nodes.new("ShaderNodeTexImage")
@@ -239,11 +248,8 @@ def _capture_view(context, values):
 
 
 def _sheet_new(context, values):
-    path = project_logic.project_file(prefs.project_root(), values["image"])
-    if path.suffix.lower() not in logic.SHEET_SUFFIXES:
-        raise ValueError("画板只接受图片或视频")
-    image = _load_image(path)
-    sheet = bpy.data.scenes.new("画板 · " + path.stem)
+    image = _load_image(_picked(values["image"]))
+    sheet = bpy.data.scenes.new("画板 · " + image.name)
     sheet["mr_flow"] = context.scene
     sheet.render.resolution_x, sheet.render.resolution_y = logic.clamp_resolution(*image.size)
     sheet.view_settings.view_transform = "Standard"
@@ -262,10 +268,7 @@ def _sheet_new(context, values):
 
 def _sheet_add(context, values):
     target = _target(context, values["scene"])
-    path = project_logic.project_file(prefs.project_root(), values["image"])
-    if path.suffix.lower() not in logic.SHEET_SUFFIXES:
-        raise ValueError("画板只接受图片或视频")
-    add_picture(target, _load_image(path))
+    add_picture(target, _load_image(_picked(values["image"])))
     pictures = _pictures(target)
     if _sheet_camera(target) is not None:
         arrange(target, values["columns"])
@@ -284,7 +287,7 @@ def _sheet_arrange(context, values):
 
 _SCENE = Param("scene", "str", "场景名，留空为当前场景", default="")
 _COLUMNS = Param("columns", "int", "列数", default=3, min=1, max=12)
-_IMAGE = Param("image", "path", "项目内的图像或视频相对路径", required=True)
+_IMAGE = Param("image", "path", "图像或视频路径；人可选任意位置，会复制进项目", required=True)
 
 REGISTRY.add(
     Operation(

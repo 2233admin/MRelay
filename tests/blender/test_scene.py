@@ -73,12 +73,14 @@ def test_sheet_from_project_image_and_arrange(enabled):
     root = Path(enabled.project_root)
     make_png(root / "ref.png")
     before = bpy.context.scene
-    assert bpy.ops.mrelay.sheet_new(image="ref.png", columns=3) == {"FINISHED"}
+    assert bpy.ops.mrelay.sheet_new(image=str(root / "ref.png"), columns=3) == {"FINISHED"}
     sheet = bpy.context.scene
     assert sheet != before and sheet.get("mr_flow") == before
     assert sheet.render.resolution_x == 32
     assert sheet.camera.data.type == "ORTHO"
-    assert bpy.ops.mrelay.sheet_add_image(scene=sheet.name, image="ref.png", columns=3) == {"FINISHED"}
+    assert bpy.ops.mrelay.sheet_add_image(scene=sheet.name, image=str(root / "ref.png"), columns=3) == {
+        "FINISHED"
+    }
     assert bpy.ops.mrelay.sheet_arrange(scene=sheet.name, columns=2) == {"FINISHED"}
     pictures = [o for o in sheet.objects if o.get("mrelay_picture")]
     assert len(pictures) == 2
@@ -86,12 +88,26 @@ def test_sheet_from_project_image_and_arrange(enabled):
     assert len({round(o.location.x, 4) for o in pictures}) == 2
 
 
-def test_sheet_rejects_path_outside_project(enabled, tmp_path):
-    outside = tmp_path / "outside.png"
+def test_sheet_copies_picked_image_into_project(enabled, tmp_path):
+    outside = tmp_path / "picked.png"
+    make_png(outside)
+    assert bpy.ops.mrelay.sheet_new(image=str(outside), columns=1) == {"FINISHED"}
+    copies = list((Path(enabled.project_root) / "jobs").glob("*/input.png"))
+    assert len(copies) == 1 and copies[0].is_file()
+
+
+def test_agent_sheet_outside_project_is_confined(enabled, tmp_path):
+    outside = tmp_path / "agent.png"
     make_png(outside)
     before = len(bpy.data.scenes)
-    with pytest.raises(RuntimeError):
-        bpy.ops.mrelay.sheet_new(image=str(outside), columns=3)
+    result = REGISTRY.invoke(
+        "sheet.new",
+        {"image": str(outside)},
+        bpy.context,
+        actor="agent",
+        project_root=Path(enabled.project_root),
+    )
+    assert not result.ok and "outside the project folder" in result.message
     assert len(bpy.data.scenes) == before
 
 

@@ -34,18 +34,29 @@ def test_store_asset_rejects_unsupported_format(tmp_path):
         logic.store_asset(tmp_path, text)
 
 
-def test_project_file_stays_inside_root(tmp_path):
+def test_adopt_uses_project_files_in_place_and_copies_others(tmp_path):
     logic.ensure(tmp_path)
-    png(tmp_path / "pic.png")
-    assert logic.project_file(tmp_path, "pic.png").name == "pic.png"
+    inside_file = png(tmp_path / "pic.png")
+    assert logic.adopt(tmp_path, inside_file) == inside_file.resolve()
     outside = png(tmp_path.parent / "outside-m1.png")
     try:
-        with pytest.raises(ValueError, match="不在项目内"):
-            logic.project_file(tmp_path, str(outside))
-        with pytest.raises(ValueError, match="不在项目内"):
-            logic.project_file(tmp_path, "../outside-m1.png")
+        copied = logic.adopt(tmp_path, outside)
+        assert copied.is_relative_to(tmp_path.resolve()) and copied.read_bytes() == outside.read_bytes()
+        assert logic.list_jobs(tmp_path)[0]["name"] == "outside-m1.png"
     finally:
         outside.unlink()
+
+
+def test_guard_blocks_writes_outside_project(tmp_path):
+    logic.ensure(tmp_path)
+    source = png(tmp_path / "pic.png")
+
+    def refuse(folder):
+        raise PermissionError("outside")
+
+    with pytest.raises(PermissionError):
+        logic.store_asset(tmp_path, source, refuse)
+    assert logic.list_jobs(tmp_path) == []
 
 
 def test_result_lookup_rejects_missing_and_unsupported(tmp_path):

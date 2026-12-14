@@ -7,7 +7,7 @@ from pathlib import Path
 import bpy
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import logic
 
 
@@ -23,8 +23,20 @@ def _list_jobs(context, values):
     return Result(True, f"{len(jobs)} 个任务", {"jobs": jobs})
 
 
+def _guard(root: Path):
+    return lambda folder: inside(folder, root)
+
+
+def _import_file(context, values):
+    root = prefs.project_root()
+    source = Path(bpy.path.abspath(values["source"])).expanduser().resolve()
+    record = logic.store_asset(root, source, _guard(root))
+    return Result(True, f"已入库 {source.name}", {"job": record["id"], "result": record["result"]})
+
+
 def _ingest(context, values):
-    added = logic.ingest_inbox(prefs.project_root())
+    root = prefs.project_root()
+    added = logic.ingest_inbox(root, _guard(root))
     return Result(True, f"已从 inbox 收取 {len(added)} 份素材", {"jobs": [job["id"] for job in added]})
 
 
@@ -32,7 +44,7 @@ def _snapshot(context, values):
     root = prefs.project_root()
     scene = context.scene
     name = bpy.path.clean_name(scene.name) or "Scene"
-    ident, folder = logic.new_asset_folder(root)
+    ident, folder = logic.new_asset_folder(root, _guard(root))
     try:
         if values["mode"] == "RENDER":
             if not scene.camera:
@@ -119,6 +131,16 @@ REGISTRY.add(
         description="按创建时间倒序列出项目台账中的任务记录",
         run=_list_jobs,
         undo=False,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="project.import_file",
+        label="导入文件",
+        description="把一个素材文件复制进项目台账；人可选任意位置，Agent 只能选项目内的文件",
+        params=(Param("source", "path", "素材文件", required=True),),
+        run=_import_file,
     )
 )
 

@@ -75,7 +75,6 @@ def _add_primitive(context, values):
     try:
         _build(mesh, part.shape, part.size)
         material.diffuse_color = (*part.color, 1)
-        material.use_nodes = True
         shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
         shader.inputs["Base Color"].default_value = (*part.color, 1)
         mesh.materials.append(material)

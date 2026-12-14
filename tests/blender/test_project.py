@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import bpy
 import pytest
 
@@ -13,7 +15,7 @@ def _png(path):
 
 
 def test_ingest_then_import_result_as_separate_scene(enabled):
-    inbox = bpy.path.abspath(enabled.project_root) and __import__("pathlib").Path(enabled.project_root)
+    inbox = Path(enabled.project_root)
     (inbox / "inbox").mkdir(exist_ok=True)
     _png(inbox / "inbox" / "ref.png")
     assert bpy.ops.mrelay.project_ingest_inbox() == {"FINISHED"}
@@ -35,3 +37,18 @@ def test_export_snapshot_needs_selection(enabled):
     bpy.ops.object.select_all(action="DESELECT")
     with pytest.raises(RuntimeError):
         bpy.ops.mrelay.project_snapshot(mode="EXPORT_GLB")
+
+
+def test_import_file_human_any_path_agent_confined(enabled, tmp_path):
+    outside = tmp_path / "pick.png"
+    _png(outside)
+    assert bpy.ops.mrelay.project_import_file(source=str(outside)) == {"FINISHED"}
+    root = Path(enabled.project_root)
+    assert any(
+        job["name"] == "pick.png"
+        for job in REGISTRY.invoke("project.list_jobs", {}, bpy.context, actor="agent").outputs["jobs"]
+    )
+    result = REGISTRY.invoke(
+        "project.import_file", {"source": str(outside)}, bpy.context, actor="agent", project_root=root
+    )
+    assert not result.ok and "outside the project folder" in result.message
