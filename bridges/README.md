@@ -6,7 +6,7 @@ Blender 中打开 **3D 视图 → N → MRelay → 跨软件交换**。在物体
 
 ## Houdini 22
 
-在 Houdini 工具架新建工具，把 `Houdini.py` 全文粘到 Script，语言选 Python。也可以在 Python Source Editor 中运行一次。脚本本身不联网、不启动其他进程、不保存 HIP。
+在 Houdini 工具架新建工具，把 `src/mrelay/delivery/bridges/Houdini.py` 全文粘到 Script，语言选 Python。也可以在 Python Source Editor 中运行一次。脚本本身不联网、不启动其他进程、不保存 HIP。
 
 1. 导出时选中一个 SOP 或有显示节点的 Geometry 对象，点击工具，选「导出 OBJ」。选择项目根目录或已有的 inbox。默认从 `~/MRelayProjects/default` 打开，目录尚未创建时从用户主目录打开。
 2. 文件写到该项目的 `inbox/houdini_<随机编号>.obj`。先在子目录写完再移入。可在 Blender 直接导入 OBJ，或用 MRelay 的本地资产导入功能归档。放入文件夹本身不会触发生成。
@@ -22,14 +22,14 @@ Blender 的 UE 按钮输出静态三角网格 FBX，Z 向上、−Y 向前。用
 
 ```python
 import runpy
-runpy.run_path(r"D:\MRelay\bridges\Unreal.py")["import_fbx"](r"D:\项目\exchange\UE\批次号\文件名.fbx")
+runpy.run_path(r"D:\MRelay\src\mrelay\delivery\bridges\Unreal.py")["import_fbx"](r"D:\项目\exchange\UE\批次号\文件名.fbx")
 ```
 
 导入目标是新的 `/Game/MRelay/B_随机编号`。请在导入对话框确认静态网格和单位转换，按需关闭材质及贴图导入。脚本不覆盖已有资产，不请求保存，不自动放入关卡。部分 UE 版本异步处理导入，请在内容浏览器和输出日志检查结果。
 
 ## Maya
 
-在 Maya 脚本编辑器的 Python 页运行 `Maya.py`，选择 `exchange/Maya` 下的 FBX。脚本按需加载已安装的 fbxmaya 插件，使用新命名空间导入，不保存场景。也可直接用 Maya 的“文件 → 导入”。Maya 版使用 Y 向上、−Z 向前，保留网格多边形。两种 FBX 都以静态网格为目标，单位信息随 FBX 写入，不烘焙动画、不导出骨架、不内嵌纹理，材质需在目标软件核对。
+在 Maya 脚本编辑器的 Python 页运行 `bridges/Maya.py`（未迁入 `src/mrelay`：加载原生插件属于动态加载，见 PR 说明），选择 `exchange/Maya` 下的 FBX。脚本按需加载已安装的 fbxmaya 插件，使用新命名空间导入，不保存场景。也可直接用 Maya 的“文件 → 导入”。Maya 版使用 Y 向上、−Z 向前，保留网格多边形。两种 FBX 都以静态网格为目标，单位信息随 FBX 写入，不烘焙动画、不导出骨架、不内嵌纹理，材质需在目标软件核对。
 
 ## Live2D Cubism
 
@@ -41,4 +41,4 @@ runpy.run_path(r"D:\MRelay\bridges\Unreal.py")["import_fbx"](r"D:\项目\exchang
 
 ## 源码说明
 
-桥接脚本与 `MRelay/exchange.py` 按 GPL-3.0-only 分发。PSD 图层记录结构参考并改写自 Tripo 的 InfHeartOS `src/studio/image_edit/psd.py`，改动日期 2026-12-14，新增逐层裁切、透明图合成与流式写入。许可证见插件目录内的 LICENSE。
+桥接脚本（`src/mrelay/delivery/bridges/`）与 `src/mrelay/delivery/ops.py` 按 GPL-3.0-only 分发。PSD 图层记录结构参考并改写自 Tripo 的 InfHeartOS `src/studio/image_edit/psd.py`，改动日期 2026-12-14，新增逐层裁切、透明图合成与流式写入。许可证见插件目录内的 LICENSE。
