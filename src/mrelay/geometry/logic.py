@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import random
 from collections.abc import Sequence
@@ -249,3 +250,198 @@ def layout_moves(
             for key, (x, y, z) in plan.items()
         }
     return plan_offsets(items, mode=mode, columns=columns, gap=gap)
+
+
+Vec = tuple[float, float, float]
+Matrix3 = tuple[Vec, Vec, Vec]
+_IDENTITY: Matrix3 = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+MAX_SCATTER = 5000
+
+
+def _sub(a: Vec, b: Vec) -> Vec:
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+def _add(a: Vec, b: Vec) -> Vec:
+    return a[0] + b[0], a[1] + b[1], a[2] + b[2]
+
+
+def _scale(a: Vec, k: float) -> Vec:
+    return a[0] * k, a[1] * k, a[2] * k
+
+
+def _dot(a: Vec, b: Vec) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a: Vec, b: Vec) -> Vec:
+    return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
+def _unit(a: Vec) -> Vec:
+    length = math.sqrt(_dot(a, a))
+    if length < 1e-12:
+        raise ValueError("方向向量为零")
+    return _scale(a, 1.0 / length)
+
+
+def _apply(m: Matrix3, v: Vec) -> Vec:
+    return tuple(_dot(row, v) for row in m)
+
+
+def _matmul(a: Matrix3, b: Matrix3) -> Matrix3:
+    cols = [tuple(b[r][c] for r in range(3)) for c in range(3)]
+    return tuple(tuple(_dot(a[i], cols[j]) for j in range(3)) for i in range(3))
+
+
+def align_matrix(normal: Vec) -> Matrix3:
+    """Rotation that takes +Z to the given direction along the shortest arc."""
+    n = _unit(normal)
+    axis = _cross((0.0, 0.0, 1.0), n)
+    sin = math.sqrt(_dot(axis, axis))
+    cos = n[2]
+    if sin < 1e-12:
+        return _IDENTITY if cos > 0 else ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
+    ax, ay, az = axis
+    k = ((0.0, -az, ay), (az, 0.0, -ax), (-ay, ax, 0.0))
+    k2 = _matmul(k, k)
+    factor = (1 - cos) / (sin * sin)
+    return tuple(tuple(_IDENTITY[i][j] + k[i][j] + k2[i][j] * factor for j in range(3)) for i in range(3))
+
+
+def place_on_surface(
+    points: Sequence[Vec],
+    pivot: Vec,
+    hit: Vec,
+    normal: Vec,
+    *,
+    offset: float = 0.0,
+    align: bool = False,
+) -> tuple[Matrix3, Vec]:
+    """Rotation and translation that stand points on the plane through hit with the given normal.
+
+    A point x moves to pivot + t + R (x - pivot). The lowest point along the normal ends
+    up at hit + offset * normal, so nothing in points sinks below the surface.
+    """
+    if not points:
+        raise ValueError("没有可放置的几何")
+    n = _unit(_vector("normal", normal))
+    pivot = _vector("pivot", pivot)
+    hit = _vector("hit", hit)
+    offset = _finite(offset, "offset")
+    rotation = align_matrix(n) if align else _IDENTITY
+    lowest = min(_dot(n, _apply(rotation, _sub(_vector("point", p), pivot))) for p in points)
+    shift = _dot(n, hit) + offset - _dot(n, pivot) - lowest
+    return rotation, _scale(n, shift)
+
+
+def _rotation_z(yaw: float) -> Matrix3:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _random_rotation(rng: random.Random) -> Matrix3:
+    u1, u2, u3 = rng.random(), rng.random(), rng.random()
+    w = math.sqrt(1 - u1) * math.sin(math.tau * u2)
+    x = math.sqrt(1 - u1) * math.cos(math.tau * u2)
+    y = math.sqrt(u1) * math.sin(math.tau * u3)
+    z = math.sqrt(u1) * math.cos(math.tau * u3)
+    return (
+        (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)),
+        (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+        (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)),
+    )
+
+
+@dataclass(frozen=True)
+class Instance:
+    triangle: int
+    position: Vec
+    normal: Vec
+    scale: float
+    rotation: Matrix3
+
+
+def _triangle_point(rng: random.Random, a: Vec, b: Vec, c: Vec) -> Vec:
+    r1, r2 = rng.random(), rng.random()
+    root = math.sqrt(r1)
+    wa, wb, wc = 1 - root, root * (1 - r2), root * r2
+    return _add(_add(_scale(a, wa), _scale(b, wb)), _scale(c, wc))
+
+
+def scatter(
+    triangles: Sequence[tuple[Vec, Vec, Vec]],
+    *,
+    count: int = 0,
+    density: float = 0.0,
+    seed: int = 0,
+    scale_min: float = 1.0,
+    scale_max: float = 1.0,
+    rotation: str = "Z",
+    min_distance: float = 0.0,
+    align: bool = True,
+) -> list[Instance]:
+    """Area-weighted random points on triangles with Poisson-style rejection.
+
+    Gives up after a bounded number of attempts, so it may return fewer than the target.
+    """
+    if rotation not in ("NONE", "Z", "FULL"):
+        raise ValueError("rotation 只能为 NONE、Z 或 FULL")
+    if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_SCATTER:
+        raise ValueError(f"数量需在 0 到 {MAX_SCATTER} 之间")
+    density = _finite(density, "density")
+    scale_min, scale_max = _finite(scale_min, "scale_min"), _finite(scale_max, "scale_max")
+    min_distance = _finite(min_distance, "min_distance")
+    if min(scale_min, scale_max) <= 0 or scale_min > scale_max:
+        raise ValueError("缩放范围需为正数且最小不超过最大")
+    if min_distance < 0 or density < 0:
+        raise ValueError("间距和密度不能为负")
+    if not triangles:
+        raise ValueError("目标网格没有三角面")
+    corners = [tuple(_vector("vertex", v) for v in tri) for tri in triangles]
+    areas = [math.sqrt(_dot(n, n)) * 0.5 for n in (_cross(_sub(b, a), _sub(c, a)) for a, b, c in corners)]
+    keep = [i for i, area in enumerate(areas) if area > 1e-12]
+    if not keep:
+        raise ValueError("目标网格面积为零")
+    total = sum(areas[i] for i in keep)
+    target = count if count else min(MAX_SCATTER, round(total * density))
+    if target == 0:
+        return []
+    cumulative, running = [], 0.0
+    for i in keep:
+        running += areas[i]
+        cumulative.append(running)
+
+    rng = random.Random(seed)
+    cell = min_distance
+    grid: dict[tuple[int, int, int], list[Vec]] = {}
+    placed: list[Instance] = []
+    attempts = 0
+    limit = max(64, target * 50)
+    while len(placed) < target and attempts < limit:
+        attempts += 1
+        pick = min(bisect.bisect_left(cumulative, rng.random() * total), len(keep) - 1)
+        index = keep[pick]
+        a, b, c = corners[index]
+        point = _triangle_point(rng, a, b, c)
+        if min_distance > 0:
+            key = tuple(math.floor(x / cell) for x in point)
+            if any(
+                _dot(_sub(q, point), _sub(q, point)) < min_distance * min_distance
+                for dx in (-1, 0, 1)
+                for dy in (-1, 0, 1)
+                for dz in (-1, 0, 1)
+                for q in grid.get((key[0] + dx, key[1] + dy, key[2] + dz), ())
+            ):
+                continue
+            grid.setdefault(key, []).append(point)
+        normal = _unit(_cross(_sub(b, a), _sub(c, a)))
+        scale = rng.uniform(scale_min, scale_max)
+        if rotation == "FULL":
+            orient = _random_rotation(rng)
+        else:
+            orient = align_matrix(normal) if align else _IDENTITY
+            if rotation == "Z":
+                orient = _matmul(orient, _rotation_z(rng.uniform(0.0, math.tau)))
+        placed.append(Instance(index, point, normal, scale, orient))
+    return placed

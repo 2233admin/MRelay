@@ -106,3 +106,71 @@ def test_array_copies_limit(enabled):
     assert op.validate({"kind": "ARRAY", "copies": 256})["copies"] == 256
     with pytest.raises(ValueError, match="above 256"):
         op.validate({"kind": "ARRAY", "copies": 257})
+
+
+def _cube(name, size, location):
+    bpy.ops.mesh.primitive_cube_add(size=size, location=location)
+    obj = bpy.context.active_object
+    obj.name = name
+    return obj
+
+
+def _world_bottom(obj):
+    return min((obj.matrix_world @ Vector(c)).z for c in obj.bound_box)
+
+
+def test_place_on_surface_drops_box_onto_floor(enabled):
+    _clear()
+    _cube("Floor", 2.0, (0, 0, -1))
+    box = _cube("Box", 1.0, (0, 0, 5))
+    bpy.ops.object.select_all(action="DESELECT")
+    box.select_set(True)
+    bpy.context.view_layer.objects.active = box
+    result = REGISTRY.invoke("geometry.place_on_surface", {}, bpy.context, actor="agent")
+    assert result.ok, result.message
+    assert isclose(_world_bottom(box), 0.0, abs_tol=1e-5)
+
+
+def test_place_on_surface_aligns_to_slanted_floor(enabled):
+    _clear()
+    floor = _cube("Slope", 2.0, (0, 0, -1))
+    floor.rotation_euler = (radians(30), 0, 0)
+    box = _cube("Tilt", 1.0, (0, 0, 6))
+    bpy.ops.object.select_all(action="DESELECT")
+    box.select_set(True)
+    bpy.context.view_layer.objects.active = box
+    values = {"align": True, "offset": 0.0}
+    result = REGISTRY.invoke("geometry.place_on_surface", values, bpy.context, actor="agent")
+    assert result.ok, result.message
+    normal = floor.matrix_world.to_3x3() @ Vector((0, 0, 1))
+    up = box.matrix_world.to_3x3() @ Vector((0, 0, 1))
+    assert up.normalized().dot(normal.normalized()) > 1 - 1e-5
+
+
+def test_scatter_links_copies_onto_plane(enabled):
+    _clear()
+    bpy.ops.mesh.primitive_plane_add(size=4, location=(0, 0, 0))
+    target = bpy.context.active_object
+    source = _cube("Pebble", 0.2, (9, 9, 9))
+    bpy.ops.object.select_all(action="DESELECT")
+    target.select_set(True)
+    source.select_set(True)
+    bpy.context.view_layer.objects.active = source
+    values = dict(
+        count=12,
+        density=0.0,
+        seed=3,
+        scale_min=0.5,
+        scale_max=1.5,
+        rotation="Z",
+        min_distance=0.3,
+        align=True,
+    )
+    result = REGISTRY.invoke("geometry.scatter", values, bpy.context, actor="agent")
+    assert result.ok, result.message
+    copies = [ob for ob in bpy.data.objects if ob.name.startswith("Pebble ·")]
+    assert 0 < len(copies) <= 12
+    assert all(ob.data is source.data for ob in copies)
+    for ob in copies:
+        assert isclose(ob.matrix_world.translation.z, 0.0, abs_tol=1e-6)
+        assert 0.5 - 1e-6 <= ob.matrix_world.to_scale().x <= 1.5 + 1e-6

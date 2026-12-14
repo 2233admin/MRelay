@@ -36,6 +36,12 @@ ALLOWED_NODES = frozenset(
         "VAEDecodeHunyuan3D",
         "VoxelToMesh",
         "SaveGLB",
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPVisionLoader",
+        "WanFirstLastFrameToVideo",
+        "ModelSamplingSD3",
     }
 )
 MAX_NODES = 300
@@ -116,6 +122,8 @@ MODES: dict[str, tuple[dict[str, int], dict[str, int]]] = {
     "inpaint": ({"LoadImage": 1, "LoadImageMask": 1}, {"SaveImage": 1}),
     "video": ({"LoadImage": 1}, {"SaveVideo": 1}),
     "glb": ({"LoadImage": 1}, {"SaveGLB": 1}),
+    "first_last": ({"LoadImage": 2}, {"SaveVideo": 1}),
+    "panorama": ({}, {"SaveImage": 1}),
 }
 IO_NODES = frozenset({"LoadImage", "LoadImageMask", "SaveImage", "SaveVideo", "SaveGLB"})
 MAX_WORKFLOW = 1024 * 1024
@@ -142,6 +150,14 @@ def check_mode(graph: Mapping[str, Mapping], mode: str) -> dict[str, str]:
     missing = [kind for kind, count in expected.items() if len(found.get(kind, [])) != count]
     if missing:
         raise GenerationError(f"缺少模式所需的节点: {', '.join(missing)}")
+    if mode == "panorama":
+        sizes = [
+            (node["inputs"].get("width"), node["inputs"].get("height"))
+            for node in graph.values()
+            if node["class_type"] == "EmptyLatentImage"
+        ]
+        if len(sizes) != 1 or sizes[0][0] != 2 * sizes[0][1]:
+            raise GenerationError("全景模式需要一个宽为高两倍的 EmptyLatentImage")
     return {kind: found[kind][0] for kind in expected}
 
 
@@ -284,6 +300,79 @@ def image_to_glb(model, image, seed, steps, resolution) -> dict:
     }
 
 
+def first_last_video(
+    unet,
+    text_encoder,
+    vae,
+    clip_vision,
+    start,
+    end,
+    prompt,
+    negative,
+    width,
+    height,
+    frames,
+    fps,
+    seed,
+    steps,
+) -> dict:
+    _size(width, height)
+    if frames < 5 or (frames - 1) % 4:
+        raise GenerationError("首尾帧视频的帧数需为 4n+1，且不少于 5")
+    return {
+        "1": _node("UNETLoader", unet_name=unet, weight_dtype="default"),
+        "2": _node("CLIPLoader", clip_name=text_encoder, type="wan"),
+        "3": _node("VAELoader", vae_name=vae),
+        "4": _node("CLIPVisionLoader", clip_name=clip_vision),
+        "5": _node("LoadImage", image=start),
+        "6": _node("LoadImage", image=end),
+        "7": _node("CLIPVisionEncode", clip_vision=["4", 0], image=["5", 0], crop="center"),
+        "8": _node("CLIPVisionEncode", clip_vision=["4", 0], image=["6", 0], crop="center"),
+        "9": _node("CLIPTextEncode", text=prompt, clip=["2", 0]),
+        "10": _node("CLIPTextEncode", text=negative, clip=["2", 0]),
+        "11": _node(
+            "WanFirstLastFrameToVideo",
+            positive=["9", 0],
+            negative=["10", 0],
+            vae=["3", 0],
+            width=width,
+            height=height,
+            length=frames,
+            batch_size=1,
+            clip_vision_start_image=["7", 0],
+            clip_vision_end_image=["8", 0],
+            start_image=["5", 0],
+            end_image=["6", 0],
+        ),
+        "12": _node("ModelSamplingSD3", model=["1", 0], shift=5.0),
+        "13": _node(
+            "KSampler",
+            model=["12", 0],
+            seed=seed,
+            steps=steps,
+            cfg=5.0,
+            sampler_name="uni_pc",
+            scheduler="simple",
+            positive=["11", 0],
+            negative=["11", 1],
+            latent_image=["11", 2],
+            denoise=1.0,
+        ),
+        "14": _node("VAEDecode", samples=["13", 0], vae=["3", 0]),
+        "15": _node("CreateVideo", images=["14", 0], fps=float(fps)),
+        "16": _node("SaveVideo", video=["15", 0], filename_prefix="MRelay/flf", format="mp4", codec="h264"),
+    }
+
+
+def panorama(model, prompt, negative, width, height, seed, steps) -> dict:
+    """Equirectangular sky: the still workflow at a 2:1 canvas, no extra nodes."""
+    if width != 2 * height:
+        raise GenerationError("全景图宽度须为高度的两倍")
+    graph = text_to_image(model, prompt, negative, width, height, seed, steps)
+    graph["10"]["inputs"]["filename_prefix"] = "MRelay/sky"
+    return graph
+
+
 def output_files(entry: Any, suffixes: Sequence[str]) -> list[dict]:
     found: list[dict] = []
     outputs = entry.get("outputs") if isinstance(entry, Mapping) else None
@@ -359,6 +448,13 @@ def stable_name(data: bytes, suffix: str) -> tuple[str, str]:
     """Content-derived boundary and name, so a preview hash matches the body sent later."""
     digest = hashlib.sha256(data).hexdigest()
     return f"mrelay_{digest[:16]}{suffix.lower()}", digest[32:64]
+
+
+def tripo_multiview(tokens: Sequence[str]) -> bytes:
+    if not 2 <= len(tokens) <= 4:
+        raise GenerationError("多视图需要 2 至 4 张图")
+    slots: list[Any] = [{"file_token": t} for t in tokens] + [""] * (4 - len(tokens))
+    return json.dumps({"model": TRIPO_MODEL, "inputs": slots}, ensure_ascii=False).encode()
 
 
 def tripo_create(kind: str, prompt: str = "", token: str = "") -> bytes:

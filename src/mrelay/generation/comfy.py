@@ -14,7 +14,14 @@ from . import logic
 MAX_JSON = 8 * 1024 * 1024
 MAX_UPLOAD = 64 * 1024 * 1024
 MAX_OUTPUT = 256 * 1024 * 1024
-CHECKPOINT_NODES = ("CheckpointLoaderSimple", "ImageOnlyCheckpointLoader")
+CHECKPOINT_NODES = {
+    "CheckpointLoaderSimple": "ckpt_name",
+    "ImageOnlyCheckpointLoader": "ckpt_name",
+    "UNETLoader": "unet_name",
+    "CLIPLoader": "clip_name",
+    "VAELoader": "vae_name",
+    "CLIPVisionLoader": "clip_name",
+}
 
 
 class ComfyError(RuntimeError):
@@ -67,7 +74,7 @@ def _names(spec: Any) -> list[str]:
 
 
 def checkpoints(
-    policy: egress.Policy, port: int, node: str = CHECKPOINT_NODES[0], *, timeout: float = 30.0
+    policy: egress.Policy, port: int, node: str = "CheckpointLoaderSimple", *, timeout: float = 30.0
 ) -> list[str]:
     if node not in CHECKPOINT_NODES:
         raise ComfyError("不支持的检查点节点")
@@ -75,7 +82,8 @@ def checkpoints(
     if not isinstance(info, Mapping):
         return []
     required = info.get(node, {}).get("input", {}).get("required", {})
-    return _names(required.get("ckpt_name") if isinstance(required, Mapping) else None)
+    field = CHECKPOINT_NODES[node]
+    return _names(required.get(field) if isinstance(required, Mapping) else None)
 
 
 def upload(policy: egress.Policy, port: int, data: bytes, suffix: str, *, timeout: float = 60.0) -> str:

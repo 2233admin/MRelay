@@ -207,3 +207,57 @@ def test_download_host_not_allowlisted_names_the_host(tmp_path):
 def test_preview_lists_fixed_options(tmp_path):
     preview, _ = cloud.build("global", "text3d", prompt="a chair")
     assert preview.as_dict()["options"] == {"model": logic.TRIPO_MODEL}
+
+
+def test_multiview_previews_each_upload_and_sends_under_its_consent(tmp_path):
+    views = []
+    for i in range(2):
+        view = tmp_path / f"v{i}.png"
+        view.write_bytes(PNG + bytes([i]))
+        views.append(view)
+    preview, _ = cloud.build("global", "multiview", sources=views)
+    assert len(preview.more) == 1 and [n for n, _ in preview.files] == ["v0.png", "v1.png"]
+    p = policy(tmp_path)
+    tripo = FakeTripo(
+        answer({"file_token": "tok-a"}),
+        answer({"file_token": "tok-b"}),
+        answer({"task_id": "mv-1"}),
+    )
+    task = cloud.send(
+        p,
+        "global",
+        "multiview",
+        consent=preview.consent,
+        api_key=KEY,
+        connect=tripo,
+        sources=views,
+        more=preview.more,
+    )
+    assert task == "mv-1"
+    assert [c[1] for c in tripo.calls] == ["/v3/files", "/v3/files", "/v3/generation/multiview-to-model"]
+    created = json.loads(tripo.calls[2][2])
+    assert created["inputs"][:2] == [{"file_token": "tok-a"}, {"file_token": "tok-b"}]
+
+
+def test_multiview_needs_consent_for_every_view(tmp_path):
+    views = []
+    for i in range(2):
+        view = tmp_path / f"v{i}.png"
+        view.write_bytes(PNG + bytes([i]))
+        views.append(view)
+    preview, _ = cloud.build("global", "multiview", sources=views)
+    tripo = FakeTripo()
+    with pytest.raises(cloud.CloudError, match="确认"):
+        cloud.send(
+            policy(tmp_path),
+            "global",
+            "multiview",
+            consent=preview.consent,
+            api_key=KEY,
+            connect=tripo,
+            sources=views,
+            more=(),
+        )
+    assert tripo.calls == []
+    with pytest.raises(cloud.CloudError, match="2 至 4"):
+        cloud.build("global", "multiview", sources=views[:1])

@@ -13,6 +13,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from ..project import logic as ledger
 from . import logic
 
 SOURCE_SUFFIXES = {".png", ".jpg", ".jpeg"}
@@ -138,6 +139,51 @@ def _relief(ctx, v):
     return Result(True, f"已生成浮雕网格：{len(verts)} 个顶点", {"vertices": len(verts)})
 
 
+def _layer_specs(raw: str) -> list[dict]:
+    try:
+        specs = json.loads(raw)
+    except ValueError:
+        raise ValueError("图层需为 JSON 数组") from None
+    if not isinstance(specs, list) or not all(isinstance(s, dict) for s in specs):
+        raise ValueError("图层需为 JSON 对象数组")
+    return specs
+
+
+def _ledger_pixels(root: Path, job: str) -> np.ndarray:
+    return logic.upright(_load_pixels(ledger.importable_result(root, job)))
+
+
+def _mask_of(root: Path, job: str) -> np.ndarray:
+    return logic.luminance(_ledger_pixels(root, job)[..., :3])
+
+
+def _stack(ctx, v):
+    root = prefs.project_root()
+    specs = _layer_specs(v["layers"])
+    layers = []
+    for index, spec in enumerate(specs):
+        if set(spec) - {"job", "opacity", "blend", "mask", "dx", "dy"}:
+            raise ValueError(f"图层 {index} 含未知字段")
+        if not isinstance(spec.get("job"), str):
+            raise ValueError(f"图层 {index} 需要台账任务编号 job")
+        mask = _mask_of(root, spec["mask"]) if spec.get("mask") else None
+        layers.append(
+            logic.Layer(
+                pixels=_ledger_pixels(root, spec["job"]),
+                opacity=float(spec.get("opacity", 1.0)),
+                blend=spec.get("blend", "normal"),
+                mask=mask,
+                dx=int(spec.get("dx", 0)),
+                dy=int(spec.get("dy", 0)),
+            )
+        )
+    out = logic.stack(layers)
+    folder = _folder(root, "lookdev")
+    path = inside(folder / "stack.png", root)
+    path.write_bytes(logic.encode_png(out, color=True))
+    return Result(True, f"图层已合成 {path}", {"path": str(path), "layers": len(layers)})
+
+
 REGISTRY.add(
     Operation(
         id="lookdev.make_texture",
@@ -193,5 +239,20 @@ REGISTRY.add(
             Param("strength", "float", "强度", default=1.0, min=0.01, max=5),
         ),
         run=_relief,
+    )
+)
+
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.layer_stack",
+        label="图层合成",
+        description=(
+            "按 JSON 图层数组合成 PNG，首层为底图。每层为台账任务编号 job，"
+            "可选 opacity、blend（normal、multiply、screen、overlay）、mask（另一台账图片的亮度）、dx、dy"
+        ),
+        params=(Param("layers", "str", "图层 JSON 数组（首层为底图）", required=True),),
+        run=_stack,
+        undo=False,
     )
 )

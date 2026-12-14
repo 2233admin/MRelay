@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,9 +41,14 @@ class Preview:
     text: str
     steps: tuple[str, ...]
     consent: egress.Consent
+    more: tuple[egress.Consent, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            "more": [
+                {"method": c.method, "path": c.path, "sha256": c.body_sha256, "host": c.host}
+                for c in self.more
+            ],
             "kind": self.kind,
             "region": self.region,
             "host": self.host,
@@ -81,7 +86,24 @@ def _image(path: Path) -> bytes:
     return data
 
 
-def build(region: str, kind: str, *, prompt: str = "", source: Path | None = None) -> tuple[Preview, Request]:
+def _uploads(region: str, sources: Sequence[Path]) -> list[tuple[Request, str, int]]:
+    if not 2 <= len(sources) <= 4:
+        raise CloudError("多视图需要 2 至 4 张图片")
+    base = _base(region)
+    out = []
+    for path in sources:
+        data = _image(path)
+        name, boundary = logic.stable_name(data, path.suffix)
+        body, content_type = logic.multipart("file", name, data, logic.sniff(data, path.suffix), boundary)
+        out.append(
+            (Request("POST", f"{base}/files", body, {"Content-Type": content_type}), path.name, len(data))
+        )
+    return out
+
+
+def build(
+    region: str, kind: str, *, prompt: str = "", source: Path | None = None, sources: Sequence[Path] = ()
+) -> tuple[Preview, Request]:
     """Build the first outbound request and its preview. Nothing is sent here."""
     base = _base(region)
     if kind == "text3d":
@@ -109,8 +131,31 @@ def build(region: str, kind: str, *, prompt: str = "", source: Path | None = Non
             f"POST /v3/generation/image-to-model 创建任务，固定参数 model={logic.TRIPO_MODEL}，"
             "input 仅为上传返回的文件标识",
         )
+    elif kind == "multiview":
+        uploads = _uploads(region, sources)
+        url = f"{base}/files"
+        request = uploads[0][0]
+        files = tuple((name, size) for _, name, size in uploads)
+        text = ""
+        steps = (
+            *(f"POST /v3/files 上传第 {i} 张视图" for i in range(1, len(uploads) + 1)),
+            f"POST /v3/generation/multiview-to-model 创建任务，固定参数 model={logic.TRIPO_MODEL}，"
+            "视图只含上传返回的文件标识",
+        )
+        body = request.body
+        preview = Preview(
+            kind,
+            region,
+            HOSTS[region],
+            files,
+            text,
+            steps,
+            egress.preview("POST", url, body),
+            tuple(egress.preview("POST", r.url, r.body) for r, _, _ in uploads[1:]),
+        )
+        return preview, request
     else:
-        raise CloudError("kind 只能为 text3d 或 image3d")
+        raise CloudError("kind 只能为 text3d、image3d 或 multiview")
     preview = Preview(kind, region, HOSTS[region], files, text, steps, egress.preview("POST", url, body))
     return preview, request
 
@@ -175,21 +220,53 @@ def send(
     consent: egress.Consent | None,
     api_key: str,
     connect: Connect | None = None,
+    sources: Sequence[Path] = (),
+    more: Sequence[egress.Consent] = (),
 ) -> str:
-    """Send the first request under the user's Consent. Only the image-to-model create POST is derived."""
+    """Send each upload under its own Consent. Only the create POST after uploads is derived."""
+    if kind == "multiview":
+        return _send_multiview(policy, region, sources, consent, more, api_key, connect)
     _, first = build(region, kind, prompt=prompt, source=source)
     data = _exchange(policy, first, consent, api_key, connect)
     if kind == "text3d":
         return _task_id(data)
-    token = data.get("file_token")
-    if not isinstance(token, str) or not logic.TASK_ID.fullmatch(token):
-        raise CloudError("Tripo 未返回有效文件标识")
+    token = _file_token(data)
     url = f"{_base(region)}/generation/image-to-model"
     body = logic.tripo_create("image3d", token=token)
     logic.check_create_body(body, token)
     follow = Request("POST", url, body, {"Content-Type": "application/json"})
     data = _exchange(policy, follow, egress.preview("POST", url, body), api_key, connect)
     return _task_id(data)
+
+
+def _file_token(data: dict[str, Any]) -> str:
+    token = data.get("file_token")
+    if not isinstance(token, str) or not logic.TASK_ID.fullmatch(token):
+        raise CloudError("Tripo 未返回有效文件标识")
+    return token
+
+
+def _send_multiview(
+    policy: egress.Policy,
+    region: str,
+    sources: Sequence[Path],
+    consent: egress.Consent | None,
+    more: Sequence[egress.Consent],
+    api_key: str,
+    connect: Connect | None,
+) -> str:
+    uploads = _uploads(region, sources)
+    consents = (consent, *more)
+    if len(consents) != len(uploads) or any(c is None for c in consents):
+        raise CloudError("每张视图都需要对应的确认")
+    tokens = [
+        _file_token(_exchange(policy, request, c, api_key, connect))
+        for (request, _, _), c in zip(uploads, consents, strict=True)
+    ]
+    url = f"{_base(region)}/generation/multiview-to-model"
+    body = logic.tripo_multiview(tokens)
+    follow = Request("POST", url, body, {"Content-Type": "application/json"})
+    return _task_id(_exchange(policy, follow, egress.preview("POST", url, body), api_key, connect))
 
 
 def poll(

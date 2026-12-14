@@ -131,3 +131,68 @@ def test_texture_source_limits():
     for args in [(15, 64, 4, False), (64, 64, 3, False), (64, 64, 4, True)]:
         with pytest.raises(ValueError):
             logic.check_texture_source(*args)
+
+
+def _rgba(seed, height=6, width=5, alpha=None):
+    rng = np.random.default_rng(seed)
+    out = rng.random((height, width, 4), dtype=np.float32)
+    if alpha is not None:
+        out[..., 3] = alpha
+    return out
+
+
+def test_normal_opacity_zero_keeps_base_and_full_opacity_shows_top():
+    base = _rgba(1, alpha=0.6)
+    top = _rgba(2, alpha=1.0)
+    kept = logic.composite(base, logic.Layer(top, opacity=0.0))
+    assert np.allclose(kept, base, atol=1e-6)
+    opaque_base = _rgba(3, alpha=1.0)
+    shown = logic.composite(opaque_base, logic.Layer(top, opacity=1.0))
+    assert np.allclose(shown[..., :3], top[..., :3], atol=1e-6)
+    assert np.allclose(shown[..., 3], 1.0)
+
+
+def test_multiply_with_white_is_identity_on_opaque_base():
+    base = _rgba(4, alpha=1.0)
+    white = np.ones((6, 5, 4), dtype=np.float32)
+    out = logic.composite(base, logic.Layer(white, blend="multiply"))
+    assert np.allclose(out, base, atol=1e-6)
+
+
+def test_screen_with_black_and_overlay_stay_in_range():
+    base = _rgba(5, alpha=1.0)
+    black = np.zeros((6, 5, 4), dtype=np.float32)
+    black[..., 3] = 1.0
+    assert np.allclose(
+        logic.composite(base, logic.Layer(black, blend="screen"))[..., :3], base[..., :3], atol=1e-6
+    )
+    overlaid = logic.composite(base, logic.Layer(_rgba(6, alpha=1.0), blend="overlay"))
+    assert overlaid.min() >= 0 and overlaid.max() <= 1
+
+
+def test_mask_zero_preserves_base_alpha_and_colour():
+    base = _rgba(7, alpha=0.4)
+    top = _rgba(8, alpha=1.0)
+    out = logic.composite(base, logic.Layer(top, mask=np.zeros((6, 5), dtype=np.float32)))
+    assert np.allclose(out, base, atol=1e-6)
+
+
+def test_offset_places_top_and_clips_to_canvas():
+    base = _rgba(9, height=4, width=4, alpha=1.0)
+    top = _rgba(10, height=3, width=3, alpha=1.0)
+    out = logic.composite(base, logic.Layer(top, dx=2, dy=-1))
+    assert np.allclose(out[0:3, 0:2], base[0:3, 0:2])
+    assert np.allclose(out[0:2, 2:4][..., :3], top[1:3, 0:2][..., :3])
+    assert np.allclose(out[3, :], base[3, :])
+
+
+def test_layer_stack_rejects_bad_inputs():
+    base = _rgba(11, alpha=1.0)
+    with pytest.raises(ValueError):
+        logic.stack([logic.Layer(base, dx=1)])
+    with pytest.raises(ValueError):
+        logic.composite(base, logic.Layer(base, blend="difference"))
+    with pytest.raises(ValueError):
+        logic.composite(base, logic.Layer(base, opacity=1.5))
+    with pytest.raises(ValueError):
+        logic.composite(base, logic.Layer(base, mask=np.zeros((2, 2), dtype=np.float32)))
