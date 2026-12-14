@@ -52,7 +52,6 @@ def _set_world(scene, path: Path) -> None:
     image = bpy.data.images.load(str(path), check_existing=False)
     world = bpy.data.worlds.new("MRelay · 全景")
     try:
-        world.use_nodes = True
         tree = world.node_tree
         tree.nodes.clear()
         env = tree.nodes.new("ShaderNodeTexEnvironment")

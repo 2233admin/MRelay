@@ -36,7 +36,7 @@ def test_texture_and_environment_write_maps(enabled):
     env = _write_png(root, "env.png", 64, 32)
     result = _run("lookdev.make_environment", source=str(env), apply_world=True)
     assert result.ok, result.message
-    assert bpy.context.scene.world is not None and bpy.context.scene.world.use_nodes
+    assert bpy.context.scene.world is not None and bpy.context.scene.world.node_tree is not None
 
     flat = _write_png(root, "flat.png", 64, 48)
     assert not _run("lookdev.make_environment", source=str(flat), apply_world=False).ok
