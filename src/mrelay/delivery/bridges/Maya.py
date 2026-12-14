@@ -5,6 +5,15 @@ from uuid import uuid4
 import maya.cmds as cmds
 
 
+BUNDLED_PLUGINS = ("fbxmaya", "mayaUsdPlugin")
+
+
+def _ensure_plugin(name):
+    assert name in BUNDLED_PLUGINS, name
+    if not cmds.pluginInfo(name, query=True, loaded=True):
+        cmds.loadPlugin(name, quiet=True)
+
+
 def import_fbx():
     base = Path.home() / "MRelayProjects" / "default" / "exchange" / "Maya"
     paths = cmds.fileDialog2(fileMode=1, caption="选择 MRelay 静态 FBX",
@@ -15,8 +24,7 @@ def import_fbx():
     file = Path(paths[0]).resolve()
     if file.suffix.lower() != ".fbx" or not file.is_file():
         raise ValueError("请选择本地 FBX 文件")
-    if not cmds.pluginInfo("fbxmaya", query=True, loaded=True):
-        cmds.loadPlugin("fbxmaya", quiet=True)
+    _ensure_plugin("fbxmaya")
     namespace = "MRelay_" + uuid4().hex[:12]
     result = cmds.file(file.as_posix(), i=True, type="FBX", namespace=namespace,
                        mergeNamespacesOnClash=False, returnNewNodes=True,

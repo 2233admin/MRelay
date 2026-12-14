@@ -12,7 +12,7 @@ import bpy
 import numpy as np
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import logic
 
 
@@ -25,13 +25,10 @@ def _stamp() -> str:
 
 
 def _destination(raw: str | None, area: str) -> Path:
-    """A fresh batch folder under the project, or the requested folder if it is inside the project."""
+    """Every write lands inside the project, whichever actor asked for it."""
     if not raw:
         return _root() / area / _stamp()
-    path = Path(bpy.path.abspath(raw)).expanduser().resolve()
-    if not path.is_relative_to(_root()):
-        raise ValueError("输出位置须位于项目目录内")
-    return path
+    return inside(bpy.path.abspath(raw), _root())
 
 
 def _source(raw: str) -> Path:
@@ -164,7 +161,7 @@ def _usd_describe(context: Any, v: dict[str, Any]) -> Result:
 def _usd_compose(context: Any, v: dict[str, Any]) -> Result:
     second = v.get("second") or ""
     path = logic.compose(
-        _root() / "usd" / uuid4().hex,
+        inside(_root() / "usd" / uuid4().hex, _root()),
         _source(v["source"]),
         _source(second) if second else None,
         v["kind"],
@@ -173,7 +170,7 @@ def _usd_compose(context: Any, v: dict[str, Any]) -> Result:
 
 
 def _usd_variant(context: Any, v: dict[str, Any]) -> Result:
-    shot = _source(v["shot"])
+    shot = inside(bpy.path.abspath(v["shot"]), _root() / "usd")
     logic.select_variant(shot, _root() / "usd", v["variant"])
     report = logic.describe(shot)
     return Result(True, f"已切换到 {v['variant']}", {"errors": report["errors"]})

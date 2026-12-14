@@ -29,7 +29,7 @@ runpy.run_path(r"D:\MRelay\src\mrelay\delivery\bridges\Unreal.py")["import_fbx"]
 
 ## Maya
 
-在 Maya 脚本编辑器的 Python 页运行 `bridges/Maya.py`（未迁入 `src/mrelay`：加载原生插件属于动态加载，见 PR 说明），选择 `exchange/Maya` 下的 FBX。脚本按需加载已安装的 fbxmaya 插件，使用新命名空间导入，不保存场景。也可直接用 Maya 的“文件 → 导入”。Maya 版使用 Y 向上、−Z 向前，保留网格多边形。两种 FBX 都以静态网格为目标，单位信息随 FBX 写入，不烘焙动画、不导出骨架、不内嵌纹理，材质需在目标软件核对。
+在 Maya 脚本编辑器的 Python 页运行 `src/mrelay/delivery/bridges/Maya.py`，选择 `exchange/Maya` 下的 FBX。脚本按需加载 Maya 自带的 fbxmaya 插件（仅允许固定名单中的名称，见脚本内断言），使用新命名空间导入，不保存场景。也可直接用 Maya 的“文件 → 导入”。Maya 版使用 Y 向上、−Z 向前，保留网格多边形。两种 FBX 都以静态网格为目标，单位信息随 FBX 写入，不烘焙动画、不导出骨架、不内嵌纹理，材质需在目标软件核对。
 
 ## Live2D Cubism
 

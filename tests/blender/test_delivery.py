@@ -31,7 +31,14 @@ def project(tmp_path_factory):
 def run(op, params, root, actor="agent"):
     from mrelay.core.ops import REGISTRY
 
-    return REGISTRY.invoke(op, params, bpy.context, actor=actor, log_path=root / ".mrelay" / "runs.jsonl")
+    return REGISTRY.invoke(
+        op,
+        params,
+        bpy.context,
+        actor=actor,
+        log_path=root / ".mrelay" / "runs.jsonl",
+        project_root=root,
+    )
 
 
 def make_scene(scene):
@@ -140,17 +147,19 @@ def test_usd_selection_and_instances(project):
 
 
 @pytest.mark.skipif(not HAS_PXR, reason="composition needs pxr")
-def test_composition_reference_payload_and_variant(project, tmp_path):
+def test_composition_reference_payload_and_variant(project):
     from pxr import Usd, UsdGeom
 
+    source_dir = project / "assets"
+    source_dir.mkdir(exist_ok=True)
     for n, geo in [("A", UsdGeom.Cube), ("B", UsdGeom.Sphere)]:
-        stage = Usd.Stage.CreateNew(str(tmp_path / (n + ".usda")))
+        stage = Usd.Stage.CreateNew(str(source_dir / (n + ".usda")))
         stage.SetDefaultPrim(geo.Define(stage, "/Part").GetPrim())
         stage.GetRootLayer().Save()
     for kind in ("REFERENCE", "PAYLOAD", "VARIANT"):
         result = run(
             "delivery.usd_compose",
-            {"source": str(tmp_path / "A.usda"), "second": str(tmp_path / "B.usda"), "kind": kind},
+            {"source": str(source_dir / "A.usda"), "second": str(source_dir / "B.usda"), "kind": kind},
             project,
         )
         assert result.ok, result.message
@@ -173,11 +182,12 @@ def test_variant_refuses_files_outside_project(project, tmp_path):
     outside.write_text("#usda 1.0\n", encoding="utf8")
     result = run("delivery.usd_variant", {"shot": str(outside), "variant": "A"}, project)
     assert not result.ok
+    assert "outside the project folder" in result.message
 
 
 def test_export_refuses_directory_outside_project(project, tmp_path):
     result = run("delivery.usd_export", {"format": "usda", "directory": str(tmp_path / "elsewhere")}, project)
-    assert not result.ok and "项目目录" in result.message
+    assert not result.ok and "outside the project folder" in result.message
 
 
 def psd_layers(path: Path) -> list[str]:
@@ -274,3 +284,8 @@ def test_exchange_live2d_and_obj_roundtrip(project):
     assert json.loads((live_folder / "manifest.json").read_text(encoding="utf8"))["layers_bottom_first"] == [
         cube.name
     ]
+
+
+def test_human_writes_are_confined_too(project, tmp_path):
+    result = run("delivery.psd_export", {"directory": str(tmp_path / "psd")}, project, actor="human")
+    assert not result.ok and "outside the project folder" in result.message
