@@ -119,6 +119,22 @@ class Operation:
         }
 
 
+def inside(path: str | Path, root: Path) -> Path:
+    resolved = Path(path).expanduser().resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise PermissionError(f"{resolved} is outside the project folder")
+    return resolved
+
+
+def confine(op: Operation, values: Mapping[str, Any], root: Path | None) -> None:
+    """Non-human actors may only touch paths inside the project folder."""
+    paths = [values[p.name] for p in op.params if p.kind == "path" and values.get(p.name)]
+    if paths and root is None:
+        raise PermissionError(f"{op.id}: path parameters need a project folder")
+    for value in paths:
+        inside(value, root)
+
+
 class Registry:
     def __init__(self):
         self._ops: dict[str, Operation] = {}
@@ -139,7 +155,14 @@ class Registry:
         return [op.tool_schema() for op in self.all() if op.agent]
 
     def invoke(
-        self, ident: str, raw: Mapping[str, Any], context: Any, *, actor: Actor, log_path: Path | None = None
+        self,
+        ident: str,
+        raw: Mapping[str, Any],
+        context: Any,
+        *,
+        actor: Actor,
+        log_path: Path | None = None,
+        project_root: Path | None = None,
     ) -> Result:
         record: dict[str, Any] = {"op": ident, "actor": actor}
         try:
@@ -148,6 +171,8 @@ class Registry:
                 raise PermissionError(f"{ident} is not available to {actor}")
             values = op.validate(raw)
             record["params"] = values
+            if actor != "human":
+                confine(op, values, project_root)
             result = op.run(context, values)
         except Exception as error:
             result = Result(False, f"{type(error).__name__}: {error}")

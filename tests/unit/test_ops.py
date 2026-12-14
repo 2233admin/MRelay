@@ -69,3 +69,32 @@ def test_invoke_records_runs(tmp_path):
     rows = audit.read(log)
     assert [r["ok"] for r in rows] == [True, False, False, True]
     assert rows[0]["actor"] == "agent" and rows[0]["params"]["count"] == 3
+
+
+def test_agent_paths_confined_to_project(tmp_path):
+    reg = Registry()
+    reg.add(
+        Operation(
+            id="delivery.import_file",
+            label="i",
+            description="i",
+            params=(Param("source", "path", "文件", required=True),),
+            run=lambda ctx, v: Result(True, outputs={"source": v["source"]}),
+        )
+    )
+    root = tmp_path / "proj"
+    root.mkdir()
+    outside = tmp_path / "elsewhere.usd"
+    sneaky = root / ".." / "elsewhere.usd"
+    assert reg.invoke("delivery.import_file", {"source": str(outside)}, None, actor="human").ok
+    for actor in ("agent", "mcp", "schedule"):
+        for path in (outside, sneaky):
+            r = reg.invoke(
+                "delivery.import_file", {"source": str(path)}, None, actor=actor, project_root=root
+            )
+            assert not r.ok and "outside the project" in r.message
+        assert not reg.invoke("delivery.import_file", {"source": str(root / "a.usd")}, None, actor=actor).ok
+        r = reg.invoke(
+            "delivery.import_file", {"source": str(root / "a.usd")}, None, actor=actor, project_root=root
+        )
+        assert r.ok
