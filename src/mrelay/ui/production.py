@@ -89,6 +89,22 @@ class MRELAY_PT_production_shots(Child, bpy.types.Panel):
         result_line(layout, "shots")
 
 
+class MRELAY_PT_production_lighting(Child, bpy.types.Panel):
+    bl_label = "灯光"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "lighting"):
+            return
+        op(layout, "lighting.three_point")
+        layout.label(text="添加灯光")
+        grid = layout.grid_flow(columns=2, even_columns=True, align=True)
+        for kind in ("point", "sun", "spot", "area"):
+            op(grid, "lighting.add_light#" + kind)
+        op(layout, "lighting.set_world_strength")
+        result_line(layout, "lighting")
+
+
 class MRELAY_PT_production_media(Child, bpy.types.Panel):
     bl_label = "图像与视频"
 
@@ -220,6 +236,7 @@ classes = (
     MRELAY_PT_production,
     MRELAY_PT_production_model,
     MRELAY_PT_production_shots,
+    MRELAY_PT_production_lighting,
     MRELAY_PT_production_media,
     MRELAY_PT_production_texture,
     MRELAY_PT_production_delivery,

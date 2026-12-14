@@ -34,6 +34,7 @@ BUNDLED = {
     "blender-scripting-guidelines",
     "addon-development",
     "computer-use",
+    "lighting-setup",
     "create-agent-content",
     "create-role",
     "create-command-set",
