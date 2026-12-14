@@ -43,6 +43,8 @@ DYNAMIC_CALLS = {"eval", "exec", "compile", "__import__"}
 
 FILES = sorted(PACKAGE.rglob("*.py"))
 # Places allowed to mint egress consent. Adding one is a reviewed change.
+# Feature names that can ride a standing permission, and the only files allowed to use them.
+STANDING_FEATURES = {"llm.chat": {"generation/llm.py", "blender/prefs.py"}}
 CONSENT_SITES = {"core/egress.py", "generation/cloud.py", "generation/ops.py"}
 
 
@@ -103,6 +105,10 @@ def test_boundaries(path):
     problems += [f"{c}()" for c in called & DYNAMIC_CALLS]
     if name.startswith("core/") or path.name == "logic.py":
         problems += [n for n in names if hits(n, {"bpy", "bmesh", "mathutils", "gpu"})]
+    literals = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    for feature, owners in STANDING_FEATURES.items():
+        if feature in literals and name not in owners:
+            problems.append(f"standing feature {feature!r} used outside {sorted(owners)}")
     if mints_consent(tree) and name not in CONSENT_SITES and not name.startswith("ui/"):
         problems.append("egress consent minted outside CONSENT_SITES")
     assert not problems, f"{name}: {sorted(set(problems))}"

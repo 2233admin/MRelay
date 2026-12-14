@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core import egress
 
@@ -142,3 +143,7 @@ def _content(answer: Any) -> str:
     if not isinstance(content, str):
         raise ServiceError("回复格式无效")
     return content
+
+
+def remote_allowed(policy: egress.Policy, url: str) -> bool:
+    return (urlsplit(url).hostname or "", "llm.chat") in policy.standing

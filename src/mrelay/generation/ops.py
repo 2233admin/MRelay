@@ -355,7 +355,7 @@ def _optimize(host: Any, v: dict) -> Result:
         url = host.llm_remote_url()
         if not url:
             raise ValueError("请在偏好设置中填写远程 LLM 地址")
-        if (urlsplit(url).hostname or "", "llm.chat") not in policy.standing:
+        if not llm.remote_allowed(policy, url):
             raise ValueError("远程模型需在偏好设置中加入外网白名单并开启“对话”长期许可")
         key = os.environ.get(host.llm_remote_key_env(), "")
         answer = llm.remote_chat(
