@@ -8,8 +8,9 @@ import time
 
 from ..core import audit
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import logic, planner, proposals
+from . import cards, instructions, logic, planner, proposals
 from . import runtime as runtime_mod
+from .skills import logic as skill_logic
 
 
 def _rt():
@@ -55,8 +56,54 @@ def draft_plan(ctx, rt, brief, context="", *, team=False, demo=False, actor="hum
     )
 
 
+def _skill_text(rt, key: str) -> str:
+    return skill_logic.registry(rt.project_root).resolve(key).instructions
+
+
 def _draft(ctx, v):
-    return draft_plan(ctx, _rt(), v["brief"], team=v["team"], demo=v["demo"])
+    rt = _rt()
+    context = _skill_text(rt, v["skill"]) if v["skill"] else ""
+    return draft_plan(ctx, rt, v["brief"], context, team=v["team"], demo=v["demo"])
+
+
+def _cards_save(ctx, v):
+    rt = _rt()
+    known_skills = {row["key"] for row in skill_logic.list_skills(rt.project_root)}
+    card = cards.save(
+        rt.project_root,
+        name=v["name"],
+        text=v["text"],
+        skill=v["skill"],
+        op_ids=v["ops"],
+        known_ops={op.id for op in REGISTRY.all() if op.agent},
+        known_skills=known_skills,
+    )
+    return Result(True, f"已保存卡牌：{card['name']}", {"card": card["id"]})
+
+
+def _cards_remove(ctx, v):
+    rt = _rt()
+    removed = cards.remove(rt.project_root, v["card"])
+    return Result(True, f"已移除卡牌：{removed['name']}", {"card": v["card"]})
+
+
+def _cards_send(ctx, v):
+    rt = _rt()
+    card = cards.get(rt.project_root, v["card"])
+    raw = {"brief": cards.brief(card), "team": False, "demo": False, "skill": card["skill"]}
+    return REGISTRY.invoke(
+        "plan.draft", raw, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+
+
+def _instructions_open(ctx, v):
+    target = instructions.create(_rt().project_root)
+    return Result(True, f"项目说明：{target}", {"path": str(target)})
+
+
+def _instructions_save(ctx, v):
+    target = instructions.write(_rt().project_root, v["text"])
+    return Result(True, f"已保存项目说明：{target.name}", {"path": str(target)})
 
 
 def _revise(ctx, v):
@@ -185,6 +232,7 @@ _OPS = [
             Param("brief", "str", "需求", required=True),
             Param("team", "bool", "团队协作", default=False),
             Param("demo", "bool", "演示回放", default=False),
+            Param("skill", "str", "按技能说明规划（可选）", default=""),
         ),
         run=_draft,
         undo=False,
@@ -294,6 +342,59 @@ _OPS = [
         description="导出当前场景快照，供 MCP 客户端读取",
         params=(),
         run=_mcp_export,
+        undo=False,
+        agent=False,
+    ),
+]
+
+_OPS += [
+    Operation(
+        id="cards.save",
+        label="新建卡牌",
+        description="保存一张卡牌：名称、指令内容，可选绑定技能和操作编号（逗号分隔）",
+        params=(
+            Param("name", "str", "卡牌名称", required=True),
+            Param("text", "str", "指令内容", required=True),
+            Param("skill", "str", "绑定技能", default=""),
+            Param("ops", "str", "绑定操作编号（逗号分隔）", default=""),
+        ),
+        run=_cards_save,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="cards.remove",
+        label="移除卡牌",
+        description="移除一张卡牌",
+        params=(Param("card", "str", "卡牌编号", required=True),),
+        run=_cards_remove,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="cards.send",
+        label="发送给 Agent",
+        description="把卡牌的指令与绑定技能发给规划，生成待批准计划",
+        params=(Param("card", "str", "卡牌编号", required=True),),
+        run=_cards_send,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="agent.instructions_open",
+        label="创建说明文件",
+        description="在项目 .mrelay 目录创建 AGENT.md（已存在则不改动），并报告路径",
+        params=(),
+        run=_instructions_open,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="agent.instructions_save",
+        label="保存项目说明",
+        description="覆盖项目的 AGENT.md，规划时作为参考资料读取",
+        params=(Param("text", "str", "项目说明（Markdown）", required=True),),
+        run=_instructions_save,
         undo=False,
         agent=False,
     ),

@@ -129,7 +129,14 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("skills.run", "运行技能", "PLAY"),
         _e("skills.use_for_plan", "用于规划", "PRESET"),
         _e("skills.fill_chat", "填入对话", "TEXT"),
+        _e("skills.export_claude", "导出到 .claude/skills", "EXPORT"),
     ),
+    "cards": (
+        _e("cards.save", "新建卡牌", "ADD"),
+        _e("cards.send", "发送给 Agent", "PLAY"),
+        _e("cards.remove", "移除卡牌", "TRASH"),
+    ),
+    "instructions": (_e("agent.instructions_open", "创建说明文件", "TEXT"),),
     "schedule": (
         _e("scheduling.add", "添加定时规划", "ADD"),
         _e("scheduling.toggle", "启用或暂停调度", "TIME"),
@@ -169,6 +176,8 @@ PASSED: dict[str, tuple[str, ...]] = {
     "generation.cloud_fetch": ("task",),
     "generation.cloud_send": ("kind", "region", "prompt", "source", "host", "path", "sha256"),
     "interaction.cue_object": ("object",),
+    "cards.send": ("card",),
+    "cards.remove": ("card",),
     **{
         f"plan.{name}": ("plan_id",)
         for name in ("approve", "revise", "reject", "run_next", "pause", "resume", "takeover", "replay")
@@ -192,6 +201,8 @@ MODULE_OF_PREFIX = {
     "skills": "agent",
     "scheduling": "scheduling",
     "mcp": "agent",
+    "agent": "agent",
+    "cards": "agent",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
@@ -216,6 +227,7 @@ NOT_DRAWN = frozenset(
         "interaction.focus_step",
         "interaction.remove_step",
         "plan.propose",
+        "agent.instructions_save",
     }
 )
 

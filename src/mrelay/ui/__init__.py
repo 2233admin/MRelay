@@ -32,11 +32,12 @@ def _first_load():
 def register():
     import bpy
 
-    from . import common
+    from . import common, menu
 
     common.register()
     for cls in panels():
         bpy.utils.register_class(cls)
+    menu.register()
     bpy.app.handlers.load_post.append(bpy.app.handlers.persistent(_reload_logs))
     bpy.app.timers.register(_first_load, first_interval=0.1)
 
@@ -44,12 +45,13 @@ def register():
 def unregister():
     import bpy
 
-    from . import common
+    from . import common, menu
 
     if bpy.app.timers.is_registered(_first_load):
         bpy.app.timers.unregister(_first_load)
     if _reload_logs in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_reload_logs)
+    menu.unregister()
     for cls in reversed(panels()):
         bpy.utils.unregister_class(cls)
     common.unregister()

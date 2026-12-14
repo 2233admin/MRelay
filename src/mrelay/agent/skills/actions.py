@@ -13,6 +13,9 @@ ACTIONS: dict[str, str] = {
     "create-team": "skills.save_content",
     "create-command-set": "skills.save_content",
     "create-workflow": "skills.save_content",
+    "scene-layout": "geometry.layout",
+    "lookdev-turntable": "shots.create_shot",
+    "model-reveal": "project.place_asset",
 }
 
 DROPPED = (
@@ -25,6 +28,9 @@ DROPPED = (
     "node-graph-editing",
     "addon-development",
     "computer-use",
+    "lighting-setup",
+    "shot-breakdown",
+    "delivery-check",
 )
 
 

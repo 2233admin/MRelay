@@ -1,37 +1,27 @@
 ---
 name: node-graph-editing
-description: "梳理材质、世界环境、合成及几何节点连接。以目标节点树实际可用的端口为准。"
+description: "核对材质与世界环境的节点连接，并给出手工修改步骤。MRelay 当前没有节点编辑操作，本技能不写入节点树，只能通过环境操作生成 HDRI。"
 license: GPL-3.0-only
 metadata:
-  display_name: "节点编辑"
+  display_name: "节点核对"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/node-graph-editing/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
-# 节点编辑
+# 节点核对
 
-梳理材质、世界环境、合成及几何节点连接。以目标节点树实际可用的端口为准。
+## 何时使用
+- 节点连接出错，或需要说明材质与环境节点应当如何连接。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 做法
+1. `observe.scene`：读取对象的材质名称与世界摘要。
+2. 节点名称与端口以 Blender 节点编辑器中显示的为准。同名端口用序号区分。
+3. 世界环境：`lookdev.make_environment`（`source`，`apply_world`）把 2:1 全景图修复接缝后设为世界环境。这是本技能唯一可以写入世界环境的操作，结果保存在项目 textures 下。
+4. 其它节点改动只列出手工步骤，由用户执行。
 
-# Node Graph Editing
+## 验收
+- `observe.render`（`camera`）对比改动前后的预览。
+- `verify.exposure`（`path`，`low`，`high`）确认明暗范围正常。
 
-Read the graph first, then send one bounded batch of edits; verify visually afterwards.
-
-
-## Workflow
-
-1. Locate the target datablock: `get_objects_summary` / `get_object_detail_summary` give material slot names; `search_scene_entities` finds materials, node groups and images by name.
-2. `get_node_graph` the tree. Note exact node names, socket indexes when names repeat (Math and Mix nodes have several inputs called `Value`/`A`/`B`), and which inputs are already linked.
-4. `edit_node_graph` once. Read `applied` and `error`; when an error is reported, fix only that operation and resend the remaining ones.
-5. Verify: `get_node_graph` again for structure, and `get_clean_view3d_as_image` in Material Preview / Rendered shading or a render thumbnail for appearance. Use `verify_scene_contract` for object-level acceptance criteria.
-
-
-## Rules
-
-- Never guess socket names: when the same name appears more than once, use the index shown by `get_node_graph`.
-- Colors and vectors are lists, not strings. Colors use linear RGB in 0-1 plus optional alpha.
-- Images must already exist in `bpy.data.images`; loading a file from disk is a separate step (`run_python` with `bpy.data.images.load`).
-- Enabling `use_nodes` on a material / world / light happens automatically when editing; the result reports `use_nodes_enabled`.
-- Every batch is one undo step; if the user dislikes the result, one Ctrl+Z reverts the whole batch.
-- Fall back to `run_python` only for work these operations cannot express (node group interfaces, frames layout, drivers).
+## 边界
+- 世界环境会影响整个场景的反射，先在沙盒中试（`sandbox.open`）。

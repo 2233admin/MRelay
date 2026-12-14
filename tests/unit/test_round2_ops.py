@@ -39,6 +39,12 @@ BUNDLED = {
     "create-command-set",
     "create-workflow",
     "create-team",
+    "scene-layout",
+    "lighting-setup",
+    "lookdev-turntable",
+    "shot-breakdown",
+    "model-reveal",
+    "delivery-check",
 }
 ECHO = []
 for _id, _run in (("test.echo", lambda c, v: ECHO.append(v["n"]) or Result(True, "echoed")),):

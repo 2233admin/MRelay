@@ -1,24 +1,35 @@
 ---
 name: create-agent-content
-description: "根据目标选择角色、指令集、工作流或团队，并按对应格式生成可审阅的 JSON。"
+description: "按目标选择角色、指令集、工作流或团队之一，生成一份可审阅的 JSON 定义。本技能只生成定义，保存由人工通过 skills.save_content 完成。"
 license: GPL-3.0-only
 metadata:
   display_name: "创建协作内容"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/create-agent-content/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
 # 创建协作内容
 
-根据目标选择角色、指令集、工作流或团队，并按对应格式生成可审阅的 JSON。
+## 何时使用
+- 用户想沉淀可复用的角色、指令、流程或团队。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 选择类型
+- 长期职责：role，参见 create-role。
+- 常用指令组合：command_set，参见 create-command-set。
+- 有先后阶段的制作流程：workflow，参见 create-workflow。
+- 多个角色的分工：team，参见 create-team。
 
-按目标选取对应技能。长期职责使用 create-role，常用指令使用 create-command-set，分阶段计划使用 create-workflow，多角色分工使用 create-team。先检查所需引用是否已定义。
+## 输出要求
+- 一次只输出一个 JSON 对象，包含 `kind`、`id`、`name`。
+- `id` 使用小写字母、数字和单连字符，最长 64 位。单份定义不超过 64 KiB。
+- role 含 `mission`，可选 `routing_tags` 与 `command_sets`。
+- command_set 含 `commands`（1 至 10 项），每项含 `id`、`name`、`prompt`，可选 `skill_ref`。
+- workflow 含 `goal` 与有序的 `stages`，每阶段含 `id`、`name`、`goal`，可选 `default_team_id`。
+- team 含 `goal` 与 `members`，成员用 `role_id` 与 `slot` 指定岗位（lead、worker、reviewer、specialist）。
 
-- kind 为 role，包含 id、name、mission。可增加 routing_tags 字符串列表与 command_sets 指令集 ID 列表。
-- kind 为 command_set，包含 id、name、commands。每个指令包含 id、name、prompt，可用 skill_ref 引用已启用的技能。
-- kind 为 workflow，包含 id、name、goal、stages。每阶段包含 id、name、goal，可附 role_id、input_types、output_types、review_required、confirmation_required。
-- kind 为 team，包含 id、name、goal、members。成员包含 role_id 和 slot，slot 限 lead、worker、reviewer 或 specialist。成员须已登记。
+## 验收与保存
+- 引用的角色、指令集、团队须已保存，或在同一份预览中一并给出。
+- 用户审阅后，由人工在面板的技能区通过 `skills.save_content`（`skill`，`document_json`）保存。
 
-一次输出一个 JSON 对象。由用户审阅后保存。
+## 边界
+- 不生成脚本，不调用外部工具，不开始制作。

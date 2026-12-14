@@ -5,8 +5,13 @@ from __future__ import annotations
 import datetime
 import json
 import os
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..core.ops import Operation
 
 TAIL_BYTES = 256 * 1024
 
@@ -257,3 +262,57 @@ def latest_reply(records: list[dict]) -> str:
             if isinstance(reply, str):
                 return reply
     return ""
+
+
+def cards(root: Path) -> list[Row]:
+    """Saved cards for the Agent panel's list: name as title, bound skill as target, text as detail."""
+    from ..agent import cards as card_store
+
+    try:
+        rows = card_store.load(root)
+    except (OSError, ValueError):
+        return []
+    return [
+        Row(
+            "",
+            str(c.get("name", "")),
+            str(c.get("skill") or "未绑定技能"),
+            "",
+            str(c.get("text", "")),
+            True,
+            c["id"],
+        )
+        for c in rows
+    ]
+
+
+CONTROL_PREFIXES = ("plan.", "skills.", "conversation.", "mcp.", "scheduling.", "cards.", "agent.")
+
+
+def menu_ops(operations: Iterable[Operation]) -> list[Operation]:
+    """Operations the object context menu can run as they are: no required parameter, nothing to pick
+    (no paths), and no dialog when undo is off. Agent control surfaces stay out of the menu."""
+    picked = [
+        op
+        for op in operations
+        if not op.id.startswith(CONTROL_PREFIXES)
+        and not any(p.required or p.kind == "path" for p in op.params)
+        and (op.undo or not op.params)
+    ]
+    return sorted(picked, key=lambda op: op.id)
+
+
+SELECTION_LISTED = 8
+
+
+def selection_brief(items: Sequence[tuple[str, str]], active: str = "") -> str:
+    """One line for the Agent dialog: the selected objects as name (type), then the active one."""
+    if not items:
+        return "当前没有选中物体"
+    shown = "、".join(f"{name}（{kind}）" for name, kind in items[:SELECTION_LISTED])
+    if len(items) > SELECTION_LISTED:
+        shown += f" 等 {len(items)} 个"
+    text = f"选中：{shown}"
+    if active:
+        text += f"；活动物体：{active}"
+    return text

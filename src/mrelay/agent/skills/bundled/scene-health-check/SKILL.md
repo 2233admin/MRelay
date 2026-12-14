@@ -1,70 +1,33 @@
 ---
 name: scene-health-check
-description: "核对几何、变换、材质和交付风险。优先使用「几何与 Agent 协作」导出的场景检查报告。"
+description: "只读体检场景的命名、落地、重叠、可见性、相机与曝光，并按阻断、警告、提示分级。使用 observe.scene、verify.naming、verify.grounded、verify.no_overlap，不修改场景。"
 license: GPL-3.0-only
 metadata:
   display_name: "场景体检"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/scene-health-check/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
 # 场景体检
 
-核对几何、变换、材质和交付风险。优先使用「几何与 Agent 协作」导出的场景检查报告。
+## 何时使用
+- 交付前检查，或接手他人的场景。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 步骤
+1. `observe.scene`（`scope` 为 ALL）：读取对象、类型、父级、包围盒、材质、可见性、相机、灯光、帧范围与 `unit_scale`。
+2. `verify.naming`（`pattern`，取项目约定的正则）：列出命名不合规的对象。
+3. `verify.grounded`（`objects` 留空，`tolerance`）：列出悬空或穿入地面的对象。
+4. `verify.no_overlap`（`objects`）：列出互相穿插的对象。
+5. 有活动相机时，`observe.render`（`camera`）后用 `verify.exposure` 检查曝光。
+6. 对照 `references/checklist.md` 中与目标相关的部分即可，不必全部检查。
 
-配套资料：references/checklist.md。
+## 分级
+- 阻断：没有活动相机，或单位不一致，可能导致出图或导出失败。
+- 警告：命名不合规、悬空、穿插，或可见性与意图不符。
+- 提示：未使用的数据、过多的修改器等可以清理的项。
 
-# Scene Health Check
+## 输出
+- 每项写明对象名、观察到的值与原因。证据与判断分开写。
 
-Audit first. Do not modify the scene unless the user explicitly asks for repairs.
-
-## Workflow
-
-1. Establish the target:
-   - Determine whether the request covers the whole scene, selected objects, or a collection.
-   - Ask one focused question only when the scope or delivery target materially changes the checks.
-2. Inspect before reasoning:
-   - Use available Blender tools to collect scene, object, material, collection, and render information.
-   - Prefer dedicated inspection tools. Use Blender Python only for checks the available tools cannot perform.
-   - Capture a viewport screenshot when visual evidence helps distinguish intentional content from defects.
-3. Run relevant checks:
-   - Scene organization and naming.
-   - Object transforms, origins, dimensions, visibility, and duplicate data.
-   - Mesh topology, normals, loose geometry, non-manifold edges, and degenerate faces.
-   - Materials, missing images, unused slots, and unsupported or unnecessarily complex nodes.
-   - Performance risks such as extreme polygon counts, dense modifiers, subdivisions, and oversized textures.
-   - Cameras, lights, render settings, units, frame range, and output path when relevant.
-   - Read `references/checklist.md` when detailed criteria or Blender Python inspection guidance is needed.
-4. Separate evidence from interpretation:
-   - Report the affected datablock or object name, observed value, and why it matters.
-   - Do not label intentional non-uniform scale, hidden helpers, linked data, or unused assets as errors without context.
-5. Rank findings:
-   - **Blocker**: likely prevents render, export, save, or correct evaluation.
-   - **Warning**: likely causes quality, consistency, or performance problems.
-   - **Info**: cleanup opportunity with no immediate failure.
-6. Repair only when requested:
-   - Explain destructive or appearance-changing repairs before applying them.
-   - Preserve linked data, shape keys, modifiers, UVs, animation, and custom normals unless the requested repair requires changing them.
-   - Make small, reversible groups of changes and verify each group.
-7. Verify:
-   - Re-run the affected checks.
-   - Use a screenshot or test render for visual changes.
-   - Do not claim a problem is fixed without observing the resulting state.
-
-## Repair safety
-
-Require confirmation before deleting objects or datablocks, purging orphans, applying modifiers or transforms, merging vertices, changing units, packing files, or overwriting output.
-
-Never save over the user's file unless explicitly requested.
-
-## Result format
-
-Return:
-
-1. Scope and checks performed.
-2. Findings grouped by severity, with object or datablock names.
-3. Repairs applied, if any.
-4. Verification evidence.
-5. Remaining risks or checks blocked by unavailable tools.
+## 边界
+- 只读。修复需用户明确要求，并在沙盒中由对应操作完成（`sandbox.open`）。

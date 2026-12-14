@@ -155,4 +155,4 @@ Writing to evaluated data is an error; write to the original datablock.
 
 ## 10. Reload-safe module state
 
-`reload_addon` disables the add-on, purges its modules from `sys.modules`, and re-enables it. Code holding references across reloads (class instances stored on `bpy.types`, draw handlers, timers, subscriptions via `bpy.msgbus`) must clean up in `unregister()`. If behavior only breaks on the second reload, look for state that `unregister()` forgot to remove.
+Disabling and re-enabling an add-on in Blender purges its modules from `sys.modules`. Code holding references across reloads (class instances stored on `bpy.types`, draw handlers, timers, subscriptions via `bpy.msgbus`) must clean up in `unregister()`. If behavior only breaks on the second enable, look for state that `unregister()` forgot to remove.

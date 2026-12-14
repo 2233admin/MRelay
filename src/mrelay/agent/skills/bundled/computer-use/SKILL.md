@@ -1,25 +1,25 @@
 ---
 name: computer-use
-description: "根据用户提供的界面状态或截图，制定并检查操作步骤。MRelay 不提供桌面控制。"
+description: "根据用户提供的 Blender 界面截图或文字描述，整理操作步骤并给出核对办法。MRelay 不控制桌面，本技能不执行任何界面操作。"
 license: GPL-3.0-only
 metadata:
-  display_name: "界面操作核对"
+  display_name: "界面步骤核对"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/computer-use/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
-# 界面操作核对
+# 界面步骤核对
 
-根据用户提供的界面状态或截图，制定并检查操作步骤。MRelay 不提供桌面控制。
+## 何时使用
+- 用户给出截图或描述，想知道在 Blender 中如何操作。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 做法
+1. 写清目标窗口、区域与控件名称，以 Blender 界面上显示的名称为准。
+2. 每一步写出预期变化，让用户可以对照检查。
+3. 信息不足时说明缺少哪一张截图或哪一项描述，不凭猜测给出步骤。
 
-配套资料：references/blender-ui.md。
-
-只处理用户明确提供的界面信息。说明目标窗口、控件名称、预期改变和核验办法。涉及写入时先说明影响；缺少界面证据时标明不确定之处。该技能不启动进程、不安装驱动、不请求系统控制权限。
-
-
-
-- Destructive or irreversible UI actions (deleting files, sending messages, submitting forms, closing unsaved documents) require the user's explicit confirmation via the `question` tool first.
-- If an unexpected system dialog or permission prompt appears, describe it to the user and ask how to proceed; do not dismiss it blindly.
-- Stop after 2 failed attempts at the same interaction and report what you observed instead of retrying indefinitely.
+## 边界
+- 涉及删除、覆盖或发送的步骤，先提醒用户确认。
+- 本技能不替用户点击，也不请求系统权限，不调用 MRelay 操作。
+- 同一步骤两次尝试失败后停止，如实报告所看到的界面状态。
+- 参考坐标换算见 `references/blender-ui.md`，仅供用户手动参考。
