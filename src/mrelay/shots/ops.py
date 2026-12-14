@@ -12,7 +12,7 @@ import bpy
 from mathutils import Vector
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import logic
 
 
@@ -163,7 +163,8 @@ def _still(ctx, v):
     scene = ctx.scene
     if not scene.camera:
         raise ValueError("当前场景没有活动相机")
-    folder = prefs.project_root() / "shots"
+    root = prefs.project_root()
+    folder = inside(root / "shots", root)
     folder.mkdir(parents=True, exist_ok=True)
     temp = scene.copy()
     try:
@@ -175,7 +176,7 @@ def _still(ctx, v):
         if "FINISHED" not in bpy.ops.render.render(scene=temp.name, write_still=False):
             raise RuntimeError("渲染已取消")
         take = Path(mkdtemp(prefix=f"{scene.frame_current:04d}-", dir=folder))
-        path = take / (bpy.path.clean_name(scene.camera.name) + ".png")
+        path = inside(take / (bpy.path.clean_name(scene.camera.name) + ".png"), root)
         bpy.data.images["Render Result"].save_render(str(path), scene=temp)
     finally:
         bpy.data.scenes.remove(temp)
@@ -193,9 +194,10 @@ def _mp4(ctx, v):
         if "mrelay_start" in cam
         else (scene.frame_start, scene.frame_end)
     )
-    folder = prefs.project_root() / "shots"
+    root = prefs.project_root()
+    folder = inside(root / "shots", root)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{bpy.path.clean_name(scene.name)}-{uuid4().hex[:8]}.mp4"
+    path = inside(folder / f"{bpy.path.clean_name(scene.name)}-{uuid4().hex[:8]}.mp4", root)
     temp = scene.copy()
     try:
         for marker in list(temp.timeline_markers):

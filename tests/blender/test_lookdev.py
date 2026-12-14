@@ -1,5 +1,6 @@
 """Lookdev operations end to end: PNG in, PNG out, inside the project folder."""
 
+import json
 from pathlib import Path
 
 import bpy
@@ -41,9 +42,21 @@ def test_texture_and_environment_write_maps(enabled):
     assert not _run("lookdev.make_environment", source=str(flat), apply_world=False).ok
 
 
-def test_sources_outside_project_are_refused(enabled, tmp_path):
+def test_human_may_read_any_picked_path(enabled, tmp_path):
     outside = _write_png(tmp_path, "outside.png", 32, 32)
-    assert not _run("lookdev.make_texture", source=str(outside), kind="tile").ok
+    assert _run("lookdev.make_texture", source=str(outside), kind="tile").ok
+
+
+def test_agent_source_must_stay_in_project(enabled, tmp_path):
+    outside = _write_png(tmp_path, "agent-outside.png", 32, 32)
+    result = REGISTRY.invoke(
+        "lookdev.make_texture",
+        {"source": str(outside), "kind": "tile"},
+        bpy.context,
+        actor="agent",
+        project_root=Path(enabled.project_root),
+    )
+    assert not result.ok
 
 
 def test_grade_and_relief(enabled):
@@ -54,6 +67,8 @@ def test_grade_and_relief(enabled):
     )
     assert result.ok, result.message
     assert Path(result.outputs["path"]).read_bytes().startswith(b"\x89PNG")
+    sidecar = json.loads(Path(result.outputs["path"]).with_suffix(".json").read_text(encoding="utf-8"))
+    assert sidecar["source"] == str(src.resolve()) and sidecar["mode"] == "gray"
     relief = _run("lookdev.relief_mesh", source=str(src), strength=1.0)
     assert relief.ok, relief.message
     assert any(obj.name.startswith("MRelay") and obj.type == "MESH" for obj in bpy.context.scene.objects)

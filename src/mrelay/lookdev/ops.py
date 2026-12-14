@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -11,19 +12,16 @@ import bpy
 import numpy as np
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import logic
 
 SOURCE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
 
 def _source(value: str) -> Path:
-    root = prefs.project_root()
     path = Path(bpy.path.abspath(value)).expanduser().resolve()
     if path.suffix.lower() not in SOURCE_SUFFIXES or not path.is_file():
         raise ValueError("请选择本机 PNG 或 JPEG 图片")
-    if not path.is_relative_to(root):
-        raise ValueError("图片必须位于项目目录内")
     return path
 
 
@@ -40,14 +38,14 @@ def _load_pixels(path: Path) -> np.ndarray:
 
 
 def _folder(root: Path, name: str) -> Path:
-    folder = root / name / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8])
+    folder = inside(root / name / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]), root)
     folder.mkdir(parents=True)
     return folder
 
 
-def _write(folder: Path, maps) -> None:
+def _write(root: Path, folder: Path, maps) -> None:
     for name, data, color in maps:
-        (folder / name).write_bytes(logic.encode_png(data, color))
+        inside(folder / name, root).write_bytes(logic.encode_png(data, color))
 
 
 def _set_world(scene, path: Path) -> None:
@@ -78,7 +76,7 @@ def _make_texture(ctx, v):
     rgb = logic.upright(_load_pixels(source))[..., :3]
     maps = logic.texture_maps(rgb, v["kind"])
     folder = _folder(root, "textures")
-    _write(folder, maps)
+    _write(root, folder, maps)
     return Result(True, f"贴图已写入 {folder}", {"folder": str(folder)})
 
 
@@ -88,7 +86,7 @@ def _make_environment(ctx, v):
     rgb = logic.upright(_load_pixels(source))[..., :3]
     maps = logic.environment_maps(rgb)
     folder = _folder(root, "textures")
-    _write(folder, maps)
+    _write(root, folder, maps)
     if v["apply_world"]:
         _set_world(ctx.scene, folder / "Environment.png")
     return Result(True, f"环境已写入 {folder}", {"folder": str(folder)})
@@ -105,10 +103,26 @@ def _grade(ctx, v):
         saturation=v["saturation"],
         strength=v["strength"],
     )
-    folder = _folder(prefs.project_root(), "lookdev")
-    path = folder / f"{source.stem}-{v['mode']}.png"
+    root = prefs.project_root()
+    folder = _folder(root, "lookdev")
+    path = inside(folder / f"{source.stem}-{v['mode']}.png", root)
     path.write_bytes(logic.encode_png(out, color=True))
-    return Result(True, f"新图已保存 {path}", {"path": str(path)})
+    sidecar = inside(path.with_suffix(".json"), root)
+    sidecar.write_text(
+        json.dumps(
+            {
+                "source": str(source),
+                "mode": v["mode"],
+                "exposure": v["exposure"],
+                "saturation": v["saturation"],
+                "strength": v["strength"],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return Result(True, f"新图已保存 {path}", {"path": str(path), "source": str(source)})
 
 
 def _relief(ctx, v):
