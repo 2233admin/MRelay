@@ -3,6 +3,7 @@ from . import ui
 from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations
 from .agent import runtime as _runtime
+from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations

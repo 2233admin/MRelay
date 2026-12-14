@@ -13,7 +13,7 @@ from mrelay.ui import catalog  # noqa: E402  conftest puts src on sys.path
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "mrelay"
 # Announced in another PR and not merged yet; remove an id here once it lands.
-PENDING = {"interaction.drop_in"}
+PENDING: set[str] = set()
 
 
 def module_present(ident: str) -> bool:

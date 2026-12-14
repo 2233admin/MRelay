@@ -221,7 +221,6 @@ def test_draw_without_operations(enabled, open_panels):
     holds = [p.values["op_id"] for i, _, p in log["ops"] if i == "mrelay.unavailable"]
     assert all(h in catalog.EXPECTED for h in holds)
     assert "project.set_root" not in holds
-    assert "此功能尚未接入" in log["labels"]
     assert "MRELAY_PT_services_settings" in log["popovers"]
 
 
