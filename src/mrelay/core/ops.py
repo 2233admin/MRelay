@@ -86,6 +86,7 @@ class Operation:
     params: tuple[Param, ...] = ()
     undo: bool = True
     agent: bool = True
+    scheduled: bool = False
 
     def __post_init__(self):
         if not _ID.fullmatch(self.id):
@@ -170,7 +171,7 @@ class Registry:
         record: dict[str, Any] = {"op": ident, "actor": actor}
         try:
             op = self.get(ident)
-            if actor != "human" and not op.agent:
+            if actor != "human" and not (op.agent or (actor == "schedule" and op.scheduled)):
                 raise PermissionError(f"{ident} is not available to {actor}")
             values = op.validate(raw)
             record["params"] = values

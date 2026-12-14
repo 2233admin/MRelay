@@ -11,6 +11,7 @@ from .interaction import ops as interaction_ops
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
+from .scheduling import runner as _scheduler
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
 from .ui import panels
 
@@ -19,6 +20,7 @@ def register():
     prefs.register()
     _runtime.set_runtime(prefs.runtime())
     _scene_ops.register()
+    _scheduler.register()
     interaction_ops.register()
     operators.register()
     panels.register()
@@ -26,6 +28,7 @@ def register():
 
 
 def unregister():
+    _scheduler.unregister()
     _runtime.set_runtime(None)
     panels.unregister()
     operators.unregister()

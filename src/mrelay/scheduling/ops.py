@@ -13,22 +13,43 @@ from . import logic
 _SCHEDULE = Param("schedule", "str", "定时规划编号", required=True)
 
 
+_listeners: list = []
+
+
+def on_change(callback) -> None:
+    if callback not in _listeners:
+        _listeners.append(callback)
+
+
+def off_change(callback) -> None:
+    if callback in _listeners:
+        _listeners.remove(callback)
+
+
+def _changed() -> None:
+    for callback in list(_listeners):
+        callback()
+
+
 def _add(ctx, v):
     rt = runtime_mod.current()
     rule = logic.rule_from(v["kind"], v["at"], v["minutes"], v["date"], v["day"], time.time())
     ident = logic.add(rt.project_root, v["brief"], rule)
+    _changed()
     return Result(True, "已添加定时规划", {"id": ident})
 
 
 def _toggle(ctx, v):
     rt = runtime_mod.current()
     enabled = logic.toggle(rt.project_root)
+    _changed()
     return Result(True, "已启用调度" if enabled else "已暂停调度", {"enabled": enabled})
 
 
 def _remove(ctx, v):
     rt = runtime_mod.current()
     logic.remove(rt.project_root, v["schedule"])
+    _changed()
     return Result(True, "已移除")
 
 
@@ -38,6 +59,7 @@ def _run_now(ctx, v):
     result = plan_ops.draft_plan(ctx, rt, brief)
     if result.ok:
         logic.mark_fired(rt.project_root, v["schedule"], time.time())
+    _changed()
     return result
 
 

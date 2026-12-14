@@ -189,6 +189,7 @@ _OPS = [
         run=_draft,
         undo=False,
         agent=False,
+        scheduled=True,
     ),
     Operation(
         id="plan.revise",

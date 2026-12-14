@@ -154,3 +154,26 @@ def due_now(root: Path, now: float) -> list[str]:
     """Ids the scheduler should act on now; empty while paused."""
     data = _load(root)
     return due(data["tasks"], now) if data["enabled"] else []
+
+
+MIN_DELAY = 1.0
+MAX_DELAY = 3600.0
+
+
+def next_delay(root: Path, now: float | None = None, zone: str | None = None) -> float | None:
+    """Seconds until the earliest enabled task is due, clamped to [1, 3600]; None when none is scheduled."""
+    data = _load(root)
+    if not data["enabled"] or not data["tasks"]:
+        return None
+    now = time.time() if now is None else now
+    zone = zone or timezone.local_timezone_name()
+    best = None
+    for row in data["tasks"]:
+        rule = models.schedule_from_dict(row["rule"])
+        after = row["last_fire"] if row.get("last_fire") is not None else row["created_at"]
+        upcoming = calculator.next_fire_at(rule, zone, strictly_after=after)
+        if upcoming is not None and (best is None or upcoming < best):
+            best = upcoming
+    if best is None:
+        return None
+    return min(MAX_DELAY, max(MIN_DELAY, best - now))
