@@ -15,15 +15,15 @@ from bpy.props import (
     PointerProperty,
     StringProperty,
 )
-from bpy_extras import view3d_utils
+from bpy_extras import anim_utils, view3d_utils
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import logic
 from .overlay import draw
+from .overlay import reset as reset_overlay
 
 _handler = None
-_last: dict[int, float] = {}
 _seen: dict[int, set[int]] = {}
 
 
@@ -45,9 +45,7 @@ class MR_PG_demo(bpy.types.PropertyGroup):
     duration: FloatProperty(default=2.5, min=0.5, max=30)
     index: IntProperty(default=0, min=0)
     show: BoolProperty(default=False)
-    playing: BoolProperty(options={"SKIP_SAVE"})
     recording: BoolProperty(options={"SKIP_SAVE"})
-    phase: FloatProperty(min=0, max=1, default=1, options={"SKIP_SAVE"})
 
 
 def _redraw():
@@ -59,7 +57,7 @@ def _redraw():
 
 
 def _activate(scene):
-    _last[scene.as_pointer()] = time.monotonic()
+    logic.playback(scene.as_pointer()).last = time.monotonic()
     if not bpy.app.background and not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=0.02)
     _redraw()
@@ -101,34 +99,43 @@ def _append(ctx, role: str, message: str, fallback: str, *, obj=None, point=None
         step.local = obj.matrix_world.inverted_safe() @ position
     cfg.index = len(cfg.steps) - 1
     cfg.show = True
-    cfg.playing = False
-    cfg.phase = 0
+    state = logic.playback(scene.as_pointer())
+    state.playing = False
+    state.phase = 0.0
     _activate(scene)
     return step
 
 
 def _jump(ctx, index: int, animate: bool = True):
-    cfg = ctx.scene.mr_demo
+    scene = ctx.scene
+    cfg = scene.mr_demo
     if not cfg.steps:
         raise ValueError("先记录至少一个步骤")
-    cfg.index = logic.clamp_index(index, len(cfg.steps))
-    cfg.phase = 0 if animate else 1
-    cfg.show = True
-    _activate(ctx.scene)
+    target = logic.clamp_index(index, len(cfg.steps))
+    if cfg.index != target:
+        cfg.index = target
+    if not cfg.show:
+        cfg.show = True
+    logic.playback(scene.as_pointer()).phase = 0.0 if animate else 1.0
+    _activate(scene)
 
 
 def advance(ctx, elapsed: float) -> None:
-    cfg = ctx.scene.mr_demo
+    scene = ctx.scene
+    cfg = scene.mr_demo
+    state = logic.playback(scene.as_pointer())
     if not cfg.steps:
-        cfg.playing = False
+        state.playing = False
         return
-    cfg.index = logic.clamp_index(cfg.index, len(cfg.steps))
+    index = logic.clamp_index(cfg.index, len(cfg.steps))
+    if index != cfg.index:
+        cfg.index = index
     speed, single = logic.speed_factor(cfg.speed)
-    cfg.phase = logic.advance_phase(cfg.phase, elapsed, speed, cfg.duration)
-    following = logic.next_step(cfg.index, len(cfg.steps), cfg.phase, cfg.playing, single)
+    state.phase = logic.advance_phase(state.phase, elapsed, speed, cfg.duration)
+    following = logic.next_step(index, len(cfg.steps), state.phase, state.playing, single)
     if following is None:
-        if cfg.phase >= 1 and cfg.playing:
-            cfg.playing = False
+        if state.phase >= 1 and state.playing:
+            state.playing = False
     else:
         _jump(ctx, following)
 
@@ -151,6 +158,7 @@ def record_changes(ctx):
 def _tick():
     now = time.monotonic()
     active = False
+    touched = False
     visited = set()
     for wm in bpy.data.window_managers:
         for win in wm.windows:
@@ -160,19 +168,20 @@ def _tick():
             key = scene.as_pointer()
             visited.add(key)
             cfg = scene.mr_demo
-            if not (cfg.recording or cfg.playing or (cfg.show and cfg.phase < 1)):
+            state = logic.playback(key)
+            if not (cfg.recording or state.playing or (cfg.show and state.phase < 1)):
                 continue
             with bpy.context.temp_override(window=win):
                 if cfg.recording:
                     record_changes(bpy.context)
-                elapsed = min(0.25, now - _last.get(key, now))
-                _last[key] = now
-                advance(bpy.context, max(0, elapsed))
-            active = True
-    if active:
+                elapsed = min(0.25, now - state.last)
+                state.last = now
+                advance(bpy.context, max(0.0, elapsed))
+            touched = True
+            active = active or cfg.recording or state.playing or (cfg.show and state.phase < 1)
+    if touched:
         _redraw()
-        return 1 / 30
-    return None
+    return 1 / 30 if active else None
 
 
 def _view_region(ctx):
@@ -224,7 +233,7 @@ def _set_recording(ctx, v):
     scene = ctx.scene
     cfg = scene.mr_demo
     cfg.recording = v["enabled"]
-    cfg.playing = False
+    logic.playback(scene.as_pointer()).playing = False
     cfg.role = logic.role_or_default(v["role"])
     cfg.message = logic.clean_message(v["message"], "")
     _seen.pop(scene.as_pointer(), None)
@@ -240,12 +249,12 @@ def _play(ctx, v):
     cfg.speed = v["speed"]
     cfg.duration = v["duration"]
     _jump(ctx, 0)
-    cfg.playing = True
+    logic.playback(ctx.scene.as_pointer()).playing = True
     return Result(True, "开始重播", {"steps": len(cfg.steps)})
 
 
 def _pause(ctx, v):
-    ctx.scene.mr_demo.playing = False
+    logic.playback(ctx.scene.as_pointer()).playing = False
     return Result(True, "已暂停")
 
 
@@ -254,21 +263,25 @@ def _resume(ctx, v):
     if not cfg.steps:
         raise ValueError("请先添加步骤")
     cfg.recording = False
-    cfg.playing = True
+    logic.playback(ctx.scene.as_pointer()).playing = True
     _activate(ctx.scene)
     return Result(True, "继续重播")
 
 
 def _stop(ctx, v):
-    cfg = ctx.scene.mr_demo
-    cfg.show = cfg.playing = cfg.recording = False
-    cfg.phase = 1
+    scene = ctx.scene
+    cfg = scene.mr_demo
+    cfg.show = cfg.recording = False
+    state = logic.playback(scene.as_pointer())
+    state.playing = False
+    state.phase = 1.0
     return Result(True, "已停止")
 
 
 def _step(ctx, v):
     cfg = ctx.scene.mr_demo
-    cfg.playing = cfg.recording = False
+    logic.playback(ctx.scene.as_pointer()).playing = False
+    cfg.recording = False
     _jump(ctx, cfg.index + (1 if v["direction"] == "next" else -1))
     return Result(True, f"第 {cfg.index + 1} 步", {"index": cfg.index})
 
@@ -291,24 +304,98 @@ def _focus(ctx, v):
 
 
 def _remove(ctx, v):
-    cfg = ctx.scene.mr_demo
+    scene = ctx.scene
+    cfg = scene.mr_demo
     if not cfg.steps:
         raise ValueError("没有可移除的步骤")
     cfg.steps.remove(logic.clamp_index(v["index"], len(cfg.steps)))
     cfg.index = logic.clamp_index(cfg.index, len(cfg.steps))
-    cfg.playing = False
+    state = logic.playback(scene.as_pointer())
+    state.playing = False
     cfg.show = bool(cfg.steps)
-    cfg.phase = 1
+    state.phase = 1.0
     return Result(True, f"剩余 {len(cfg.steps)} 步")
 
 
 def _clear(ctx, v):
-    cfg = ctx.scene.mr_demo
+    scene = ctx.scene
+    cfg = scene.mr_demo
     cfg.steps.clear()
     cfg.index = 0
-    cfg.show = cfg.playing = cfg.recording = False
-    cfg.phase = 1
+    cfg.show = cfg.recording = False
+    state = logic.playback(scene.as_pointer())
+    state.playing = False
+    state.phase = 1.0
     return Result(True, "已清空")
+
+
+def _z_curve(obj):
+    channelbag = anim_utils.animdata_get_channelbag_for_assigned_slot(obj.animation_data)
+    return next(c for c in channelbag.fcurves if c.data_path == "location" and c.array_index == 2)
+
+
+def _key_z(obj, rest: float, first: int, offsets: list[float]) -> None:
+    for index, offset in enumerate(offsets):
+        obj.location.z = rest + offset
+        obj.keyframe_insert(data_path="location", index=2, frame=first + index)
+    obj.location.z = rest
+    curve = _z_curve(obj)
+    last = first + len(offsets) - 1
+    for point in curve.keyframe_points:
+        if first <= point.co[0] <= last:
+            point.interpolation = "LINEAR"
+    curve.update()
+
+
+def _auto_height(obj, depsgraph) -> float:
+    evaluated = obj.evaluated_get(depsgraph)
+    heights = [(evaluated.matrix_world @ Vector(corner)).z for corner in evaluated.bound_box]
+    extent = max(heights) - min(heights)
+    return min(2 * extent, 1000.0) if extent > 0 else 1.0
+
+
+def _frame_view(ctx) -> None:
+    if bpy.app.background or ctx.window is None or ctx.screen is None:
+        return
+    area = next((a for a in ctx.screen.areas if a.type == "VIEW_3D"), None)
+    if area is None:
+        return
+    region = next(r for r in area.regions if r.type == "WINDOW")
+    try:
+        with ctx.temp_override(window=ctx.window, area=area, region=region):
+            bpy.ops.view3d.view_selected()
+    except RuntimeError:
+        pass
+
+
+def _drop_in(ctx, v):
+    scene = ctx.scene
+    objects = sorted(ctx.selected_objects, key=lambda obj: obj.name)
+    if not objects:
+        raise ValueError("请先选中要落下的物体")
+    render = scene.render
+    fps = render.fps / render.fps_base
+    start = scene.frame_current if v["start_frame"] < 0 else v["start_frame"]
+    depsgraph = ctx.evaluated_depsgraph_get()
+    plans = []
+    for slot, obj in enumerate(objects):
+        height = v["height"] or _auto_height(obj, depsgraph)
+        offsets = logic.drop_offsets(height, fps, v["fall_time"], v["restitution"])
+        plans.append((obj, float(obj.location.z), start + round(slot * v["stagger"] * fps), offsets))
+    for obj, rest, first, offsets in plans:
+        _key_z(obj, rest, first, offsets)
+    frames = [min(first for _, _, first, _ in plans), max(first + len(o) - 1 for _, _, first, o in plans)]
+    if v["focus"]:
+        _frame_view(ctx)
+    names = [obj.name for obj in objects]
+    return Result(
+        True, f"{len(names)} 个物体落下，第 {frames[0]}–{frames[1]} 帧", {"frames": frames, "objects": names}
+    )
+
+
+def _on_load(_dummy):
+    logic.forget()
+    _seen.clear()
 
 
 _ROLE = Param("role", "enum", "讲解角色", default=logic.DEFAULT_ROLE, choices=logic.ROLES)
@@ -462,6 +549,30 @@ REGISTRY.add(
         run=_clear,
     )
 )
+REGISTRY.add(
+    Operation(
+        id="interaction.drop_in",
+        label="落下入场",
+        description="选中的物体从上方落下并弹跳着地；只写入 location Z 的线性关键帧，其它通道不变",
+        params=(
+            Param(
+                "height",
+                "float",
+                "起始高度（米，0 为按包围盒自动）",
+                default=0.0,
+                min=0,
+                max=1000,
+                subtype="DISTANCE",
+            ),
+            Param("fall_time", "float", "首次触地时间（秒）", default=0.6, min=0.1, max=5),
+            Param("restitution", "float", "回弹系数", default=0.35, min=0, max=0.8),
+            Param("stagger", "float", "多物体错开（秒，按名称顺序）", default=0.08, min=0, max=2),
+            Param("start_frame", "int", "起始帧（-1 为当前帧）", default=-1),
+            Param("focus", "bool", "落下后视口对准该物体", default=True),
+        ),
+        run=_drop_in,
+    )
+)
 
 classes = (MR_PG_cue, MR_PG_demo)
 
@@ -471,6 +582,7 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.mr_demo = PointerProperty(type=MR_PG_demo)
+    bpy.app.handlers.load_post.append(_on_load)
     if not bpy.app.background:
         _handler = bpy.types.SpaceView3D.draw_handler_add(draw, (), "WINDOW", "POST_PIXEL")
 
@@ -482,8 +594,11 @@ def unregister():
     if _handler is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handler, "WINDOW")
         _handler = None
-    _last.clear()
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
+    logic.forget()
     _seen.clear()
+    reset_overlay()
     del bpy.types.Scene.mr_demo
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

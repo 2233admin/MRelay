@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only. Migrated from MRelay/interaction/{__init__,motion}.py (InfHeartOS, Tripo).
-"""Walkthrough timing, step selection and pointer geometry. No bpy."""
+"""Walkthrough timing, step selection, pointer geometry, label fitting and drop physics. No bpy."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import math
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from math import hypot
 
 ROLES = ("建模", "摄影", "灯光", "复核", "导出")
@@ -11,6 +14,29 @@ DEFAULT_ROLE = "复核"
 MAX_STEPS = 1024
 MESSAGE_LIMIT = 239
 SPEEDS = {"0.5": 0.5, "1": 1.0, "2": 2.0, "4": 4.0, "step": 1.0}
+ELLIPSIS = "…"
+
+
+@dataclass
+class Playback:
+    phase: float = 1.0
+    playing: bool = False
+    last: float = 0.0
+
+
+_PLAYBACK: dict[int, Playback] = {}
+
+
+def playback(key: int) -> Playback:
+    """Transient playback state of one scene, keyed by ``scene.as_pointer()``; never stored in RNA."""
+    state = _PLAYBACK.get(key)
+    if state is None:
+        state = _PLAYBACK[key] = Playback()
+    return state
+
+
+def forget() -> None:
+    _PLAYBACK.clear()
 
 
 def speed_factor(setting: str) -> tuple[float, bool]:
@@ -70,3 +96,81 @@ def pointer(tip: tuple[float, float], label: tuple[float, float]) -> list[tuple[
     length = max(1.0, hypot(dx, dy))
     dx, dy = dx / length, dy / length
     return [tip, (x + 19 * dx - 7 * dy, y + 19 * dy + 7 * dx), (x + 19 * dx + 7 * dy, y + 19 * dy - 7 * dx)]
+
+
+def truncate(text: str, width: float, measure: Callable[[str], float]) -> str:
+    """Longest prefix of ``text`` plus an ellipsis that measures within ``width``; O(log n) measure calls."""
+    if measure(text) <= width:
+        return text
+    low, high, best = 0, len(text) - 1, 0
+    while low <= high:
+        mid = (low + high) // 2
+        if measure(text[:mid] + ELLIPSIS) <= width:
+            best, low = mid, mid + 1
+        else:
+            high = mid - 1
+    if best == 0 and measure(ELLIPSIS) > width:
+        return ""
+    return text[:best] + ELLIPSIS
+
+
+def _check_drop(height: float, fall_time: float, restitution: float, max_bounces: int, settle: float) -> None:
+    if not (math.isfinite(height) and height > 0):
+        raise ValueError("height must be a positive finite number")
+    if not (math.isfinite(fall_time) and fall_time > 0):
+        raise ValueError("fall_time must be a positive finite number")
+    if not 0 <= restitution < 1:
+        raise ValueError("restitution must be in [0, 1)")
+    if not isinstance(max_bounces, int) or max_bounces < 0:
+        raise ValueError("max_bounces must be a non-negative integer")
+    if not 0 < settle < 1:
+        raise ValueError("settle must be in (0, 1)")
+
+
+def drop_plan(
+    height: float, fall_time: float, restitution: float, max_bounces: int = 3, settle: float = 0.01
+) -> tuple[list[float], list[float]]:
+    """Impact times (s) and bounce peaks (m) of a drop. Peak k is height * restitution ** (2k)."""
+    _check_drop(height, fall_time, restitution, max_bounces, settle)
+    peaks: list[float] = []
+    peak = height
+    for _ in range(max_bounces):
+        peak *= restitution * restitution
+        if peak < settle * height:
+            break
+        peaks.append(peak)
+    impacts = [fall_time]
+    for peak in peaks:
+        impacts.append(impacts[-1] + 2 * fall_time * math.sqrt(peak / height))
+    return impacts, peaks
+
+
+def drop_offsets(
+    height: float,
+    fps: float,
+    fall_time: float,
+    restitution: float,
+    max_bounces: int = 3,
+    settle: float = 0.01,
+) -> list[float]:
+    """Per-frame height above rest, from frame 0 to the last impact, which is exactly 0.0."""
+    if not (math.isfinite(fps) and fps > 0):
+        raise ValueError("fps must be a positive finite number")
+    if fall_time * fps < 1:
+        raise ValueError("fall_time must span at least one frame")
+    impacts, peaks = drop_plan(height, fall_time, restitution, max_bounces, settle)
+    gravity = 2 * height / fall_time**2
+    snapped = {round(moment * fps) for moment in impacts}
+    values: list[float] = []
+    for frame in range(round(impacts[-1] * fps) + 1):
+        moment = frame / fps
+        if frame in snapped:
+            values.append(0.0)
+        elif moment <= fall_time:
+            values.append(max(0.0, height - 0.5 * gravity * moment * moment))
+        else:
+            index = min(bisect_left(impacts, moment), len(impacts) - 1)
+            start, end = impacts[index - 1], impacts[index]
+            tau = min(max((moment - start) / (end - start), 0.0), 1.0)
+            values.append(4 * peaks[index - 1] * tau * (1 - tau))
+    return values

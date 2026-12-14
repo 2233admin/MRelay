@@ -2,6 +2,7 @@ from pathlib import Path
 
 import bpy
 import pytest
+from bpy_extras import anim_utils
 
 from mrelay.core.ops import REGISTRY
 
@@ -52,3 +53,17 @@ def test_import_file_human_any_path_agent_confined(enabled, tmp_path):
         "project.import_file", {"source": str(outside)}, bpy.context, actor="agent", project_root=root
     )
     assert not result.ok and "outside the project folder" in result.message
+
+
+def test_import_result_drops_imported_mesh_in(enabled):
+    inbox = Path(enabled.project_root)
+    (inbox / "inbox").mkdir(exist_ok=True)
+    (inbox / "inbox" / "tri.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    assert bpy.ops.mrelay.project_ingest_inbox() == {"FINISHED"}
+    jobs = REGISTRY.invoke("project.list_jobs", {}, bpy.context, actor="agent").outputs["jobs"]
+    job = next(j["id"] for j in jobs if j["name"] == "tri.obj")
+    before = set(bpy.context.scene.objects)
+    assert bpy.ops.mrelay.project_import_result(job=job, separate=False, drop_in=True) == {"FINISHED"}
+    (mesh,) = [o for o in bpy.context.scene.objects if o not in before and o.type == "MESH"]
+    channelbag = anim_utils.animdata_get_channelbag_for_assigned_slot(mesh.animation_data)
+    assert [(c.data_path, c.array_index) for c in channelbag.fcurves] == [("location", 2)]
