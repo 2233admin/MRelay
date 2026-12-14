@@ -42,3 +42,19 @@ Blender 内嵌 MCP 服务（Streamable HTTP），只监听 127.0.0.1，启动时
 ## 评测
 
 用 BlenderGym 式的“起始场景 → 目标场景”任务集，对比三种方式：直接 bpy 的 MCP、MRelay 不带验证、MRelay 带验证。记录成功率、调用次数、耗时、返工次数和无关改动（对应 #1 的要求）。没有实测数据的格子留空。
+
+## M7 接口约定（M7a 提供，M7b 使用）
+
+| 操作 id | 参数 | 输出 |
+|---|---|---|
+| `observe.scene` | `scope`（ALL/SELECTED/COLLECTION）、`collection` | `{objects:[{name,type,parent,location,rotation,scale,bbox_min,bbox_max,materials,visible}], cameras, lights, frame_range, unit_scale}` |
+| `observe.diff` | `checkpoint` | `{added, removed, changed:[{name, fields}]}` |
+| `observe.render` | `camera`（空为当前视角）、`size`（最长边 128–1024） | `{path}`（项目内 PNG；MCP 以图像返回） |
+| `verify.grounded` | `objects`（逗号分隔，空为选区）、`tolerance` | `{ok, failures:[{name, gap}]}` |
+| `verify.in_frame` | `camera`、`objects`、`margin` | `{ok, failures}` |
+| `verify.no_overlap` | `objects` | `{ok, pairs}` |
+| `verify.exposure` | `path`、`low`、`high` | `{ok, clipped_low, clipped_high, mean}` |
+| `verify.naming` | `pattern` | `{ok, bad}` |
+| `checkpoint.create` | `label` | `{checkpoint}` |
+| `checkpoint.restore` | `checkpoint` | `{restored}` |
+| `sandbox.open` / `sandbox.merge` / `sandbox.discard` | `name` | `{scene}` |
