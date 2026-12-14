@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="module")
 def enabled(tmp_path_factory):
-    sys.path.insert(0, str(REPO))
+    sys.path.insert(0, str(REPO / "src"))
     mod = addon_utils.enable("mrelay", default_set=True, handle_error=None)
     assert mod is not None
     prefs = bpy.context.preferences.addons["mrelay"].preferences
