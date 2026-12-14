@@ -31,3 +31,14 @@ def test_online_access_off_blocks_remote(enabled):
         pytest.skip("online access enabled in this build")
     with pytest.raises(egress.EgressDenied, match="online access"):
         egress.request(policy, "GET", "https://api.example.com/", feature="t")
+
+
+def test_every_operation_registers_in_blender(enabled):
+    from mrelay.blender.operators import idname
+    from mrelay.core.ops import REGISTRY
+
+    missing = [
+        op.id for op in REGISTRY.all() if not hasattr(bpy.types, "MRELAY_OT_" + op.id.replace(".", "_"))
+    ]
+    assert not missing, missing
+    assert all(idname(op).count(".") == 1 for op in REGISTRY.all())

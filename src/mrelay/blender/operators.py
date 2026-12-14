@@ -43,7 +43,9 @@ def _prop(p: Param):
 def _make(op: Operation) -> type:
     def execute(self, context):
         values = {p.name: getattr(self, p.name) for p in op.params}
-        result = REGISTRY.invoke(op.id, values, prefs, actor="human", log_path=prefs.log_dir() / "runs.jsonl")
+        result = REGISTRY.invoke(
+            op.id, values, context, actor="human", log_path=prefs.log_dir() / "runs.jsonl"
+        )
         if result.message:
             self.report({"INFO"} if result.ok else {"ERROR"}, result.message)
         return {"FINISHED"} if result.ok else {"CANCELLED"}

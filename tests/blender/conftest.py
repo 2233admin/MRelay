@@ -18,3 +18,13 @@ def enabled(tmp_path_factory):
     prefs.project_root = str(tmp_path_factory.mktemp("project"))
     yield prefs
     addon_utils.disable("mrelay")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def fresh_module(request, tmp_path_factory):
+    """Each test module starts from the factory scene with its own project folder."""
+    prefs = request.getfixturevalue("enabled")
+    bpy.ops.wm.read_homefile(use_factory_startup=True)
+    root = tmp_path_factory.mktemp("project")
+    prefs.project_root = str(root)
+    yield

@@ -103,6 +103,8 @@ def _usd_export(context: Any, v: dict[str, Any]) -> Result:
         {
             "path": str(out),
             "prim_types": check["prim_types"],
+            "prototype_types": check["prototype_types"],
+            "instances": check["instances"],
             "animated_attributes": check["animated_attributes"],
         },
     )

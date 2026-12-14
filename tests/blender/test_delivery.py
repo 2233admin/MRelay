@@ -3,29 +3,23 @@
 import importlib.util
 import json
 import struct
-import sys
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 bpy = pytest.importorskip("bpy")
-import addon_utils  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 HAS_PXR = importlib.util.find_spec("pxr") is not None
 needs_pxr = pytest.mark.skipif(not HAS_PXR, reason="USD inspection needs the pxr module")
 
 
-@pytest.fixture(scope="module")
-def project(tmp_path_factory):
-    sys.path.insert(0, str(REPO / "src"))
-    assert addon_utils.enable("mrelay", default_set=True, handle_error=None) is not None
-    prefs = bpy.context.preferences.addons["mrelay"].preferences
-    root = tmp_path_factory.mktemp("project").resolve()
-    prefs.project_root = str(root)
-    yield root
-    addon_utils.disable("mrelay")
+@pytest.fixture
+def project(enabled):
+    root = Path(enabled.project_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def run(op, params, root, actor="agent"):
@@ -139,7 +133,8 @@ def test_usd_selection_and_instances(project):
         assert "Camera" not in actual
         assert not any(t.endswith("Light") for t in actual)
         if enabled:
-            assert actual.get("Mesh", 0) >= 1
+            assert out.outputs["instances"] >= 2
+            assert out.outputs["prototype_types"].get("Mesh", 0) >= 1
         else:
             assert actual["Mesh"] == 3
 

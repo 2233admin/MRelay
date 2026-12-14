@@ -1,7 +1,7 @@
 """Generation operations. Results go under <project>/generation/<task>/.
 
 `host` is any object with egress_policy(), project_root(), comfy_port(), abspath(value).
-The Blender side passes blender.prefs; tests pass a fake.
+Operators receive the Blender context; tests pass a fake host as the context.
 """
 
 from __future__ import annotations
@@ -265,12 +265,12 @@ MASK_OPT = Param("mask", "path", "蒙版（局部重绘模式必填）", default
 PROMPT = Param("prompt", "str", "提示词", default="")
 NEGATIVE = Param("negative", "str", "负面词", default="")
 MODEL = Param("model", "str", "检查点（本机 ComfyUI 中的文件名）", required=True)
-SOURCE = Param("source", "path", "输入图片（项目目录内）", required=True, subtype="FILE_PATH")
-SOURCE_OPT = Param("source", "path", "输入图片（项目目录内，图生 3D 必填）", default="", subtype="FILE_PATH")
-MASK = Param("mask", "path", "蒙版（白色为重绘区域，项目目录内）", required=True, subtype="FILE_PATH")
+SOURCE = Param("source", "path", "输入图片", required=True, subtype="FILE_PATH")
+SOURCE_OPT = Param("source", "path", "输入图片（图生 3D 必填）", default="", subtype="FILE_PATH")
+MASK = Param("mask", "path", "蒙版（白色为重绘区域）", required=True, subtype="FILE_PATH")
 WIDTH = Param("width", "int", "宽", default=512, min=128, max=2048)
 HEIGHT = Param("height", "int", "高", default=512, min=128, max=2048)
-SEED = Param("seed", "int", "种子", default=42, min=0, max=2**32 - 1)
+SEED = Param("seed", "int", "种子", default=42, min=0, max=2**31 - 1)
 STEPS = Param("steps", "int", "步数", default=20, min=1, max=100)
 STRENGTH = Param("strength", "float", "重绘强度", default=0.7, min=0.01, max=1.0)
 FRAMES = Param("frames", "int", "生成帧数", default=14, min=2, max=25)
@@ -281,13 +281,21 @@ KIND = Param("kind", "enum", "类型", default="image3d", choices=("image3d", "t
 REGION = Param("region", "enum", "区域", default="global", choices=("global", "cn"))
 
 
+def _host(context: Any) -> Any:
+    if hasattr(context, "egress_policy"):
+        return context
+    from ..blender import prefs
+
+    return prefs
+
+
 def _op(ident: str, label: str, description: str, run, params=(), agent: bool = True) -> None:
     REGISTRY.add(
         Operation(
             id=ident,
             label=label,
             description=description,
-            run=run,
+            run=lambda context, values, f=run: f(_host(context), values),
             params=tuple(params),
             undo=False,
             agent=agent,
