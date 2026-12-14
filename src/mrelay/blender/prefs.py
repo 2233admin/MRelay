@@ -21,6 +21,16 @@ class Preferences(bpy.types.AddonPreferences):
     remote_hosts: bpy.props.StringProperty(
         name="外网白名单", default="", description="逗号分隔的主机名；还需开启联网并逐次确认"
     )
+    comfy_port: bpy.props.IntProperty(
+        name="ComfyUI 端口",
+        default=8192,
+        min=1,
+        max=65535,
+        description="本机 127.0.0.1 上的 ComfyUI 端口，自动登记",
+    )
+    llm_port: bpy.props.IntProperty(
+        name="本机 LLM 端口", default=8917, min=1, max=65535, description="本机 OpenAI 兼容服务端口，自动登记"
+    )
     programs: bpy.props.StringProperty(
         name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
     )
@@ -29,6 +39,8 @@ class Preferences(bpy.types.AddonPreferences):
         col = self.layout.column()
         col.prop(self, "project_root")
         col.prop(self, "loopback_ports")
+        col.prop(self, "comfy_port")
+        col.prop(self, "llm_port")
         col.prop(self, "remote_hosts")
         col.prop(self, "programs")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
@@ -48,14 +60,27 @@ def project_root() -> Path:
     return path
 
 
+def abspath(value: str) -> str:
+    return bpy.path.abspath(value)
+
+
+def comfy_port() -> int:
+    return get().comfy_port
+
+
+def llm_port() -> int:
+    return get().llm_port
+
+
 def log_dir() -> Path:
     return project_root() / ".mrelay"
 
 
 def egress_policy() -> egress.Policy:
     p = get()
+    listed = {int(x) for x in _items(p.loopback_ports) if x.isdigit()}
     return egress.Policy(
-        loopback_ports=frozenset(int(x) for x in _items(p.loopback_ports) if x.isdigit()),
+        loopback_ports=frozenset(listed | {p.comfy_port, p.llm_port}),
         remote_hosts=frozenset(x.lower() for x in _items(p.remote_hosts)),
         online_access=lambda: bpy.app.online_access,
         log_path=log_dir() / "egress.jsonl",

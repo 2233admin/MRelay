@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from .blender import operators, prefs
 from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
+from .generation import ops as _generation_ops  # noqa: F401  registers operations
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
 from .interaction import ops as interaction_ops
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations

@@ -1,0 +1,93 @@
+"""Client for the local OpenAI-compatible service. Loopback only; every call goes through egress."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from ..core import egress
+
+MAX_BYTES = 8 * 1024 * 1024
+
+
+class ServiceError(RuntimeError):
+    pass
+
+
+def _call(
+    policy: egress.Policy,
+    port: int,
+    method: str,
+    route: str,
+    *,
+    feature: str,
+    body: Any = None,
+    timeout: float = 120.0,
+) -> Any:
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    response = egress.request(
+        policy,
+        method,
+        f"http://127.0.0.1:{port}{route}",
+        feature=feature,
+        body=data,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=MAX_BYTES,
+    )
+    if response.status != 200:
+        raise ServiceError(f"本机 LLM 服务 HTTP {response.status}")
+    try:
+        return json.loads(response.body)
+    except ValueError:
+        raise ServiceError("本机 LLM 服务返回了无效 JSON") from None
+
+
+def models(policy: egress.Policy, port: int, *, timeout: float = 30.0) -> list[str]:
+    answer = _call(policy, port, "GET", "/v1/models", feature="llm.models", timeout=timeout)
+    rows = answer.get("data") if isinstance(answer, Mapping) else None
+    if not isinstance(rows, list):
+        raise ServiceError("模型列表格式无效")
+    return [
+        row["id"] for row in rows if isinstance(row, Mapping) and isinstance(row.get("id"), str) and row["id"]
+    ]
+
+
+def chat(
+    policy: egress.Policy,
+    port: int,
+    *,
+    model: str,
+    system: str,
+    user: str,
+    schema: Mapping | None = None,
+    name: str = "answer",
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+    timeout: float = 120.0,
+) -> str:
+    if not model or not 1 <= max_tokens <= 8192:
+        raise ServiceError("模型名为空或 max_tokens 超出范围")
+    body: dict[str, Any] = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    if schema is not None:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": name, "strict": True, "schema": dict(schema)},
+        }
+    answer = _call(
+        policy, port, "POST", "/v1/chat/completions", feature="llm.chat", body=body, timeout=timeout
+    )
+    try:
+        content = answer["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise ServiceError("回复格式无效") from None
+    if not isinstance(content, str):
+        raise ServiceError("回复格式无效")
+    return content
