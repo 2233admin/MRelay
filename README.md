@@ -73,4 +73,4 @@ MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件�
 
 Windows、Blender 5.3 后台已验证主要文件交换、相机图片与短片、蒙版替换及指针回放逻辑。目标软件内导入、完整视口交互、不同模型的实际推理和云端付费流程需按部署环境验收。详见 [功能对照](功能对照.md)。
 
-MRelay 以 GPL-3.0-only 分发。许可见 [LICENSE](MRelay/LICENSE)，上游材料说明见 [第三方声明](MRelay/THIRD_PARTY_NOTICES.md)。部分代码改编自 Tripo 的 InfHeartOS，具体来源和修改记录见对应源码文件头。
+MRelay 以 GPL-3.0-only 分发。许可见 [LICENSE](MRelay/LICENSE)
