@@ -18,7 +18,7 @@ def test_operator_generated_and_runs(enabled, tmp_path):
 
 
 def test_panel_registered(enabled):
-    assert hasattr(bpy.types, "MRELAY_PT_main")
+    assert hasattr(bpy.types, "MRELAY_PT_project")
 
 
 def test_online_access_off_blocks_remote(enabled):
