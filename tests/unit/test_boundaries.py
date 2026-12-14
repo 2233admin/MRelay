@@ -42,6 +42,8 @@ DYNAMIC_MODULES = {"importlib", "pickle", "marshal", "shelve", "ctypes", "runpy"
 DYNAMIC_CALLS = {"eval", "exec", "compile", "__import__"}
 
 FILES = sorted(PACKAGE.rglob("*.py"))
+# Places allowed to mint egress consent. Adding one is a reviewed change.
+CONSENT_SITES = {"core/egress.py", "generation/cloud.py", "generation/ops.py"}
 
 
 def rel(path: Path) -> str:
@@ -61,6 +63,16 @@ def imports(tree):
 
 def hits(name: str, banned: set[str]) -> bool:
     return any(name == b or name.startswith(b + ".") for b in banned)
+
+
+def mints_consent(tree) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+            if name in ("Consent", "preview"):
+                return True
+    return False
 
 
 def calls(tree):
@@ -91,6 +103,8 @@ def test_boundaries(path):
     problems += [f"{c}()" for c in called & DYNAMIC_CALLS]
     if name.startswith("core/") or path.name == "logic.py":
         problems += [n for n in names if hits(n, {"bpy", "bmesh", "mathutils", "gpu"})]
+    if mints_consent(tree) and name not in CONSENT_SITES and not name.startswith("ui/"):
+        problems.append("egress consent minted outside CONSENT_SITES")
     assert not problems, f"{name}: {sorted(set(problems))}"
 
 

@@ -15,6 +15,7 @@ from . import audit
 
 LOOPBACK_ALIASES = {"localhost": "127.0.0.1"}
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
+BODYLESS = frozenset({"GET", "HEAD"})
 
 
 class EgressDenied(PermissionError):
@@ -94,6 +95,8 @@ def check(policy: Policy, method: str, target: Target, body: bytes | None, conse
         raise EgressDenied("remote requests must use https")
     if target.host not in policy.remote_hosts:
         raise EgressDenied(f"host {target.host} is not in the allowlist")
+    if method.upper() in BODYLESS and not body:
+        return
     expected = Consent(method.upper(), target.host, target.path, digest(body))
     if consent != expected:
         raise EgressDenied("request does not match the confirmed preview")

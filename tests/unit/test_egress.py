@@ -75,6 +75,40 @@ def test_remote_rules(tmp_path):
             egress.request(p, "POST", url, feature="t", body=b"a")
 
 
+def test_remote_get_needs_no_consent_but_still_policy(tmp_path):
+    seen = []
+
+    class Fake:
+        def request(self, method, path, body, headers):
+            seen.append((method, path, body))
+
+        def getresponse(self):
+            class R:
+                status = 200
+
+                def __init__(self):
+                    self._data = [b"x", b""]
+
+                def read(self, n):
+                    return self._data.pop(0)
+
+                def getheaders(self):
+                    return []
+
+            return R()
+
+        def close(self):
+            pass
+
+    p = remote(tmp_path)
+    r = egress.request(p, "GET", "https://api.example.com/t/1", feature="t", connect=lambda t, s: Fake())
+    assert r.status == 200 and seen == [("GET", "/t/1", None)]
+    with pytest.raises(egress.EgressDenied, match="confirmed preview"):
+        egress.request(p, "GET", "https://api.example.com/t/1", feature="t", body=b"smuggled")
+    with pytest.raises(egress.EgressDenied, match="allowlist"):
+        egress.request(p, "GET", "https://other.com/", feature="t")
+
+
 def test_consent_is_bound_to_body(tmp_path):
     p = remote(tmp_path)
     url = "https://api.example.com/upload"
