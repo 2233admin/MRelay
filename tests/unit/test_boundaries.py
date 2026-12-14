@@ -38,7 +38,7 @@ PROCESS_CALLS = {
     "startfile",
     "fork",
 }
-DYNAMIC_MODULES = {"importlib", "pickle", "marshal", "shelve", "ctypes", "runpy", "code", "codeop"}
+DYNAMIC_MODULES = {"importlib", "pickle", "marshal", "shelve", "runpy", "code", "codeop"}
 DYNAMIC_CALLS = {"eval", "exec", "compile", "__import__"}
 
 FILES = sorted(PACKAGE.rglob("*.py"))
@@ -100,6 +100,8 @@ def test_boundaries(path):
         problems += [f"{c}()" for c in called & {"os." + c for c in PROCESS_CALLS}]
         problems += [n for n in names if n in {f"os.{c}" for c in PROCESS_CALLS}]
     problems += [n for n in names if hits(n, DYNAMIC_MODULES)]
+    if name != "core/procenv.py":
+        problems += [n for n in names if hits(n, {"ctypes"})]
     problems += [f"{c}()" for c in called & DYNAMIC_CALLS]
     if name.startswith("core/") or path.name == "logic.py":
         problems += [n for n in names if hits(n, {"bpy", "bmesh", "mathutils", "gpu"})]

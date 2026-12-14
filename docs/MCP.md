@@ -11,7 +11,7 @@ MCP 客户端通过标准输入输出启动本地 Python 进程。每个 Agent �
   "mcpServers": {
     "mrelay": {
       "command": "python",
-      "args": ["D:/MRelay/mrelay_mcp.py", "--root", "D:/Studio/ProjectA"]
+      "args": ["D:/MRelay/tools/mcp_server.py", "--root", "D:/Studio/ProjectA"]
     }
   }
 }

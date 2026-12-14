@@ -1,6 +1,7 @@
 import pytest
-from core import audit
-from core.ops import Operation, Param, Registry, Result
+
+from mrelay.core import audit
+from mrelay.core.ops import Operation, Param, Registry, Result
 
 
 def make():

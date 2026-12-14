@@ -3,7 +3,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from core import audit, procenv
+
+from mrelay.core import audit, procenv
 
 SOURCE = {
     "PATH": "/bin",
@@ -47,3 +48,14 @@ def test_spawn_registered_program(tmp_path):
     assert "TRIPO_API_KEY" not in keys and "MODEL_TOKEN" in keys
     text = p.log_path.read_text()
     assert "tok" not in text and "MODEL_TOKEN" in text
+
+
+def test_stop_kills_child_tree(tmp_path):
+    exe = Path(sys.executable)
+    p = procenv.Policy(programs=frozenset({exe}), log_path=tmp_path / "p.jsonl")
+    proc = procenv.spawn(
+        p, [str(exe), "-I", "-c", "import time;time.sleep(60)"], feature="t", source_env=SOURCE
+    )
+    assert procenv.stop(proc, timeout=0.2) is not None
+    assert proc.poll() is not None
+    assert procenv.stop(proc) == proc.returncode
