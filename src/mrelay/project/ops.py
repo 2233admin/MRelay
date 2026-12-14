@@ -5,9 +5,12 @@ import shutil
 from pathlib import Path
 
 import bpy
+from mathutils import Matrix, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from ..geometry import logic as geometry
+from ..geometry.ops import surface_hit, world_points
 from . import logic
 
 
@@ -123,6 +126,95 @@ def _import_result(context, values):
             message += f"（落下未完成：{dropped.message}）"
     return Result(True, message, {"path": str(path)})
 
+
+PLACEABLE = frozenset({".glb", ".obj", ".fbx", ".stl"})
+
+
+def _bbox_center(points):
+    low = [min(p[i] for p in points) for i in range(3)]
+    high = [max(p[i] for p in points) for i in range(3)]
+    return Vector([(low[i] + high[i]) * 0.5 for i in range(3)])
+
+
+def _place_asset(context, values):
+    root = prefs.project_root()
+    if bool(values["job"]) == bool(values["source"]):
+        raise ValueError("请给出任务编号或文件，二选一")
+    if values["job"]:
+        path = logic.importable_result(root, values["job"])
+    else:
+        path = Path(bpy.path.abspath(values["source"])).expanduser().resolve()
+    if path.suffix.lower() not in PLACEABLE or not path.is_file():
+        raise ValueError("只能放置 glb、obj、fbx 或 stl 网格素材")
+    before = set(bpy.data.objects)
+    try:
+        status = _LOADERS[path.suffix.lower()](str(path))
+        if "FINISHED" not in status:
+            raise RuntimeError("导入已取消")
+        created = [ob for ob in bpy.data.objects if ob not in before]
+        roots = [ob for ob in created if ob.parent is None or ob.parent not in created]
+        if not any(ob.type == "MESH" for ob in created):
+            raise ValueError("素材中没有网格")
+        graph = context.evaluated_depsgraph_get()
+        cursor = context.scene.cursor.location
+        points = [p for ob in created if ob.type == "MESH" for p in world_points(ob, graph)]
+        center = _bbox_center(points)
+        shift = Vector((cursor.x - center.x, cursor.y - center.y, 0.0))
+        for ob in roots:
+            ob.matrix_world = Matrix.Translation(shift) @ ob.matrix_world
+        context.view_layer.update()
+        points = [p for ob in created if ob.type == "MESH" for p in world_points(ob, graph)]
+        center = _bbox_center(points)
+        top = max(p[2] for p in points) + 1e-3
+        found = surface_hit(context, (cursor.x, cursor.y, top), (0.0, 0.0, -1.0), created)
+        if found is None:
+            raise ValueError("光标下方没有表面")
+        location, normal = found
+        rotation, move = geometry.place_on_surface(
+            points, tuple(center), tuple(location), tuple(normal), align=values["align"]
+        )
+        rot4 = Matrix(rotation).to_4x4()
+        pivot = Vector(center)
+        transform = Matrix.Translation(pivot + Vector(move)) @ rot4 @ Matrix.Translation(-pivot)
+        for ob in roots:
+            ob.matrix_world = transform @ ob.matrix_world
+        context.view_layer.update()
+    except Exception:
+        for ob in [ob for ob in bpy.data.objects if ob not in before]:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        raise
+    names = [ob.name for ob in roots]
+    message = f"已放到光标下表面：{path.name}"
+    if values["drop_in"]:
+        bpy.ops.object.select_all(action="DESELECT")
+        for ob in roots:
+            ob.select_set(True)
+        context.view_layer.objects.active = roots[0]
+        dropped = REGISTRY.invoke("interaction.drop_in", {"focus": False}, context, actor="human")
+        message += " · 已加落地动画" if dropped.ok else f" · 落地动画未加：{dropped.message}"
+    return Result(True, message, {"objects": names})
+
+
+REGISTRY.add(
+    Operation(
+        id="project.place_asset",
+        label="放入场景并贴到表面",
+        description="把台账中的网格素材或选定文件导入场景，中心对齐光标并贴到光标下的表面；可选接入交互落地",
+        params=(
+            Param("job", "str", "台账任务编号（与文件二选一）", default=""),
+            Param(
+                "source",
+                "path",
+                "网格文件（与任务二选一；Agent 只能选项目内文件）",
+                default="",
+                subtype="FILE_PATH",
+            ),
+            Param("align", "bool", "对齐到表面法线", default=False),
+            Param("drop_in", "bool", "放入后调用 interaction.drop_in", default=False),
+        ),
+        run=_place_asset,
+    )
+)
 
 REGISTRY.add(
     Operation(

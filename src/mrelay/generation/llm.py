@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core import egress
 
@@ -84,6 +85,57 @@ def chat(
     answer = _call(
         policy, port, "POST", "/v1/chat/completions", feature="llm.chat", body=body, timeout=timeout
     )
+    return _content(answer)
+
+
+def remote_chat(
+    policy: egress.Policy,
+    base_url: str,
+    api_key: str,
+    *,
+    model: str,
+    system: str,
+    user: str,
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+    timeout: float = 120.0,
+    connect: Any = None,
+) -> str:
+    """Chat with a remote OpenAI-compatible service. The key goes only into the Authorization header."""
+    if not model or not 1 <= max_tokens <= 8192:
+        raise ServiceError("模型名为空或 max_tokens 超出范围")
+    key = api_key.strip()
+    if not key or len(key) > 512 or not key.isascii() or not key.isprintable():
+        raise ServiceError("请在环境变量中设置有效的 LLM 密钥")
+    body = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    data = json.dumps(body, ensure_ascii=False).encode()
+    extra = {} if connect is None else {"connect": connect}
+    response = egress.request(
+        policy,
+        "POST",
+        base_url.rstrip("/") + "/chat/completions",
+        feature="llm.chat",
+        body=data,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        timeout=timeout,
+        max_bytes=MAX_BYTES,
+        **extra,
+    )
+    if response.status != 200:
+        raise ServiceError(f"远程 LLM 服务 HTTP {response.status}")
+    try:
+        answer = json.loads(response.body)
+    except ValueError:
+        raise ServiceError("远程 LLM 服务返回了无效 JSON") from None
+    return _content(answer)
+
+
+def _content(answer: Any) -> str:
     try:
         content = answer["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -91,3 +143,7 @@ def chat(
     if not isinstance(content, str):
         raise ServiceError("回复格式无效")
     return content
+
+
+def remote_allowed(policy: egress.Policy, url: str) -> bool:
+    return (urlsplit(url).hostname or "", "llm.chat") in policy.standing

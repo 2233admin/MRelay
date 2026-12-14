@@ -28,6 +28,7 @@ class Policy:
     remote_hosts: frozenset[str] = frozenset()
     online_access: Callable[[], bool] = lambda: False
     log_path: Path | None = None
+    standing: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,14 @@ def preview(method: str, url: str, body: bytes | None = None) -> Consent:
     return Consent(method.upper(), target.host, target.path, digest(body))
 
 
-def check(policy: Policy, method: str, target: Target, body: bytes | None, consent: Consent | None) -> None:
+def check(
+    policy: Policy,
+    method: str,
+    target: Target,
+    body: bytes | None,
+    consent: Consent | None,
+    feature: str = "",
+) -> None:
     if target.loopback:
         if target.port not in policy.loopback_ports:
             raise EgressDenied(f"loopback port {target.port} is not registered")
@@ -96,6 +104,8 @@ def check(policy: Policy, method: str, target: Target, body: bytes | None, conse
     if target.host not in policy.remote_hosts:
         raise EgressDenied(f"host {target.host} is not in the allowlist")
     if method.upper() in BODYLESS and not body:
+        return
+    if method.upper() not in BODYLESS and (target.host, feature) in policy.standing:
         return
     expected = Consent(method.upper(), target.host, target.path, digest(body))
     if consent != expected:
@@ -128,7 +138,7 @@ def request(
     try:
         target = parse(url)
         record.update(host=target.host, port=target.port, path=target.path.split("?", 1)[0])
-        check(policy, method, target, body, consent)
+        check(policy, method, target, body, consent, feature)
     except EgressDenied as error:
         audit.append(policy.log_path, {**record, "decision": "denied", "reason": str(error)})
         raise

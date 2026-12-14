@@ -22,13 +22,18 @@ EXPECTED = {
     "generation.custom",
     "generation.list_models",
     "generation.check_services",
+    "generation.first_last_video",
+    "generation.panorama",
+    "generation.optimize_prompt",
 }
 
 
 class Host:
-    def __init__(self, root, port, remote=()):
+    def __init__(self, root, port, remote=(), standing=frozenset()):
         self.root, self.port, self.llm = root, port, port
+        self.remote_url = "https://api.example.com/v1"
         self.policy = egress.Policy(
+            standing=frozenset(standing),
             loopback_ports=frozenset({port}),
             remote_hosts=frozenset(remote),
             online_access=lambda: bool(remote),
@@ -47,6 +52,12 @@ class Host:
 
     def llm_port(self):
         return self.llm
+
+    def llm_remote_url(self):
+        return self.remote_url
+
+    def llm_remote_key_env(self):
+        return "MRELAY_TEST_KEY"
 
     def abspath(self, value):
         return value
@@ -301,3 +312,142 @@ def test_check_services_marks_each_registered_port(tmp_path, fake):
     assert rows[other]["service"] == "登记端口"
     assert rows[other]["reachable"] is False
     assert "1/3" in result.message
+
+
+def test_first_last_and_panorama_submit_expected_nodes(host, fake, tmp_path):
+    for node, name in [
+        ("UNETLoader", "wan.safetensors"),
+        ("CLIPLoader", "t5.safetensors"),
+        ("VAELoader", "vae.safetensors"),
+        ("CLIPVisionLoader", "clip_h.safetensors"),
+    ]:
+        key = {"UNETLoader": "unet_name", "VAELoader": "vae_name"}.get(node, "clip_name")
+        fake.routes[("GET", "/object_info/" + node)] = ok({node: {"input": {"required": {key: [[name]]}}}})
+    host.root.mkdir(parents=True, exist_ok=True)
+    start, end = host.root / "a.png", host.root / "b.png"
+    start.write_bytes(PNG)
+    end.write_bytes(PNG)
+    result = run(
+        "generation.first_last_video",
+        {
+            "source": str(start),
+            "end": str(end),
+            "unet": "wan.safetensors",
+            "text_encoder": "t5.safetensors",
+            "vae": "vae.safetensors",
+            "clip_vision": "clip_h.safetensors",
+            "prompt": "a cube turns",
+        },
+        host,
+    )
+    assert result.ok, result.message
+    sent = json.loads(next(b for m, p, b in fake.seen if p == "/prompt"))
+    assert sent["prompt"]["11"]["class_type"] == "WanFirstLastFrameToVideo"
+    assert sent["prompt"]["16"]["class_type"] == "SaveVideo"
+
+    bad = run(
+        "generation.panorama",
+        {"model": "sd.safetensors", "prompt": "sky", "width": 2048, "height": 2048},
+        host,
+    )
+    assert not bad.ok and "两倍" in bad.message
+    good = run(
+        "generation.panorama",
+        {"model": "sd.safetensors", "prompt": "sky", "width": 2048, "height": 1024},
+        host,
+    )
+    assert good.ok, good.message
+
+
+def test_custom_first_last_maps_start_and_end_frames(host, fake, tmp_path):
+    from mrelay.generation import logic as glogic
+
+    workflow = tmp_path / "wf.json"
+    graph = glogic.first_last_video("u", "t", "v", "c", "a.png", "b.png", "x", "", 512, 512, 33, 16, 1, 20)
+    workflow.write_text(json.dumps(graph), encoding="utf-8")
+    start, end = tmp_path / "s.png", tmp_path / "e.png"
+    start.write_bytes(PNG)
+    end.write_bytes(PNG)
+    result = run(
+        "generation.custom",
+        {"workflow": str(workflow), "mode": "first_last", "source": str(start), "end_source": str(end)},
+        host,
+        actor="human",
+    )
+    assert result.ok, result.message
+    sent = json.loads(next(b for m, p, b in fake.seen if p == "/prompt"))
+    assert sent["prompt"]["5"]["inputs"]["image"] == "mrelay_up.png"
+    assert sent["prompt"]["6"]["inputs"]["image"] == "mrelay_up.png"
+    missing = run(
+        "generation.custom",
+        {"workflow": str(workflow), "mode": "first_last", "source": str(start)},
+        host,
+        actor="human",
+    )
+    assert not missing.ok
+
+
+def test_optimize_prompt_local_returns_text_only(host, fake):
+    fake.routes[("POST", "/v1/chat/completions")] = ok(
+        {"choices": [{"message": {"content": "a cube, soft studio light, 4k"}}]}
+    )
+    result = run("generation.optimize_prompt", {"prompt": "a cube", "model": "local.gguf"}, host)
+    assert result.ok and result.outputs["prompt"] == "a cube, soft studio light, 4k"
+    sent = json.loads(next(b for m, p, b in fake.seen if p == "/v1/chat/completions"))
+    assert sent["model"] == "local.gguf"
+
+
+def test_optimize_prompt_remote_needs_allowlist_and_standing(host, tmp_path, fake):
+    result = run("generation.optimize_prompt", {"prompt": "a cube", "model": "m", "remote": True}, host)
+    assert not result.ok and "长期许可" in result.message
+
+
+def test_remote_chat_key_is_sent_but_never_logged(tmp_path, fake):
+    from mrelay.generation import llm
+
+    secret = "sk-SECRET-KEY-ONLY-IN-HEADER"
+    sent = []
+
+    class Resp:
+        status = 200
+
+        def __init__(self):
+            self._data = [json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode(), b""]
+
+        def read(self, n):
+            return self._data.pop(0)
+
+        def getheaders(self):
+            return []
+
+    class Conn:
+        def request(self, method, path, body, headers):
+            sent.append((path, body, headers))
+
+        def getresponse(self):
+            return Resp()
+
+        def close(self):
+            pass
+
+    p = egress.Policy(
+        remote_hosts=frozenset({"api.example.com"}),
+        online_access=lambda: True,
+        standing=frozenset({("api.example.com", "llm.chat")}),
+        log_path=tmp_path / "egress.jsonl",
+    )
+    answer = llm.remote_chat(
+        p,
+        "https://api.example.com/v1",
+        secret,
+        model="m",
+        system="s",
+        user="u",
+        connect=lambda target, timeout: Conn(),
+    )
+    assert answer == "ok"
+    assert sent[0][0] == "/v1/chat/completions" and sent[0][2]
+    assert sent[0][1] is not None and sent[0][2]["Authorization"] == "Bearer " + secret
+    assert secret not in (tmp_path / "egress.jsonl").read_text(encoding="utf-8")
+    with pytest.raises(llm.ServiceError):
+        llm.remote_chat(p, "https://api.example.com/v1", "bad\x01key", model="m", system="s", user="u")

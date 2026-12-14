@@ -261,3 +261,179 @@ REGISTRY.add(
         run=_layout,
     )
 )
+
+
+def world_points(obj, graph) -> list[tuple[float, float, float]]:
+    item = obj.evaluated_get(graph)
+    if item.type != "MESH":
+        raise ValueError(f"{obj.name} 不是网格物体")
+    mesh = item.to_mesh()
+    try:
+        return [tuple(item.matrix_world @ v.co) for v in mesh.vertices]
+    finally:
+        item.to_mesh_clear()
+
+
+def surface_hit(context, origin, direction, exclude):
+    """First mesh surface along the ray, as (location, normal), ignoring the excluded objects.
+
+    Excluded objects are hidden for the cast, so coplanar faces under them are still hit.
+    """
+    objects = list(exclude)
+    states = [(ob, ob.hide_get()) for ob in objects]
+    step = Vector(direction).normalized()
+    try:
+        for ob in objects:
+            ob.hide_set(True)
+        context.view_layer.update()
+        graph = context.evaluated_depsgraph_get()
+        position = Vector(origin)
+        for _ in range(64):
+            hit, location, normal, _, obj, _ = context.scene.ray_cast(graph, position, step)
+            if not hit:
+                return None
+            if obj.type != "MESH":
+                position = location + step * 1e-4
+                continue
+            return location, normal.normalized()
+        return None
+    finally:
+        for ob, hidden in states:
+            ob.hide_set(hidden)
+        context.view_layer.update()
+
+
+def _direction(values) -> Vector:
+    direction = Vector((values["dir_x"], values["dir_y"], values["dir_z"]))
+    if direction.length < 1e-9:
+        raise ValueError("方向不能为零向量")
+    return direction.normalized()
+
+
+def _place_on_surface(context, values):
+    _require_object_mode(context)
+    objects = sorted(context.selected_objects, key=lambda item: item.name)
+    if not objects:
+        raise ValueError("请先选中要贴附的物体")
+    for ob in objects:
+        if not ob.is_editable or ob.parent or ob.children or ob.constraints or any(ob.lock_location):
+            raise ValueError(f"{ob.name} 含父子关系、约束、锁定或只读数据，请改选独立物体")
+    direction = _direction(values)
+    graph = context.evaluated_depsgraph_get()
+    before = {ob: ob.matrix_world.copy() for ob in objects}
+    try:
+        for ob in objects:
+            corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+            origin = sum(corners, Vector()) / 8
+            found = surface_hit(context, origin, direction, objects)
+            if found is None:
+                raise ValueError(f"{ob.name} 沿方向没有找到表面")
+            location, normal = found
+            pivot = tuple(ob.matrix_world.translation)
+            rotation, move = logic.place_on_surface(
+                world_points(ob, graph),
+                pivot,
+                tuple(location),
+                tuple(normal),
+                offset=values["offset"],
+                align=values["align"],
+            )
+            rot4 = Matrix(rotation).to_4x4()
+            ob.matrix_world = (
+                Matrix.Translation(Vector(pivot) + Vector(move))
+                @ rot4
+                @ Matrix.Translation(-Vector(pivot))
+                @ ob.matrix_world
+            )
+            context.view_layer.update()
+    except Exception:
+        for ob, value in before.items():
+            ob.matrix_world = value
+        raise
+    return Result(True, f"已贴附 {len(objects)} 个物体到表面", {"count": len(objects)})
+
+
+def _scatter(context, values):
+    _require_object_mode(context)
+    source = context.active_object
+    others = [ob for ob in context.selected_objects if ob is not source]
+    if source is None or source.type != "MESH" or len(others) != 1 or others[0].type != "MESH":
+        raise ValueError("先选目标网格，再把源物体设为活动物体（两者都是网格）")
+    target = others[0]
+    graph = context.evaluated_depsgraph_get()
+    item = target.evaluated_get(graph)
+    mesh = item.to_mesh()
+    try:
+        mesh.calc_loop_triangles()
+        matrix = item.matrix_world
+        triangles = [
+            tuple(tuple(matrix @ mesh.vertices[i].co) for i in tri.vertices) for tri in mesh.loop_triangles
+        ]
+    finally:
+        item.to_mesh_clear()
+    instances = logic.scatter(
+        triangles,
+        count=values["count"],
+        density=values["density"],
+        seed=values["seed"],
+        scale_min=values["scale_min"],
+        scale_max=values["scale_max"],
+        rotation=values["rotation"],
+        min_distance=values["min_distance"],
+        align=values["align"],
+    )
+    collection = source.users_collection[0] if source.users_collection else context.scene.collection
+    created = []
+    try:
+        for inst in instances:
+            copy = source.copy()
+            copy.name = f"{source.name} · 散布"
+            collection.objects.link(copy)
+            created.append(copy)
+            rot = Matrix(inst.rotation).to_4x4()
+            copy.matrix_world = (
+                Matrix.Translation(inst.position)
+                @ rot
+                @ Matrix.Diagonal((inst.scale, inst.scale, inst.scale, 1.0))
+            )
+    except Exception:
+        for copy in created:
+            bpy.data.objects.remove(copy, do_unlink=True)
+        raise
+    return Result(True, f"已散布 {len(created)} 份（链接副本）", {"count": len(created)})
+
+
+REGISTRY.add(
+    Operation(
+        id="geometry.place_on_surface",
+        label="贴附到表面",
+        description="沿方向向选中物体下方射线求交，把物体最低点放到交点上；可选对齐法线、偏移距离",
+        params=(
+            Param("dir_x", "float", "方向 X", default=0.0, **_COORD),
+            Param("dir_y", "float", "方向 Y", default=0.0, **_COORD),
+            Param("dir_z", "float", "方向 Z（默认向下）", default=-1.0, **_COORD),
+            Param("offset", "float", "离开表面的距离", default=0.0, min=-1e3, max=1e3, subtype="DISTANCE"),
+            Param("align", "bool", "对齐到表面法线", default=False),
+        ),
+        run=_place_on_surface,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="geometry.scatter",
+        label="散布链接副本",
+        description="以活动网格为源、另一选中网格为目标，在目标表面随机放置链接副本；可设数量或密度、缩放、旋转、最小间距",
+        params=(
+            Param("count", "int", "数量，0 时按密度", default=20, min=0, max=logic.MAX_SCATTER),
+            Param("density", "float", "密度（每平方单位）", default=0.0, min=0, max=1e4),
+            Param("seed", "int", "随机种子", default=1, min=0, max=2**31 - 1),
+            Param("scale_min", "float", "最小缩放", default=1.0, min=1e-4, max=1e3),
+            Param("scale_max", "float", "最大缩放", default=1.0, min=1e-4, max=1e3),
+            Param("rotation", "enum", "随机旋转", default="Z", choices=("NONE", "Z", "FULL")),
+            Param("min_distance", "float", "最小间距", default=0.0, min=0, max=1e3, subtype="DISTANCE"),
+            Param("align", "bool", "对齐到表面法线", default=True),
+        ),
+        run=_scatter,
+    )
+)

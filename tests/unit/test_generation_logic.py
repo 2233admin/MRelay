@@ -1,4 +1,5 @@
 import copy
+import json
 
 import pytest
 
@@ -166,3 +167,65 @@ def test_create_body_must_match_token():
     extra = b'{"model": "%s", "input": "tok-1", "style": "x"}' % logic.TRIPO_MODEL.encode()
     with pytest.raises(logic.GenerationError):
         logic.check_create_body(extra, "tok-1")
+
+
+@pytest.mark.parametrize("name", ["UNETLoader", "WanFirstLastFrameToVideo", "ModelSamplingSD3"])
+def test_new_wan_nodes_are_allowed_but_unknown_ones_are_not(name):
+    assert name in logic.ALLOWED_NODES
+    graph = {"1": {"class_type": "EvilNode", "inputs": {}}}
+    with pytest.raises(logic.GenerationError):
+        logic.validate_workflow(graph)
+
+
+def test_first_last_video_passes_validation_and_mode():
+    graph = logic.first_last_video(
+        "wan.safetensors",
+        "t5.safetensors",
+        "vae.safetensors",
+        "clip_h.safetensors",
+        "start.png",
+        "end.png",
+        "a cube turns",
+        "",
+        512,
+        512,
+        33,
+        16,
+        1,
+        20,
+    )
+    assert logic.validate_workflow(graph) == graph
+    assert {n["class_type"] for n in graph.values()} <= logic.ALLOWED_NODES
+    ids = logic.check_mode(graph, "first_last")
+    assert ids["SaveVideo"] == "16"
+    assert sorted(n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage") == [
+        "end.png",
+        "start.png",
+    ]
+
+
+@pytest.mark.parametrize("frames", [4, 30])
+def test_first_last_video_frame_count_must_be_4n_plus_1(frames):
+    with pytest.raises(logic.GenerationError):
+        logic.first_last_video("u", "t", "v", "c", "a.png", "b.png", "x", "", 512, 512, frames, 16, 1, 20)
+
+
+def test_panorama_is_2_to_1_still_and_checked():
+    graph = logic.panorama("m.safetensors", "sky", "", 2048, 1024, 1, 20)
+    assert logic.check_mode(graph, "panorama") == {"SaveImage": "10"}
+    assert graph["10"]["inputs"]["filename_prefix"] == "MRelay/sky"
+    with pytest.raises(logic.GenerationError):
+        logic.panorama("m.safetensors", "sky", "", 1024, 1024, 1, 20)
+    bad = logic.text_to_image("m", "sky", "", 1024, 512, 1, 20)
+    bad["5"]["inputs"]["width"] = 1000
+    with pytest.raises(logic.GenerationError, match="两倍"):
+        logic.check_mode(bad, "panorama")
+
+
+def test_tripo_multiview_body_pads_to_four_slots():
+    body = json.loads(logic.tripo_multiview(["t1", "t2"]))
+    assert body["inputs"] == [{"file_token": "t1"}, {"file_token": "t2"}, "", ""]
+    with pytest.raises(logic.GenerationError):
+        logic.tripo_multiview(["t"])
+    with pytest.raises(logic.GenerationError):
+        logic.tripo_multiview(["a", "b", "c", "d", "e"])

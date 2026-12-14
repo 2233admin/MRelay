@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import bpy
 
@@ -31,6 +32,21 @@ class Preferences(bpy.types.AddonPreferences):
     llm_port: bpy.props.IntProperty(
         name="本机 LLM 端口", default=8917, min=1, max=65535, description="本机 OpenAI 兼容服务端口，自动登记"
     )
+    llm_remote_url: bpy.props.StringProperty(
+        name="远程 LLM 地址",
+        default="",
+        description="OpenAI 兼容服务的 https 基地址，如 https://host/v1；主机须在外网白名单中",
+    )
+    llm_remote_key_env: bpy.props.StringProperty(
+        name="LLM 密钥环境变量",
+        default="MRELAY_LLM_API_KEY",
+        description="保存密钥的环境变量名；密钥本身不写入偏好设置或日志",
+    )
+    llm_remote_standing: bpy.props.BoolProperty(
+        name="对话长期许可",
+        default=False,
+        description="仅人工开启：允许向上面的远程 LLM 主机发送对话请求，无需逐次确认",
+    )
     programs: bpy.props.StringProperty(
         name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
     )
@@ -42,6 +58,9 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "comfy_port")
         col.prop(self, "llm_port")
         col.prop(self, "remote_hosts")
+        col.prop(self, "llm_remote_url")
+        col.prop(self, "llm_remote_key_env")
+        col.prop(self, "llm_remote_standing")
         col.prop(self, "programs")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
 
@@ -76,14 +95,29 @@ def log_dir() -> Path:
     return project_root() / ".mrelay"
 
 
+def llm_remote_url() -> str:
+    return get().llm_remote_url.strip()
+
+
+def llm_remote_key_env() -> str:
+    return get().llm_remote_key_env.strip()
+
+
 def egress_policy() -> egress.Policy:
     p = get()
     listed = {int(x) for x in _items(p.loopback_ports) if x.isdigit()}
+    remote = frozenset(x.lower() for x in _items(p.remote_hosts))
+    standing = set()
+    if p.llm_remote_standing and p.llm_remote_url:
+        host = (urlsplit(p.llm_remote_url).hostname or "").lower()
+        if host in remote:
+            standing.add((host, "llm.chat"))
     return egress.Policy(
         loopback_ports=frozenset(listed | {p.comfy_port, p.llm_port}),
-        remote_hosts=frozenset(x.lower() for x in _items(p.remote_hosts)),
+        remote_hosts=remote,
         online_access=lambda: bpy.app.online_access,
         log_path=log_dir() / "egress.jsonl",
+        standing=frozenset(standing),
     )
 
 

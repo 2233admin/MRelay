@@ -107,3 +107,34 @@ def test_replace_region_rejects_mismatched_mask_and_missing_image(enabled):
     small = _write_png(root, "replace-small.png", 16, 16)
     assert not _run("lookdev.replace_region", source=str(source), mask=str(small)).ok
     assert not _run("lookdev.replace_region", source=str(source), fill="IMAGE").ok
+
+
+def test_layer_stack_composes_ledger_images_to_png(enabled):
+    root = Path(enabled.project_root)
+    base = _write_png(root, "base.png", 16, 16)
+    top = _write_png(root, "top.png", 16, 16)
+    first = REGISTRY.invoke("project.import_file", {"source": str(base)}, bpy.context, actor="human")
+    second = REGISTRY.invoke("project.import_file", {"source": str(top)}, bpy.context, actor="human")
+    assert first.ok and second.ok
+    layers = [
+        {"job": first.outputs["job"]},
+        {"job": second.outputs["job"], "opacity": 0.5, "blend": "multiply"},
+    ]
+    result = REGISTRY.invoke(
+        "lookdev.layer_stack", {"layers": json.dumps(layers)}, bpy.context, actor="agent", project_root=root
+    )
+    assert result.ok, result.message
+    written = Path(result.outputs["path"])
+    assert written.is_relative_to(root) and written.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_layer_stack_rejects_unknown_fields_and_bad_blend(enabled):
+    root = Path(enabled.project_root)
+    result = REGISTRY.invoke(
+        "lookdev.layer_stack",
+        {"layers": json.dumps([{"job": "0" * 16, "shadow": 1}])},
+        bpy.context,
+        actor="agent",
+        project_root=root,
+    )
+    assert not result.ok

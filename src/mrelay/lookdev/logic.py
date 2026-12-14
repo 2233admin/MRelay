@@ -8,6 +8,7 @@ import re
 import struct
 import zlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
@@ -185,3 +186,76 @@ def replace_region(rgba: FloatImage, weight: FloatImage, fill: FloatImage) -> Fl
     out = np.array(rgba, dtype=np.float32, copy=True)
     out[..., :3] = np.where(k > 0, blended, rgba[..., :3])
     return out
+
+
+BLEND_MODES = ("normal", "multiply", "screen", "overlay")
+MAX_LAYERS = 16
+
+
+@dataclass(frozen=True)
+class Layer:
+    pixels: FloatImage
+    opacity: float = 1.0
+    blend: str = "normal"
+    mask: NDArray[np.float32] | None = None
+    dx: int = 0
+    dy: int = 0
+
+
+def _blend(backdrop: FloatImage, source: FloatImage, mode: str) -> FloatImage:
+    if mode == "normal":
+        return source
+    if mode == "multiply":
+        return backdrop * source
+    if mode == "screen":
+        return backdrop + source - backdrop * source
+    low = 2 * backdrop * source
+    high = source + (2 * backdrop - 1) - source * (2 * backdrop - 1)
+    return np.where(backdrop <= 0.5, low, high)
+
+
+def composite(base: FloatImage, layer: Layer) -> FloatImage:
+    """Source-over compositing of one layer, with its blend mode applied to the colour where both overlap."""
+    if layer.blend not in BLEND_MODES:
+        raise ValueError("未知混合模式")
+    if not 0 <= layer.opacity <= 1:
+        raise ValueError("不透明度需在 0 到 1 之间")
+    out = np.array(base, dtype=np.float32, copy=True)
+    height, width = out.shape[:2]
+    src = layer.pixels
+    x0, y0 = max(0, layer.dx), max(0, layer.dy)
+    x1, y1 = min(width, layer.dx + src.shape[1]), min(height, layer.dy + src.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return out
+    top = src[y0 - layer.dy : y1 - layer.dy, x0 - layer.dx : x1 - layer.dx]
+    alpha = top[..., 3] * layer.opacity
+    if layer.mask is not None:
+        if layer.mask.shape != src.shape[:2]:
+            raise ValueError("蒙版尺寸需与图层一致")
+        alpha = alpha * layer.mask[y0 - layer.dy : y1 - layer.dy, x0 - layer.dx : x1 - layer.dx]
+    region = out[y0:y1, x0:x1]
+    cb, ab = region[..., :3], region[..., 3]
+    cs = top[..., :3]
+    mixed = _blend(cb, cs, layer.blend)
+    ar = alpha + ab - alpha * ab
+    safe = np.where(ar > 0, ar, 1.0)[..., None]
+    color = (
+        (1 - alpha)[..., None] * ab[..., None] * cb
+        + alpha[..., None] * ((1 - ab)[..., None] * cs + ab[..., None] * mixed)
+    ) / safe
+    region[..., :3] = np.where(ar[..., None] > 0, color, 0.0)
+    region[..., 3] = ar
+    return np.clip(out, 0, 1)
+
+
+def stack(layers: Sequence[Layer]) -> FloatImage:
+    """Compose layers bottom to top; the first layer is the canvas and must be opaque at offset zero."""
+    if not 1 <= len(layers) <= MAX_LAYERS:
+        raise ValueError(f"图层数需在 1 到 {MAX_LAYERS} 之间")
+    base = layers[0]
+    if base.dx or base.dy or base.mask is not None:
+        raise ValueError("底图不能偏移或加蒙版")
+    canvas = np.array(base.pixels, dtype=np.float32, copy=True)
+    for layer in layers[1:]:
+        canvas = composite(canvas, layer)
+    return canvas

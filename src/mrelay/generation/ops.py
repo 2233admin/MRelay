@@ -13,6 +13,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core import egress
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
@@ -24,7 +25,18 @@ SUFFIXES = {
     "video": (".mp4", ".webm"),
     "glb": (".glb",),
 }
-FAMILY = {"image": "image", "inpaint": "image", "video": "video", "glb": "glb"}
+FAMILY = {
+    "image": "image",
+    "inpaint": "image",
+    "video": "video",
+    "glb": "glb",
+    "first_last": "video",
+    "panorama": "image",
+}
+SYSTEM_PROMPT = (
+    "You expand a short idea into one detailed prompt for an image or video generation model. "
+    "Reply with the prompt text only, in the language of the input."
+)
 
 
 def _root(host: Any) -> Path:
@@ -146,6 +158,50 @@ def _glb(host: Any, v: dict) -> Result:
     return _submit(host, "glb", graph)
 
 
+def _first_last(host: Any, v: dict) -> Result:
+    for node, value in (
+        ("UNETLoader", v["unet"]),
+        ("CLIPLoader", v["text_encoder"]),
+        ("VAELoader", v["vae"]),
+        ("CLIPVisionLoader", v["clip_vision"]),
+    ):
+        _checkpoint(host, node, value)
+    prompt = _text(v["prompt"], "提示词", required=True)
+    start = _upload(host, _file(host, v["source"], "首帧"))
+    end = _upload(host, _file(host, v["end"], "尾帧"))
+    graph = logic.first_last_video(
+        v["unet"],
+        v["text_encoder"],
+        v["vae"],
+        v["clip_vision"],
+        start,
+        end,
+        prompt,
+        _text(v["negative"], "负面词", required=False),
+        v["width"],
+        v["height"],
+        v["frames"],
+        v["fps"],
+        v["seed"],
+        v["steps"],
+    )
+    return _submit(host, "first_last", graph)
+
+
+def _panorama(host: Any, v: dict) -> Result:
+    _checkpoint(host, "CheckpointLoaderSimple", v["model"])
+    graph = logic.panorama(
+        v["model"],
+        _text(v["prompt"], "提示词", required=True),
+        _text(v["negative"], "负面词", required=False),
+        v["width"],
+        v["height"],
+        v["seed"],
+        v["steps"],
+    )
+    return _submit(host, "panorama", graph)
+
+
 def _custom(host: Any, v: dict) -> Result:
     path = _file(host, v["workflow"], "工作流")
     if path.stat().st_size > logic.MAX_WORKFLOW:
@@ -156,7 +212,13 @@ def _custom(host: Any, v: dict) -> Result:
         raise ValueError("工作流不是有效的 JSON 文件") from None
     graph = logic.validate_workflow(raw)
     ids = logic.check_mode(graph, v["mode"])
-    if "LoadImage" in ids:
+    if v["mode"] == "first_last":
+        starts = sorted((i for i, node in graph.items() if node["class_type"] == "LoadImage"), key=int)
+        if not v["source"] or not v["end_source"]:
+            raise ValueError("该模式需要首帧与尾帧原图")
+        graph[starts[0]]["inputs"]["image"] = _upload(host, _file(host, v["source"], "首帧"))
+        graph[starts[1]]["inputs"]["image"] = _upload(host, _file(host, v["end_source"], "尾帧"))
+    elif "LoadImage" in ids:
         if not v["source"]:
             raise ValueError("该模式需要原图")
         graph[ids["LoadImage"]]["inputs"]["image"] = _upload(host, _file(host, v["source"], "原图"))
@@ -212,8 +274,35 @@ def _source_or_none(host: Any, v: dict) -> Path | None:
     return _file(host, v["source"], "输入图片") if v["source"] else None
 
 
+def _view_sources(host: Any, v: dict) -> list[Path]:
+    return [
+        _file(host, v[key], "视图图片")
+        for key in ("source", "source_2", "source_3", "source_4")
+        if v.get(key)
+    ]
+
+
+def _more_consents(raw: str) -> list[egress.Consent]:
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        raise ValueError("more_consents 需为 JSON 数组") from None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("more_consents 需为 JSON 对象数组")
+    try:
+        return [egress.Consent("POST", i["host"], i["path"], i["sha256"]) for i in items]
+    except KeyError:
+        raise ValueError("more_consents 缺少 host、path 或 sha256") from None
+
+
 def _cloud_preview(host: Any, v: dict) -> Result:
-    preview, _ = cloud.build(v["region"], v["kind"], prompt=v["prompt"], source=_source_or_none(host, v))
+    preview, _ = cloud.build(
+        v["region"],
+        v["kind"],
+        prompt=v["prompt"],
+        source=_source_or_none(host, v),
+        sources=_view_sources(host, v),
+    )
     policy = host.egress_policy()
     allowed = bool(policy.online_access()) and preview.host in policy.remote_hosts
     return Result(True, "请核对发送内容；确认后用“云端发送”提交", {**preview.as_dict(), "allowed": allowed})
@@ -230,6 +319,8 @@ def _cloud_send(host: Any, v: dict) -> Result:
         source=_source_or_none(host, v),
         consent=consent,
         api_key=key,
+        sources=_view_sources(host, v),
+        more=_more_consents(v["more_consents"]),
     )
     folder = _new_task(host)
     _write_task(
@@ -306,6 +397,31 @@ def _check_services(host: Any, v: dict) -> Result:
     return Result(True, f"可达 {up}/{len(rows)} · {summary}", {"services": rows})
 
 
+def _optimize(host: Any, v: dict) -> Result:
+    text = _text(v["prompt"], "提示词", required=True)
+    if v["remote"]:
+        policy = host.egress_policy()
+        url = host.llm_remote_url()
+        if not url:
+            raise ValueError("请在偏好设置中填写远程 LLM 地址")
+        if not llm.remote_allowed(policy, url):
+            raise ValueError("远程模型需在偏好设置中加入外网白名单并开启“对话”长期许可")
+        key = os.environ.get(host.llm_remote_key_env(), "")
+        answer = llm.remote_chat(
+            policy, url, key, model=v["model"], system=SYSTEM_PROMPT, user=text, max_tokens=512
+        )
+    else:
+        answer = llm.chat(
+            host.egress_policy(),
+            host.llm_port(),
+            model=v["model"],
+            system=SYSTEM_PROMPT,
+            user=text,
+            max_tokens=512,
+        )
+    return Result(True, "已生成优化提示词，可编辑后使用", {"prompt": answer})
+
+
 WORKFLOW = Param(
     "workflow", "path", "ComfyUI API 格式工作流 JSON（只作数据读取）", required=True, subtype="FILE_PATH"
 )
@@ -326,7 +442,20 @@ FRAMES = Param("frames", "int", "生成帧数", default=14, min=2, max=25)
 FPS = Param("fps", "int", "帧率", default=6, min=1, max=30)
 RESOLUTION = Param("resolution", "int", "网格分辨率", default=192, min=64, max=512)
 TASK_NAME = Param("task", "str", "任务目录名", required=True)
-KIND = Param("kind", "enum", "类型", default="image3d", choices=("image3d", "text3d"))
+KIND = Param("kind", "enum", "类型", default="image3d", choices=("image3d", "text3d", "multiview"))
+SOURCE_2 = Param("source_2", "path", "第 2 张视图（多视图）", default="", subtype="FILE_PATH")
+SOURCE_3 = Param("source_3", "path", "第 3 张视图（多视图）", default="", subtype="FILE_PATH")
+SOURCE_4 = Param("source_4", "path", "第 4 张视图（多视图）", default="", subtype="FILE_PATH")
+MORE_CONSENTS = Param("more_consents", "str", "其余上传的预览确认（JSON 数组）", default="[]")
+END_SOURCE = Param("end_source", "path", "尾帧原图（首尾帧模式必填）", default="", subtype="FILE_PATH")
+END = Param("end", "path", "尾帧图片", required=True, subtype="FILE_PATH")
+UNET = Param("unet", "str", "扩散模型（本机 ComfyUI 中的文件名）", required=True)
+TEXT_ENCODER = Param("text_encoder", "str", "文本编码器（CLIP 文件名）", required=True)
+VAE = Param("vae", "str", "VAE 文件名", required=True)
+CLIP_VISION = Param("clip_vision", "str", "CLIP 视觉模型文件名", required=True)
+FLF_FRAMES = Param("frames", "int", "帧数（4n+1）", default=33, min=5, max=81)
+PANO_WIDTH = Param("width", "int", "宽（须为高的两倍）", default=2048, min=256, max=4096)
+PANO_HEIGHT = Param("height", "int", "高", default=1024, min=128, max=2048)
 REGION = Param("region", "enum", "区域", default="global", choices=("global", "cn"))
 
 
@@ -380,13 +509,53 @@ _op(
     _glb,
     (SOURCE, MODEL, RESOLUTION, SEED, STEPS),
 )
+_op(
+    "generation.first_last_video",
+    "首尾帧视频",
+    "用本机 Wan 首尾帧模型（扩散模型、文本编码器、VAE、CLIP 视觉）在两张图之间生成视频",
+    _first_last,
+    (
+        SOURCE,
+        END,
+        UNET,
+        TEXT_ENCODER,
+        VAE,
+        CLIP_VISION,
+        PROMPT,
+        NEGATIVE,
+        WIDTH,
+        HEIGHT,
+        FLF_FRAMES,
+        FPS,
+        SEED,
+        STEPS,
+    ),
+)
+_op(
+    "generation.panorama",
+    "全景天空生成",
+    "用本机检查点生成 2:1 等距柱状全景图，结果可交给 lookdev.make_environment 修缝并设为环境",
+    _panorama,
+    (MODEL, PROMPT, NEGATIVE, PANO_WIDTH, PANO_HEIGHT, SEED, STEPS),
+)
+_op(
+    "generation.optimize_prompt",
+    "提示词优化",
+    "把短提示词扩写成详细提示词；走本机 LLM，或在白名单与对话长期许可下走远程 OpenAI 兼容服务。只返回文字",
+    _optimize,
+    (
+        Param("prompt", "str", "原始提示词", required=True),
+        Param("model", "str", "模型 id（本机或远程服务中的名称）", default=""),
+        Param("remote", "bool", "使用远程服务（需偏好设置中的长期许可）", default=False),
+    ),
+)
 _op("generation.fetch", "查询本机任务", "查询 ComfyUI 任务，完成后把结果存入任务目录", _fetch, (TASK_NAME,))
 _op(
     "generation.cloud_preview",
     "云端生成预览",
     "列出将发送给 Tripo 的内容，不联网",
     _cloud_preview,
-    (KIND, REGION, PROMPT, SOURCE_OPT),
+    (KIND, REGION, PROMPT, SOURCE_OPT, SOURCE_2, SOURCE_3, SOURCE_4),
 )
 _op(
     "generation.cloud_send",
@@ -398,6 +567,10 @@ _op(
         REGION,
         PROMPT,
         SOURCE_OPT,
+        SOURCE_2,
+        SOURCE_3,
+        SOURCE_4,
+        MORE_CONSENTS,
         Param("host", "str", "预览中的主机", required=True),
         Param("path", "str", "预览中的路径", required=True),
         Param("sha256", "str", "预览中的内容 SHA256", required=True),
@@ -416,7 +589,7 @@ _op(
     "自定义工作流",
     "运行用户选择的 ComfyUI API 工作流；节点须在白名单内，且只含该模式需要的输入输出节点",
     _custom,
-    (WORKFLOW, MODE, SOURCE_OPT, MASK_OPT),
+    (WORKFLOW, MODE, SOURCE_OPT, MASK_OPT, END_SOURCE),
     agent=False,
 )
 _op(

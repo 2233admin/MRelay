@@ -3,6 +3,7 @@ from pathlib import Path
 import bpy
 import pytest
 from bpy_extras import anim_utils
+from mathutils import Vector
 
 from mrelay.core.ops import REGISTRY
 
@@ -67,3 +68,71 @@ def test_import_result_drops_imported_mesh_in(enabled):
     (mesh,) = [o for o in bpy.context.scene.objects if o not in before and o.type == "MESH"]
     channelbag = anim_utils.animdata_get_channelbag_for_assigned_slot(mesh.animation_data)
     assert [(c.data_path, c.array_index) for c in channelbag.fcurves] == [("location", 2)]
+
+
+OBJ_CUBE = """v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 1 0 1
+v 1 1 1
+v 0 1 1
+f 1 4 3 2
+f 5 6 7 8
+f 1 2 6 5
+f 2 3 7 6
+f 3 4 8 7
+f 4 1 5 8
+"""
+
+
+def test_place_asset_stands_on_surface_under_cursor(enabled):
+    root = Path(enabled.project_root)
+    obj_path = root / "cube.obj"
+    obj_path.write_text(OBJ_CUBE, encoding="utf-8")
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete()
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, -1))
+    bpy.context.active_object.name = "Floor"
+    bpy.context.scene.cursor.location = (0.5, -0.25, 9.0)
+    result = REGISTRY.invoke(
+        "project.place_asset", {"source": str(obj_path)}, bpy.context, actor="agent", project_root=root
+    )
+    assert result.ok, result.message
+    placed = [bpy.data.objects[name] for name in result.outputs["objects"]]
+    low = min((ob.matrix_world @ Vector(c)).z for ob in placed for c in ob.bound_box)
+    assert abs(low) < 1e-5
+
+
+def test_place_asset_without_surface_rolls_back(enabled):
+    root = Path(enabled.project_root)
+    obj_path = root / "cube2.obj"
+    obj_path.write_text(OBJ_CUBE, encoding="utf-8")
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete()
+    before = len(bpy.data.objects)
+    bpy.context.scene.cursor.location = (100.0, 100.0, 9.0)
+    result = REGISTRY.invoke(
+        "project.place_asset", {"source": str(obj_path)}, bpy.context, actor="agent", project_root=root
+    )
+    assert not result.ok and "表面" in result.message
+    assert len(bpy.data.objects) == before
+
+
+def test_place_asset_drop_in_is_skipped_when_not_registered(enabled):
+    root = Path(enabled.project_root)
+    obj_path = root / "cube3.obj"
+    obj_path.write_text(OBJ_CUBE, encoding="utf-8")
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete()
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, -1))
+    bpy.context.scene.cursor.location = (0.5, 0.5, 4.0)
+    result = REGISTRY.invoke(
+        "project.place_asset",
+        {"source": str(obj_path), "drop_in": True},
+        bpy.context,
+        actor="agent",
+        project_root=root,
+    )
+    assert result.ok and "已加落地动画" in result.message, result.message
