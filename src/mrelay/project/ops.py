@@ -91,6 +91,7 @@ def _import_result(context, values):
     path = logic.importable_result(prefs.project_root(), values["job"])
     suffix = path.suffix.lower()
     original = context.window.scene
+    before = set(bpy.data.objects)
     if values["separate"]:
         context.window.scene = bpy.data.scenes.new("Relay · " + path.stem)
     try:
@@ -109,7 +110,18 @@ def _import_result(context, values):
             context.window.scene = original
             bpy.data.scenes.remove(failed)
         raise
-    return Result(True, f"已导入 {path.name}", {"path": str(path)})
+    message = f"已导入 {path.name}"
+    imported = [obj for obj in bpy.data.objects if obj not in before and obj.type == "MESH"]
+    if values["drop_in"] and imported:
+        for obj in context.view_layer.objects:
+            obj.select_set(False)
+        for obj in imported:
+            obj.select_set(True)
+        context.view_layer.objects.active = imported[0]
+        dropped = REGISTRY.invoke("interaction.drop_in", {}, context, actor="human")
+        if not dropped.ok:
+            message += f"（落下未完成：{dropped.message}）"
+    return Result(True, message, {"path": str(path)})
 
 
 REGISTRY.add(
@@ -172,6 +184,7 @@ REGISTRY.add(
         params=(
             Param("job", "str", "任务编号", required=True),
             Param("separate", "bool", "另建场景", default=False),
+            Param("drop_in", "bool", "网格落下入场", default=True),
         ),
         run=_import_result,
     )
