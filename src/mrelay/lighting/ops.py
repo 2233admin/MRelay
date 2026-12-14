@@ -240,7 +240,7 @@ REGISTRY.add(
             Param("key_angle", "float", "主光水平角 度", default=45.0, min=-180, max=180),
             Param("key_elevation", "float", "主光仰角 度", default=35.0, min=-89, max=89),
             Param("key_to_fill_ratio", "float", "主补光比", default=2.0, min=1),
-            Param("rim_angle", "float", "轮廓光方位偏移 度（大于 90）", default=160.0, min=90, max=180),
+            Param("rim_angle", "float", "轮廓光方位偏移 度（91–180）", default=160.0, min=91, max=180),
             Param("rim_elevation", "float", "轮廓光仰角 度", default=30.0, min=0, max=80),
             Param("distance_factor", "float", "距离（主体半径的倍数）", default=2.5, min=1, max=10),
             Param("key_power", "float", "主光功率 W（0 为自动）", default=0.0, min=0),
