@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools" / "mcp_server.py"
-spec = importlib.util.spec_from_file_location("mcp_server", TOOLS)
+PROXY = Path(__file__).resolve().parents[2] / "src" / "mrelay" / "agent" / "mcp_proxy.py"
+spec = importlib.util.spec_from_file_location("mcp_proxy", PROXY)
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 
@@ -190,3 +190,33 @@ def test_wrong_token_is_reported_as_error_not_fallback(root):
         assert out[0]["id"] == 7 and "401" in out[0]["error"]["message"]
     finally:
         ingress.stop()
+
+
+def test_packaged_proxy_runs_as_a_plain_script(root):
+    import subprocess
+    import sys
+
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    feed = "\n".join(json.dumps(m) for m in (init, done, listing)) + "\n"
+    out = subprocess.run(
+        [sys.executable, str(PROXY), "--project", str(root)],
+        input=feed,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    ).stdout
+    replies = [json.loads(line) for line in out.splitlines()]
+    listed = next(r for r in replies if r.get("id") == 1)
+    assert "geometry.add_cube" in json.dumps(listed)
+
+
+def test_wrapper_delegates_to_packaged_proxy():
+    wrapper_path = Path(__file__).resolve().parents[2] / "tools" / "mcp_server.py"
+    wspec = importlib.util.spec_from_file_location("mcp_server_wrapper", wrapper_path)
+    wrapper = importlib.util.module_from_spec(wspec)
+    wspec.loader.exec_module(wrapper)
+    assert wrapper.PROXY == PROXY
+    assert wrapper.load().__file__ == str(PROXY)

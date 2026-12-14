@@ -10,8 +10,26 @@ from ..blender import operators, prefs
 from ..core.ops import REGISTRY
 from . import catalog, logic
 
-# src/mrelay/ui/common.py -> the checkout root holds tools/, which is outside the extension package
-SCRIPT = Path(__file__).resolve().parents[3] / "tools" / "mcp_server.py"
+# The stdio proxy ships inside the extension, so clients can run it from the installed copy.
+SCRIPT = Path(__file__).resolve().parents[1] / "agent" / "mcp_proxy.py"
+_BUNDLED_PATTERNS = ("*/python/bin/python3*", "*/python/bin/python.exe", "*/Resources/*/python/bin/python3*")
+
+
+def python_command() -> str:
+    """Blender's bundled interpreter. bpy.app.binary_path_python when the build exposes it; else the
+    python next to the Blender binary; else a system python3 as last resort."""
+    bundled = getattr(bpy.app, "binary_path_python", "")
+    if bundled and Path(bundled).is_file():
+        return bundled
+    binary = Path(bpy.app.binary_path or "").resolve().parent if bpy.app.binary_path else None
+    if binary is not None and binary.is_dir():
+        for base in (binary, binary.parent, binary.parent.parent):
+            for pattern in _BUNDLED_PATTERNS:
+                for found in sorted(base.glob(pattern)):
+                    if found.is_file():
+                        return str(found)
+    return shutil.which("python3") or shutil.which("python") or "python3"
+
 
 CATEGORY = "MRelay"
 LOGS = {"EGRESS": "egress.jsonl", "PROCS": "procs.jsonl", "RUNS": "runs.jsonl"}
@@ -125,15 +143,14 @@ class MRELAY_OT_unavailable(bpy.types.Operator):
 class MRELAY_OT_copy_client_config(bpy.types.Operator):
     bl_idname = "mrelay.copy_client_config"
     bl_label = "复制客户端配置"
-    bl_description = "把 Claude Code 等客户端的 MCP 配置复制到剪贴板（需要源码检出，含 tools 目录）"
+    bl_description = "把 Claude Code 等客户端的 MCP 配置复制到剪贴板（使用 Blender 自带的 Python，无需另装）"
     bl_options = {"INTERNAL"}
 
     def execute(self, context):
         if not SCRIPT.is_file():
-            self.report({"ERROR"}, "找不到 tools/mcp_server.py，请使用源码检出")
+            self.report({"ERROR"}, "扩展中缺少 mcp_proxy.py，请重新安装")
             return {"CANCELLED"}
-        python = shutil.which("python3") or shutil.which("python") or "python3"
-        text = logic.client_config(python, str(SCRIPT), str(prefs.project_root()))
+        text = logic.client_config(python_command(), str(SCRIPT), str(prefs.project_root()))
         context.window_manager.clipboard = text
         self.report({"INFO"}, "已复制客户端配置")
         return {"FINISHED"}

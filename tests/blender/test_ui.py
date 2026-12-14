@@ -460,11 +460,29 @@ def test_empty_logs_show_empty_state(enabled, tmp_path):
     assert json.dumps(out["labels"], ensure_ascii=False)
 
 
-def test_copy_client_config_puts_proxy_config_on_clipboard(enabled):
+def test_copy_client_config_points_at_packaged_proxy(enabled, monkeypatch):
+    from mrelay.blender import prefs
     from mrelay.ui import common
 
-    if not common.SCRIPT.is_file():
-        pytest.skip("source checkout without tools/")
-    # background Blender has no clipboard backend, so only the operator's result is checked here;
-    # the config text itself is covered by tests/unit/test_ui_logic.py
+    # the config must name the proxy shipped inside the extension, and that file must exist
+    assert common.SCRIPT.is_file()
+    assert common.SCRIPT.parts[-2:] == ("agent", "mcp_proxy.py")
+    copied = []
+    real = common.logic.client_config
+
+    def capture(python, script, project):
+        text = real(python, script, project)
+        copied.append((python, script, text))
+        return text
+
+    monkeypatch.setattr(common.logic, "client_config", capture)
+    # background Blender has no clipboard backend, so the text is captured before it is copied
     assert bpy.ops.mrelay.copy_client_config() == {"FINISHED"}
+    assert len(copied) == 1
+    python, script, text = copied[0]
+    assert script == str(common.SCRIPT)
+    entry = json.loads(text)["mcpServers"]["mrelay"]
+    assert entry["args"][0] == str(common.SCRIPT)
+    assert Path(entry["args"][0]).is_file()
+    assert entry["command"] == python
+    assert entry["args"][1:] == ["--project", str(prefs.project_root())]
