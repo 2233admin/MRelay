@@ -171,7 +171,33 @@ def _clear(scene: bpy.types.Scene) -> None:
     datas = _used_by(objects)
     for obj in objects:
         bpy.data.objects.remove(obj, do_unlink=True)
+    for name in [c.name for c in scene.collection.children_recursive]:
+        if name in bpy.data.collections:
+            bpy.data.collections.remove(bpy.data.collections[name])
     _drop_unused(datas)
+
+
+def _hierarchy(scene: bpy.types.Scene) -> dict[str, Any]:
+    """Child collections (parent first; "" is the scene's master collection) and the master's own objects."""
+    links: list[dict[str, str]] = []
+
+    def walk(parent: str, collection: bpy.types.Collection) -> None:
+        for child in collection.children:
+            links.append({"parent": parent, "name": child.name})
+            walk(child.name, child)
+
+    walk("", scene.collection)
+    return {"links": links, "master_objects": [o.name for o in scene.collection.objects]}
+
+
+def _relink(scene: bpy.types.Scene, hierarchy: dict[str, Any]) -> None:
+    for link in hierarchy["links"]:
+        parent = scene.collection if not link["parent"] else bpy.data.collections[link["parent"]]
+        if link["name"] not in parent.children:
+            parent.children.link(bpy.data.collections[link["name"]])
+    for name in hierarchy["master_objects"]:
+        if name not in scene.collection.objects:
+            scene.collection.objects.link(bpy.data.objects[name])
 
 
 # ---- observe ---------------------------------------------------------------
@@ -283,7 +309,7 @@ def _exposure_op(ctx, v):
         pixels = list(image.pixels)
     finally:
         bpy.data.images.remove(image)
-    out = logic.exposure(logic.luma(pixels), v["low"], v["high"])
+    out = logic.exposure(logic.luma(pixels), v["low"], v["high"], v["max_clipped"])
     return Result(out["ok"], "曝光在范围内" if out["ok"] else "高光或暗部裁切超出预算", out)
 
 
@@ -300,7 +326,13 @@ def _create_op(ctx, v):
     cid = os.urandom(8).hex()
     folder = _checkpoint_dir()
     bpy.data.libraries.write(str(folder / f"{cid}.blend"), {scene}, fake_user=True)
-    meta = {"checkpoint": cid, "label": v["label"], "scene": scene.name, **snapshot(scene)}
+    meta = {
+        "checkpoint": cid,
+        "label": v["label"],
+        "scene": scene.name,
+        "hierarchy": _hierarchy(scene),
+        **snapshot(scene),
+    }
     temp = folder / f"{cid}.json.tmp"
     temp.write_text(json.dumps(meta, ensure_ascii=False, sort_keys=True), encoding="utf-8")
     os.replace(temp, folder / f"{cid}.json")
@@ -312,14 +344,23 @@ def _restore_op(ctx, v):
     blend = _checkpoint_dir() / f"{cid}.blend"
     if not blend.is_file():
         raise ValueError("没有这个检查点")
+    meta = json.loads((_checkpoint_dir() / f"{cid}.json").read_text(encoding="utf-8"))
     scene = ctx.scene
+    hierarchy = meta.get("hierarchy") or {"links": [], "master_objects": [o["name"] for o in meta["objects"]]}
     _clear(scene)
+    for link in hierarchy["links"]:
+        if link["name"] in bpy.data.collections:
+            bpy.data.collections.remove(bpy.data.collections[link["name"]])
+    for obj in meta["objects"]:
+        if obj["name"] in bpy.data.objects:
+            stale = bpy.data.objects[obj["name"]]
+            datas = _used_by([stale])
+            bpy.data.objects.remove(stale, do_unlink=True)
+            _drop_unused(datas)
     with bpy.data.libraries.load(str(blend), link=False) as (src, dst):
+        dst.collections = list(src.collections)
         dst.objects = list(src.objects)
-    loaded = [o for o in dst.objects if isinstance(o, bpy.types.Object)]
-    for obj in loaded:
-        if obj.name not in scene.collection.all_objects:
-            scene.collection.objects.link(obj)
+    _relink(scene, hierarchy)
     _fresh(scene)
     return Result(True, f"已恢复检查点 {cid}", {"restored": cid})
 
@@ -505,6 +546,7 @@ _OPS = [
             Param("path", "path", "图片（项目内）", required=True),
             Param("low", "float", "暗部阈值", default=0.02, min=0.0, max=1.0),
             Param("high", "float", "高光阈值", default=0.98, min=0.0, max=1.0),
+            Param("max_clipped", "float", "允许的裁切比例", default=0.02, min=0.0, max=1.0),
         ),
         run=_exposure_op,
         undo=False,

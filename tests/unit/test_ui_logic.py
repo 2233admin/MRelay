@@ -152,3 +152,12 @@ def test_cache_full_is_in_written_order(tmp_path):
     assert [r["n"] for r in cache.get(log)] == [2]
     cache.clear()
     assert cache.get(log, full=True)[0]["n"] == 0
+
+
+def test_client_config_points_at_proxy_and_project():
+    text = logic.client_config("/usr/bin/python3", "/src/tools/mcp_server.py", "/proj")
+    config = json.loads(text)["mcpServers"]["mrelay"]
+    assert config == {
+        "command": "/usr/bin/python3",
+        "args": ["/src/tools/mcp_server.py", "--project", "/proj"],
+    }

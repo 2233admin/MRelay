@@ -458,3 +458,13 @@ def test_empty_logs_show_empty_state(enabled, tmp_path):
     common.draw_log(Layout(out), bpy.context, "egress", "EGRESS", "还没有出网记录")
     assert "还没有出网记录" in out["labels"] and not out["lists"]
     assert json.dumps(out["labels"], ensure_ascii=False)
+
+
+def test_copy_client_config_puts_proxy_config_on_clipboard(enabled):
+    from mrelay.ui import common
+
+    if not common.SCRIPT.is_file():
+        pytest.skip("source checkout without tools/")
+    # background Blender has no clipboard backend, so only the operator's result is checked here;
+    # the config text itself is covered by tests/unit/test_ui_logic.py
+    assert bpy.ops.mrelay.copy_client_config() == {"FINISHED"}

@@ -11,7 +11,6 @@ from itertools import product
 from typing import Any
 
 FIELDS = ("parent", "location", "rotation", "scale", "bbox_min", "bbox_max", "materials", "visible")
-CLIP_BUDGET = 0.02
 _CHECKPOINT = re.compile(r"[0-9a-f]{16}")
 Vec = Sequence[float]
 Matrix = Sequence[Sequence[float]]
@@ -160,17 +159,19 @@ def luma(flat_rgba: Sequence[float]) -> list[float]:
     ]
 
 
-def exposure(values: Sequence[float], low: float, high: float) -> dict:
-    """Fractions of pixels at or below `low` and at or above `high`; ok when both stay under the budget."""
+def exposure(values: Sequence[float], low: float, high: float, max_clipped: float = 0.02) -> dict:
+    """Fractions of pixels at or below `low` and at or above `high`; ok when both stay within max_clipped."""
     if not values:
         raise ValueError("no pixels to measure")
     if not 0.0 <= low < high <= 1.0:
         raise ValueError("need 0 <= low < high <= 1")
+    if not 0.0 <= max_clipped <= 1.0:
+        raise ValueError("max_clipped must be between 0 and 1")
     count = len(values)
     clipped_low = sum(1 for v in values if v <= low) / count
     clipped_high = sum(1 for v in values if v >= high) / count
     return {
-        "ok": clipped_low <= CLIP_BUDGET and clipped_high <= CLIP_BUDGET,
+        "ok": clipped_low <= max_clipped and clipped_high <= max_clipped,
         "clipped_low": round(clipped_low, 6),
         "clipped_high": round(clipped_high, 6),
         "mean": round(sum(values) / count, 6),

@@ -141,7 +141,11 @@ class Gateway:
         if origin is not None and origin not in self.origins:
             return _error(403, "forbidden origin")
         scheme, _, value = head.get("authorization", "").partition(" ")
-        if scheme != "Bearer" or not hmac.compare_digest(value.encode("utf-8"), self.token.encode("utf-8")):
+        if (
+            not self.token
+            or scheme != "Bearer"
+            or not hmac.compare_digest(value.encode("utf-8"), self.token.encode("utf-8"))
+        ):
             return _error(401, "unauthorized", (("WWW-Authenticate", "Bearer"),))
         length = head.get("content-length")
         if length is None:

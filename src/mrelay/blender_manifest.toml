@@ -16,6 +16,7 @@ platforms = ["windows-x64", "macos-arm64", "linux-x64"]
 [permissions]
 files = "Read and write assets, logs and deliveries in the project folder"
 network = "Talk to local model services; internet only when allowed per request"
+clipboard = "Copy the MCP client configuration for Claude Code"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "/.*", "*.zip"]

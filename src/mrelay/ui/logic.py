@@ -257,3 +257,9 @@ def latest_reply(records: list[dict]) -> str:
             if isinstance(reply, str):
                 return reply
     return ""
+
+
+def client_config(python: str, script: str, project: str) -> str:
+    """The MCP entry a client such as Claude Code reads: the stdio proxy pointed at this project."""
+    config = {"mcpServers": {"mrelay": {"command": python, "args": [script, "--project", project]}}}
+    return json.dumps(config, ensure_ascii=False, indent=2)

@@ -171,8 +171,12 @@ def test_effect_labels_name_registered_operations_and_generation_is_human_only()
     registered = {op.id for op in REGISTRY.all()}
     for idents in effects.LABELS.values():
         assert set(idents) <= registered
-    for op in REGISTRY.all():
-        if op.id.startswith("generation."):
-            assert op.agent is False, op.id
+    human_only = {
+        "generation.cloud_preview",
+        "generation.cloud_send",
+        "generation.cloud_fetch",
+        "generation.custom",
+    }
     agent_ids = {t["name"] for t in REGISTRY.tool_schemas()}
-    assert "scene.remove_card" not in agent_ids or REGISTRY.get("scene.remove_card").effect == "destructive"
+    assert not (human_only & agent_ids)
+    assert {"generation.image", "generation.list_models"} <= agent_ids

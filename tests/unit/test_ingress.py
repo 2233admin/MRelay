@@ -399,3 +399,16 @@ def test_project_reads_cannot_escape_the_project(tmp_path, skills):
     assert "linked" not in {
         r["uri"].split("/")[2] for r in gateway.resource_list() if r["uri"].startswith("skill://linked")
     }
+
+
+def test_empty_token_denies_everything(tmp_path):
+    gateway = _gateway(tmp_path)
+    body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+    # before arm(): no host is accepted at all
+    headers = {"host": "127.0.0.1:9", "authorization": "Bearer ", "content-length": str(len(body))}
+    assert gateway.handle("POST", "/mcp", headers, lambda n: body).status != 200
+    # armed with an empty token (after stop): every auth header must fail
+    gateway.arm("", 9)
+    for auth in ("Bearer ", "Bearer", "", "Bearer x"):
+        headers = {"host": "127.0.0.1:9", "authorization": auth, "content-length": str(len(body))}
+        assert gateway.handle("POST", "/mcp", headers, lambda n: body).status == 401

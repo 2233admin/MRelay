@@ -215,3 +215,11 @@ def test_checkpoint_id_and_name_list():
     assert not logic.checkpoint_id_ok("../etc/passwd")
     assert logic.names_of(" a, b ,,c ") == ["a", "b", "c"]
     assert logic.names_of("") == []
+
+
+def test_exposure_budget_is_a_parameter():
+    values = [0.0] * 3 + [0.5] * 97
+    assert logic.exposure(values, 0.02, 0.98)["ok"] is False
+    assert logic.exposure(values, 0.02, 0.98, max_clipped=0.05)["ok"] is True
+    with pytest.raises(ValueError):
+        logic.exposure(values, 0.02, 0.98, max_clipped=1.5)

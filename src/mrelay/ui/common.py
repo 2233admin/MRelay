@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import shutil
 from pathlib import Path
 
 import bpy
@@ -8,6 +9,9 @@ import bpy
 from ..blender import operators, prefs
 from ..core.ops import REGISTRY
 from . import catalog, logic
+
+# src/mrelay/ui/common.py -> the checkout root holds tools/, which is outside the extension package
+SCRIPT = Path(__file__).resolve().parents[3] / "tools" / "mcp_server.py"
 
 CATEGORY = "MRelay"
 LOGS = {"EGRESS": "egress.jsonl", "PROCS": "procs.jsonl", "RUNS": "runs.jsonl"}
@@ -116,6 +120,23 @@ class MRELAY_OT_unavailable(bpy.types.Operator):
 
     def execute(self, context):
         return {"CANCELLED"}
+
+
+class MRELAY_OT_copy_client_config(bpy.types.Operator):
+    bl_idname = "mrelay.copy_client_config"
+    bl_label = "复制客户端配置"
+    bl_description = "把 Claude Code 等客户端的 MCP 配置复制到剪贴板（需要源码检出，含 tools 目录）"
+    bl_options = {"INTERNAL"}
+
+    def execute(self, context):
+        if not SCRIPT.is_file():
+            self.report({"ERROR"}, "找不到 tools/mcp_server.py，请使用源码检出")
+            return {"CANCELLED"}
+        python = shutil.which("python3") or shutil.which("python") or "python3"
+        text = logic.client_config(python, str(SCRIPT), str(prefs.project_root()))
+        context.window_manager.clipboard = text
+        self.report({"INFO"}, "已复制客户端配置")
+        return {"FINISHED"}
 
 
 class MRELAY_PG_log_row(bpy.types.PropertyGroup):
@@ -238,7 +259,14 @@ def draw_log(layout, context, prop: str, which: str, empty: str):
         col.label_multiline(text=f"{rows[index].state} · {rows[index].detail}", max_lines=4)
 
 
-classes = (MRELAY_OT_unavailable, MRELAY_PG_log_row, MRELAY_PG_ui, MRELAY_OT_logs_refresh, MRELAY_UL_log)
+classes = (
+    MRELAY_OT_unavailable,
+    MRELAY_OT_copy_client_config,
+    MRELAY_PG_log_row,
+    MRELAY_PG_ui,
+    MRELAY_OT_logs_refresh,
+    MRELAY_UL_log,
+)
 
 
 def register():

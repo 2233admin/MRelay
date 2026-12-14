@@ -217,3 +217,35 @@ def test_mcp_tool_schema_has_effects_and_no_human_ops():
     assert REGISTRY.get("sandbox.merge").effect == "merges"
     assert REGISTRY.get("checkpoint.restore").effect == "destructive"
     assert json.dumps(REGISTRY.tool_schemas())
+
+
+def test_checkpoint_restore_keeps_nested_collections():
+    scene = work()
+    sets = bpy.data.collections.new("Set")
+    scene.collection.children.link(sets)
+    props = bpy.data.collections.new("Props")
+    sets.children.link(props)
+    cube = scene.objects["Cube"]
+    for coll in list(cube.users_collection):
+        coll.objects.unlink(cube)
+    props.objects.link(cube)
+    camera = scene.objects["Camera"]
+    for coll in list(camera.users_collection):
+        coll.objects.unlink(camera)
+    sets.objects.link(camera)
+    cid = run("checkpoint.create", {"label": "nested"}).outputs["checkpoint"]
+
+    for coll in list(scene.collection.children):
+        scene.collection.children.unlink(coll)
+    scene.collection.objects.link(cube)
+    assert run("checkpoint.restore", {"checkpoint": cid}, tier="完全访问").ok
+
+    restored_sets = bpy.data.collections["Set"]
+    restored_props = bpy.data.collections["Props"]
+    assert "Set" in scene.collection.children
+    assert "Props" in restored_sets.children
+    assert "Cube" in restored_props.objects and "Cube" not in scene.collection.objects
+    assert "Camera" in restored_sets.objects and "Camera" not in scene.collection.objects
+    assert "Light" in bpy.data.collections["Collection"].objects
+    assert "Collection" in scene.collection.children
+    assert sorted(o.name for o in scene.objects) == ["Camera", "Cube", "Light"]
