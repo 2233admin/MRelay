@@ -88,8 +88,20 @@ def egress_policy() -> egress.Policy:
 
 
 def process_policy() -> procenv.Policy:
-    return procenv.Policy(
-        programs=frozenset(Path(x) for x in _items(get().programs, ";")), log_path=log_dir() / "procs.jsonl"
+    registered = {Path(x) for x in _items(get().programs, ";")}
+    if bpy.app.binary_path:
+        registered.add(Path(bpy.app.binary_path))
+    return procenv.Policy(programs=frozenset(registered), log_path=log_dir() / "procs.jsonl")
+
+
+def runtime():
+    from ..agent.runtime import Runtime
+
+    return Runtime(
+        project_root=project_root(),
+        egress=egress_policy(),
+        processes=process_policy(),
+        llm_port=llm_port(),
     )
 
 

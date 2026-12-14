@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Plan and proposal operations. The Agent proposes and runs steps; approval and control are human."""
+
+from __future__ import annotations
+
+import json
+import time
+
+from ..core import audit
+from ..core.ops import REGISTRY, Operation, Param, Result
+from . import logic, planner, proposals
+from . import runtime as runtime_mod
+
+
+def _rt():
+    return runtime_mod.current()
+
+
+def _load(rt, plan_id: str) -> logic.PlanState:
+    if not logic.valid_plan_id(plan_id):
+        raise ValueError("plan_id is not a valid plan id")
+    plans = logic.derive(audit.read(rt.log_path))
+    if plan_id not in plans:
+        raise ValueError(f"no plan {plan_id}")
+    return plans[plan_id]
+
+
+def _answer(rt, op_id, values, ok, message, plan_id, outputs=None):
+    """Result carrying the plan view as it is after this operation (its own record applied)."""
+    extra = dict(outputs or {})
+    pseudo = {"op": op_id, "params": values, "ok": ok, "outputs": {"plan_id": plan_id, **extra}}
+    result = {"plan_id": plan_id, **extra}
+    plan = logic.derive([*audit.read(rt.log_path), pseudo]).get(plan_id)
+    if plan is not None:
+        result.update(logic.view(plan))
+    return Result(ok, message, result)
+
+
+def _propose(ctx, v):
+    rt = _rt()
+    steps = logic.parse_steps(v["steps_json"])
+    logic.check_steps(REGISTRY, steps)
+    plan_id = logic.new_plan_id()
+    return _answer(
+        rt, "plan.propose", v, True, f"计划已提交：{v['title']}", plan_id, {"step_count": len(steps)}
+    )
+
+
+def _generate(ctx, v):
+    rt = _rt()
+    steps = planner.steps_for(REGISTRY, rt, v["brief"], v["context"])
+    raw = {"title": v["brief"][:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
+    return REGISTRY.invoke(
+        "plan.propose", raw, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+
+
+def _revise(ctx, v):
+    rt = _rt()
+    old = _load(rt, v["plan_id"])
+    context = json.dumps(old.steps, ensure_ascii=False)
+    steps = planner.steps_for(REGISTRY, rt, v["brief"], "上一版计划：\n" + context)
+    new = logic.new_plan_id()
+    REGISTRY.invoke(
+        "plan.propose",
+        {"title": v["brief"][:64], "steps_json": json.dumps(steps, ensure_ascii=False)},
+        ctx,
+        actor="human",
+        log_path=rt.log_path,
+        project_root=rt.project_root,
+    )
+    return _answer(rt, "plan.revise", v, True, "已提交修改版", v["plan_id"], {"new_plan_id": new})
+
+
+def _need(plan: logic.PlanState, ok: bool, message: str) -> None:
+    if not ok:
+        raise ValueError(f"{message}（当前状态：{plan.status}）")
+
+
+def _state_change(op_id, check, message):
+    def run(ctx, v):
+        rt = _rt()
+        plan = _load(rt, v["plan_id"])
+        check(plan)
+        return _answer(rt, op_id, v, True, message, v["plan_id"])
+
+    return run
+
+
+def _run_next(ctx, v):
+    rt = _rt()
+    plan = _load(rt, v["plan_id"])
+    if not plan.runnable:
+        return _answer(rt, "plan.run_next", v, False, f"计划不可执行（{plan.status}）", v["plan_id"])
+    step = plan.next_step()
+    result = logic.agent_invoke(
+        REGISTRY, step["op"], step["params"], ctx, log_path=rt.log_path, project_root=rt.project_root
+    )
+    if not result.ok:
+        return _answer(
+            rt, "plan.run_next", v, False, result.message, v["plan_id"], {"failed": True, "step": plan.cursor}
+        )
+    return _answer(
+        rt, "plan.run_next", v, True, result.message, v["plan_id"], {"step": plan.cursor, "op": step["op"]}
+    )
+
+
+def _replay(ctx, v):
+    from ..automation import logic as auto
+    from ..automation import ops as auto_ops
+
+    rt = _rt()
+    _load(rt, v["plan_id"])
+    folder = auto.replay_folder(rt.project_root, v["plan_id"])
+    auto_ops.launch_viewer(rt, folder)
+    return _answer(rt, "plan.replay", v, True, "已打开回放", v["plan_id"])
+
+
+def _mcp_read(ctx, v):
+    rt = _rt()
+    data = proposals.read(rt.project_root, v["name"])
+    return Result(
+        True,
+        f"提案 {data['op']}",
+        {"op": data["op"], "params_json": json.dumps(data["params"], ensure_ascii=False)},
+    )
+
+
+def _mcp_apply(ctx, v):
+    rt = _rt()
+    data = proposals.read(rt.project_root, v["name"])
+    steps = [{"op": data["op"], "params": data["params"]}]
+    logic.check_steps(REGISTRY, steps)
+    raw = {"title": f"提案 {data['op']}", "steps_json": json.dumps(steps, ensure_ascii=False)}
+    result = REGISTRY.invoke(
+        "plan.propose", raw, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+    if result.ok:
+        proposals.archive(rt.project_root, v["name"])
+    return result
+
+
+def _mcp_export(ctx, v):
+    rt = _rt()
+    if "scene.list" not in {op.id for op in REGISTRY.all()}:
+        raise ValueError("scene.list is not registered")
+    result = REGISTRY.invoke(
+        "scene.list", {}, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+    if not result.ok:
+        return result
+    folder = rt.project_root / proposals.REPORTS
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_text(json.dumps(result.outputs, ensure_ascii=False, indent=1), encoding="utf-8")
+    return Result(True, f"报告已导出：{path.name}", {"report": path.relative_to(rt.project_root).as_posix()})
+
+
+_PLAN_ID = Param("plan_id", "str", "计划编号", required=True)
+_BRIEF = Param("brief", "str", "需求", required=True)
+
+_OPS = [
+    Operation(
+        id="plan.propose",
+        label="提出计划",
+        description="提交计划等待人工批准；steps_json 为 JSON 数组，每项含 op 与 params",
+        params=(
+            Param("title", "str", "计划名称", required=True),
+            Param("steps_json", "str", "步骤（JSON）", required=True),
+        ),
+        run=_propose,
+        undo=False,
+    ),
+    Operation(
+        id="plan.generate",
+        label="生成计划",
+        description="由本机模型把需求规划为已登记操作的步骤，并提交待批准",
+        params=(_BRIEF, Param("context", "str", "附加资料，仅供参考", default="")),
+        run=_generate,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.revise",
+        label="提交修改",
+        description="按新需求重新规划，原计划标为已修改",
+        params=(_PLAN_ID, _BRIEF),
+        run=_revise,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.approve",
+        label="批准计划",
+        description="人工批准计划，之后 Agent 才能执行其步骤",
+        params=(_PLAN_ID,),
+        run=_state_change(
+            "plan.approve", lambda p: _need(p, p.status == "proposed", "只能批准待审计划"), "已批准"
+        ),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.reject",
+        label="放弃计划",
+        description="人工放弃待审计划",
+        params=(_PLAN_ID,),
+        run=_state_change(
+            "plan.reject", lambda p: _need(p, p.status == "proposed", "只能放弃待审计划"), "已放弃"
+        ),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.pause",
+        label="暂停",
+        description="人工暂停计划",
+        params=(_PLAN_ID,),
+        run=_state_change("plan.pause", lambda p: _need(p, not p.paused, "已暂停"), "已暂停"),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.resume",
+        label="继续",
+        description="人工恢复已暂停的计划",
+        params=(_PLAN_ID,),
+        run=_state_change(
+            "plan.resume",
+            lambda p: _need(p, p.paused and p.owner == "agent", "当前不能继续"),
+            "已继续",
+        ),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.takeover",
+        label="接管计划",
+        description="人工接管：Agent 停止执行该计划",
+        params=(_PLAN_ID,),
+        run=_state_change("plan.takeover", lambda p: None, "已接管"),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.stop",
+        label="停止",
+        description="人工停止尚未执行完的计划",
+        params=(_PLAN_ID,),
+        run=_state_change(
+            "plan.stop",
+            lambda p: _need(p, p.status in ("proposed", "approved"), "只能停止未完成的计划"),
+            "已停止",
+        ),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="plan.run_next",
+        label="执行下一步",
+        description="执行已批准计划的下一步",
+        params=(_PLAN_ID,),
+        run=_run_next,
+        undo=False,
+    ),
+    Operation(
+        id="plan.replay",
+        label="回放演示",
+        description="在独立的 Blender 进程中打开该计划的回放",
+        params=(_PLAN_ID,),
+        run=_replay,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="mcp.read_proposal",
+        label="读取待审提案",
+        description="读取 MCP 服务排队的一条提案",
+        params=(Param("name", "str", "提案文件名", required=True),),
+        run=_mcp_read,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="mcp.apply_proposal",
+        label="审核并应用提案",
+        description="把提案转为待批准计划，并归档提案文件",
+        params=(Param("name", "str", "提案文件名", required=True),),
+        run=_mcp_apply,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="mcp.export_report",
+        label="导出场景报告",
+        description="导出当前场景快照，供 MCP 客户端读取",
+        params=(),
+        run=_mcp_export,
+        undo=False,
+        agent=False,
+    ),
+]
+
+for _op in _OPS:
+    REGISTRY.add(_op)

@@ -42,3 +42,16 @@ def test_every_operation_registers_in_blender(enabled):
     ]
     assert not missing, missing
     assert all(idname(op).count(".") == 1 for op in REGISTRY.all())
+
+
+def test_tool_schema_exported_for_mcp(enabled):
+    import json
+
+    from mrelay.agent import logic
+    from mrelay.core.ops import REGISTRY
+
+    schema = Path(enabled.project_root) / ".mrelay" / "tool_schemas.json"
+    logic.export_tool_schemas(REGISTRY, schema)
+    assert schema.is_file()
+    names = {tool["name"] for tool in json.loads(schema.read_text(encoding="utf-8"))["tools"]}
+    assert "plan.run_next" in names and "plan.approve" not in names

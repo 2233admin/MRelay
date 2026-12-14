@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Skill direct actions mapped to registered operation ids; skills without one are listed in DROPPED."""
+
+from __future__ import annotations
+
+ACTIONS: dict[str, str] = {
+    "mesh-editing": "geometry.add_modifier",
+    "product-rendering": "shots.still",
+    "scene-replication": "sheet.add_image",
+    "ai-studio-asset-loader": "project.import_file",
+    "create-agent-content": "skills.save_content",
+    "create-role": "skills.save_content",
+    "create-team": "skills.save_content",
+    "create-command-set": "skills.save_content",
+    "create-workflow": "skills.save_content",
+}
+
+DROPPED = (
+    "scene-health-check",
+    "render-troubleshooting",
+    "blender-scripting-guidelines",
+    "uv-and-texture-baking",
+    "material-authoring",
+    "animation-keyframes",
+    "node-graph-editing",
+    "addon-development",
+    "computer-use",
+)
+
+
+def op_for(skill: str) -> str:
+    key = skill.removeprefix("bundled/")
+    if key not in ACTIONS:
+        raise ValueError(f"技能 {key} 没有可执行的直接动作")
+    return ACTIONS[key]

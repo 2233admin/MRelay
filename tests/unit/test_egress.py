@@ -2,7 +2,8 @@ import http.server
 import threading
 
 import pytest
-from core import audit, egress
+
+from mrelay.core import audit, egress
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
