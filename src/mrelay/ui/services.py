@@ -3,7 +3,7 @@ from __future__ import annotations
 import bpy
 
 from ..blender import prefs
-from .common import Sidebar, draw_log, log_dir
+from .common import Sidebar, draw_log, log_dir, op
 
 
 class MRELAY_PT_services_settings(bpy.types.Panel):
@@ -40,6 +40,7 @@ class MRELAY_PT_services(Sidebar, bpy.types.Panel):
         )
         col.label(text=f"本机端口：{p.loopback_ports or '无'}", icon="LINKED")
         col.label(text=f"外网白名单：{p.remote_hosts or '无'}", icon="WORLD")
+        op(layout, "generation.check_services")
         row = layout.row(align=True)
         row.popover("MRELAY_PT_services_settings", text="端口与白名单", icon="PREFERENCES")
         row.operator("wm.path_open", text="", icon="FILEBROWSER").filepath = str(log_dir())

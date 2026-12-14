@@ -72,3 +72,38 @@ def test_grade_and_relief(enabled):
     relief = _run("lookdev.relief_mesh", source=str(src), strength=1.0)
     assert relief.ok, relief.message
     assert any(obj.name.startswith("MRelay") and obj.type == "MESH" for obj in bpy.context.scene.objects)
+
+
+def test_replace_region_writes_into_lookdev(enabled):
+    root = Path(enabled.project_root)
+    source = _write_png(root, "replace-src.png", 48, 32)
+    result = _run(
+        "lookdev.replace_region",
+        source=str(source),
+        brush_x=0.5,
+        brush_y=0.5,
+        brush_radius=0.3,
+        fill="COLOR",
+        color="#00ff00",
+    )
+    assert result.ok, result.message
+    out = Path(result.outputs["path"])
+    assert out.is_file() and out.is_relative_to(root / "lookdev")
+    image = bpy.data.images.load(str(out), check_existing=False)
+    try:
+        width, height = image.size
+        assert (width, height) == (48, 32)
+        pixels = np.empty(width * height * 4, dtype=np.float32)
+        image.pixels.foreach_get(pixels)
+        centre = pixels.reshape(height, width, 4)[height // 2, width // 2]
+        assert centre[0] < 0.01 and centre[1] > 0.99 and centre[2] < 0.01
+    finally:
+        bpy.data.images.remove(image)
+
+
+def test_replace_region_rejects_mismatched_mask_and_missing_image(enabled):
+    root = Path(enabled.project_root)
+    source = _write_png(root, "replace-big.png", 48, 32)
+    small = _write_png(root, "replace-small.png", 16, 16)
+    assert not _run("lookdev.replace_region", source=str(source), mask=str(small)).ok
+    assert not _run("lookdev.replace_region", source=str(source), fill="IMAGE").ok

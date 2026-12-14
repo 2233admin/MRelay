@@ -22,6 +22,9 @@ def test_scene_ops_are_registered():
         "scene.rename",
         "scene.switch",
         "scene.link_origin",
+        "scene.link_selected",
+        "scene.open_map",
+        "scene.sync_map",
         "scene.save_card",
         "sheet.new",
         "sheet.arrange",
@@ -116,3 +119,64 @@ def test_link_origin_cycle_rejected_in_logic():
 
     with pytest.raises(ValueError):
         logic.set_origin({"A": None, "B": "A"}, "A", "B")
+
+
+def test_link_selected_shares_the_object_and_sets_origin(enabled):
+    base = bpy.context.scene
+    assert bpy.ops.mrelay.scene_new(name="链接目标") == {"FINISHED"}
+    target = bpy.data.scenes["链接目标"]
+    obj = bpy.data.objects.new("链接立方", bpy.data.meshes.new("链接立方"))
+    base.collection.objects.link(obj)
+    for other in bpy.context.view_layer.objects:
+        other.select_set(False)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    assert bpy.ops.mrelay.scene_link_selected(target="链接目标") == {"FINISHED"}
+    assert target.objects.get("链接立方") == obj
+    assert target.objects.get("链接立方").data == obj.data
+    assert target.get("mr_flow") == base
+    assert bpy.ops.mrelay.scene_link_selected(target="链接目标") == {"FINISHED"}
+    assert len(target.collection.objects) == 1
+    with pytest.raises(RuntimeError):
+        bpy.ops.mrelay.scene_link_selected(target=base.name)
+
+
+def test_link_selected_needs_a_selection(enabled):
+    assert bpy.ops.mrelay.scene_new(name="空选目标") == {"FINISHED"}
+    for other in bpy.context.view_layer.objects:
+        other.select_set(False)
+    with pytest.raises(RuntimeError):
+        bpy.ops.mrelay.scene_link_selected(target="空选目标")
+
+
+def _has_flow(tree, source, target):
+    return any(link.from_node == source and link.to_node == target for link in tree.links)
+
+
+def test_space_map_sync_keeps_positions_and_planning_links_inert(enabled):
+    from mrelay.scene import space_map
+
+    base = bpy.context.scene
+    assert bpy.ops.mrelay.scene_new(name="地图子场景") == {"FINISHED"}
+    child = bpy.data.scenes["地图子场景"]
+    assert bpy.ops.mrelay.scene_link_origin(child=child.name, parent=base.name) == {"FINISHED"}
+    result = REGISTRY.invoke("scene.sync_map", {}, bpy.context, actor="human")
+    assert result.ok, result.message
+    tree = next(t for t in bpy.data.node_groups if t.bl_idname == space_map.TREE)
+    assert tree.use_fake_user
+    nodes = {n.scene_ref.name: n for n in tree.nodes if n.bl_idname == space_map.NODE}
+    assert set(nodes) == {s.name for s in bpy.data.scenes}
+    assert _has_flow(tree, nodes[base.name], nodes[child.name])
+    nodes[base.name].location = (123, 45)
+    tree.links.new(nodes[child.name].outputs[1], nodes[base.name].inputs[1])
+    before = len(bpy.data.scenes)
+    again = REGISTRY.invoke("scene.sync_map", {}, bpy.context, actor="human")
+    assert again.ok
+    assert len(bpy.data.scenes) == before
+    assert tuple(nodes[base.name].location) == (123, 45)
+    assert any(link.to_socket == nodes[base.name].inputs[1] for link in tree.links)
+    assert _has_flow(tree, nodes[base.name], nodes[child.name])
+
+
+def test_open_map_needs_a_window_area(enabled):
+    assert not REGISTRY.invoke("scene.open_map", {}, bpy.context, actor="human").ok

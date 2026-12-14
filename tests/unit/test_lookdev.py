@@ -131,3 +131,76 @@ def test_texture_source_limits():
     for args in [(15, 64, 4, False), (64, 64, 3, False), (64, 64, 4, True)]:
         with pytest.raises(ValueError):
             logic.check_texture_source(*args)
+
+
+def _rgba(height, width, seed):
+    return np.random.default_rng(seed).random((height, width, 4), dtype=np.float32)
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("size", [(16, 16), (24, 40), (33, 17)])
+def test_replace_mask_keeps_alpha_and_outside_pixels(seed, size):
+    rng = np.random.default_rng(100 + seed)
+    h, w = size
+    rgba = _rgba(h, w, seed)
+    mask = (rng.random((h, w)) < 0.4).astype(np.float32)
+    color = logic.parse_color(rng.random(3).tolist())
+    out = logic.replace_region(rgba, mask, color)
+    assert out.shape == rgba.shape and out.dtype == np.float32
+    assert np.array_equal(out[..., 3], rgba[..., 3])
+    outside = mask == 0
+    assert out[outside].tobytes() == rgba[outside].tobytes()
+    inside = mask == 1
+    assert np.array_equal(out[inside][:, :3], np.broadcast_to(color, (int(inside.sum()), 3)))
+
+
+def test_replace_soft_weight_stays_between_source_and_fill():
+    rgba = _rgba(20, 20, 7)
+    weight = np.linspace(0, 1, 400, dtype=np.float32).reshape(20, 20)
+    fill = np.array([0.2, 0.6, 0.9], dtype=np.float32)
+    out = logic.replace_region(rgba, weight, fill)
+    low = np.minimum(rgba[..., :3], fill)
+    high = np.maximum(rgba[..., :3], fill)
+    assert (out[..., :3] >= low - 1e-6).all() and (out[..., :3] <= high + 1e-6).all()
+
+
+def test_replace_image_fill_and_size_checks():
+    rgba = _rgba(12, 18, 1)
+    weight = np.ones((12, 18), dtype=np.float32)
+    image = _rgba(12, 18, 2)[..., :3]
+    assert np.array_equal(logic.replace_region(rgba, weight, image)[..., :3], image)
+    with pytest.raises(ValueError, match="同尺寸"):
+        logic.replace_region(rgba, np.ones((12, 17), dtype=np.float32), image)
+    with pytest.raises(ValueError, match="同尺寸"):
+        logic.replace_region(rgba, weight, _rgba(12, 17, 3)[..., :3])
+
+
+@pytest.mark.parametrize("size", [(16, 16), (30, 50)])
+def test_brush_core_is_fill_and_outside_is_untouched(size):
+    h, w = size
+    rgba = _rgba(h, w, 4)
+    weight = logic.brush_weight(h, w, 0.4, 0.6, 0.3)
+    assert weight.shape == (h, w)
+    assert float(weight.min()) >= 0 and float(weight.max()) <= 1
+    assert (weight == 1).any() and (weight == 0).any()
+    color = np.array([0.1, 0.5, 0.9], dtype=np.float32)
+    out = logic.replace_region(rgba, weight, color)
+    core, outside = weight == 1, weight == 0
+    assert np.array_equal(out[core][:, :3], np.broadcast_to(color, (int(core.sum()), 3)))
+    assert out[outside].tobytes() == rgba[outside].tobytes()
+
+
+def test_brush_rejects_bad_geometry():
+    with pytest.raises(ValueError):
+        logic.brush_weight(8, 8, 1.5, 0.5, 0.2)
+    with pytest.raises(ValueError):
+        logic.brush_weight(8, 8, 0.5, 0.5, 0)
+
+
+def test_parse_color_accepts_hex_and_unit_floats():
+    assert np.allclose(logic.parse_color("#ff5214"), [1.0, 0x52 / 255, 0x14 / 255])
+    assert np.allclose(logic.parse_color("0.1,0.2,0.3"), [0.1, 0.2, 0.3])
+    assert np.allclose(logic.parse_color((0.0, 0.5, 1.0)), [0.0, 0.5, 1.0])
+    for bad in ("#abc", "2,0,0", "red", (0.1, 0.2)):
+        with pytest.raises(ValueError):
+            logic.parse_color(bad)

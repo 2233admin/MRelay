@@ -25,11 +25,11 @@ def _source(value: str) -> Path:
     return path
 
 
-def _load_pixels(path: Path) -> np.ndarray:
+def _load_pixels(path: Path, check=logic.check_texture_source) -> np.ndarray:
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         width, height = image.size
-        logic.check_texture_source(width, height, image.channels, image.is_float)
+        check(width, height, image.channels, image.is_float)
         pixels = np.empty(width * height * 4, dtype=np.float32)
         image.pixels.foreach_get(pixels)
         return pixels.reshape(height, width, 4)
@@ -124,6 +124,28 @@ def _grade(ctx, v):
     return Result(True, f"新图已保存 {path}", {"path": str(path), "source": str(source)})
 
 
+def _replace_region(ctx, v):
+    source = _source(v["source"])
+    rgba = logic.upright(_load_pixels(source, logic.check_replace_source))
+    height, width = rgba.shape[:2]
+    if v["mask"]:
+        weight = logic.upright(_load_pixels(_source(v["mask"]), logic.check_replace_source))[..., 0]
+    else:
+        weight = logic.brush_weight(height, width, v["brush_x"], v["brush_y"], v["brush_radius"])
+    if v["fill"] == "IMAGE":
+        if not v["fill_image"]:
+            raise ValueError("替换方式为图像时需要替换图")
+        fill = logic.upright(_load_pixels(_source(v["fill_image"]), logic.check_replace_source))[..., :3]
+    else:
+        fill = logic.parse_color(v["color"])
+    out = logic.replace_region(rgba, weight, fill)
+    root = prefs.project_root()
+    path = inside(root / "lookdev" / f"{source.stem}-replace-{uuid4().hex[:8]}.png", root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(logic.encode_png(out, color=True))
+    return Result(True, f"新图已保存 {path}", {"path": str(path), "source": str(source)})
+
+
 def _relief(ctx, v):
     source = _source(v["source"])
     pixels = _load_pixels(source)
@@ -179,6 +201,32 @@ REGISTRY.add(
             Param("strength", "float", "强度", default=1.0, min=0.01, max=5),
         ),
         run=_grade,
+        undo=False,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.replace_region",
+        label="局部替换",
+        description="圆形笔刷或黑白蒙版圈定白色区域，用颜色或同尺寸图像替换，保留透明度，存入 lookdev",
+        params=(
+            Param("source", "path", "原图（项目目录内）", required=True),
+            Param("mask", "path", "黑白蒙版，白色为替换区域；留空用笔刷", default="", subtype="FILE_PATH"),
+            Param("brush_x", "float", "笔刷横向位置，左为 0", default=0.5, min=0, max=1),
+            Param("brush_y", "float", "笔刷纵向位置，上为 0", default=0.5, min=0, max=1),
+            Param("brush_radius", "float", "笔刷半径，相对短边", default=0.2, min=0.001, max=1),
+            Param("fill", "enum", "替换方式", default="COLOR", choices=logic.REPLACE_FILLS),
+            Param("color", "str", "替换颜色，#RRGGBB", default="#ff5214"),
+            Param(
+                "fill_image",
+                "path",
+                "替换图（同尺寸，替换方式为图像时必填）",
+                default="",
+                subtype="FILE_PATH",
+            ),
+        ),
+        run=_replace_region,
         undo=False,
     )
 )

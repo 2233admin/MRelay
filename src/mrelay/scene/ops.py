@@ -38,13 +38,13 @@ def _target(context, name: str) -> bpy.types.Scene:
     return _scene(name) if name else context.scene
 
 
-def _origin(scene: bpy.types.Scene) -> bpy.types.Scene | None:
+def origin_of(scene: bpy.types.Scene) -> bpy.types.Scene | None:
     source = scene.get("mr_flow")
     return source if isinstance(source, bpy.types.Scene) else None
 
 
 def _origins() -> dict[str, str | None]:
-    return {s.name: (origin.name if (origin := _origin(s)) else None) for s in bpy.data.scenes}
+    return {s.name: (origin.name if (origin := origin_of(s)) else None) for s in bpy.data.scenes}
 
 
 def _picked(value: str) -> Path:
@@ -183,11 +183,37 @@ def _link_origin(context, values):
     return Result(True, "已更新来源", {"scene": child.name, "origin": parent.name if parent else ""})
 
 
+def _link_selected(context, values):
+    target = _scene(values["target"])
+    source = context.scene
+    if target == source:
+        raise ValueError("目标场景不能是当前场景")
+    selected = list(context.selected_objects)
+    if not selected:
+        raise ValueError("请先选择要链接的物体")
+    added = [obj for obj in selected if obj.name not in target.objects]
+    for obj in added:
+        target.collection.objects.link(obj)
+    note = ""
+    if added:
+        try:
+            logic.set_origin(_origins(), target.name, source.name)
+        except ValueError:
+            note = "，保留原来源以避免循环"
+        else:
+            target["mr_flow"] = source
+    return Result(
+        True,
+        f"已链接 {len(added)} 个物体到 {target.name}{note}",
+        {"scene": target.name, "linked": len(added)},
+    )
+
+
 def _list(context, values):
     rows = [
         {
             "name": s.name,
-            "origin": origin.name if (origin := _origin(s)) else "",
+            "origin": origin.name if (origin := origin_of(s)) else "",
             "objects": len(s.objects),
             "cards": len(s.mrelay_board.cards),
         }
@@ -335,6 +361,16 @@ REGISTRY.add(
             Param("parent", "str", "来源场景名，留空解除", default=""),
         ),
         run=_link_origin,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="scene.link_selected",
+        label="链接所选物体到场景",
+        description="把当前场景选中的物体链接到另一个场景，共享数据；目标场景的来源设为当前场景",
+        params=(Param("target", "str", "目标场景名", required=True),),
+        run=_link_selected,
+        agent=False,
     )
 )
 REGISTRY.add(

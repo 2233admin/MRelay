@@ -61,3 +61,17 @@ def clamp_resolution(width: int, height: int) -> tuple[int, int]:
 
 def card_title(title: str, body: str) -> str:
     return title.strip() or body[:20]
+
+
+def map_slot(index: int) -> tuple[int, int]:
+    """Node position for the index-th scene added to the space map: three columns, growing down."""
+    return (index % 3) * 310, -(index // 3) * 300
+
+
+def flow_pairs(origins: Mapping[str, str | None]) -> list[tuple[str, str]]:
+    """(origin, scene) for every scene whose origin is another scene in the map, in name order."""
+    return [
+        (origin, child)
+        for child, origin in sorted(origins.items())
+        if origin is not None and origin != child and origin in origins
+    ]

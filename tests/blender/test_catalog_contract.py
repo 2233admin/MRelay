@@ -51,3 +51,24 @@ def test_not_drawn_ids_are_registered(enabled):
     for ident in catalog.NOT_DRAWN:
         if module_present(ident):
             REGISTRY.get(ident)
+
+
+RESTORED = {
+    "lookdev.replace_region",
+    "generation.list_models",
+    "generation.check_services",
+    "scene.link_selected",
+    "scene.open_map",
+    "scene.sync_map",
+}
+
+
+def test_restored_operations_are_drawn_and_checked_strictly(enabled):
+    from mrelay.core.ops import REGISTRY
+
+    assert RESTORED <= catalog.EXPECTED
+    assert not (RESTORED & (PENDING | catalog.NOT_DRAWN))
+    for ident in RESTORED:
+        assert module_present(ident), ident
+        assert REGISTRY.get(ident).id == ident
+    assert catalog.ENTRIES["interaction.drop_in"].label == "模型落地"

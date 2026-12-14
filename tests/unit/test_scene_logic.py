@@ -45,3 +45,14 @@ def test_plane_and_resolution_limits():
 def test_card_title_defaults_to_body_prefix():
     assert logic.card_title("  ", "x" * 30) == "x" * 20
     assert logic.card_title(" 茶杯 ", "body") == "茶杯"
+
+
+def test_map_slot_fills_three_columns_downward():
+    assert logic.map_slot(0) == (0, 0)
+    assert logic.map_slot(2) == (620, 0)
+    assert logic.map_slot(3) == (0, -300)
+
+
+def test_flow_pairs_skip_roots_missing_and_self_origins():
+    origins = {"a": None, "b": "a", "c": "b", "d": "gone", "e": "e"}
+    assert logic.flow_pairs(origins) == [("a", "b"), ("b", "c")]

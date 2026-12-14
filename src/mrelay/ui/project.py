@@ -3,7 +3,8 @@ from __future__ import annotations
 import bpy
 
 from ..blender import prefs
-from .common import Sidebar, draw_log, op, pending, result_line, scene_origin
+from ..scene.ops import origin_of
+from .common import Sidebar, draw_log, op, pending, result_line
 
 
 class MRELAY_PT_project(Sidebar, bpy.types.Panel):
@@ -39,7 +40,11 @@ class MRELAY_PT_project_scene(Sidebar, bpy.types.Panel):
         row = layout.row(align=True)
         op(row, "scene.rename")
         op(row, "scene.link_origin")
-        origin = scene_origin(context.scene)
+        op(layout, "scene.link_selected")
+        row = layout.row(align=True)
+        op(row, "scene.open_map")
+        op(row, "scene.sync_map")
+        origin = origin_of(context.scene)
         if origin is not None:
             op(layout, "scene.switch", text=f"返回 {origin.name}", scene=origin.name)
         result_line(layout, "scene")

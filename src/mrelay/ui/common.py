@@ -78,16 +78,6 @@ def runs_in_order() -> list[dict]:
     return cache.get(log_dir() / LOGS["RUNS"], full=True)
 
 
-def scene_origin(scene):
-    """M1 keeps the origin on the scene; read it through scene.ops so the storage stays M1's."""
-    try:
-        from ..scene import ops as scene_ops
-    except ImportError:
-        return None
-    reader = getattr(scene_ops, "origin_of", None) or getattr(scene_ops, "_origin", None)
-    return reader(scene) if reader else None
-
-
 def result_line(layout, key: str):
     """Keeps the last failure of this section visible until a later run of the section succeeds."""
     ids = {e.id for e in catalog.SECTIONS[key]}
