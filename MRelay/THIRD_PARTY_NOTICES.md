@@ -141,4 +141,3 @@ MRelay incorporates and adapts the following Tripo InfHeartOS modules under GPL-
 - studio/agent/skills/{invocation,parser,registry,models}.py and selected bundled SKILL.md files and references
 - studio/agent/mcp/{client,windows_job,errors,runtime_env}.py for the stdio client
 - studio/gui/display_scale.py for Blender display scaling
-- studio/agent/ui/composer_layout.py and studio/gui/components/floating_panel.py for the in-viewport workbench layout and placement

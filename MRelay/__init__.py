@@ -122,9 +122,6 @@ if bpy is not None:
     def make_mark():
         global icons
         icons = previews.new()
-        logo=Path(__file__).parent/'workbench'/'mihoyo.png'
-        if logo.is_file() and not bpy.app.background:
-            icons.load("brand",str(logo),'IMAGE')
         mark = icons.new("M")
         for size, prop in [(32,'icon'),(96,'image')]:
             rgba=[]
@@ -144,9 +141,9 @@ if bpy is not None:
     from .production import shots,crew,assistant_tools
     from .production import studio
     from . import automation,interaction,scheduling,conversation,generation
-    from . import skills,mcp,workbench
+    from . import skills,mcp
     from .automation import replay
-    modules=(studio,skills,mcp,conversation,automation,replay,scheduling,interaction,usd_io,composition,modeling,shots,passes,generation,space_map,board,layout_tools,texture,imaging,assistant_tools,exchange,workbench)
+    modules=(studio,skills,mcp,conversation,automation,replay,scheduling,interaction,usd_io,composition,modeling,shots,passes,generation,space_map,board,layout_tools,texture,imaging,assistant_tools,exchange)
     from bpy.props import CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
 
     class MR_PG_entry(bpy.types.PropertyGroup):

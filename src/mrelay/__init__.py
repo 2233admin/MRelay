@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+from . import ui
 from .blender import operators, prefs
 from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
 from .generation import ops as _generation_ops  # noqa: F401  registers operations
@@ -8,7 +9,6 @@ from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
-from .ui import panels
 
 
 def register():
@@ -16,11 +16,11 @@ def register():
     _scene_ops.register()
     interaction_ops.register()
     operators.register()
-    panels.register()
+    ui.register()
 
 
 def unregister():
-    panels.unregister()
+    ui.unregister()
     operators.unregister()
     interaction_ops.unregister()
     _scene_ops.unregister()

@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import bpy
+
+from . import logic
+from .common import Sidebar, op, op_label, pending, result_line, runs, runs_in_order
+
+MAX_STEPS = 12
+STEP_ICONS = {"done": "CHECKMARK", "running": "PLAY", "failed": "ERROR"}
+STATE_TEXT = {
+    "review": "待审阅",
+    "running": "执行中",
+    "paused": "已暂停",
+    "human": "已接管",
+    "done": "已完成",
+    "failed": "失败",
+    "rejected": "已放弃",
+}
+ACTIVE = ("review", "running", "paused", "human")
+
+
+def step_label(step: dict) -> str:
+    return op_label(str(step.get("op", ""))) or "未知步骤"
+
+
+def draw_plan(layout, plan: dict):
+    steps = plan["steps"]
+    done = sum(1 for s in steps if s["status"] == "done")
+    state = plan["state"]
+    layout.label(text=f"{STATE_TEXT.get(state, state)} · {done} / {len(steps)} 步", icon="PRESET")
+    if plan["title"]:
+        layout.label_multiline(text=str(plan["title"]), max_lines=3)
+    if state in ("running", "paused", "human") and steps:
+        layout.progress(factor=done / len(steps), text=f"{done} / {len(steps)}")
+    col = layout.column(align=True)
+    for i, step in enumerate(steps[:MAX_STEPS], 1):
+        col.label(text=f"{i}. {step_label(step)}", icon=STEP_ICONS.get(step["status"], "DOT"))
+    if len(steps) > MAX_STEPS:
+        col.label(text=f"另有 {len(steps) - MAX_STEPS} 步")
+    pid = {"plan_id": plan["plan_id"]}
+    if state == "review":
+        row = layout.row(align=True)
+        op(row, "plan.approve", **pid)
+        op(row, "plan.revise", **pid)
+        op(layout, "plan.reject", **pid)
+    elif state in ("running", "paused"):
+        op(layout, "plan.run_next" if state == "running" else "plan.resume", **pid)
+        row = layout.row(align=True)
+        if state == "running":
+            op(row, "plan.pause", **pid)
+        op(row, "plan.takeover", **pid)
+        op(row, "plan.revise", **pid)
+
+
+class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
+    bl_label = "Agent"
+    bl_order = 2
+
+    def draw_header(self, context):
+        self.layout.label(icon="COMMUNITY")
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "plan"):
+            return
+        plan = logic.latest_plan(runs_in_order())
+        if plan and plan["state"] in ACTIVE:
+            draw_plan(layout, plan)
+            if plan["state"] != "human":
+                result_line(layout, "plan")
+                return
+        if plan and plan["state"] not in ACTIVE:
+            layout.label(text=f"上次计划{STATE_TEXT[plan['state']]}", icon="INFO")
+        op(layout, "plan.draft")
+        if plan and plan["state"] in ("done", "failed", "human"):
+            op(layout, "plan.replay", plan_id=plan["plan_id"])
+        result_line(layout, "plan")
+
+
+class Child(Sidebar):
+    bl_parent_id = "MRELAY_PT_agent"
+    bl_options = {"DEFAULT_CLOSED"}
+
+
+class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
+    bl_label = "对话"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "chat"):
+            return
+        row = layout.row(align=True)
+        op(row, "conversation.new")
+        op(row, "conversation.search")
+        op(row, "conversation.resume")
+        reply = logic.latest_reply(runs())
+        if reply:
+            layout.box().label_multiline(text=reply, max_lines=12)
+        row = layout.row(align=True)
+        op(row, "conversation.send")
+        op(row, "conversation.cancel")
+        row = layout.row(align=True)
+        op(row, "conversation.draft")
+        op(row, "conversation.to_plan")
+        result_line(layout, "chat")
+
+
+class MRELAY_PT_agent_skills(Child, bpy.types.Panel):
+    bl_label = "技能"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "skills"):
+            return
+        row = layout.row(align=True)
+        op(row, "skills.run")
+        op(row, "skills.reload", text="")
+        row = layout.row(align=True)
+        op(row, "skills.use_for_plan")
+        op(row, "skills.fill_chat")
+        result_line(layout, "skills")
+
+
+class MRELAY_PT_agent_schedule(Child, bpy.types.Panel):
+    bl_label = "定时"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "schedule"):
+            return
+        hint = layout.row()
+        hint.active = False
+        hint.label(text="到点只生成计划，批准后才执行")
+        row = layout.row(align=True)
+        op(row, "scheduling.add")
+        op(row, "scheduling.toggle")
+        row = layout.row(align=True)
+        op(row, "scheduling.run_now")
+        op(row, "scheduling.remove")
+        result_line(layout, "schedule")
+
+
+class MRELAY_PT_agent_mcp(Child, bpy.types.Panel):
+    bl_label = "MCP"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "mcp"):
+            return
+        op(layout, "mcp.export_report")
+        row = layout.row(align=True)
+        op(row, "mcp.read_proposal")
+        op(row, "mcp.apply_proposal")
+        result_line(layout, "mcp")
+
+
+class MRELAY_PT_agent_demo(Child, bpy.types.Panel):
+    bl_label = "演示与标注"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "demo"):
+            return
+        row = layout.row(align=True)
+        op(row, "interaction.set_recording#on")
+        op(row, "interaction.set_recording#off")
+        op(layout, "interaction.snapshot_selection")
+        row = layout.row(align=True)
+        active = context.active_object
+        op(row, "interaction.cue_object", **({"object": active.name} if active else {}))
+        op(row, "interaction.cue_point")
+        op(layout, "interaction.drop_in")
+        row = layout.row(align=True)
+        op(row, "interaction.play")
+        op(row, "interaction.pause")
+        op(row, "interaction.resume")
+        op(row, "interaction.stop")
+        row = layout.row(align=True)
+        op(row, "interaction.step#previous")
+        op(row, "interaction.step#next")
+        op(row, "interaction.clear_steps")
+        result_line(layout, "demo")
+
+
+classes = (
+    MRELAY_PT_agent,
+    MRELAY_PT_agent_chat,
+    MRELAY_PT_agent_skills,
+    MRELAY_PT_agent_schedule,
+    MRELAY_PT_agent_mcp,
+    MRELAY_PT_agent_demo,
+)

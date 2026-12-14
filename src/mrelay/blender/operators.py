@@ -8,6 +8,7 @@ from ..core.ops import REGISTRY, Operation, Param
 from . import prefs
 
 _classes: list[type] = []
+after_run: list = []
 
 
 def idname(op: Operation) -> str:
@@ -40,7 +41,27 @@ def _prop(p: Param):
     return bpy.props.StringProperty(default=p.default or "", **kw)
 
 
+def needs_dialog(op: Operation, given=()) -> bool:
+    """Undoable ops run at once and are tweaked in Adjust Last Operation; others ask first."""
+    return any(p.name not in given and (p.required or not op.undo) for p in op.params)
+
+
+def redraw_sidebars(context):
+    for window in getattr(context.window_manager, "windows", ()):
+        for area in window.screen.areas if window.screen else ():
+            if area.type == "VIEW_3D":
+                for region in area.regions:
+                    if region.type == "UI":
+                        region.tag_redraw()
+
+
 def _make(op: Operation) -> type:
+    def invoke(self, context, event):
+        given = {p.name for p in op.params if self.properties.is_property_set(p.name)}
+        if needs_dialog(op, given):
+            return context.window_manager.invoke_props_dialog(self, title=op.label)
+        return self.execute(context)
+
     def execute(self, context):
         values = {p.name: getattr(self, p.name) for p in op.params}
         result = REGISTRY.invoke(
@@ -48,6 +69,9 @@ def _make(op: Operation) -> type:
         )
         if result.message:
             self.report({"INFO"} if result.ok else {"ERROR"}, result.message)
+        for hook in after_run:
+            hook(context)
+        redraw_sidebars(context)
         return {"FINISHED"} if result.ok else {"CANCELLED"}
 
     return type(
@@ -60,6 +84,7 @@ def _make(op: Operation) -> type:
             "bl_options": {"REGISTER", "UNDO"} if op.undo else {"REGISTER"},
             "__annotations__": {p.name: _prop(p) for p in op.params},
             "execute": execute,
+            "invoke": invoke,
         },
     )
 

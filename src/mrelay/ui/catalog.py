@@ -1,0 +1,218 @@
+"""Every operation the panels draw, grouped by the panel that draws it. Labels are the UI's own wording.
+
+Module of each id: project/scene/sheet/geometry M1, shots/lookdev/interaction M2, plan/conversation/skills/
+scheduling/mcp M3 (contract in docs/设计规范.md), generation M4, delivery M5.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Entry:
+    key: str
+    label: str
+    icon: str
+    props: dict = field(default_factory=dict, compare=False, hash=False)
+
+    @property
+    def id(self) -> str:
+        return self.key.split("#", 1)[0]
+
+
+def _e(key, label, icon, **props):
+    return Entry(key, label, icon, props)
+
+
+SECTIONS: dict[str, tuple[Entry, ...]] = {
+    "project": (_e("project.set_root", "设置项目目录", "FILE_FOLDER"),),
+    "scene": (
+        _e("scene.new", "新建场景", "ADD"),
+        _e("scene.duplicate", "复制为独立副本", "DUPLICATE"),
+        _e("scene.rename", "重命名场景", "GREASEPENCIL"),
+        _e("scene.link_origin", "设置来源场景", "LINKED"),
+        _e("scene.switch", "返回来源场景", "BACK"),
+    ),
+    "assets": (
+        _e("project.ingest_inbox", "收取文件", "IMPORT"),
+        _e("project.import_file", "导入文件", "FILEBROWSER"),
+        _e("project.snapshot#glb", "保存所选网格", "EXPORT", mode="EXPORT_GLB"),
+        _e("project.snapshot#render", "渲染当前相机", "RENDER_STILL", mode="RENDER"),
+        _e("project.import_result", "导入当前场景", "IMPORT"),
+        _e("project.import_result#separate", "在新场景打开", "SCENE_DATA", separate=True),
+    ),
+    "board": (
+        _e("sheet.new", "新建画板场景", "IMAGE_REFERENCE"),
+        _e("sheet.add_image", "添加到当前画板", "ADD"),
+        _e("sheet.arrange", "排列画板", "SNAP_GRID"),
+    ),
+    "model": (
+        _e("geometry.add_primitive", "添加基础几何", "MESH_CUBE"),
+        _e("geometry.add_modifier#mirror", "镜像", "MOD_MIRROR", kind="MIRROR"),
+        _e("geometry.add_modifier#bevel", "倒角", "MOD_BEVEL", kind="BEVEL"),
+        _e("geometry.add_modifier#solidify", "实体化", "MOD_SOLIDIFY", kind="SOLIDIFY"),
+        _e("geometry.add_modifier#array", "线性阵列", "MOD_ARRAY", kind="ARRAY"),
+        _e("geometry.add_modifier#boolean", "添加布尔", "MOD_BOOLEAN", kind="BOOLEAN"),
+    ),
+    "shots": (
+        _e("shots.create_shot#static", "定机", "CAMERA_DATA", mode="static"),
+        _e("shots.create_shot#orbit", "环绕", "CON_FOLLOWPATH", mode="orbit"),
+        _e("shots.create_shot#dolly", "推拉", "CON_FOLLOWPATH", mode="dolly"),
+        _e("shots.create_shot#truck", "横移", "CON_FOLLOWPATH", mode="truck"),
+        _e("shots.preview_range", "设置镜头区间", "PREVIEW_RANGE"),
+        _e("shots.cut", "在当前帧切镜", "MARKER_HLT"),
+        _e("shots.activate_camera", "切换相机", "VIEW_CAMERA"),
+    ),
+    "media": (
+        _e("shots.still", "相机出图", "RENDER_STILL"),
+        _e("shots.render_mp4", "输出短片", "RENDER_ANIMATION"),
+        _e("lookdev.grade_image", "处理图像", "IMAGE_DATA"),
+        _e("lookdev.relief_mesh", "生成浮雕网格", "MESH_GRID"),
+        _e("generation.image", "文生图", "IMAGE_DATA"),
+        _e("generation.inpaint", "局部重绘", "BRUSH_DATA"),
+        _e("generation.image_to_video", "图生视频", "FILE_MOVIE"),
+        _e("generation.image_to_glb", "图片转模型", "MESH_ICOSPHERE"),
+        _e("generation.custom", "运行自定义工作流", "NODETREE"),
+        _e("generation.fetch", "查询并入库", "IMPORT"),
+        _e("generation.cloud_preview", "预览云端发送内容", "WORLD"),
+        _e("generation.cloud_send", "确认并发送", "CHECKMARK"),
+        _e("generation.cloud_fetch", "查询云端任务", "IMPORT"),
+    ),
+    "texture": (
+        _e("lookdev.make_texture#tile", "导出无缝底色", "TEXTURE", kind="tile"),
+        _e("lookdev.make_texture#pbr", "导出 PBR 贴图", "MATERIAL", kind="pbr"),
+        _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
+    ),
+    "delivery": (
+        _e("delivery.usd_export#selection", "导出所选", "EXPORT", selection=True),
+        _e("delivery.usd_export#all", "导出全场景", "EXPORT", selection=False),
+        _e("delivery.usd_import", "导入 USD 到新场景", "IMPORT"),
+        _e("delivery.usd_describe", "检查 USD", "VIEWZOOM"),
+        _e("delivery.usd_compose", "创建镜头层", "LINK_BLEND"),
+        _e("delivery.usd_variant", "切换变体", "FILE_REFRESH"),
+        _e("delivery.psd_export", "导出分层 PSD", "IMAGE_RGB_ALPHA"),
+        _e("delivery.exr_export", "导出多通道 EXR", "RENDERLAYERS"),
+        _e("delivery.exchange_export#ue", "导出到 UE", "EXPORT", target="UE"),
+        _e("delivery.exchange_export#maya", "导出到 Maya", "EXPORT", target="Maya"),
+        _e("delivery.exchange_export#houdini", "导出到 Houdini", "EXPORT", target="Houdini"),
+        _e("delivery.exchange_export#live2d", "导出到 Live2D", "EXPORT", target="Live2D"),
+    ),
+    "plan": (
+        _e("plan.draft", "生成计划", "PRESET"),
+        _e("plan.approve", "批准并开始", "CHECKMARK"),
+        _e("plan.revise", "提交修改", "GREASEPENCIL"),
+        _e("plan.reject", "放弃计划", "X"),
+        _e("plan.run_next", "执行下一步", "PLAY"),
+        _e("plan.pause", "暂停", "PAUSE"),
+        _e("plan.resume", "继续", "PLAY"),
+        _e("plan.takeover", "接管", "HAND"),
+        _e("plan.replay", "回放演示", "LOOP_BACK"),
+    ),
+    "chat": (
+        _e("conversation.new", "新建会话", "ADD"),
+        _e("conversation.send", "发送消息", "PLAY"),
+        _e("conversation.cancel", "取消提问", "CANCEL"),
+        _e("conversation.search", "搜索会话", "VIEWZOOM"),
+        _e("conversation.resume", "恢复会话", "RECOVER_LAST"),
+        _e("conversation.draft", "整理需求", "TEXT"),
+        _e("conversation.to_plan", "转到规划", "FORWARD"),
+    ),
+    "skills": (
+        _e("skills.reload", "重载技能", "FILE_REFRESH"),
+        _e("skills.run", "运行技能", "PLAY"),
+        _e("skills.use_for_plan", "用于规划", "PRESET"),
+        _e("skills.fill_chat", "填入对话", "TEXT"),
+    ),
+    "schedule": (
+        _e("scheduling.add", "添加定时规划", "ADD"),
+        _e("scheduling.toggle", "启用或暂停调度", "TIME"),
+        _e("scheduling.run_now", "立即运行", "PLAY"),
+        _e("scheduling.remove", "移除定时规划", "REMOVE"),
+    ),
+    "mcp": (
+        _e("mcp.export_report", "导出场景报告", "EXPORT"),
+        _e("mcp.read_proposal", "读取待审提案", "IMPORT"),
+        _e("mcp.apply_proposal", "审核并应用提案", "CHECKMARK"),
+    ),
+    "demo": (
+        _e("interaction.set_recording#on", "录制选区变化", "REC", enabled=True),
+        _e("interaction.set_recording#off", "结束录制", "SNAP_FACE", enabled=False),
+        _e("interaction.snapshot_selection", "追加当前选区", "RESTRICT_SELECT_OFF"),
+        _e("interaction.cue_object", "标注物体", "PINNED"),
+        _e("interaction.cue_point", "标注空间位置", "EMPTY_AXIS"),
+        _e("interaction.drop_in", "拖入素材", "IMPORT"),
+        _e("interaction.play", "回放指针", "PLAY"),
+        _e("interaction.pause", "暂停", "PAUSE"),
+        _e("interaction.resume", "继续", "PLAY"),
+        _e("interaction.stop", "停止", "CANCEL"),
+        _e("interaction.step#previous", "上一步", "TRIA_LEFT", direction="previous"),
+        _e("interaction.step#next", "下一步", "TRIA_RIGHT", direction="next"),
+        _e("interaction.clear_steps", "清空演示", "TRASH"),
+    ),
+}
+
+# Parameters the panels fill in at draw time from the scene, a list selection or the runs log.
+PASSED: dict[str, tuple[str, ...]] = {
+    "project.import_result": ("job",),
+    "scene.switch": ("scene",),
+    "shots.preview_range": ("camera",),
+    "shots.cut": ("camera",),
+    "shots.activate_camera": ("camera",),
+    "generation.fetch": ("task",),
+    "generation.cloud_fetch": ("task",),
+    "generation.cloud_send": ("kind", "region", "prompt", "source", "host", "path", "sha256"),
+    "interaction.cue_object": ("object",),
+    **{
+        f"plan.{name}": ("plan_id",)
+        for name in ("approve", "revise", "reject", "run_next", "pause", "resume", "takeover", "replay")
+    },
+}
+
+ENTRIES: dict[str, Entry] = {e.key: e for entries in SECTIONS.values() for e in entries}
+EXPECTED: frozenset[str] = frozenset(e.id for e in ENTRIES.values())
+MODULE_OF_PREFIX = {
+    "project": "project",
+    "scene": "scene",
+    "sheet": "scene",
+    "geometry": "geometry",
+    "shots": "shots",
+    "lookdev": "lookdev",
+    "interaction": "interaction",
+    "generation": "generation",
+    "delivery": "delivery",
+    "plan": "agent",
+    "conversation": "conversation",
+    "skills": "agent",
+    "scheduling": "scheduling",
+    "mcp": "agent",
+}
+
+# Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
+UI_LOCAL = frozenset({"mrelay.logs_refresh", "mrelay.unavailable"})
+NATIVE = frozenset({"wm.path_open"})
+
+# Registered by a module but deliberately not drawn: covered by native UI, or not a README feature.
+NOT_DRAWN = frozenset(
+    {
+        "project.list_jobs",
+        "scene.list",
+        "scene.save_card",
+        "scene.remove_card",
+        "scene.set_camera",
+        "scene.capture_view",
+        "geometry.layout",
+        "shots.set_lens",
+        "shots.set_dof",
+        "shots.jump_to_frame",
+        "interaction.pin_at_pointer",
+        "interaction.jump_to_step",
+        "interaction.focus_step",
+        "interaction.remove_step",
+        "plan.propose",
+    }
+)
+
+
+def entry(key: str) -> Entry:
+    return ENTRIES[key]
