@@ -16,7 +16,7 @@ from typing import Any
 
 from ..core import egress
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import cloud, comfy, logic
+from . import cloud, comfy, llm, logic
 
 TASK = re.compile(r"\d{8}_\d{6}_[0-9a-f]{8}")
 SUFFIXES = {
@@ -257,6 +257,55 @@ def _cloud_fetch(host: Any, v: dict) -> Result:
     return _done(folder, task, host)
 
 
+def _list_models(host: Any, v: dict) -> Result:
+    policy = host.egress_policy()
+    readers = {
+        "image": ("图像模型", lambda: comfy.checkpoints(policy, host.comfy_port(), "CheckpointLoaderSimple")),
+        "video": (
+            "视频模型",
+            lambda: comfy.checkpoints(policy, host.comfy_port(), "ImageOnlyCheckpointLoader"),
+        ),
+        "llm": ("本机 LLM", lambda: llm.models(policy, host.llm_port())),
+    }
+    found: dict[str, list[str]] = {}
+    errors: list[str] = []
+    for key, (label, read) in readers.items():
+        try:
+            found[key] = read()
+        except Exception as error:
+            found[key] = []
+            errors.append(f"{label}：{logic.service_reason(error)}")
+    counts = " · ".join(f"{readers[k][0]} {len(found[k])} 个" for k in readers)
+    return Result(not errors, "；".join([counts, *errors]), {"models": found})
+
+
+def _check_services(host: Any, v: dict) -> Result:
+    policy = host.egress_policy()
+    names = {host.comfy_port(): "ComfyUI", host.llm_port(): "本机 LLM"}
+    rows = []
+    for port in sorted(policy.loopback_ports):
+        try:
+            answer = egress.request(
+                policy,
+                "GET",
+                f"http://127.0.0.1:{port}/",
+                feature="service.check",
+                timeout=2.0,
+                max_bytes=1 << 20,
+            )
+            reachable, reason = True, f"HTTP {answer.status}"
+        except Exception as error:
+            reachable, reason = False, logic.service_reason(error)
+        rows.append(
+            {"port": port, "service": names.get(port, "登记端口"), "reachable": reachable, "reason": reason}
+        )
+    summary = "；".join(
+        f"{r['port']} {r['service']} {'可达' if r['reachable'] else r['reason']}" for r in rows
+    )
+    up = sum(r["reachable"] for r in rows)
+    return Result(True, f"可达 {up}/{len(rows)} · {summary}", {"services": rows})
+
+
 WORKFLOW = Param(
     "workflow", "path", "ComfyUI API 格式工作流 JSON（只作数据读取）", required=True, subtype="FILE_PATH"
 )
@@ -369,4 +418,16 @@ _op(
     _custom,
     (WORKFLOW, MODE, SOURCE_OPT, MASK_OPT),
     agent=False,
+)
+_op(
+    "generation.list_models",
+    "读取本机模型列表",
+    "列出 ComfyUI 的图像与视频检查点和本机 LLM 的模型名，只读，只连接本机端口",
+    _list_models,
+)
+_op(
+    "generation.check_services",
+    "检查本机服务",
+    "逐个检查已登记的本机回环端口是否可达，只读，给出可达或原因",
+    _check_services,
 )

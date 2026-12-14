@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from fake_http import ok
+from fake_http import Server, ok
 from mrelay.core import audit, egress
 from mrelay.core.ops import REGISTRY
 from mrelay.generation import logic, ops  # noqa: F401  registers operations
@@ -20,12 +20,14 @@ EXPECTED = {
     "generation.cloud_send",
     "generation.cloud_fetch",
     "generation.custom",
+    "generation.list_models",
+    "generation.check_services",
 }
 
 
 class Host:
     def __init__(self, root, port, remote=()):
-        self.root, self.port = root, port
+        self.root, self.port, self.llm = root, port, port
         self.policy = egress.Policy(
             loopback_ports=frozenset({port}),
             remote_hosts=frozenset(remote),
@@ -42,6 +44,9 @@ class Host:
 
     def comfy_port(self):
         return self.port
+
+    def llm_port(self):
+        return self.llm
 
     def abspath(self, value):
         return value
@@ -242,3 +247,57 @@ def test_custom_inpaint_uploads_source_and_mask(host, fake):
     )
     assert result.ok, result.message
     assert sum(1 for m, p, _ in fake.seen if p == "/upload/image") == 2
+
+
+def test_list_models_reads_both_loaders_and_llm(host, fake):
+    fake.routes[("GET", "/v1/models")] = ok({"data": [{"id": "qwen"}]})
+    result = run("generation.list_models", {}, host, actor="human")
+    assert result.ok, result.message
+    assert result.outputs["models"] == {
+        "image": ["sd.safetensors"],
+        "video": ["svd.safetensors"],
+        "llm": ["qwen"],
+    }
+    assert "图像模型 1 个" in result.message
+
+
+def test_list_models_reports_down_services(host, fake):
+    fake.routes[("GET", "/v1/models")] = ok({"data": [{"id": "qwen"}]})
+    dead = Server()
+    dead_port = dead.server_address[1]
+    dead.server_close()
+    host.policy = egress.Policy(
+        loopback_ports=frozenset({fake.server_address[1], dead_port}),
+        log_path=host.root / ".mrelay" / "egress.jsonl",
+    )
+    host.port = host.llm = dead_port
+    result = run("generation.list_models", {}, host, actor="human")
+    assert not result.ok
+    assert result.outputs["models"]["llm"] == []
+    assert "连接被拒绝" in result.message
+
+
+def test_check_services_marks_each_registered_port(tmp_path, fake):
+    def closed():
+        server = Server()
+        port = server.server_address[1]
+        server.server_close()
+        return port
+
+    live, llm_down, other = fake.server_address[1], closed(), closed()
+    fake.routes[("GET", "/")] = (200, b"ok")
+    host = Host(tmp_path / "project", live)
+    host.llm = llm_down
+    host.policy = egress.Policy(
+        loopback_ports=frozenset({live, llm_down, other}),
+        log_path=host.root / ".mrelay" / "egress.jsonl",
+    )
+    result = run("generation.check_services", {}, host, actor="human")
+    assert result.ok, result.message
+    rows = {row["port"]: row for row in result.outputs["services"]}
+    assert rows[live] == {"port": live, "service": "ComfyUI", "reachable": True, "reason": "HTTP 200"}
+    assert rows[llm_down]["service"] == "本机 LLM"
+    assert rows[llm_down]["reason"] == "连接被拒绝"
+    assert rows[other]["service"] == "登记端口"
+    assert rows[other]["reachable"] is False
+    assert "1/3" in result.message

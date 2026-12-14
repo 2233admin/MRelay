@@ -102,10 +102,12 @@ class MRELAY_PT_production_media(Child, bpy.types.Panel):
         row = layout.row(align=True)
         op(row, "lookdev.grade_image")
         op(row, "lookdev.relief_mesh")
+        op(layout, "lookdev.replace_region")
         records = runs()
         header, body = layout.panel("mrelay_media_local", default_closed=True)
         header.label(text="本机生成 · ComfyUI")
         if body:
+            op(body, "generation.list_models")
             grid = body.grid_flow(columns=2, even_columns=True, align=True)
             for key in ("generation.image", "generation.inpaint", "generation.image_to_video"):
                 op(grid, key)

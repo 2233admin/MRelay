@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import math
+import re
 import struct
 import zlib
+from collections.abc import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,10 +17,14 @@ from . import panorama, tiling
 FloatImage = NDArray[np.float32]
 GRADE_MODES = ("grade", "line", "key", "mirror", "gray", "invert")
 TEXTURE_KINDS = ("tile", "pbr")
+REPLACE_FILLS = ("COLOR", "IMAGE")
 MIN_SIDE = 16
 MAX_TEXTURE_PIXELS = 4096 * 4096
+MAX_REPLACE_PIXELS = 16777216
 MAX_GRADE_PIXELS = 17000000
 RELIEF_SIDE = 192
+REPLACE_FEATHER = 0.25
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")
 _LUMA = np.array((0.2126, 0.7152, 0.0722), dtype=np.float32)
 _COLOR_TYPE = {1: 0, 3: 2, 4: 6}
 
@@ -28,6 +34,13 @@ def check_texture_source(width: int, height: int, channels: int, is_float: bool)
         raise ValueError("请先转换成 8 位 RGB 或 RGBA 图像")
     if min(width, height) < MIN_SIDE or width * height > MAX_TEXTURE_PIXELS:
         raise ValueError("短边至少 16 像素，总像素不能超过 4096 × 4096")
+
+
+def check_replace_source(width: int, height: int, channels: int, is_float: bool) -> None:
+    if is_float or channels != 4:
+        raise ValueError("请先转换成 8 位 RGBA 图像")
+    if width * height > MAX_REPLACE_PIXELS:
+        raise ValueError("局部替换最大 1677 万像素")
 
 
 def upright(pixels: FloatImage) -> FloatImage:
@@ -128,3 +141,47 @@ def relief_grid(luma: NDArray[np.float32], strength: float):
     ]
     faces = [(n, n + 1, n + w + 1, n + w) for n in range(w * (h - 1)) if n % w < w - 1]
     return verts, faces
+
+
+def parse_color(value: str | Sequence[float]) -> FloatImage:
+    """#RRGGBB, or three floats in [0, 1] as a sequence or 'r,g,b'."""
+    if isinstance(value, str):
+        text = value.strip()
+        if _HEX.fullmatch(text):
+            return np.array([int(text[i : i + 2], 16) / 255 for i in (1, 3, 5)], dtype=np.float32)
+        try:
+            value = [float(part) for part in text.split(",")]
+        except ValueError:
+            raise ValueError("颜色需为 #RRGGBB 或 r,g,b") from None
+    try:
+        rgb = np.array(value, dtype=np.float32)
+    except (TypeError, ValueError):
+        raise ValueError("颜色需为三个分量") from None
+    if rgb.shape != (3,) or not np.isfinite(rgb).all() or rgb.min() < 0 or rgb.max() > 1:
+        raise ValueError("颜色分量需在 0 至 1 之间")
+    return rgb
+
+
+def brush_weight(height: int, width: int, x: float, y: float, radius: float) -> FloatImage:
+    """Circle brush as a weight in [0, 1]: 1 inside the solid core, 0 outside, soft edge between.
+    x, y are fractions from the top-left; radius is a fraction of the shorter side."""
+    if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < radius <= 1):
+        raise ValueError("笔刷位置需在 0 至 1 之间，半径需在 0 与 1 之间")
+    yy, xx = np.ogrid[:height, :width]
+    distance = np.hypot(xx + 0.5 - x * width, yy + 0.5 - y * height) / (min(width, height) * radius)
+    return np.clip((1 - distance) / REPLACE_FEATHER, 0, 1).astype(np.float32)
+
+
+def replace_region(rgba: FloatImage, weight: FloatImage, fill: FloatImage) -> FloatImage:
+    """Blend RGB toward ``fill`` by ``weight``. Weight 0 keeps a pixel bit for bit, weight 1 sets the
+    fill exactly, and alpha is never touched. ``fill`` is one colour (3,) or an image (h, w, 3)."""
+    height, width = rgba.shape[:2]
+    if weight.shape != (height, width):
+        raise ValueError("黑白蒙版必须与原图同尺寸")
+    if fill.ndim == 3 and fill.shape != (height, width, 3):
+        raise ValueError("替换图必须与原图同尺寸")
+    k = weight[..., None].astype(np.float32)
+    blended = np.clip((1 - k) * rgba[..., :3] + k * fill, 0, 1)
+    out = np.array(rgba, dtype=np.float32, copy=True)
+    out[..., :3] = np.where(k > 0, blended, rgba[..., :3])
+    return out

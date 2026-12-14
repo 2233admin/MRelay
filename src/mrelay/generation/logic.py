@@ -376,3 +376,14 @@ def check_create_body(body: bytes, token: str) -> None:
     data = json.loads(body)
     if set(data) != {"model", "input"} or data["model"] != TRIPO_MODEL or data["input"] != token:
         raise GenerationError("创建任务的请求体与预览不一致")
+
+
+def service_reason(error: BaseException) -> str:
+    """Short Chinese reason for a loopback probe or read that failed."""
+    if isinstance(error, ConnectionRefusedError):
+        return "连接被拒绝"
+    if isinstance(error, TimeoutError):
+        return "连接超时"
+    if isinstance(error, PermissionError):
+        return f"未放行：{error}"[:120]
+    return f"无响应：{type(error).__name__}"
