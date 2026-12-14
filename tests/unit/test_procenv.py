@@ -3,11 +3,16 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from core import audit, procenv
 
-SOURCE = {"PATH": "/bin", "HOME": "/h", "TRIPO_API_KEY": "s1", "OPENAI_API_KEY": "s2",
-          "HTTP_PROXY": "http://evil", "Path": "C:\\x"}
+SOURCE = {
+    "PATH": "/bin",
+    "HOME": "/h",
+    "TRIPO_API_KEY": "s1",
+    "OPENAI_API_KEY": "s2",
+    "HTTP_PROXY": "http://evil",
+    "Path": "C:\\x",
+}
 
 
 def test_env_allowlist_drops_secrets():
@@ -30,8 +35,13 @@ def test_denied(tmp_path, program, reason):
 def test_spawn_registered_program(tmp_path):
     exe = Path(sys.executable)
     p = procenv.Policy(programs=frozenset({exe}), log_path=tmp_path / "p.jsonl")
-    proc = procenv.spawn(p, [str(exe), "-I", "-c", "import os,json;print(json.dumps(sorted(os.environ)))"],
-                         feature="t", env_extra={"MODEL_TOKEN": "tok"}, source_env=SOURCE)
+    proc = procenv.spawn(
+        p,
+        [str(exe), "-I", "-c", "import os,json;print(json.dumps(sorted(os.environ)))"],
+        feature="t",
+        env_extra={"MODEL_TOKEN": "tok"},
+        source_env=SOURCE,
+    )
     out, _ = proc.communicate(timeout=30)
     keys = json.loads(out)
     assert "TRIPO_API_KEY" not in keys and "MODEL_TOKEN" in keys

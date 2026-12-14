@@ -1,4 +1,5 @@
 """One registry of operations shared by the UI, the Agent and MCP."""
+
 from __future__ import annotations
 
 import re
@@ -46,8 +47,14 @@ class Param:
         return value
 
     def schema(self) -> dict:
-        kinds = {"int": "integer", "float": "number", "bool": "boolean", "str": "string",
-                 "path": "string", "enum": "string"}
+        kinds = {
+            "int": "integer",
+            "float": "number",
+            "bool": "boolean",
+            "str": "string",
+            "path": "string",
+            "enum": "string",
+        }
         out: dict[str, Any] = {"type": kinds[self.kind], "description": self.label}
         if self.choices:
             out["enum"] = list(self.choices)
@@ -131,8 +138,9 @@ class Registry:
     def tool_schemas(self) -> list[dict]:
         return [op.tool_schema() for op in self.all() if op.agent]
 
-    def invoke(self, ident: str, raw: Mapping[str, Any], context: Any, *, actor: Actor,
-               log_path: Path | None = None) -> Result:
+    def invoke(
+        self, ident: str, raw: Mapping[str, Any], context: Any, *, actor: Actor, log_path: Path | None = None
+    ) -> Result:
         record: dict[str, Any] = {"op": ident, "actor": actor}
         try:
             op = self.get(ident)

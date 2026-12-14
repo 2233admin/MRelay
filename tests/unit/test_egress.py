@@ -2,7 +2,6 @@ import http.server
 import threading
 
 import pytest
-
 from core import audit, egress
 
 
@@ -31,20 +30,29 @@ def policy(tmp_path, **kw):
 
 def test_registered_loopback_port_is_allowed_and_logged(tmp_path, server):
     p = policy(tmp_path, loopback_ports=frozenset({server}))
-    r = egress.request(p, "post", f"http://localhost:{server}/run?key=secret", feature="t",
-                       body=b"hi", headers={"Authorization": "Bearer secret"})
+    r = egress.request(
+        p,
+        "post",
+        f"http://localhost:{server}/run?key=secret",
+        feature="t",
+        body=b"hi",
+        headers={"Authorization": "Bearer secret"},
+    )
     assert (r.status, r.body) == (200, b"echo:hi")
     log = audit.read(p.log_path)[-1]
     assert log["decision"] == "allowed" and log["host"] == "127.0.0.1" and log["path"] == "/run"
     assert "secret" not in p.log_path.read_text()
 
 
-@pytest.mark.parametrize("url, reason", [
-    ("http://127.0.0.1:9999/", "not registered"),
-    ("ftp://127.0.0.1/", "scheme"),
-    ("http://user:pw@127.0.0.1:9999/", "credentials"),
-    ("https://example.com/", "online access"),
-])
+@pytest.mark.parametrize(
+    "url, reason",
+    [
+        ("http://127.0.0.1:9999/", "not registered"),
+        ("ftp://127.0.0.1/", "scheme"),
+        ("http://user:pw@127.0.0.1:9999/", "credentials"),
+        ("https://example.com/", "online access"),
+    ],
+)
 def test_denied(tmp_path, url, reason):
     p = policy(tmp_path)
     with pytest.raises(egress.EgressDenied, match=reason):
@@ -58,8 +66,11 @@ def remote(tmp_path):
 
 def test_remote_rules(tmp_path):
     p = remote(tmp_path)
-    for url, reason in [("https://other.com/", "allowlist"), ("http://api.example.com/", "https"),
-                        ("https://api.example.com/x", "confirmed preview")]:
+    for url, reason in [
+        ("https://other.com/", "allowlist"),
+        ("http://api.example.com/", "https"),
+        ("https://api.example.com/x", "confirmed preview"),
+    ]:
         with pytest.raises(egress.EgressDenied, match=reason):
             egress.request(p, "POST", url, feature="t", body=b"a")
 
@@ -80,16 +91,24 @@ def test_consent_is_bound_to_body(tmp_path):
         def getresponse(self):
             class R:
                 status = 201
-                _data = [b"ok", b""]
-                def read(self, n): return self._data.pop(0)
-                def getheaders(self): return []
+
+                def __init__(self):
+                    self._data = [b"ok", b""]
+
+                def read(self, n):
+                    return self._data.pop(0)
+
+                def getheaders(self):
+                    return []
+
             return R()
 
         def close(self):
             pass
 
-    r = egress.request(p, "POST", url, feature="t", body=b"approved", consent=consent,
-                       connect=lambda target, timeout: Fake())
+    r = egress.request(
+        p, "POST", url, feature="t", body=b"approved", consent=consent, connect=lambda target, timeout: Fake()
+    )
     assert r.status == 201 and sent["body"] == b"approved"
 
 

@@ -1,4 +1,5 @@
 """The only module allowed to open network connections."""
+
 from __future__ import annotations
 
 import hashlib
@@ -100,15 +101,25 @@ def check(policy: Policy, method: str, target: Target, body: bytes | None, conse
 
 def _connect(target: Target, timeout: float) -> http.client.HTTPConnection:
     if target.scheme == "https":
-        return http.client.HTTPSConnection(target.host, target.port, timeout=timeout,
-                                           context=ssl.create_default_context())
+        return http.client.HTTPSConnection(
+            target.host, target.port, timeout=timeout, context=ssl.create_default_context()
+        )
     return http.client.HTTPConnection(target.host, target.port, timeout=timeout)
 
 
-def request(policy: Policy, method: str, url: str, *, feature: str, body: bytes | None = None,
-            headers: Mapping[str, str] | None = None, consent: Consent | None = None,
-            timeout: float = 30.0, max_bytes: int = DEFAULT_MAX_BYTES,
-            connect: Callable[[Target, float], http.client.HTTPConnection] = _connect) -> Response:
+def request(
+    policy: Policy,
+    method: str,
+    url: str,
+    *,
+    feature: str,
+    body: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    consent: Consent | None = None,
+    timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+    connect: Callable[[Target, float], http.client.HTTPConnection] = _connect,
+) -> Response:
     method = method.upper()
     record = {"feature": feature, "method": method, "bytes_out": len(body or b"")}
     try:
@@ -134,6 +145,8 @@ def request(policy: Policy, method: str, url: str, *, feature: str, body: bytes 
         raise
     finally:
         conn.close()
-    audit.append(policy.log_path, {**record, "decision": "allowed", "status": response.status,
-                                   "bytes_in": len(response.body)})
+    audit.append(
+        policy.log_path,
+        {**record, "decision": "allowed", "status": response.status, "bytes_in": len(response.body)},
+    )
     return response

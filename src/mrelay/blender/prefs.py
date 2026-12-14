@@ -12,14 +12,18 @@ ROOT = __package__.rsplit(".", 1)[0]
 class Preferences(bpy.types.AddonPreferences):
     bl_idname = ROOT
 
-    project_root: bpy.props.StringProperty(name="项目目录", subtype="DIR_PATH",
-                                           default=str(Path.home() / "MRelayProjects" / "default"))
-    loopback_ports: bpy.props.StringProperty(name="本机服务端口", default="8917,8192",
-                                             description="逗号分隔，只允许连接 127.0.0.1 上的这些端口")
-    remote_hosts: bpy.props.StringProperty(name="外网白名单", default="",
-                                           description="逗号分隔的主机名；还需开启联网并逐次确认")
-    programs: bpy.props.StringProperty(name="可启动程序", default="", subtype="NONE",
-                                       description="分号分隔的绝对路径")
+    project_root: bpy.props.StringProperty(
+        name="项目目录", subtype="DIR_PATH", default=str(Path.home() / "MRelayProjects" / "default")
+    )
+    loopback_ports: bpy.props.StringProperty(
+        name="本机服务端口", default="8917,8192", description="逗号分隔，只允许连接 127.0.0.1 上的这些端口"
+    )
+    remote_hosts: bpy.props.StringProperty(
+        name="外网白名单", default="", description="逗号分隔的主机名；还需开启联网并逐次确认"
+    )
+    programs: bpy.props.StringProperty(
+        name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
+    )
 
     def draw(self, context):
         col = self.layout.column()
@@ -59,8 +63,9 @@ def egress_policy() -> egress.Policy:
 
 
 def process_policy() -> procenv.Policy:
-    return procenv.Policy(programs=frozenset(Path(x) for x in _items(get().programs, ";")),
-                          log_path=log_dir() / "procs.jsonl")
+    return procenv.Policy(
+        programs=frozenset(Path(x) for x in _items(get().programs, ";")), log_path=log_dir() / "procs.jsonl"
+    )
 
 
 def register():

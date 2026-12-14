@@ -1,4 +1,5 @@
 """Generates a bpy Operator for every registered operation."""
+
 from __future__ import annotations
 
 import bpy
@@ -25,8 +26,9 @@ def _prop(p: Param):
     if p.kind == "bool":
         return bpy.props.BoolProperty(default=bool(p.default), **kw)
     if p.kind == "enum":
-        return bpy.props.EnumProperty(items=[(c, c, "") for c in p.choices],
-                                      default=p.default or p.choices[0], **kw)
+        return bpy.props.EnumProperty(
+            items=[(c, c, "") for c in p.choices], default=p.default or p.choices[0], **kw
+        )
     if p.subtype:
         kw["subtype"] = p.subtype
     elif p.kind == "path":
@@ -37,8 +39,9 @@ def _prop(p: Param):
 def _make(op: Operation) -> type:
     def execute(self, context):
         values = {p.name: getattr(self, p.name) for p in op.params}
-        result = REGISTRY.invoke(op.id, values, context, actor="human",
-                                 log_path=prefs.log_dir() / "runs.jsonl")
+        result = REGISTRY.invoke(
+            op.id, values, context, actor="human", log_path=prefs.log_dir() / "runs.jsonl"
+        )
         if result.message:
             self.report({"INFO"} if result.ok else {"ERROR"}, result.message)
         return {"FINISHED"} if result.ok else {"CANCELLED"}

@@ -9,7 +9,7 @@ _lock = threading.Lock()
 
 
 def now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")
 
 
 def append(path: Path | None, record: dict) -> None:

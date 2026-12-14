@@ -17,8 +17,10 @@ class MRELAY_PT_main(bpy.types.Panel):
         row = col.row(align=True)
         row.label(text=p.project_root, icon="FILE_FOLDER")
         row.operator("mrelay.project_set_root", text="", icon="FILEBROWSER")
-        col.label(text="联网已开启" if bpy.app.online_access else "联网已关闭",
-                  icon="WORLD" if bpy.app.online_access else "UNLINKED")
+        col.label(
+            text="联网已开启" if bpy.app.online_access else "联网已关闭",
+            icon="WORLD" if bpy.app.online_access else "UNLINKED",
+        )
 
 
 classes = (MRELAY_PT_main,)

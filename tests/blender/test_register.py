@@ -1,4 +1,5 @@
 """Run with Blender's Python: `python -m pytest tests/blender` inside an env that has the bpy 5.3 wheel."""
+
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def test_operator_generated_and_runs(enabled, tmp_path):
     target = tmp_path / "new_root"
     assert bpy.ops.mrelay.project_set_root(root=str(target)) == {"FINISHED"}
     assert Path(enabled.project_root) == target.resolve()
-    log = (target / ".mrelay" / "runs.jsonl")
+    log = target / ".mrelay" / "runs.jsonl"
     assert not log.exists() or "project.set_root" in log.read_text()
 
 
@@ -36,6 +37,7 @@ def test_panel_registered(enabled):
 def test_online_access_off_blocks_remote(enabled):
     from mrelay.blender import prefs
     from mrelay.core import egress
+
     enabled.remote_hosts = "api.example.com"
     policy = prefs.egress_policy()
     if bpy.app.online_access:

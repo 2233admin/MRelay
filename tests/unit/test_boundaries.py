@@ -5,11 +5,39 @@ import pytest
 
 from conftest import PACKAGE
 
-NETWORK = {"socket", "http", "urllib.request", "urllib3", "ssl", "ftplib", "smtplib", "telnetlib",
-           "requests", "httpx", "aiohttp", "websocket", "websockets", "asyncio"}
+NETWORK = {
+    "socket",
+    "http",
+    "urllib.request",
+    "urllib3",
+    "ssl",
+    "ftplib",
+    "smtplib",
+    "telnetlib",
+    "requests",
+    "httpx",
+    "aiohttp",
+    "websocket",
+    "websockets",
+    "asyncio",
+}
 PROCESS_MODULES = {"subprocess", "multiprocessing", "pty"}
-PROCESS_CALLS = {"system", "popen", "execv", "execve", "execl", "execlp", "execvp", "execvpe",
-                 "spawnl", "spawnv", "spawnve", "posix_spawn", "startfile", "fork"}
+PROCESS_CALLS = {
+    "system",
+    "popen",
+    "execv",
+    "execve",
+    "execl",
+    "execlp",
+    "execvp",
+    "execvpe",
+    "spawnl",
+    "spawnv",
+    "spawnve",
+    "posix_spawn",
+    "startfile",
+    "fork",
+}
 DYNAMIC_MODULES = {"importlib", "pickle", "marshal", "shelve", "ctypes", "runpy", "code", "codeop"}
 DYNAMIC_CALLS = {"eval", "exec", "compile", "__import__"}
 
