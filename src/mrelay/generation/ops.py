@@ -467,7 +467,8 @@ def _host(context: Any) -> Any:
     return prefs
 
 
-def _op(ident: str, label: str, description: str, run, params=(), agent: bool = True) -> None:
+# Every generation operation reaches egress or a local service: human-only, never offered to agents.
+def _op(ident: str, label: str, description: str, run, params=(), agent: bool = False) -> None:
     REGISTRY.add(
         Operation(
             id=ident,

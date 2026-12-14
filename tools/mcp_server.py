@@ -1,22 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Stdio protocol shape follows the retired mrelay_mcp.py; tool list comes from the exported registry schema.
-"""Project-scoped MCP stdio server. Never imports Blender and never executes an operation: a call is
-validated against the exported tool schema and saved as a proposal for review in Blender."""
+"""Project-scoped MCP stdio proxy. While Blender runs its MCP service (.mrelay/mcp.json), every JSON-RPC
+line is relayed to that loopback endpoint. When Blender is not reachable, the old behaviour applies:
+the tool list comes from the exported schema and a call is saved as a proposal for review in Blender.
+This file never executes an operation itself and never imports Blender."""
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
 import stat
 import sys
+import urllib.parse
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+DESCRIPTOR_RELATIVE = Path(".mrelay") / "mcp.json"
+FORWARD_TIMEOUT = 130
 SCHEMA_RELATIVE = Path(".mrelay") / "tool_schemas.json"
 PROPOSALS_RELATIVE = Path(".mrelay") / "proposals"
 MAX_PROPOSAL_BYTES = 65536
@@ -103,10 +109,88 @@ def encode(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _endpoint(root: Path) -> tuple[int, str] | None:
+    path = root / DESCRIPTOR_RELATIVE
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise Invalid("MCP descriptor is unreadable") from exc
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("url"), str)
+        or not isinstance(data.get("token"), str)
+    ):
+        raise Invalid("MCP descriptor has an unsupported format")
+    parts = urllib.parse.urlsplit(data["url"])
+    if parts.scheme != "http" or parts.hostname != "127.0.0.1" or parts.path != "/mcp" or parts.port is None:
+        raise Invalid("refusing a non-loopback MCP endpoint")
+    return parts.port, data["token"]
+
+
+def _id_of(line: bytes) -> Any:
+    try:
+        req = json.loads(line)
+    except ValueError:
+        return None
+    return req.get("id") if isinstance(req, dict) else None
+
+
+def _error_line(line: bytes, message: str) -> bytes:
+    body = {"jsonrpc": "2.0", "id": _id_of(line), "error": {"code": -32603, "message": message}}
+    return (encode(body) + "\n").encode("utf-8")
+
+
+def relay(root: Path, line: bytes) -> bytes | None:
+    """Forward one JSON-RPC line to a running Blender service. None means Blender is not reachable."""
+    try:
+        target = _endpoint(root)
+    except Invalid as exc:
+        return _error_line(line, str(exc))
+    if target is None:
+        return None
+    port, token = target
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=FORWARD_TIMEOUT)
+    try:
+        conn.connect()
+    except OSError:
+        return None
+    try:
+        conn.request(
+            "POST",
+            "/mcp",
+            body=line,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        resp = conn.getresponse()
+        status, body = resp.status, resp.read()
+    except OSError:
+        return _error_line(line, "Blender 服务无响应")
+    finally:
+        conn.close()
+    if status == 202:
+        return b""
+    if status == 200:
+        return body.rstrip(b"\r\n") + b"\n"
+    return _error_line(line, f"Blender 服务拒绝请求（{status}）")
+
+
 def serve(root: Path, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer) -> None:
     initialized = False
     negotiated = False
     for line in stdin:
+        if not line.strip():
+            continue
+        relayed = relay(root, line)
+        if relayed is not None:
+            stdout.write(relayed)
+            stdout.flush()
+            continue
         reply: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
         try:
             req = json.loads(line)
@@ -164,11 +248,11 @@ def serve(root: Path, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="project folder")
+    parser.add_argument("--project", "--root", dest="root", type=Path, required=True, help="project folder")
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()
     if not root.is_dir():
-        parser.error("--root must be an existing project folder")
+        parser.error("--project must be an existing project folder")
     serve(root)
     return 0
 

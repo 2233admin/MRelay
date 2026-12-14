@@ -50,6 +50,21 @@ class Preferences(bpy.types.AddonPreferences):
     programs: bpy.props.StringProperty(
         name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
     )
+    mcp_enabled: bpy.props.BoolProperty(
+        name="启动本机 MCP 服务", default=False, description="仅人工开启：外部 Agent 才能通过 127.0.0.1 接入"
+    )
+    mcp_port: bpy.props.IntProperty(
+        name="MCP 端口", default=0, min=0, max=65535, description="0 表示由系统分配"
+    )
+    permission_tier: bpy.props.EnumProperty(
+        name="Agent 权限",
+        items=[
+            ("需确认", "需确认", "可撤销操作只能在沙盒中执行；合并需确认"),
+            ("自动执行", "自动执行", "可撤销操作直接执行；合并直接执行，删除需确认"),
+            ("完全访问", "完全访问", "包括删除和覆盖；出网、进程、云端仍只限人工"),
+        ],
+        default="需确认",
+    )
 
     def draw(self, context):
         col = self.layout.column()
@@ -62,6 +77,9 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "llm_remote_key_env")
         col.prop(self, "llm_remote_standing")
         col.prop(self, "programs")
+        col.prop(self, "mcp_enabled")
+        col.prop(self, "mcp_port")
+        col.prop(self, "permission_tier")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
 
 
@@ -89,6 +107,10 @@ def comfy_port() -> int:
 
 def llm_port() -> int:
     return get().llm_port
+
+
+def permission_tier() -> str:
+    return get().permission_tier
 
 
 def log_dir() -> Path:

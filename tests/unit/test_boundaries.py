@@ -46,6 +46,11 @@ FILES = sorted(PACKAGE.rglob("*.py"))
 # Feature names that can ride a standing permission, and the only files allowed to use them.
 STANDING_FEATURES = {"llm.chat": {"generation/llm.py", "blender/prefs.py"}}
 CONSENT_SITES = {"core/egress.py", "generation/cloud.py", "generation/ops.py"}
+# The only file allowed to listen on a socket. It may import server modules, never client ones.
+INGRESS = "core/ingress.py"
+OUTBOUND = {"http.client", "urllib", "ssl", "socket", "requests", "urllib3", "httpx", "aiohttp", "ftplib"}
+OUTBOUND |= {"smtplib", "telnetlib", "websocket", "websockets", "asyncio"}
+LISTENERS = {"HTTPServer", "ThreadingHTTPServer", "TCPServer", "ThreadingTCPServer", "UDPServer"}
 
 
 def rel(path: Path) -> str:
@@ -77,6 +82,15 @@ def mints_consent(tree) -> bool:
     return False
 
 
+def listens(tree) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in LISTENERS:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in LISTENERS:
+            return True
+    return False
+
+
 def calls(tree):
     """Bare builtins as `name`, os functions as `os.name`."""
     for node in ast.walk(tree):
@@ -95,8 +109,12 @@ def test_boundaries(path):
     names = list(imports(tree))
     called = set(calls(tree))
     problems = []
-    if name != "core/egress.py":
+    if name == INGRESS:
+        problems += [n for n in names if hits(n, OUTBOUND)]
+    elif name != "core/egress.py":
         problems += [n for n in names if hits(n, NETWORK)]
+    if name != INGRESS and listens(tree):
+        problems.append("socket server created outside core/ingress.py")
     if name != "core/procenv.py":
         problems += [n for n in names if hits(n, PROCESS_MODULES)]
         problems += [f"{c}()" for c in called & {"os." + c for c in PROCESS_CALLS}]

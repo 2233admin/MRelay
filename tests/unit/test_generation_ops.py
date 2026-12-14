@@ -76,7 +76,7 @@ def host(tmp_path, fake):
     return Host(tmp_path / "project", fake.server_address[1])
 
 
-def run(op, values, host, actor="agent"):
+def run(op, values, host, actor="human"):
     return REGISTRY.invoke(
         op, values, host, actor=actor, log_path=host.root / ".mrelay" / "runs.jsonl", project_root=host.root
     )
@@ -86,8 +86,7 @@ def test_registry_exposes_generation_operations():
     ids = {op.id for op in REGISTRY.all() if op.id.startswith("generation.")}
     assert ids == EXPECTED
     agent_ids = {s["name"] for s in REGISTRY.tool_schemas()}
-    assert "generation.cloud_send" not in agent_ids
-    assert "generation.image" in agent_ids
+    assert not {i for i in agent_ids if i.startswith("generation.")}
 
 
 def test_image_submit_then_fetch_stores_under_project(host, fake):
@@ -120,11 +119,13 @@ def test_unknown_checkpoint_rejected_before_submit(host, fake):
     assert not any(p == "/prompt" for _, p, _ in fake.seen)
 
 
-def test_agent_source_outside_project_rejected(host, tmp_path):
+def test_agent_cannot_reach_generation_even_with_outside_source(host, tmp_path):
     outside = tmp_path / "outside.png"
     outside.write_bytes(PNG)
-    result = run("generation.image_to_glb", {"source": str(outside), "model": "svd.safetensors"}, host)
-    assert not result.ok and "project folder" in result.message
+    result = run(
+        "generation.image_to_glb", {"source": str(outside), "model": "svd.safetensors"}, host, actor="agent"
+    )
+    assert not result.ok and "not available" in result.message
 
 
 def test_human_may_read_source_outside_project(host, tmp_path, fake):
@@ -208,7 +209,7 @@ def _workflow(host, graph):
 
 
 def test_custom_workflow_is_human_only(host):
-    result = run("generation.custom", {"workflow": "/x.json", "mode": "image"}, host, actor="agent")
+    result = run("generation.custom", {"workflow": "/x.json", "mode": "image"}, host, actor="mcp")
     assert not result.ok and "not available" in result.message
 
 

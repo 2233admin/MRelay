@@ -6,11 +6,11 @@ import math
 import re
 import traceback
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from . import audit
+from . import audit, tiers
 
 Kind = Literal["int", "float", "bool", "str", "enum", "path"]
 Actor = Literal["human", "agent", "mcp", "schedule"]
@@ -87,10 +87,13 @@ class Operation:
     undo: bool = True
     agent: bool = True
     scheduled: bool = False
+    effect: str = "undoable"
 
     def __post_init__(self):
         if not _ID.fullmatch(self.id):
             raise ValueError(f"operation id must look like 'module.action': {self.id}")
+        if self.effect not in tiers.EFFECTS:
+            raise ValueError(f"{self.id}: effect must be one of {tiers.EFFECTS}")
         names = [p.name for p in self.params]
         if len(names) != len(set(names)):
             raise ValueError(f"{self.id}: duplicate parameter names")
@@ -130,13 +133,19 @@ def inside(path: str | Path, root: Path) -> Path:
     return resolved
 
 
+def project_path(value: str | Path, root: Path) -> Path:
+    """A path inside the project folder. Relative paths are taken from the project folder."""
+    given = Path(value).expanduser()
+    return inside(given if given.is_absolute() else root / given, root)
+
+
 def confine(op: Operation, values: Mapping[str, Any], root: Path | None) -> None:
     """Non-human actors may only touch paths inside the project folder."""
     paths = [values[p.name] for p in op.params if p.kind == "path" and values.get(p.name)]
     if paths and root is None:
         raise PermissionError(f"{op.id}: path parameters need a project folder")
     for value in paths:
-        inside(value, root)
+        project_path(value, root)
 
 
 class Registry:
@@ -150,6 +159,11 @@ class Registry:
         return op
 
     def get(self, ident: str) -> Operation:
+        return self._ops[ident]
+
+    def relabel(self, ident: str, effect: str) -> Operation:
+        """Set the effect of an operation defined elsewhere; unknown ids are an error."""
+        self._ops[ident] = replace(self._ops[ident], effect=effect)
         return self._ops[ident]
 
     def all(self) -> list[Operation]:
@@ -167,8 +181,12 @@ class Registry:
         actor: Actor,
         log_path: Path | None = None,
         project_root: Path | None = None,
+        tier: str | None = None,
+        sandboxed: bool = False,
     ) -> Result:
+        """`tier` applies the permission tier (None skips it); `sandboxed` says the scene is a sandbox."""
         record: dict[str, Any] = {"op": ident, "actor": actor}
+        pending = False
         try:
             op = self.get(ident)
             if actor != "human" and not (op.agent or (actor == "schedule" and op.scheduled)):
@@ -177,11 +195,23 @@ class Registry:
             record["params"] = values
             if actor != "human":
                 confine(op, values, project_root)
-            result = op.run(context, values)
+            gated = tier is not None and actor != "human"
+            verdict = tiers.decide(tier, op.effect, sandboxed) if gated else tiers.ALLOW
+            if gated:
+                record.update(tier=tier, effect=op.effect, sandboxed=sandboxed, verdict=verdict)
+            if verdict == tiers.DENY:
+                raise PermissionError(f"{ident} is not allowed at tier {tier} here")
+            if verdict == tiers.PENDING:
+                pending = True
+                result = Result(False, f"需人工确认：{ident}（{tier}）", {"pending": True})
+            else:
+                result = op.run(context, values)
         except Exception as error:
             result = Result(False, f"{type(error).__name__}: {error}")
             record["trace"] = traceback.format_exc(limit=3)
         record.update(ok=result.ok, message=result.message, outputs=result.outputs)
+        if pending:
+            record["pending"] = True
         audit.append(log_path, record)
         return result
 
