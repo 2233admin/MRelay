@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "mrelay"
+version = "0.2.0"
+name = "MRelay"
+tagline = "Local production workbench for scenes, shots and delivery"
+maintainer = "MRelay contributors"
+type = "add-on"
+website = "https://github.com/2233admin/MRelay"
+tags = ["3D View", "Pipeline"]
+
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-only"]
+platforms = ["windows-x64", "macos-arm64", "linux-x64"]
+
+[permissions]
+files = "Read and write assets, logs and deliveries in the project folder"
+network = "Talk to local model services; internet only when allowed per request"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.*", "*.zip"]

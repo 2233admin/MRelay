@@ -1,0 +1,152 @@
+"""One registry of operations shared by the UI, the Agent and MCP."""
+from __future__ import annotations
+
+import re
+import traceback
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from . import audit
+
+Kind = Literal["int", "float", "bool", "str", "enum", "path"]
+Actor = Literal["human", "agent", "mcp", "schedule"]
+_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
+_PY = {"int": int, "float": (int, float), "bool": bool, "str": str, "path": str}
+
+
+@dataclass(frozen=True)
+class Param:
+    name: str
+    kind: Kind
+    label: str
+    default: Any = None
+    min: float | None = None
+    max: float | None = None
+    choices: tuple[str, ...] = ()
+    required: bool = False
+    subtype: str = ""
+
+    def validate(self, value: Any) -> Any:
+        if self.kind == "enum":
+            if value not in self.choices:
+                raise ValueError(f"{self.name}: must be one of {self.choices}")
+            return value
+        if self.kind in ("int", "float") and isinstance(value, bool):
+            raise ValueError(f"{self.name}: expected {self.kind}")
+        if not isinstance(value, _PY[self.kind]):
+            raise ValueError(f"{self.name}: expected {self.kind}")
+        if self.kind == "float":
+            value = float(value)
+        if self.min is not None and value < self.min:
+            raise ValueError(f"{self.name}: below {self.min}")
+        if self.max is not None and value > self.max:
+            raise ValueError(f"{self.name}: above {self.max}")
+        return value
+
+    def schema(self) -> dict:
+        kinds = {"int": "integer", "float": "number", "bool": "boolean", "str": "string",
+                 "path": "string", "enum": "string"}
+        out: dict[str, Any] = {"type": kinds[self.kind], "description": self.label}
+        if self.choices:
+            out["enum"] = list(self.choices)
+        if self.min is not None:
+            out["minimum"] = self.min
+        if self.max is not None:
+            out["maximum"] = self.max
+        if self.default is not None:
+            out["default"] = self.default
+        return out
+
+
+@dataclass
+class Result:
+    ok: bool
+    message: str = ""
+    outputs: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Operation:
+    id: str
+    label: str
+    description: str
+    run: Callable[[Any, dict[str, Any]], Result]
+    params: tuple[Param, ...] = ()
+    undo: bool = True
+    agent: bool = True
+
+    def __post_init__(self):
+        if not _ID.fullmatch(self.id):
+            raise ValueError(f"operation id must look like 'module.action': {self.id}")
+        names = [p.name for p in self.params]
+        if len(names) != len(set(names)):
+            raise ValueError(f"{self.id}: duplicate parameter names")
+
+    def validate(self, raw: Mapping[str, Any]) -> dict[str, Any]:
+        known = {p.name: p for p in self.params}
+        unknown = set(raw) - set(known)
+        if unknown:
+            raise ValueError(f"{self.id}: unknown parameters {sorted(unknown)}")
+        values = {}
+        for p in self.params:
+            if p.name in raw:
+                values[p.name] = p.validate(raw[p.name])
+            elif p.required:
+                raise ValueError(f"{self.id}: missing {p.name}")
+            elif p.default is not None:
+                values[p.name] = p.default
+        return values
+
+    def tool_schema(self) -> dict:
+        return {
+            "name": self.id,
+            "description": self.description,
+            "inputSchema": {
+                "type": "object",
+                "properties": {p.name: p.schema() for p in self.params},
+                "required": [p.name for p in self.params if p.required],
+                "additionalProperties": False,
+            },
+        }
+
+
+class Registry:
+    def __init__(self):
+        self._ops: dict[str, Operation] = {}
+
+    def add(self, op: Operation) -> Operation:
+        if op.id in self._ops:
+            raise ValueError(f"duplicate operation {op.id}")
+        self._ops[op.id] = op
+        return op
+
+    def get(self, ident: str) -> Operation:
+        return self._ops[ident]
+
+    def all(self) -> list[Operation]:
+        return sorted(self._ops.values(), key=lambda op: op.id)
+
+    def tool_schemas(self) -> list[dict]:
+        return [op.tool_schema() for op in self.all() if op.agent]
+
+    def invoke(self, ident: str, raw: Mapping[str, Any], context: Any, *, actor: Actor,
+               log_path: Path | None = None) -> Result:
+        record: dict[str, Any] = {"op": ident, "actor": actor}
+        try:
+            op = self.get(ident)
+            if actor != "human" and not op.agent:
+                raise PermissionError(f"{ident} is not available to {actor}")
+            values = op.validate(raw)
+            record["params"] = values
+            result = op.run(context, values)
+        except Exception as error:
+            result = Result(False, f"{type(error).__name__}: {error}")
+            record["trace"] = traceback.format_exc(limit=3)
+        record.update(ok=result.ok, message=result.message, outputs=result.outputs)
+        audit.append(log_path, record)
+        return result
+
+
+REGISTRY = Registry()

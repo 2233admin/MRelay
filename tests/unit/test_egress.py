@@ -1,0 +1,99 @@
+import http.server
+import threading
+
+import pytest
+
+from core import audit, egress
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"echo:" + body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server():
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+
+
+def policy(tmp_path, **kw):
+    return egress.Policy(log_path=tmp_path / "egress.jsonl", **kw)
+
+
+def test_registered_loopback_port_is_allowed_and_logged(tmp_path, server):
+    p = policy(tmp_path, loopback_ports=frozenset({server}))
+    r = egress.request(p, "post", f"http://localhost:{server}/run?key=secret", feature="t",
+                       body=b"hi", headers={"Authorization": "Bearer secret"})
+    assert (r.status, r.body) == (200, b"echo:hi")
+    log = audit.read(p.log_path)[-1]
+    assert log["decision"] == "allowed" and log["host"] == "127.0.0.1" and log["path"] == "/run"
+    assert "secret" not in p.log_path.read_text()
+
+
+@pytest.mark.parametrize("url, reason", [
+    ("http://127.0.0.1:9999/", "not registered"),
+    ("ftp://127.0.0.1/", "scheme"),
+    ("http://user:pw@127.0.0.1:9999/", "credentials"),
+    ("https://example.com/", "online access"),
+])
+def test_denied(tmp_path, url, reason):
+    p = policy(tmp_path)
+    with pytest.raises(egress.EgressDenied, match=reason):
+        egress.request(p, "GET", url, feature="t")
+    assert audit.read(p.log_path)[-1]["decision"] == "denied"
+
+
+def remote(tmp_path):
+    return policy(tmp_path, remote_hosts=frozenset({"api.example.com"}), online_access=lambda: True)
+
+
+def test_remote_rules(tmp_path):
+    p = remote(tmp_path)
+    for url, reason in [("https://other.com/", "allowlist"), ("http://api.example.com/", "https"),
+                        ("https://api.example.com/x", "confirmed preview")]:
+        with pytest.raises(egress.EgressDenied, match=reason):
+            egress.request(p, "POST", url, feature="t", body=b"a")
+
+
+def test_consent_is_bound_to_body(tmp_path):
+    p = remote(tmp_path)
+    url = "https://api.example.com/upload"
+    consent = egress.preview("POST", url, b"approved")
+    with pytest.raises(egress.EgressDenied, match="confirmed preview"):
+        egress.request(p, "POST", url, feature="t", body=b"tampered", consent=consent)
+
+    sent = {}
+
+    class Fake:
+        def request(self, method, path, body, headers):
+            sent.update(method=method, path=path, body=body)
+
+        def getresponse(self):
+            class R:
+                status = 201
+                _data = [b"ok", b""]
+                def read(self, n): return self._data.pop(0)
+                def getheaders(self): return []
+            return R()
+
+        def close(self):
+            pass
+
+    r = egress.request(p, "POST", url, feature="t", body=b"approved", consent=consent,
+                       connect=lambda target, timeout: Fake())
+    assert r.status == 201 and sent["body"] == b"approved"
+
+
+def test_response_size_limit(tmp_path, server):
+    p = policy(tmp_path, loopback_ports=frozenset({server}))
+    with pytest.raises(egress.EgressDenied, match="exceeds"):
+        egress.request(p, "POST", f"http://127.0.0.1:{server}/", feature="t", body=b"x" * 64, max_bytes=8)
