@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.testprefs/
+*.blend*
+*.zip
+.env*
+MRelay/workbench/mihoyo.png
+MRelay/workbench/BRAND.txt
+agent_config.json
