@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """From the UE Python console, load this module and call import_fbx with a local FBX path."""
+
 from pathlib import Path
 from uuid import uuid4
+
 import unreal
 
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later. Migrated from MRelay/production/shots.py.
+# SPDX-License-Identifier: GPL-3.0-only. Migrated from MRelay/production/shots.py.
 """Shot operations on core.ops.REGISTRY: framing, lens, DOF, moves, cuts, stills and MP4."""
 
 from __future__ import annotations

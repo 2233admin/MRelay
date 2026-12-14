@@ -22,7 +22,10 @@ Blender 的 UE 按钮输出静态三角网格 FBX，Z 向上、−Y 向前。用
 
 ```python
 import runpy
-runpy.run_path(r"D:\MRelay\src\mrelay\delivery\bridges\Unreal.py")["import_fbx"](r"D:\项目\exchange\UE\批次号\文件名.fbx")
+
+runpy.run_path(r"D:\MRelay\src\mrelay\delivery\bridges\Unreal.py")["import_fbx"](
+    r"D:\项目\exchange\UE\批次号\文件名.fbx"
+)
 ```
 
 导入目标是新的 `/Game/MRelay/B_随机编号`。请在导入对话框确认静态网格和单位转换，按需关闭材质及贴图导入。脚本不覆盖已有资产，不请求保存，不自动放入关卡。部分 UE 版本异步处理导入，请在内容浏览器和输出日志检查结果。

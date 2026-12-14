@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """UE 5.6 Editor: attach a file to a new USD Stage Actor, no asset import."""
+
 from pathlib import Path
 
 
 def attach(path):
     import unreal
+
     file = Path(path).expanduser().resolve(strict=True)
-    if (not file.is_file() or file.suffix.lower() not in (".usd", ".usda", ".usdc")
-            or any(p.endswith(".partial") for p in file.parts)):
+    if (
+        not file.is_file()
+        or file.suffix.lower() not in (".usd", ".usda", ".usdc")
+        or any(p.endswith(".partial") for p in file.parts)
+    ):
         raise ValueError("请选择完整的 USD 文件")
     if not hasattr(unreal, "UsdStageActor"):
         raise RuntimeError("请先启用 USD Importer 和 Python Editor Script Plugin")
@@ -16,7 +21,7 @@ def attach(path):
     with unreal.ScopedEditorTransaction("MRelay USD Stage"):
         actor = None
         try:
-            actor = editor.spawn_actor_from_class(unreal.UsdStageActor, unreal.Vector(0,0,0))
+            actor = editor.spawn_actor_from_class(unreal.UsdStageActor, unreal.Vector(0, 0, 0))
             if not actor:
                 raise RuntimeError("当前关卡无法创建 USD Stage Actor")
             actor.set_actor_label("MRelay USD " + file.stem)

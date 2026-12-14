@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later. Migrated from MRelay/production/shots.py.
+# SPDX-License-Identifier: GPL-3.0-only. Migrated from MRelay/production/shots.py.
 """Camera framing, move tracks and cut rules. Pure math: lengths in scene units, angles in radians."""
 
 from __future__ import annotations

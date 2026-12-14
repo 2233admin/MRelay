@@ -1,10 +1,10 @@
-# MRelay 0.1 · Blender 本地工作台
+# MRelay · Blender 本地工作台
 
 MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件交付放在 Blender 的 3D 视口侧栏。常用建模、渲染、局部替换和文件交换可断网使用，无需账号或模型权重。
 
 ## 安装与项目
 
-1. 在 Blender 5.3 打开「编辑 → 偏好设置 → 插件」，从右上角菜单选择「从磁盘安装」，选中 `MRelay-Blender-0.1.zip` 并启用 MRelay。
+1. 在源码目录运行 `blender --command extension build --source-dir src/mrelay` 生成扩展包。在 Blender 5.3 打开「编辑 → 偏好设置 → 获取扩展」，从右上角菜单选择「从磁盘安装」，选中生成的 zip 并启用 MRelay。插件只在你开启「允许联网」且逐次确认后才会访问外网，所有外发都记在「出网记录」里。
 2. 在 3D 视口按 N，打开「MRelay」，指定项目目录。默认使用 `~/MRelayProjects/default`。修改已有作品前建议保存工程副本。
 3. 在物体模式选择工作对象。需要独立编辑时使用独立副本，跨场景链接会共享对象数据。保存工程时请一并保留外部素材和动画缓存。
 

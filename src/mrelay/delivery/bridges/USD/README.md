@@ -9,19 +9,31 @@
 **Houdini · Solaris**　在 Houdini Python Shell 输入。脚本在 /stage 新建独立的 Sublayer LOP，不连接已有节点。在 Solaris 中显示这个节点，按需连接到后续编辑节点。子层组合保留源 Prim 路径。若 upAxis 或 metersPerUnit 与目标舞台不同，控制台会提示，需要在下游显式校正。
 
 ```python
-import runpy; print(runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/houdini_usd.py")["attach"]("D:/Shot/scene.usdc").path())
+import runpy
+
+print(
+    runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/houdini_usd.py")["attach"](
+        "D:/Shot/scene.usdc"
+    ).path()
+)
 ```
 
 **Maya · MayaUSD**　在插件管理器加载 mayaUsdPlugin，在 Script Editor 的 Python 页签运行。脚本创建新变换节点和 mayaUsdProxyShape，在支持的版本关闭共享舞台，并连接时间。打开 USD Layer Editor 查看根图层。
 
 ```python
-import runpy; print(runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/maya_usd.py")["attach"]("D:/Shot/scene.usdc"))
+import runpy
+
+print(runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/maya_usd.py")["attach"]("D:/Shot/scene.usdc"))
 ```
 
 **Unreal Engine 5.6 · 编辑器**　需要 USD Importer 与 Python Editor Script Plugin。在 Output Log 的 Python 模式运行。脚本在当前关卡原点新建 USD Stage Actor 并设置根层，随后恢复原选择。请到 USD Stage 面板和 Output Log 核对实际载入结果。它不执行 Content Browser 资产导入或打包。
 
 ```python
-import runpy; print(runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/unreal_usd.py")["attach"]("D:/Shot/scene.usdc"))
+import runpy
+
+print(
+    runpy.run_path("D:/MRelay/src/mrelay/delivery/bridges/USD/unreal_usd.py")["attach"]("D:/Shot/scene.usdc")
+)
 ```
 
 ## 验证边界

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Paste into a Python shelf tool in Houdini 22."""
+
 from pathlib import Path
 from uuid import uuid4
+
 import hou
 
 
@@ -66,8 +68,9 @@ def import_geometry():
             reader = obj.createNode("file" if ext == ".obj" else "gltf")
             parm = reader.parm("file") or reader.parm("filename")
             if parm is None:
-                parm = next((p for p in reader.parms()
-                             if p.parmTemplate().label().lower() == "gltf file"), None)
+                parm = next(
+                    (p for p in reader.parms() if p.parmTemplate().label().lower() == "gltf file"), None
+                )
             if parm is None:
                 raise ValueError("找不到读取节点的文件参数。")
             parm.set(path.as_posix())
@@ -84,8 +87,10 @@ def import_geometry():
 
 def run():
     action = hou.ui.displayMessage(
-        "MRelay", buttons=("导出 OBJ", "导入几何", "取消"),
-        default_choice=0, close_choice=2,
+        "MRelay",
+        buttons=("导出 OBJ", "导入几何", "取消"),
+        default_choice=0,
+        close_choice=2,
     )
     try:
         if action == 0:
@@ -97,4 +102,3 @@ def run():
 
 
 run()
-
