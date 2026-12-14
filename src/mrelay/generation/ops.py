@@ -1,0 +1,364 @@
+"""Generation operations. Results go under <project>/generation/<task>/.
+
+`host` is any object with egress_policy(), project_root(), comfy_port(), abspath(value).
+The Blender side passes blender.prefs; tests pass a fake.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ..core import egress
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from . import cloud, comfy, logic
+
+TASK = re.compile(r"\d{8}_\d{6}_[0-9a-f]{8}")
+SUFFIXES = {
+    "image": (".png", ".jpg", ".jpeg", ".webp"),
+    "video": (".mp4", ".webm"),
+    "glb": (".glb",),
+}
+FAMILY = {"image": "image", "inpaint": "image", "video": "video", "glb": "glb"}
+
+
+def _root(host: Any) -> Path:
+    return host.project_root().resolve()
+
+
+def _new_task(host: Any) -> Path:
+    folder = _root(host) / "generation" / (datetime.now().strftime("%Y%m%d_%H%M%S_") + secrets.token_hex(4))
+    folder.mkdir(parents=True, exist_ok=False)
+    return folder
+
+
+def _task(host: Any, name: str) -> Path:
+    if not TASK.fullmatch(name):
+        raise ValueError("任务编号无效")
+    folder = _root(host) / "generation" / name
+    if not folder.is_dir():
+        raise ValueError("找不到任务目录")
+    return folder
+
+
+def _file(host: Any, value: str, label: str) -> Path:
+    path = Path(host.abspath(value)).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f"{label}不是文件")
+    if path.stat().st_size > comfy.MAX_UPLOAD:
+        raise ValueError(f"{label}超过 64 MiB")
+    return path
+
+
+def _save(host: Any, path: Path, data: bytes) -> None:
+    inside(path, _root(host))
+    path.write_bytes(data)
+
+
+def _write_task(host: Any, folder: Path, **fields: Any) -> None:
+    _save(host, folder / "task.json", json.dumps(fields, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _read_task(folder: Path) -> dict[str, Any]:
+    return json.loads((folder / "task.json").read_text(encoding="utf-8"))
+
+
+def _text(value: str, label: str, *, required: bool) -> str:
+    text = value.strip()
+    if (required and not text) or len(text) > logic.MAX_TEXT:
+        raise ValueError(f"{label}需为 {'1 至 ' if required else '至多 '}{logic.MAX_TEXT} 字符")
+    return text
+
+
+def _checkpoint(host: Any, node: str, model: str) -> str:
+    if model not in comfy.checkpoints(host.egress_policy(), host.comfy_port(), node):
+        raise ValueError("模型不在本机 ComfyUI 的列表中，请先确认模型名")
+    return model
+
+
+def _submit(host: Any, kind: str, graph: dict) -> Result:
+    logic.validate_workflow(graph)
+    prompt_id = comfy.submit(host.egress_policy(), host.comfy_port(), graph)
+    folder = _new_task(host)
+    _write_task(host, folder, backend="comfy", kind=kind, prompt_id=prompt_id, status="remote")
+    _save(host, folder / "workflow.json", json.dumps(graph, ensure_ascii=False, indent=2).encode("utf-8"))
+    return Result(
+        True,
+        f"已提交到本机 ComfyUI · {folder.name}",
+        {"task": folder.name, "kind": kind, "prompt_id": prompt_id},
+    )
+
+
+def _upload(host: Any, path: Path) -> str:
+    return comfy.upload(host.egress_policy(), host.comfy_port(), path.read_bytes(), path.suffix)
+
+
+def _image(host: Any, v: dict) -> Result:
+    _checkpoint(host, "CheckpointLoaderSimple", v["model"])
+    graph = logic.text_to_image(
+        v["model"],
+        _text(v["prompt"], "提示词", required=True),
+        _text(v["negative"], "负面词", required=False),
+        v["width"],
+        v["height"],
+        v["seed"],
+        v["steps"],
+    )
+    return _submit(host, "image", graph)
+
+
+def _inpaint(host: Any, v: dict) -> Result:
+    _checkpoint(host, "CheckpointLoaderSimple", v["model"])
+    prompt = _text(v["prompt"], "提示词", required=True)
+    source = _upload(host, _file(host, v["source"], "原图"))
+    mask = _upload(host, _file(host, v["mask"], "蒙版"))
+    graph = logic.inpaint(
+        v["model"],
+        source,
+        mask,
+        prompt,
+        _text(v["negative"], "负面词", required=False),
+        v["strength"],
+        v["seed"],
+        v["steps"],
+    )
+    return _submit(host, "inpaint", graph)
+
+
+def _video(host: Any, v: dict) -> Result:
+    _checkpoint(host, "ImageOnlyCheckpointLoader", v["model"])
+    source = _upload(host, _file(host, v["source"], "原图"))
+    graph = logic.image_to_video(
+        v["model"], source, v["width"], v["height"], v["frames"], v["fps"], v["seed"], v["steps"]
+    )
+    return _submit(host, "video", graph)
+
+
+def _glb(host: Any, v: dict) -> Result:
+    _checkpoint(host, "ImageOnlyCheckpointLoader", v["model"])
+    source = _upload(host, _file(host, v["source"], "原图"))
+    graph = logic.image_to_glb(v["model"], source, v["seed"], v["steps"], v["resolution"])
+    return _submit(host, "glb", graph)
+
+
+def _custom(host: Any, v: dict) -> Result:
+    path = _file(host, v["workflow"], "工作流")
+    if path.stat().st_size > logic.MAX_WORKFLOW:
+        raise ValueError("工作流文件超过 1 MiB")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise ValueError("工作流不是有效的 JSON 文件") from None
+    graph = logic.validate_workflow(raw)
+    ids = logic.check_mode(graph, v["mode"])
+    if "LoadImage" in ids:
+        if not v["source"]:
+            raise ValueError("该模式需要原图")
+        graph[ids["LoadImage"]]["inputs"]["image"] = _upload(host, _file(host, v["source"], "原图"))
+    if "LoadImageMask" in ids:
+        if not v["mask"]:
+            raise ValueError("该模式需要蒙版")
+        graph[ids["LoadImageMask"]]["inputs"]["image"] = _upload(host, _file(host, v["mask"], "蒙版"))
+    return _submit(host, v["mode"], graph)
+
+
+def _done(folder: Path, task: dict[str, Any], host: Any) -> Result:
+    target = folder / task["result"]
+    return Result(True, f"已入库 · {target.name}", {"path": str(target.relative_to(_root(host)))})
+
+
+def _fetch(host: Any, v: dict) -> Result:
+    folder = _task(host, v["task"])
+    task = _read_task(folder)
+    if task.get("backend") != "comfy":
+        raise ValueError("该任务不是本机 ComfyUI 任务")
+    if task.get("status") == "done":
+        return _done(folder, task, host)
+    policy, port = host.egress_policy(), host.comfy_port()
+    entry = comfy.history(policy, port, task["prompt_id"])
+    if entry is None:
+        return Result(True, "任务仍在运行，请稍后再查", {"status": "pending"})
+    kind = task["kind"]
+    items = logic.output_files(entry, SUFFIXES[FAMILY[kind]])
+    if not items:
+        raise ValueError("任务未提供可下载的结果，请检查 ComfyUI 输出")
+    suffix = Path(items[0]["filename"]).suffix.lower()
+    data = comfy.fetch(policy, port, items[0])
+    if FAMILY[kind] == "glb":
+        if not logic.is_glb(data):
+            raise ValueError("结果不是完整的 GLB 2.0")
+    elif FAMILY[kind] == "image":
+        logic.sniff(data, suffix)
+    target = folder / f"result{suffix}"
+    _save(host, target, data)
+    task = {**task, "status": "done", "result": target.name}
+    _write_task(host, folder, **task)
+    return _done(folder, task, host)
+
+
+def _api_key() -> str:
+    key = os.environ.get("TRIPO_API_KEY", "")
+    if not key.strip():
+        raise ValueError("请先在环境变量 TRIPO_API_KEY 中设置 Tripo 密钥")
+    return key
+
+
+def _source_or_none(host: Any, v: dict) -> Path | None:
+    return _file(host, v["source"], "输入图片") if v["source"] else None
+
+
+def _cloud_preview(host: Any, v: dict) -> Result:
+    preview, _ = cloud.build(v["region"], v["kind"], prompt=v["prompt"], source=_source_or_none(host, v))
+    policy = host.egress_policy()
+    allowed = bool(policy.online_access()) and preview.host in policy.remote_hosts
+    return Result(True, "请核对发送内容；确认后用“云端发送”提交", {**preview.as_dict(), "allowed": allowed})
+
+
+def _cloud_send(host: Any, v: dict) -> Result:
+    key = _api_key()
+    consent = egress.Consent("POST", v["host"], v["path"], v["sha256"])
+    task_id = cloud.send(
+        host.egress_policy(),
+        v["region"],
+        v["kind"],
+        prompt=v["prompt"],
+        source=_source_or_none(host, v),
+        consent=consent,
+        api_key=key,
+    )
+    folder = _new_task(host)
+    _write_task(
+        host, folder, backend="cloud", kind=v["kind"], region=v["region"], task_id=task_id, status="remote"
+    )
+    return Result(True, f"已提交 Tripo 任务 · {folder.name}", {"task": folder.name, "task_id": task_id})
+
+
+def _cloud_fetch(host: Any, v: dict) -> Result:
+    folder = _task(host, v["task"])
+    task = _read_task(folder)
+    if task.get("backend") != "cloud":
+        raise ValueError("该任务不是云端任务")
+    if task.get("status") == "done":
+        return _done(folder, task, host)
+    policy = host.egress_policy()
+    model_url = cloud.poll(policy, task["region"], task["task_id"], api_key=_api_key())
+    if model_url is None:
+        return Result(True, "任务仍在运行，请稍后再查", {"status": "pending"})
+    data = cloud.download(policy, model_url)
+    target = folder / "result.glb"
+    _save(host, target, data)
+    task = {**task, "status": "done", "result": target.name}
+    _write_task(host, folder, **task)
+    return _done(folder, task, host)
+
+
+WORKFLOW = Param(
+    "workflow", "path", "ComfyUI API 格式工作流 JSON（只作数据读取）", required=True, subtype="FILE_PATH"
+)
+MODE = Param("mode", "enum", "输出模式", default="image", choices=tuple(logic.MODES))
+MASK_OPT = Param("mask", "path", "蒙版（局部重绘模式必填）", default="", subtype="FILE_PATH")
+PROMPT = Param("prompt", "str", "提示词", default="")
+NEGATIVE = Param("negative", "str", "负面词", default="")
+MODEL = Param("model", "str", "检查点（本机 ComfyUI 中的文件名）", required=True)
+SOURCE = Param("source", "path", "输入图片（项目目录内）", required=True, subtype="FILE_PATH")
+SOURCE_OPT = Param("source", "path", "输入图片（项目目录内，图生 3D 必填）", default="", subtype="FILE_PATH")
+MASK = Param("mask", "path", "蒙版（白色为重绘区域，项目目录内）", required=True, subtype="FILE_PATH")
+WIDTH = Param("width", "int", "宽", default=512, min=128, max=2048)
+HEIGHT = Param("height", "int", "高", default=512, min=128, max=2048)
+SEED = Param("seed", "int", "种子", default=42, min=0, max=2**32 - 1)
+STEPS = Param("steps", "int", "步数", default=20, min=1, max=100)
+STRENGTH = Param("strength", "float", "重绘强度", default=0.7, min=0.01, max=1.0)
+FRAMES = Param("frames", "int", "生成帧数", default=14, min=2, max=25)
+FPS = Param("fps", "int", "帧率", default=6, min=1, max=30)
+RESOLUTION = Param("resolution", "int", "网格分辨率", default=192, min=64, max=512)
+TASK_NAME = Param("task", "str", "任务目录名", required=True)
+KIND = Param("kind", "enum", "类型", default="image3d", choices=("image3d", "text3d"))
+REGION = Param("region", "enum", "区域", default="global", choices=("global", "cn"))
+
+
+def _op(ident: str, label: str, description: str, run, params=(), agent: bool = True) -> None:
+    REGISTRY.add(
+        Operation(
+            id=ident,
+            label=label,
+            description=description,
+            run=run,
+            params=tuple(params),
+            undo=False,
+            agent=agent,
+        )
+    )
+
+
+_op(
+    "generation.image",
+    "文生图",
+    "用本机 ComfyUI 的检查点生成图片，结果稍后用 generation.fetch 入库",
+    _image,
+    (PROMPT, NEGATIVE, MODEL, WIDTH, HEIGHT, SEED, STEPS),
+)
+_op(
+    "generation.inpaint",
+    "局部重绘",
+    "用本机 ComfyUI 按蒙版重绘项目目录内的图片",
+    _inpaint,
+    (SOURCE, MASK, PROMPT, NEGATIVE, MODEL, STRENGTH, SEED, STEPS),
+)
+_op(
+    "generation.image_to_video",
+    "图生视频",
+    "用本机 SVD 检查点把图片生成短视频",
+    _video,
+    (SOURCE, MODEL, WIDTH, HEIGHT, FRAMES, FPS, SEED, STEPS),
+)
+_op(
+    "generation.image_to_glb",
+    "图生 3D",
+    "用本机 Hunyuan 检查点把图片生成 GLB",
+    _glb,
+    (SOURCE, MODEL, RESOLUTION, SEED, STEPS),
+)
+_op("generation.fetch", "查询本机任务", "查询 ComfyUI 任务，完成后把结果存入任务目录", _fetch, (TASK_NAME,))
+_op(
+    "generation.cloud_preview",
+    "云端生成预览",
+    "列出将发送给 Tripo 的内容，不联网",
+    _cloud_preview,
+    (KIND, REGION, PROMPT, SOURCE_OPT),
+)
+_op(
+    "generation.cloud_send",
+    "云端发送",
+    "确认预览后发送到 Tripo；需要人工操作",
+    _cloud_send,
+    (
+        KIND,
+        REGION,
+        PROMPT,
+        SOURCE_OPT,
+        Param("host", "str", "预览中的主机", required=True),
+        Param("path", "str", "预览中的路径", required=True),
+        Param("sha256", "str", "预览中的内容 SHA256", required=True),
+    ),
+    agent=False,
+)
+_op(
+    "generation.cloud_fetch",
+    "查询云端任务",
+    "查询 Tripo 任务，完成后下载 GLB 到任务目录",
+    _cloud_fetch,
+    (TASK_NAME,),
+)
+_op(
+    "generation.custom",
+    "自定义工作流",
+    "运行用户选择的 ComfyUI API 工作流；节点须在白名单内，且只含该模式需要的输入输出节点",
+    _custom,
+    (WORKFLOW, MODE, SOURCE_OPT, MASK_OPT),
+    agent=False,
+)

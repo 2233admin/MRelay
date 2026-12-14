@@ -67,7 +67,7 @@ MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件�
 
 项目内的 `jobs` 保存资产副本，`sessions` 保存生成或规划记录，`conversations` 保存对话，`automation` 保存调度规则，`runs` 保存制作记录。`generation`、`textures`、`passes` 和 `exchange` 分别保存图像视频、贴图、分层文件和跨软件交付物。历史中可能含原图、提示词、对象名和绝对路径。共享前请检查内容。
 
-可选云端 3D 客户端位于源码包的 `optional`，与本地制作分开。使用 Python 3.11 或更高版本，在源码根目录运行 `python -m optional list` 查看任务。执行 `python -m optional run ID --region global` 时将 ID 替换为实际编号，中国站使用 `cn`。自定义项目可在子命令前加 `--root` 和目录。请核对区域、将发送的原图或文字、供应商价格，再确认任务编号。密钥通过隐藏输入或 `TRIPO_API_KEY` 提供。任务处于 `remote` 时重复运行只查询并下载，`uncertain` 或 `submitting` 时先核对供应商记录，避免重复计费。
+可选云端 3D 位于扩展的 `generation` 模块，与本地生成分开，默认关闭。先在偏好设置中开启系统联网，把 Tripo 主机（`openapi.tripo3d.ai` 或中国站 `openapi.tripo3d.com`）。模型结果由 Tripo 返回的 CDN 主机下载，该主机也必须加入外网白名单（未加入时错误信息会写明主机名）。运行“云端生成预览”查看将发送的原图或文字、主机、字节数和 SHA256，核对后以同一组值运行“云端发送”，该操作只能由人工触发。密钥只从环境变量 `TRIPO_API_KEY` 读取，不写入日志或项目文件。查询时运行“查询云端任务”，任务完成后 GLB 存入项目的 `generation` 目录。 本机 ComfyUI 还可运行“自定义工作流”，只接受 API 格式 JSON；节点须在白名单内，且只含该模式需要的输入输出节点，工作流只作数据读取，不执行。
 
 ## 支持范围与许可
 
