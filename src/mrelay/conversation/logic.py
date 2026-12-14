@@ -279,3 +279,29 @@ class Conversation:
         self.record = dict(self.record, pending=pending[:-1], updated=_now())
         save(self.root, self.record)
         return pending[-1]
+
+
+def _session_file(root: Path) -> Path:
+    return Path(root) / ".mrelay" / "session.json"
+
+
+def current_id(root: Path) -> str:
+    """The session the panel is showing; empty when none has been opened yet."""
+    file = _session_file(root)
+    if not file.is_file():
+        return ""
+    ident = json.loads(file.read_text(encoding="utf-8")).get("id", "")
+    return ident if isinstance(ident, str) and _ID.fullmatch(ident) else ""
+
+
+def set_current(root: Path, ident: str) -> None:
+    file = _session_file(root)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temp = file.with_suffix(".tmp")
+    temp.write_text(json.dumps({"id": ident}), encoding="utf-8")
+    temp.replace(file)
+
+
+def list_sessions(root: Path) -> list[dict[str, str]]:
+    """Read-only rows for the panel: id, title, updated time, newest first."""
+    return [{"id": s["id"], "title": s["title"], "updated": s["updated"]} for s in search(root)]

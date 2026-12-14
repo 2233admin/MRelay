@@ -25,7 +25,7 @@ class PlanState:
     id: str
     title: str
     steps: list[dict[str, Any]]
-    status: str = "proposed"  # proposed | approved | rejected | failed | done | revised | stopped
+    status: str = "proposed"  # proposed | approved | rejected | failed | done | revised
     paused: bool = False
     owner: str = "agent"  # agent | human
     cursor: int = 0
@@ -106,8 +106,6 @@ def derive(records: Iterable[Mapping[str, Any]]) -> dict[str, PlanState]:
             plan.status = "rejected"
         elif op == "plan.revise":
             plan.status = "revised"
-        elif op == "plan.stop" and plan.status in ("proposed", "approved"):
-            plan.status = "stopped"
         elif op == "plan.pause":
             plan.paused = True
         elif op == "plan.resume" and plan.owner == "agent":

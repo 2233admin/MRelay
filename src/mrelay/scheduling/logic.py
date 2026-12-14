@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Scheduled plans in <project>/.mrelay/schedules.json. A due task proposes a plan; it never runs steps."""
+"""Scheduled plan briefs in <project>/.mrelay/schedules.json; a due task drafts a plan, never runs steps."""
 
 from __future__ import annotations
 
@@ -7,93 +7,117 @@ import json
 import os
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..agent import logic as plan_logic
 from . import calculator, models, timezone
 
 MAX_TASKS = 64
+KINDS = ("once", "interval", "daily", "weekly")
 
 
 def _file(root: Path) -> Path:
     return Path(root) / ".mrelay" / "schedules.json"
 
 
-def tasks(root: Path) -> list[dict[str, Any]]:
+def _load(root: Path) -> dict[str, Any]:
     path = _file(root)
     if not path.is_file():
-        return []
-    rows = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(rows, list) or len(rows) > MAX_TASKS:
+        return {"enabled": True, "tasks": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("tasks"), list)
+        or len(data["tasks"]) > MAX_TASKS
+    ):
         raise ValueError("定时规划文件无效")
-    return rows
+    return data
 
 
-def _write(root: Path, rows: list[dict[str, Any]]) -> None:
+def _save(root: Path, data: dict[str, Any]) -> None:
     path = _file(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(temp, path)
 
 
-def _find(rows: list[dict[str, Any]], ident: str) -> dict[str, Any]:
-    for row in rows:
+def _find(tasks: list[dict[str, Any]], ident: str) -> dict[str, Any]:
+    for row in tasks:
         if row["id"] == ident:
             return row
     raise ValueError(f"没有定时规划 {ident}")
 
 
-def add(root: Path, rule_json: str, brief: str, steps_json: str) -> str:
-    rows = tasks(root)
-    if len(rows) >= MAX_TASKS:
+def rule_from(kind: str, at: str, minutes: int, date: str, day: int, now: float) -> dict[str, Any]:
+    """Build and validate a schedule from the panel's fields."""
+    if kind == "once":
+        rule = {"kind": "once", "local_datetime": f"{date}T{at}"}
+    elif kind == "interval":
+        rule = {"kind": "interval", "minutes": minutes, "anchor_at": now}
+    elif kind == "daily":
+        rule = {"kind": "daily", "local_time": at}
+    elif kind == "weekly":
+        rule = {"kind": "weekly", "weekdays": [day], "local_time": at}
+    else:
+        raise ValueError("调度类型必须是 once、interval、daily 或 weekly")
+    models.schedule_from_dict(rule)
+    return rule
+
+
+def add(root: Path, brief: str, rule: dict[str, Any]) -> str:
+    data = _load(root)
+    if len(data["tasks"]) >= MAX_TASKS:
         raise ValueError(f"定时规划最多 {MAX_TASKS} 条")
-    rule = models.schedule_from_dict(json.loads(rule_json))
-    steps = plan_logic.parse_steps(steps_json)
     ident = uuid.uuid4().hex
-    rows.append(
+    data["tasks"].append(
         {
             "id": ident,
             "brief": brief.strip()[:200],
-            "rule": models.schedule_to_dict(rule),
-            "steps": steps,
-            "enabled": True,
+            "rule": rule,
             "created_at": time.time(),
             "last_fire": None,
         }
     )
-    _write(root, rows)
+    _save(root, data)
     return ident
 
 
-def toggle(root: Path, ident: str) -> bool:
-    rows = tasks(root)
-    row = _find(rows, ident)
-    row["enabled"] = not row["enabled"]
-    _write(root, rows)
-    return row["enabled"]
+def toggle(root: Path) -> bool:
+    """The scheduler as a whole: on or paused."""
+    data = _load(root)
+    data["enabled"] = not data["enabled"]
+    _save(root, data)
+    return data["enabled"]
 
 
 def remove(root: Path, ident: str) -> None:
-    rows = tasks(root)
-    _find(rows, ident)
-    _write(root, [row for row in rows if row["id"] != ident])
+    data = _load(root)
+    _find(data["tasks"], ident)
+    data["tasks"] = [row for row in data["tasks"] if row["id"] != ident]
+    _save(root, data)
+
+
+def tasks(root: Path) -> list[dict[str, Any]]:
+    return _load(root)["tasks"]
+
+
+def brief_of(root: Path, ident: str) -> str:
+    return _find(_load(root)["tasks"], ident)["brief"]
 
 
 def mark_fired(root: Path, ident: str, when: float) -> None:
-    rows = tasks(root)
-    _find(rows, ident)["last_fire"] = when
-    _write(root, rows)
+    data = _load(root)
+    _find(data["tasks"], ident)["last_fire"] = when
+    _save(root, data)
 
 
-def due(rows: list[dict[str, Any]], now: float, zone: str | None = None) -> list[str]:
-    """Enabled tasks whose next occurrence after their last fire (or now) has arrived."""
+def due(tasks: list[dict[str, Any]], now: float, zone: str | None = None) -> list[str]:
+    """Tasks whose next occurrence after their last fire (or creation) has arrived."""
     zone = zone or timezone.local_timezone_name()
     found = []
-    for row in rows:
-        if not row.get("enabled"):
-            continue
+    for row in tasks:
         rule = models.schedule_from_dict(row["rule"])
         after = row["last_fire"] if row.get("last_fire") is not None else row.get("created_at", now)
         nxt = calculator.next_fire_at(rule, zone, strictly_after=after)
@@ -102,14 +126,31 @@ def due(rows: list[dict[str, Any]], now: float, zone: str | None = None) -> list
     return found
 
 
-def steps_of(root: Path, ident: str) -> tuple[str, str]:
-    row = _find(tasks(root), ident)
-    return row["brief"], json.dumps(row["steps"], ensure_ascii=False)
+def list_schedules(root: Path, now: float | None = None) -> list[dict[str, Any]]:
+    """Read-only rows for the panel: id, brief, due now, enabled, last fire (ISO) or None."""
+    data = _load(root)
+    now = time.time() if now is None else now
+    due_ids = set(due(data["tasks"], now)) if data["enabled"] else set()
+    rows = []
+    for row in reversed(data["tasks"]):
+        last = row.get("last_fire")
+        rows.append(
+            {
+                "id": row["id"],
+                "brief": row["brief"],
+                "due": row["id"] in due_ids,
+                "enabled": data["enabled"],
+                "last": datetime.fromtimestamp(last, UTC).isoformat() if last is not None else None,
+            }
+        )
+    return rows
 
 
-def views(root: Path) -> list[dict[str, Any]]:
-    """Read-only rows for the UI."""
-    return [
-        {"id": row["id"], "brief": row["brief"], "enabled": row["enabled"], "last_fire": row["last_fire"]}
-        for row in reversed(tasks(root))
-    ]
+def enabled(root: Path) -> bool:
+    return _load(root)["enabled"]
+
+
+def due_now(root: Path, now: float) -> list[str]:
+    """Ids the scheduler should act on now; empty while paused."""
+    data = _load(root)
+    return due(data["tasks"], now) if data["enabled"] else []

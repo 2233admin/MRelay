@@ -5,21 +5,21 @@ from __future__ import annotations
 
 import json
 
-from ...agent import runtime as runtime_mod
-from ...conversation import logic as convo
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import actions, catalogue, content
+from .. import ops as agent_ops
+from .. import runtime as runtime_mod
+from . import actions, content, logic
 
 _SKILL = Param("skill", "str", "技能编号", required=True)
 
 
 def _resolve(skill: str) -> str:
     rt = runtime_mod.current()
-    return catalogue.registry(rt.project_root).resolve(skill).instructions
+    return logic.registry(rt.project_root).resolve(skill).instructions
 
 
 def _reload(ctx, v):
-    rows = catalogue.catalogue(runtime_mod.current().project_root)
+    rows = logic.list_skills()
     return Result(True, f"已载入 {len(rows)} 个技能", {"count": len(rows)})
 
 
@@ -29,10 +29,9 @@ def _fill_chat(ctx, v):
 
 def _run(ctx, v):
     rt = runtime_mod.current()
-    text = f"{_resolve(v['skill'])}\n\n{v['text']}".strip()
     return REGISTRY.invoke(
         "conversation.send",
-        {"conversation_id": "", "text": text, "context": ""},
+        {"text": _resolve(v["skill"]), "scene_info": False, "reference": ""},
         ctx,
         actor="human",
         log_path=rt.log_path,
@@ -42,14 +41,8 @@ def _run(ctx, v):
 
 def _use_for_plan(ctx, v):
     rt = runtime_mod.current()
-    return REGISTRY.invoke(
-        "plan.generate",
-        {"brief": v["brief"], "context": _resolve(v["skill"])},
-        ctx,
-        actor="human",
-        log_path=rt.log_path,
-        project_root=rt.project_root,
-    )
+    name = logic.registry(rt.project_root).resolve(v["skill"]).name
+    return agent_ops.draft_plan(ctx, rt, f"按技能「{name}」规划", _resolve(v["skill"]))
 
 
 def _act(ctx, v):
@@ -71,7 +64,7 @@ def _save_content(ctx, v):
     expected = v["skill"].removeprefix("create-").replace("-", "_")
     if v["skill"] != "create-agent-content" and document.get("kind") != expected:
         raise ValueError("当前内容类型与此技能不匹配")
-    known = {row["key"] for row in catalogue.catalogue(rt.project_root)}
+    known = {row["key"] for row in logic.list_skills(rt.project_root)}
     content.validate(rt.project_root, document, known)
     content.save(rt.project_root, document)
     return Result(True, f"已保存 {document['id']}", {"id": document["id"], "kind": document["kind"]})
@@ -99,7 +92,7 @@ _OPS = [
         id="skills.run",
         label="运行技能",
         description="以技能说明开启一个新会话并发送问题",
-        params=(_SKILL, Param("text", "str", "问题", default="")),
+        params=(_SKILL,),
         run=_run,
         undo=False,
         agent=False,
@@ -108,7 +101,7 @@ _OPS = [
         id="skills.use_for_plan",
         label="用于规划",
         description="以技能说明生成计划，待人工批准",
-        params=(_SKILL, Param("brief", "str", "需求", required=True)),
+        params=(_SKILL,),
         run=_use_for_plan,
         undo=False,
         agent=False,

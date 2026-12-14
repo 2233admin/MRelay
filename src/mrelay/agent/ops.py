@@ -46,30 +46,28 @@ def _propose(ctx, v):
     )
 
 
-def _generate(ctx, v):
-    rt = _rt()
-    steps = planner.steps_for(REGISTRY, rt, v["brief"], v["context"])
-    raw = {"title": v["brief"][:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
+def draft_plan(ctx, rt, brief, context="", *, team=False, demo=False, actor="human"):
+    """Plan a brief with the local model and submit it for review; the shared path for every drafting op."""
+    steps = planner.steps_for(REGISTRY, rt, brief, context, team=team, demo=demo)
+    raw = {"title": brief[:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
     return REGISTRY.invoke(
-        "plan.propose", raw, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+        "plan.propose", raw, ctx, actor=actor, log_path=rt.log_path, project_root=rt.project_root
     )
+
+
+def _draft(ctx, v):
+    return draft_plan(ctx, _rt(), v["brief"], team=v["team"], demo=v["demo"])
 
 
 def _revise(ctx, v):
     rt = _rt()
     old = _load(rt, v["plan_id"])
-    context = json.dumps(old.steps, ensure_ascii=False)
-    steps = planner.steps_for(REGISTRY, rt, v["brief"], "上一版计划：\n" + context)
-    new = logic.new_plan_id()
-    REGISTRY.invoke(
-        "plan.propose",
-        {"title": v["brief"][:64], "steps_json": json.dumps(steps, ensure_ascii=False)},
-        ctx,
-        actor="human",
-        log_path=rt.log_path,
-        project_root=rt.project_root,
-    )
-    return _answer(rt, "plan.revise", v, True, "已提交修改版", v["plan_id"], {"new_plan_id": new})
+    context = "上一版计划：\n" + json.dumps(old.steps, ensure_ascii=False)
+    result = draft_plan(ctx, rt, v["note"], context)
+    if not result.ok:
+        return result
+    new = result.outputs["plan_id"]
+    return _answer(rt, "plan.revise", v, True, "已提交修改版", new, {"old_plan_id": v["plan_id"]})
 
 
 def _need(plan: logic.PlanState, ok: bool, message: str) -> None:
@@ -118,17 +116,25 @@ def _replay(ctx, v):
 
 def _mcp_read(ctx, v):
     rt = _rt()
-    data = proposals.read(rt.project_root, v["name"])
+    names = proposals.names(rt.project_root)
+    if not names:
+        raise ValueError("没有待审提案")
+    name = names[-1]
+    data = proposals.read(rt.project_root, name)
     return Result(
         True,
         f"提案 {data['op']}",
-        {"op": data["op"], "params_json": json.dumps(data["params"], ensure_ascii=False)},
+        {
+            "proposal": name,
+            "op": data["op"],
+            "params_json": json.dumps(data["params"], ensure_ascii=False),
+        },
     )
 
 
 def _mcp_apply(ctx, v):
     rt = _rt()
-    data = proposals.read(rt.project_root, v["name"])
+    data = proposals.read(rt.project_root, v["proposal"])
     steps = [{"op": data["op"], "params": data["params"]}]
     logic.check_steps(REGISTRY, steps)
     raw = {"title": f"提案 {data['op']}", "steps_json": json.dumps(steps, ensure_ascii=False)}
@@ -136,7 +142,7 @@ def _mcp_apply(ctx, v):
         "plan.propose", raw, ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
     )
     if result.ok:
-        proposals.archive(rt.project_root, v["name"])
+        proposals.archive(rt.project_root, v["proposal"])
     return result
 
 
@@ -153,11 +159,11 @@ def _mcp_export(ctx, v):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(result.outputs, ensure_ascii=False, indent=1), encoding="utf-8")
-    return Result(True, f"报告已导出：{path.name}", {"report": path.relative_to(rt.project_root).as_posix()})
+    return Result(True, f"报告已导出：{path.name}", {"path": path.relative_to(rt.project_root).as_posix()})
 
 
 _PLAN_ID = Param("plan_id", "str", "计划编号", required=True)
-_BRIEF = Param("brief", "str", "需求", required=True)
+_PROPOSAL = Param("proposal", "str", "提案文件名", required=True)
 
 _OPS = [
     Operation(
@@ -172,19 +178,23 @@ _OPS = [
         undo=False,
     ),
     Operation(
-        id="plan.generate",
+        id="plan.draft",
         label="生成计划",
         description="由本机模型把需求规划为已登记操作的步骤，并提交待批准",
-        params=(_BRIEF, Param("context", "str", "附加资料，仅供参考", default="")),
-        run=_generate,
+        params=(
+            Param("brief", "str", "需求", required=True),
+            Param("team", "bool", "团队协作", default=False),
+            Param("demo", "bool", "演示回放", default=False),
+        ),
+        run=_draft,
         undo=False,
         agent=False,
     ),
     Operation(
         id="plan.revise",
         label="提交修改",
-        description="按新需求重新规划，原计划标为已修改",
-        params=(_PLAN_ID, _BRIEF),
+        description="按修改意见重新规划，原计划标为已修改",
+        params=(_PLAN_ID, Param("note", "str", "修改意见", required=True)),
         run=_revise,
         undo=False,
         agent=False,
@@ -243,19 +253,6 @@ _OPS = [
         agent=False,
     ),
     Operation(
-        id="plan.stop",
-        label="停止",
-        description="人工停止尚未执行完的计划",
-        params=(_PLAN_ID,),
-        run=_state_change(
-            "plan.stop",
-            lambda p: _need(p, p.status in ("proposed", "approved"), "只能停止未完成的计划"),
-            "已停止",
-        ),
-        undo=False,
-        agent=False,
-    ),
-    Operation(
         id="plan.run_next",
         label="执行下一步",
         description="执行已批准计划的下一步",
@@ -276,7 +273,7 @@ _OPS = [
         id="mcp.read_proposal",
         label="读取待审提案",
         description="读取 MCP 服务排队的一条提案",
-        params=(Param("name", "str", "提案文件名", required=True),),
+        params=(),
         run=_mcp_read,
         undo=False,
         agent=False,
@@ -285,7 +282,7 @@ _OPS = [
         id="mcp.apply_proposal",
         label="审核并应用提案",
         description="把提案转为待批准计划，并归档提案文件",
-        params=(Param("name", "str", "提案文件名", required=True),),
+        params=(_PROPOSAL,),
         run=_mcp_apply,
         undo=False,
         agent=False,

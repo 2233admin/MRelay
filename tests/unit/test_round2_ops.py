@@ -9,7 +9,8 @@ from mrelay.agent import logic, proposals
 from mrelay.agent import ops as _agent_ops  # noqa: F401
 from mrelay.agent import runtime as runtime_mod
 from mrelay.agent.runtime import Runtime
-from mrelay.agent.skills import actions, catalogue, content
+from mrelay.agent.skills import actions, content
+from mrelay.agent.skills import logic as skill_logic
 from mrelay.agent.skills import ops as _skill_ops  # noqa: F401
 from mrelay.automation import logic as auto
 from mrelay.conversation import logic as convo
@@ -82,7 +83,7 @@ class FakeLLM(BaseHTTPRequestHandler):
 @pytest.fixture
 def env(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeLLM)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     port = server.server_address[1]
     runtime = Runtime(
         project_root=tmp_path,
@@ -108,8 +109,8 @@ def test_skill_actions_cover_every_bundled_skill():
     assert not set(actions.ACTIONS) & set(actions.DROPPED)
 
 
-def test_generate_plan_from_model_then_view(env):
-    result = run("plan.generate", {"brief": "做一个测试", "context": ""}, env)
+def test_draft_plan_from_model_then_view(env):
+    result = run("plan.draft", {"brief": "做一个测试", "team": False, "demo": False}, env)
     assert result.ok, result.message
     assert result.outputs["state"] == "proposed"
     assert (
@@ -121,7 +122,7 @@ def test_generate_plan_from_model_then_view(env):
 def test_plan_with_unregistered_step_is_refused(env):
     FakeLLM.plan_steps = [{"op": "project.set_root", "params": {"root": "/tmp"}}]
     try:
-        assert not run("plan.generate", {"brief": "x", "context": ""}, env).ok
+        assert not run("plan.draft", {"brief": "x", "team": False, "demo": False}, env).ok
     finally:
         FakeLLM.plan_steps = [{"op": "test.echo", "params": {"n": 2}}]
 
@@ -147,20 +148,25 @@ def test_revise_marks_old_plan(env):
         env,
         actor="agent",
     ).outputs["plan_id"]
-    result = run("plan.revise", {"plan_id": old, "brief": "b"}, env)
-    assert result.ok and result.outputs["state"] == "revised" and result.outputs["new_plan_id"]
+    result = run("plan.revise", {"plan_id": old, "note": "b"}, env)
+    assert result.ok and result.outputs["old_plan_id"] == old and result.outputs["plan_id"] != old
+    assert result.outputs["state"] == "proposed"
+    assert logic.derive(audit.read(env.log_path))[old].status == "revised"
 
 
 def test_conversation_send_persist_search_fork_draft(env):
     created = run("conversation.new", {}, env)
-    cid = created.outputs["conversation_id"]
-    answer = run("conversation.send", {"conversation_id": cid, "text": "你好世界", "context": ""}, env)
-    assert answer.ok and answer.outputs["answer"].startswith("回复")
+    cid = created.outputs["session"]
+    answer = run("conversation.send", {"text": "你好世界", "scene_info": False, "reference": ""}, env)
+    assert answer.ok and answer.outputs["reply"].startswith("回复") and answer.outputs["session"] == cid
     record = convo.load(env.project_root, cid)
     assert len(record["turns"]) == 1 and record["session"]
-    found = json.loads(run("conversation.search", {"query": "你好"}, env, actor="agent").outputs["results"])
-    assert [row["id"] for row in found] == [cid]
-    assert "你好世界" in run("conversation.draft", {"conversation_id": cid}, env).outputs["draft"]
+    found = run("conversation.search", {"keyword": "你好"}, env, actor="agent")
+    assert found.outputs["count"] == 1 and [row["id"] for row in json.loads(found.outputs["results"])] == [
+        cid
+    ]
+    assert [row["id"] for row in convo.list_sessions(env.project_root)] == [cid]
+    assert "你好世界" in run("conversation.draft", {}, env).outputs["draft"]
     fork = convo.fork(env.project_root, cid)
     assert fork["forked_from"] == cid and fork["turns"] == record["turns"] and fork["session"] == ""
 
@@ -177,30 +183,27 @@ def test_conversation_queue_and_record_validation(env):
 
 
 def test_schedule_add_due_run_remove(env):
-    rule = json.dumps({"kind": "daily", "local_time": "10:05"})
     ident = run(
         "scheduling.add",
-        {
-            "rule_json": rule,
-            "brief": "每日",
-            "steps_json": json.dumps([{"op": "test.echo", "params": {"n": 3}}]),
-        },
+        {"brief": "每日", "kind": "daily", "at": "10:05", "minutes": 60, "date": "", "day": 0},
         env,
-    ).outputs["schedule_id"]
+    ).outputs["id"]
     rows = sched.tasks(env.project_root)
     assert [r["id"] for r in rows] == [ident]
     assert sched.due(rows, now=4102444800.0)
-    assert run("scheduling.toggle", {"schedule_id": ident}, env).outputs["enabled"] is False
-    assert not sched.due(sched.tasks(env.project_root), now=4102444800.0)
-    fired = run("scheduling.run_now", {"schedule_id": ident}, env)
-    assert fired.ok
-    assert run("scheduling.remove", {"schedule_id": ident}, env).ok
+    assert [row["id"] for row in sched.list_schedules(env.project_root)] == [ident]
+    assert run("scheduling.toggle", {}, env).outputs["enabled"] is False
+    assert not sched.due_now(env.project_root, now=4102444800.0)
+    fired = run("scheduling.run_now", {"schedule": ident}, env)
+    assert fired.ok and fired.outputs["state"] == "proposed"
+    assert run("scheduling.remove", {"schedule": ident}, env).ok
     assert sched.tasks(env.project_root) == []
 
 
 def test_skill_catalogue_and_chat_fill(env):
-    rows = catalogue.catalogue(env.project_root)
+    rows = skill_logic.list_skills(env.project_root)
     assert {r["key"] for r in rows} == BUNDLED
+    assert {r["action"] for r in rows if r["key"] == "mesh-editing"} == {"geometry.add_modifier"}
     text = run("skills.fill_chat", {"skill": "scene-health-check"}, env).outputs["text"]
     assert text
 
@@ -237,6 +240,8 @@ def test_proposal_read_and_apply(env):
     assert proposals.read(env.project_root, name)["op"] == "test.echo"
     with pytest.raises(ValueError):
         proposals.read(env.project_root, "../secret.json")
-    applied = run("mcp.apply_proposal", {"name": name}, env)
+    read = run("mcp.read_proposal", {}, env)
+    assert read.outputs["proposal"] == name and read.outputs["op"] == "test.echo"
+    applied = run("mcp.apply_proposal", {"proposal": name}, env)
     assert applied.ok and applied.outputs["state"] == "proposed"
     assert (folder / (name[:-5] + ".applied")).is_file()

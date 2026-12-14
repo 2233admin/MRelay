@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Skill catalogue and project config for the UI. Reads Markdown only; no skill code runs."""
+"""Skill listing and project config for the panel. Reads Markdown only; no skill code runs."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .. import runtime as runtime_mod
+from .actions import ACTIONS
 from .registry import SkillRegistry
 
 
@@ -33,16 +35,20 @@ def registry(root: Path) -> SkillRegistry:
     return SkillRegistry(ProjectConfig(load_config(root)))
 
 
-def catalogue(root: Path) -> list[dict[str, Any]]:
-    """Read-only rows for the UI: key, name, description, enabled."""
+def list_skills(root: Path | None = None) -> list[dict[str, str]]:
+    """Read-only rows for the panel: key, name, detail, and the mapped direct action (or empty)."""
+    if root is None:
+        root = runtime_mod.current().project_root
+
     rows = []
-    for skill in registry(root).definitions(include_disabled=True):
+    for skill in registry(root).definitions():
+        key = skill.identifier
         rows.append(
             {
-                "key": skill.identifier,
+                "key": key,
                 "name": skill.name,
-                "description": skill.description,
-                "enabled": skill.enabled,
+                "detail": skill.description,
+                "action": ACTIONS.get(key.removeprefix("bundled/"), ""),
             }
         )
     return rows
