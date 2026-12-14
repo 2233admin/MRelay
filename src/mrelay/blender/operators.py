@@ -18,6 +18,8 @@ def _prop(p: Param):
     kw = {"name": p.label}
     if p.kind in ("int", "float"):
         kw["default"] = p.default if p.default is not None else 0
+        if p.subtype:
+            kw["subtype"] = p.subtype
         if p.min is not None:
             kw["min"] = p.min
         if p.max is not None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import traceback
 from collections.abc import Callable, Mapping
@@ -40,6 +41,8 @@ class Param:
             raise ValueError(f"{self.name}: expected {self.kind}")
         if self.kind == "float":
             value = float(value)
+            if not math.isfinite(value):
+                raise ValueError(f"{self.name}: expected a finite float")
         if self.min is not None and value < self.min:
             raise ValueError(f"{self.name}: below {self.min}")
         if self.max is not None and value > self.max:
