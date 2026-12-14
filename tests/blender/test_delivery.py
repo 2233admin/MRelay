@@ -48,7 +48,6 @@ def make_scene(scene):
     scene.collection.objects.link(pivot)
     mesh.parent = pivot
     mat = bpy.data.materials.new("Lagoon")
-    if not mat.node_tree:
     bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (0.07, 0.65, 0.44, 1)
     mesh.data.materials.clear()
