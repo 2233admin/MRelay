@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: GPL-3.0-only. Migrated from MRelay/lookdev/{texture,imaging}.py.
+"""Texture, environment and grading pixels. No bpy: inputs are float32 arrays with values in [0, 1]."""
+
+from __future__ import annotations
+
+import math
+import struct
+import zlib
+
+import numpy as np
+from numpy.typing import NDArray
+
+from . import panorama, tiling
+
+FloatImage = NDArray[np.float32]
+GRADE_MODES = ("grade", "line", "key", "mirror", "gray", "invert")
+TEXTURE_KINDS = ("tile", "pbr")
+MIN_SIDE = 16
+MAX_TEXTURE_PIXELS = 4096 * 4096
+MAX_GRADE_PIXELS = 17000000
+RELIEF_SIDE = 192
+_LUMA = np.array((0.2126, 0.7152, 0.0722), dtype=np.float32)
+_COLOR_TYPE = {1: 0, 3: 2, 4: 6}
+
+
+def check_texture_source(width: int, height: int, channels: int, is_float: bool) -> None:
+    if is_float or channels != 4:
+        raise ValueError("请先转换成 8 位 RGB 或 RGBA 图像")
+    if min(width, height) < MIN_SIDE or width * height > MAX_TEXTURE_PIXELS:
+        raise ValueError("短边至少 16 像素，总像素不能超过 4096 × 4096")
+
+
+def upright(pixels: FloatImage) -> FloatImage:
+    """Blender stores rows bottom-up; texture v runs the other way, so flip to image order."""
+    return np.ascontiguousarray(pixels[::-1])
+
+
+def texture_maps(rgb: FloatImage, kind: str) -> list[tuple[str, FloatImage, bool]]:
+    if kind not in TEXTURE_KINDS:
+        raise ValueError("未知贴图类型")
+    base = tiling.close_seams(rgb)
+    maps = [("BaseColor.png", base, True)]
+    if kind == "pbr":
+        height = tiling.height_map(base)
+        maps += [
+            ("Height.png", height, False),
+            ("NormalGL.png", tiling.normal_map(height), False),
+            ("Roughness.png", tiling.roughness_map(base, height), False),
+            ("AO.png", tiling.occlusion_map(height), False),
+        ]
+    return maps
+
+
+def environment_maps(rgb: FloatImage) -> list[tuple[str, FloatImage, bool]]:
+    if rgb.shape[1] != 2 * rgb.shape[0]:
+        raise ValueError("环境图需要宽高比 2∶1 的等距柱状全景图")
+    result = panorama.soften_poles(panorama.dissolve_wrap_step(panorama.blend_wrap(rgb)))
+    return [("Environment.png", result, True)]
+
+
+def _chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def encode_png(data: FloatImage, color: bool = False) -> bytes:
+    """8-bit PNG of 1, 3 or 4 channels, without view transforms; ``color`` adds an sRGB chunk."""
+    height, width = data.shape[:2]
+    channels = 1 if data.ndim == 2 else data.shape[2]
+    samples = np.rint(np.clip(data, 0, 1) * 255).astype(np.uint8).reshape(height, -1)
+    filtered = np.zeros((height, 1 + samples.shape[1]), dtype=np.uint8)
+    filtered[:, 1:] = samples
+    header = struct.pack(">IIBBBBB", width, height, 8, _COLOR_TYPE[channels], 0, 0, 0)
+    out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
+    if color:
+        out += _chunk(b"sRGB", b"\x00")
+    return out + _chunk(b"IDAT", zlib.compress(filtered.tobytes(), 3)) + _chunk(b"IEND", b"")
+
+
+def check_grade_size(width: int, height: int) -> None:
+    if width * height > MAX_GRADE_PIXELS:
+        raise ValueError("请先缩小到 1700 万像素以内")
+
+
+def luminance(rgb: FloatImage) -> FloatImage:
+    return np.ascontiguousarray(rgb[..., :3] @ _LUMA, dtype=np.float32)
+
+
+def grade(
+    rgba: FloatImage, mode: str, *, exposure: float = 0.0, saturation: float = 1.0, strength: float = 1.0
+) -> FloatImage:
+    """One grading operation on upright RGBA. Only ``key`` and ``mirror`` touch alpha or move pixels."""
+    if mode not in GRADE_MODES:
+        raise ValueError("未知操作")
+    a = np.array(rgba, dtype=np.float32, copy=True)
+    rgb = a[..., :3]
+    y = luminance(rgb)
+    if mode == "key":
+        diff = rgb[..., 1] - np.maximum(rgb[..., 0], rgb[..., 2])
+        a[..., 3] *= 1 - np.clip(diff * strength * 4, 0, 1)
+    elif mode == "line":
+        if min(y.shape) < 2:
+            raise ValueError("图像过小")
+        rgb[:] = (1 - np.hypot(*np.gradient(y)) * strength * 6)[..., None]
+    elif mode == "gray":
+        rgb[:] = y[..., None]
+    elif mode == "invert":
+        rgb[:] = 1 - rgb
+    elif mode == "mirror":
+        a = np.ascontiguousarray(a[:, ::-1])
+    else:
+        rgb[:] = (y[..., None] + saturation * (rgb - y[..., None])) * 2**exposure
+    return np.clip(a, 0, 1)
+
+
+def relief_grid(luma: NDArray[np.float32], strength: float):
+    """Vertices and quad faces of a heightfield over a grid of at most ``RELIEF_SIDE`` cells a side."""
+    height_px, width_px = luma.shape
+    step = max(1, math.ceil(max(width_px, height_px) / RELIEF_SIDE))
+    z = luma[::step, ::step]
+    h, w = z.shape
+    if min(h, w) < 2:
+        raise ValueError("图像过窄")
+    scale = max(w, h)
+    verts = [
+        ((i - w / 2) / scale * 4, (j - h / 2) / scale * 4, float(z[j, i]) * strength)
+        for j in range(h)
+        for i in range(w)
+    ]
+    faces = [(n, n + 1, n + w + 1, n + w) for n in range(w * (h - 1)) if n % w < w - 1]
+    return verts, faces

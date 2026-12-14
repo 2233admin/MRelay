@@ -1,12 +1,11 @@
-# SPDX-License-Identifier: GPL-3.0-only
-# Source: Tripo, InfHeartOS.zip, InfHeartOS/src/studio/seamless/tiling.py
-# MRelay modification, 2026-12-14: relocated module, changed panorama import to sibling.
+# SPDX-License-Identifier: GPL-3.0-only. Source: Tripo InfHeartOS, src/studio/tiling.py, modified.
 """Tileable texture math (pure numpy): closing both wrap seams, AI cross repair and PBR maps.
 
 Images are float32 ``(height, width, channels)`` arrays of display-referred
 values in ``[0, 1]``. A texture tiles when it wraps on both axes like a torus,
 so every filter here is circular: rolls and FFT convolutions never see a border.
 """
+
 from __future__ import annotations
 
 import math
@@ -89,7 +88,7 @@ def wrap_pad(image: FloatImage, pixels: int) -> FloatImage:
 
 
 def crop_pad(image: FloatImage, pixels: int) -> FloatImage:
-    return np.ascontiguousarray(image[pixels:image.shape[0] - pixels, pixels:image.shape[1] - pixels])
+    return np.ascontiguousarray(image[pixels : image.shape[0] - pixels, pixels : image.shape[1] - pixels])
 
 
 def to_square(image: FloatImage) -> FloatImage:
@@ -108,8 +107,8 @@ def blank_seams(image: FloatImage) -> FloatImage:
     rolled = roll_both(image).copy()
     top, rows = _gap_box(rolled.shape[0])
     left, columns = _gap_box(rolled.shape[1])
-    rolled[top:top + rows] = _GAP_GREY
-    rolled[:, left:left + columns] = _GAP_GREY
+    rolled[top : top + rows] = _GAP_GREY
+    rolled[:, left : left + columns] = _GAP_GREY
     return rolled
 
 
@@ -117,8 +116,10 @@ def seams_filled(repaired: FloatImage, *, tolerance: float = 0.02) -> bool:
     """False when the model left (most of) either grey strip flat instead of painting it in."""
     top, rows = _gap_box(repaired.shape[0])
     left, columns = _gap_box(repaired.shape[1])
-    strips = (repaired[top + rows // 4:top + rows - rows // 4],
-              repaired[:, left + columns // 4:left + columns - columns // 4])
+    strips = (
+        repaired[top + rows // 4 : top + rows - rows // 4],
+        repaired[:, left + columns // 4 : left + columns - columns // 4],
+    )
     return all(float(np.all(np.abs(strip - _GAP_GREY) < tolerance, axis=2).mean()) < 0.5 for strip in strips)
 
 
@@ -151,7 +152,9 @@ def _circular_blur(channel: NDArray[np.float32], sigma: float) -> NDArray[np.flo
     fy = np.fft.fftfreq(height)[:, None]
     fx = np.fft.rfftfreq(width)[None, :]
     gain = np.exp(-2.0 * (math.pi * sigma) ** 2 * (fx * fx + fy * fy))
-    return np.fft.irfft2(np.fft.rfft2(channel.astype(np.float64)) * gain, s=(height, width)).astype(np.float32)
+    return np.fft.irfft2(np.fft.rfft2(channel.astype(np.float64)) * gain, s=(height, width)).astype(
+        np.float32
+    )
 
 
 def _normalise(channel: NDArray[np.float32], low: float = 1.0, high: float = 99.0) -> NDArray[np.float32]:
@@ -174,8 +177,14 @@ def _gain(height: int, width: int, sigma: float) -> NDArray[np.float64]:
     return np.exp(-2.0 * (math.pi * sigma) ** 2 * (fx * fx + fy * fy))
 
 
-def _multiscale(channel: NDArray[np.float32], sigmas: tuple[float, ...], weights: tuple[float, ...],
-                scale: float, *, base_sigma: float = 0.0) -> NDArray[np.float32]:
+def _multiscale(
+    channel: NDArray[np.float32],
+    sigmas: tuple[float, ...],
+    weights: tuple[float, ...],
+    scale: float,
+    *,
+    base_sigma: float = 0.0,
+) -> NDArray[np.float32]:
     """The weighted mean of ``channel`` blurred at every sigma, minus a broad blur when ``base_sigma`` is set.
 
     Blurs are linear, so the whole stack is one filter: a single FFT round trip whatever the number of scales.
@@ -219,8 +228,15 @@ def light_gaps(lum: NDArray[np.float32]) -> bool:
     "light is high" reading puts the gaps on top and the relief has to be flipped.
     """
     side = min(lum.shape)
-    work = lum if side <= _POLARITY_SIDE else panorama.resize(
-        lum[..., None], round(lum.shape[1] * _POLARITY_SIDE / side), round(lum.shape[0] * _POLARITY_SIDE / side))[..., 0]
+    work = (
+        lum
+        if side <= _POLARITY_SIDE
+        else panorama.resize(
+            lum[..., None],
+            round(lum.shape[1] * _POLARITY_SIDE / side),
+            round(lum.shape[0] * _POLARITY_SIDE / side),
+        )[..., 0]
+    )
     radius = max(1, round(_POLARITY_RADIUS * min(work.shape) / _REFERENCE_SIDE))
     opened = _box_extreme(_box_extreme(work, radius, np.minimum), radius, np.maximum)
     closed = _box_extreme(_box_extreme(work, radius, np.maximum), radius, np.minimum)
@@ -234,9 +250,10 @@ def height_map(image: FloatImage) -> NDArray[np.float32]:
     lum = np.clip(luminance(image), 0.0, 1.0)
     if light_gaps(lum):
         lum = 1.0 - lum
-    lum = lum ** _HEIGHT_GAMMA
-    relief = _multiscale(lum, _HEIGHT_SIGMAS, _HEIGHT_WEIGHTS, _scale(min(lum.shape)),
-                         base_sigma=_HEIGHT_BASE_SIGMA)
+    lum = lum**_HEIGHT_GAMMA
+    relief = _multiscale(
+        lum, _HEIGHT_SIGMAS, _HEIGHT_WEIGHTS, _scale(min(lum.shape)), base_sigma=_HEIGHT_BASE_SIGMA
+    )
     return _normalise(relief, 0.5, 99.5)
 
 
@@ -309,7 +326,9 @@ def roughness_map(image: FloatImage, height: NDArray[np.float32]) -> NDArray[np.
     return np.clip(_ROUGHNESS_BASE - polish + broad + recess, 0.25, 0.98).astype(np.float32)
 
 
-def _sample(image: NDArray[np.float32], u: NDArray[np.float64], v: NDArray[np.float64]) -> NDArray[np.float32]:
+def _sample(
+    image: NDArray[np.float32], u: NDArray[np.float64], v: NDArray[np.float64]
+) -> NDArray[np.float32]:
     """Bilinear lookup with wrapping; ``v`` runs upwards like texture coordinates."""
     rows, columns = image.shape[:2]
     x = u * columns - 0.5
@@ -330,8 +349,15 @@ def _unit(vectors: NDArray[np.float64]) -> NDArray[np.float64]:
 _BALL_NORMAL_STRENGTH = 0.5
 
 
-def material_ball(base: FloatImage, normals: FloatImage, roughness: NDArray[np.float32],
-                  occlusion: NDArray[np.float32], *, size: int = 512, repeat: float = 2.0) -> FloatImage:
+def material_ball(
+    base: FloatImage,
+    normals: FloatImage,
+    roughness: NDArray[np.float32],
+    occlusion: NDArray[np.float32],
+    *,
+    size: int = 512,
+    repeat: float = 2.0,
+) -> FloatImage:
     """A lit sphere wearing the maps, RGBA on a transparent background, like a material swatch."""
     render = size * 2
     coords = (np.arange(render, dtype=np.float64) + 0.5) / render * 2.0 - 1.0
@@ -351,7 +377,11 @@ def material_ball(base: FloatImage, normals: FloatImage, roughness: NDArray[np.f
     rough = _sample(roughness[..., None], u, v)[..., 0].astype(np.float64)
     ao = _sample(occlusion[..., None], u, v)[..., 0].astype(np.float64)
     # Half-strength normals: the full map reads as blotches at swatch size.
-    bumped = tangent * tangent_normal[..., :1] + bitangent * tangent_normal[..., 1:2] + n * tangent_normal[..., 2:3]
+    bumped = (
+        tangent * tangent_normal[..., :1]
+        + bitangent * tangent_normal[..., 1:2]
+        + n * tangent_normal[..., 2:3]
+    )
     shading = _unit(n + (bumped - n) * _BALL_NORMAL_STRENGTH)
     view = np.array((0.0, 0.0, 1.0))
     # Lighting sums to about 1 where the sphere faces the viewer, so the albedo keeps its own brightness and
@@ -365,16 +395,21 @@ def material_ball(base: FloatImage, normals: FloatImage, roughness: NDArray[np.f
         half = _unit(light + view)
         shininess = np.clip(2.0 / np.maximum(rough, 0.05) ** 4 - 2.0, 1.0, 2048.0)[..., None]
         ndh = np.clip(shading @ half, 0.0, None)[..., None]
-        highlight = highlight + strength * ndl * (shininess + 8.0) / (8.0 * math.pi) * ndh ** shininess * 0.04
+        highlight = highlight + strength * ndl * (shininess + 8.0) / (8.0 * math.pi) * ndh**shininess * 0.04
     fresnel = (1.0 - np.clip(shading @ view, 0.0, 1.0)) ** 5
     colour = albedo * ao[..., None] * irradiance + highlight + (fresnel * (1.0 - rough) * 0.06)[..., None]
     # Linear up to the shoulder, then a soft roll-off, so only highlights are compressed.
     shoulder = 0.8
-    colour = np.where(colour <= shoulder, colour,
-                      shoulder + (1.0 - shoulder) * (1.0 - np.exp(-(colour - shoulder) / (1.0 - shoulder))))
+    colour = np.where(
+        colour <= shoulder,
+        colour,
+        shoulder + (1.0 - shoulder) * (1.0 - np.exp(-(colour - shoulder) / (1.0 - shoulder))),
+    )
     srgb = np.clip(colour, 0.0, 1.0) ** (1.0 / 2.2)
     alpha = np.clip((1.0 - np.sqrt(r2)) * render * 0.5, 0.0, 1.0)
-    rgba = np.concatenate((np.where(inside[..., None], srgb, 0.0), alpha[..., None]), axis=-1).astype(np.float32)
+    rgba = np.concatenate((np.where(inside[..., None], srgb, 0.0), alpha[..., None]), axis=-1).astype(
+        np.float32
+    )
     # Premultiplied resampling keeps the dark background from bleeding into the rim.
     rgba[..., :3] *= rgba[..., 3:]
     small = panorama.resize(rgba, size, size)

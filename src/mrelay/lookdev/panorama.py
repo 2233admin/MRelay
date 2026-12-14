@@ -1,6 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
-# Source: Tripo, InfHeartOS.zip, InfHeartOS/src/studio/environment/panorama.py
-# MRelay modification, 2026-12-14: relocated module, algorithms unchanged.
+# SPDX-License-Identifier: GPL-3.0-only. Source: Tripo InfHeartOS, src/studio/environment/panorama.py, modified.
 """Equirectangular panorama math for seamless panoramic environments (pure numpy).
 
 Images are float32 ``(height, width, 3)`` arrays. Display-referred images hold
@@ -11,6 +9,7 @@ in the middle, regenerating a square crop around it with image-to-image, and
 blending that crop back with a multi-band (Laplacian) blend that only takes the
 centre of the repair, so the crop's own borders never show.
 """
+
 from __future__ import annotations
 
 import math
@@ -46,7 +45,7 @@ def wrap_pad(image: FloatImage, columns: int) -> FloatImage:
 
 
 def crop_wrap_pad(image: FloatImage, columns: int) -> FloatImage:
-    return np.ascontiguousarray(image[:, columns:image.shape[1] - columns])
+    return np.ascontiguousarray(image[:, columns : image.shape[1] - columns])
 
 
 def seam_crop_box(width: int, height: int) -> tuple[int, int]:
@@ -59,7 +58,7 @@ def seam_crop(image: FloatImage) -> FloatImage:
     """Square region of the half-rolled panorama with the wrap seam at its centre."""
     height, width = image.shape[:2]
     left, size = seam_crop_box(width, height)
-    return np.ascontiguousarray(roll_half(image)[:size, left:left + size])
+    return np.ascontiguousarray(roll_half(image)[:size, left : left + size])
 
 
 def seam_gap_box(size: int) -> tuple[int, int]:
@@ -72,14 +71,14 @@ def blank_seam(crop: FloatImage) -> FloatImage:
     """The seam crop with a flat grey strip over the seam, so a model must repaint it rather than copy it."""
     left, gap = seam_gap_box(crop.shape[1])
     blanked = crop.copy()
-    blanked[:, left:left + gap] = _GAP_GREY
+    blanked[:, left : left + gap] = _GAP_GREY
     return blanked
 
 
 def seam_gap_filled(repaired: FloatImage, *, tolerance: float = 0.02) -> bool:
     """False when the model left the grey strip (or most of it) flat instead of painting it in."""
     left, gap = seam_gap_box(repaired.shape[1])
-    strip = repaired[:, left + gap // 4:left + gap - gap // 4]
+    strip = repaired[:, left + gap // 4 : left + gap - gap // 4]
     flat = np.all(np.abs(strip - _GAP_GREY) < tolerance, axis=2)
     return float(flat.mean()) < 0.5
 
@@ -91,7 +90,11 @@ def _resample_taps(source: int, target: int) -> tuple[NDArray[np.intp], NDArray[
     support = max(1.0, scale)
     centres = (np.arange(target, dtype=np.float64) + 0.5) * scale - 0.5
     # Every source sample with a non-zero weight lies strictly within ``support`` of the centre.
-    positions = np.floor(centres - support).astype(np.intp)[:, None] + 1 + np.arange(int(math.ceil(2.0 * support)) + 1)
+    positions = (
+        np.floor(centres - support).astype(np.intp)[:, None]
+        + 1
+        + np.arange(int(math.ceil(2.0 * support)) + 1)
+    )
     weights = np.clip(1.0 - np.abs(positions - centres[:, None]) / support, 0.0, None)
     weights[(positions < 0) | (positions >= source)] = 0.0
     totals = weights.sum(axis=1, keepdims=True)
@@ -125,8 +128,8 @@ def resize(image: FloatImage, width: int, height: int) -> FloatImage:
 
 def _blur(image: NDArray[np.float32]) -> NDArray[np.float32]:
     padded = np.pad(image, ((2, 2), (2, 2)) + ((0, 0),) * (image.ndim - 2), mode="reflect")
-    rows = sum(_BINOMIAL[i] * padded[i:i + image.shape[0]] for i in range(5))
-    return sum(_BINOMIAL[i] * rows[:, i:i + image.shape[1]] for i in range(5))
+    rows = sum(_BINOMIAL[i] * padded[i : i + image.shape[0]] for i in range(5))
+    return sum(_BINOMIAL[i] * rows[:, i : i + image.shape[1]] for i in range(5))
 
 
 def _downsample(image: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -135,11 +138,13 @@ def _downsample(image: NDArray[np.float32]) -> NDArray[np.float32]:
 
 def _upsample(image: NDArray[np.float32], shape: tuple[int, int]) -> NDArray[np.float32]:
     expanded = np.zeros((shape[0], shape[1]) + image.shape[2:], dtype=np.float32)
-    expanded[::2, ::2] = image[:(shape[0] + 1) // 2, :(shape[1] + 1) // 2]
+    expanded[::2, ::2] = image[: (shape[0] + 1) // 2, : (shape[1] + 1) // 2]
     return _blur(expanded) * 4.0
 
 
-def laplacian_blend(base: FloatImage, overlay: FloatImage, mask: NDArray[np.float32], *, levels: int = 6) -> FloatImage:
+def laplacian_blend(
+    base: FloatImage, overlay: FloatImage, mask: NDArray[np.float32], *, levels: int = 6
+) -> FloatImage:
     """Blend ``overlay`` into ``base`` where ``mask`` is 1, band by band."""
     levels = max(1, min(levels, int(math.log2(max(2, min(base.shape[:2])))) - 2))
     gaussian_base, gaussian_overlay, gaussian_mask = [base], [overlay], [mask[..., None]]
@@ -169,11 +174,11 @@ def merge_seam_repair(image: FloatImage, repaired: FloatImage) -> FloatImage:
     height, width = image.shape[:2]
     left, size = seam_crop_box(width, height)
     rolled = roll_half(image)
-    region = rolled[:size, left:left + size]
+    region = rolled[:size, left : left + size]
     overlay = resize(repaired, size, size)
     mask = np.broadcast_to(repair_mask(size)[None, :], (size, size))
     rolled = rolled.copy()
-    rolled[:size, left:left + size] = laplacian_blend(region, overlay, np.ascontiguousarray(mask))
+    rolled[:size, left : left + size] = laplacian_blend(region, overlay, np.ascontiguousarray(mask))
     return np.clip(unroll_half(rolled), 0.0, 1.0)
 
 
@@ -187,10 +192,16 @@ def wrap_blend_mask(width: int, band: int) -> NDArray[np.float32]:
 def _box_columns(image: NDArray[np.float32], radius: int) -> NDArray[np.float32]:
     """Twice box-blurred along columns; odd reflection at the ends keeps the slope there."""
     for _ in range(2):
-        padded = np.pad(image, ((0, 0), (radius + 1, radius)) + ((0, 0),) * (image.ndim - 2),
-                        mode="reflect", reflect_type="odd")
+        padded = np.pad(
+            image,
+            ((0, 0), (radius + 1, radius)) + ((0, 0),) * (image.ndim - 2),
+            mode="reflect",
+            reflect_type="odd",
+        )
         summed = np.cumsum(padded, axis=1, dtype=np.float64)
-        image = ((summed[:, 2 * radius + 1:] - summed[:, :-2 * radius - 1]) / (2 * radius + 1)).astype(np.float32)
+        image = ((summed[:, 2 * radius + 1 :] - summed[:, : -2 * radius - 1]) / (2 * radius + 1)).astype(
+            np.float32
+        )
     return image
 
 
@@ -209,7 +220,9 @@ def _continue_past_edge(block: FloatImage) -> FloatImage:
     return (block - smooth) + edge + (edge - smooth) * decay
 
 
-def blend_wrap(image: FloatImage, *, reach_fraction: float = 0.25, band_fraction: float = 1.0 / 24.0) -> FloatImage:
+def blend_wrap(
+    image: FloatImage, *, reach_fraction: float = 0.25, band_fraction: float = 1.0 / 24.0
+) -> FloatImage:
     """Join the two edges of a panorama whose content does not wrap.
 
     The half-rolled panorama has the wrap in its centre. Each side is mirrored
@@ -222,16 +235,18 @@ def blend_wrap(image: FloatImage, *, reach_fraction: float = 0.25, band_fraction
     reach = max(2, min(width // 2, round(width * reach_fraction)))
     rolled = roll_half(image)
     centre = width // 2
-    left = rolled[:, centre - reach:centre]
-    right = rolled[:, centre:centre + reach]
+    left = rolled[:, centre - reach : centre]
+    right = rolled[:, centre : centre + reach]
     extended_left = np.concatenate((left, _continue_past_edge(left[:, ::-1])), axis=1)
     extended_right = np.concatenate((_continue_past_edge(right)[:, ::-1], right), axis=1)
     band = max(2, round(width * band_fraction))
-    mask = np.ascontiguousarray(np.broadcast_to(wrap_blend_mask(2 * reach, band)[None, :], (height, 2 * reach)))
+    mask = np.ascontiguousarray(
+        np.broadcast_to(wrap_blend_mask(2 * reach, band)[None, :], (height, 2 * reach))
+    )
     levels = max(1, int(math.log2(max(2, reach // 4))))
     blended = laplacian_blend(extended_left, extended_right, mask, levels=levels)
     rolled = rolled.copy()
-    rolled[:, centre - reach:centre + reach] = blended
+    rolled[:, centre - reach : centre + reach] = blended
     return np.clip(unroll_half(rolled), 0.0, 1.0)
 
 
@@ -265,11 +280,16 @@ def _smooth_rows(values: NDArray[np.float32], radius: int) -> NDArray[np.float32
     kernel = np.ones(2 * radius + 1, dtype=np.float32) / (2 * radius + 1)
     for _ in range(2):
         padded = np.pad(values, ((radius, radius), (0, 0)), mode="edge")
-        values = np.stack([np.convolve(padded[:, channel], kernel, mode="valid") for channel in range(values.shape[1])], axis=1)
+        values = np.stack(
+            [np.convolve(padded[:, channel], kernel, mode="valid") for channel in range(values.shape[1])],
+            axis=1,
+        )
     return values.astype(np.float32)
 
 
-def dissolve_wrap_step(image: FloatImage, *, width_fraction: float = 1.0 / 48.0, row_radius: int = 2) -> FloatImage:
+def dissolve_wrap_step(
+    image: FloatImage, *, width_fraction: float = 1.0 / 48.0, row_radius: int = 2
+) -> FloatImage:
     """Remove the colour step left across the wrap by spreading it over nearby columns.
 
     The step is measured per row against the neighbouring column steps, so real
@@ -284,7 +304,7 @@ def dissolve_wrap_step(image: FloatImage, *, width_fraction: float = 1.0 / 48.0,
     fade = (0.5 + 0.5 * np.cos(np.arange(span, dtype=np.float32) / span * math.pi))[None, :, None]
     result = image.astype(np.float32, copy=True)
     result[:, :span] -= 0.5 * excess[:, None, :] * fade
-    result[:, width - span:] += 0.5 * excess[:, None, :] * fade[:, ::-1]
+    result[:, width - span :] += 0.5 * excess[:, None, :] * fade[:, ::-1]
     return np.clip(result, 0.0, 1.0)
 
 

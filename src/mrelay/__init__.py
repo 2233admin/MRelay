@@ -2,14 +2,18 @@
 from .blender import operators, prefs
 from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
+from .interaction import ops as interaction_ops
+from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
+from .shots import ops as _shots_ops  # noqa: F401  registers operations
 from .ui import panels
 
 
 def register():
     prefs.register()
     _scene_ops.register()
+    interaction_ops.register()
     operators.register()
     panels.register()
 
@@ -17,5 +21,6 @@ def register():
 def unregister():
     panels.unregister()
     operators.unregister()
+    interaction_ops.unregister()
     _scene_ops.unregister()
     prefs.unregister()

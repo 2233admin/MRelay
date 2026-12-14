@@ -24,6 +24,8 @@ def _prop(p: Param):
             kw["min"] = p.min
         if p.max is not None:
             kw["max"] = p.max
+        if p.subtype and p.kind == "float":
+            kw["subtype"] = p.subtype
         return (bpy.props.IntProperty if p.kind == "int" else bpy.props.FloatProperty)(**kw)
     if p.kind == "bool":
         return bpy.props.BoolProperty(default=bool(p.default), **kw)

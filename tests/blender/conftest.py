@@ -10,7 +10,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def enabled(tmp_path_factory):
     mod = addon_utils.enable("mrelay", default_set=True, handle_error=None)
     assert mod is not None

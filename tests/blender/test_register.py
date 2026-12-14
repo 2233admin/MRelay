@@ -2,8 +2,11 @@
 
 from pathlib import Path
 
-import bpy
 import pytest
+
+bpy = pytest.importorskip("bpy")
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def test_operator_generated_and_runs(enabled, tmp_path):
