@@ -1,25 +1,12 @@
 """Run with Blender's Python: `python -m pytest tests/blender` inside an env that has the bpy 5.3 wheel."""
 
-import sys
 from pathlib import Path
 
 import pytest
 
 bpy = pytest.importorskip("bpy")
-import addon_utils  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(scope="module")
-def enabled(tmp_path_factory):
-    sys.path.insert(0, str(REPO / "src"))
-    mod = addon_utils.enable("mrelay", default_set=True, handle_error=None)
-    assert mod is not None
-    prefs = bpy.context.preferences.addons["mrelay"].preferences
-    prefs.project_root = str(tmp_path_factory.mktemp("project"))
-    yield prefs
-    addon_utils.disable("mrelay")
 
 
 def test_operator_generated_and_runs(enabled, tmp_path):

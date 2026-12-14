@@ -1,0 +1,133 @@
+import zlib
+
+import numpy as np
+import pytest
+from lookdev import logic, panorama, tiling
+
+
+def _scene(width, height, seed=0):
+    rng = np.random.default_rng(seed)
+    ramp = np.linspace(0, 1, width, dtype=np.float32)[None, :, None]
+    noise = rng.random((height, width, 3), dtype=np.float32) * 0.2
+    rgb = np.clip(0.2 + 0.6 * ramp + noise, 0, 1).astype(np.float32)
+    return np.ascontiguousarray(np.broadcast_to(rgb, (height, width, 3)))
+
+
+def _seam(image):
+    return max(
+        panorama.seam_error(image), panorama.seam_error(np.ascontiguousarray(image.transpose(1, 0, 2)))
+    )
+
+
+@pytest.mark.parametrize("size", [(48, 48), (40, 64)])
+def test_texture_maps_keep_size_and_range(size):
+    rgb = _scene(size[1], size[0])
+    for kind, expected in (("tile", 1), ("pbr", 5)):
+        maps = logic.texture_maps(rgb, kind)
+        assert len(maps) == expected
+        for name, data, _ in maps:
+            assert data.shape[:2] == size, name
+            assert float(data.min()) >= 0 and float(data.max()) <= 1, name
+
+
+def test_tile_seams_close_on_both_axes():
+    rgb = _scene(64, 64)
+    before = _seam(rgb)
+    after = _seam(tiling.close_seams(rgb))
+    assert before > 2.0
+    assert after < 2.0 and after < before
+
+
+def test_environment_requires_two_to_one_and_keeps_frame():
+    with pytest.raises(ValueError):
+        logic.environment_maps(_scene(64, 48))
+    ((name, data, color),) = logic.environment_maps(_scene(64, 32))
+    assert name == "Environment.png" and color and data.shape == (32, 64, 3)
+    assert _seam(data) < 2.0
+
+
+def test_panorama_resize_and_frame():
+    image = _scene(40, 30)
+    assert panorama.resize(image, 17, 9).shape == (9, 17, 3)
+    assert panorama.to_panorama_frame(image).shape == (30, 60, 3)
+
+
+def test_roll_is_its_own_inverse_on_even_sizes():
+    image = _scene(32, 16)
+    assert np.array_equal(tiling.unroll_both(tiling.roll_both(image)), image)
+
+
+@pytest.mark.parametrize("channels,color", [(4, False), (3, True), (1, False)])
+def test_png_round_trip(channels, color):
+    rng = np.random.default_rng(1)
+    data = (
+        rng.random((5, 7, channels), dtype=np.float32)
+        if channels > 1
+        else rng.random((5, 7), dtype=np.float32)
+    )
+    raw = logic.encode_png(data, color)
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+    chunks, pos = {}, 8
+    while pos < len(raw):
+        length = int.from_bytes(raw[pos : pos + 4], "big")
+        chunks.setdefault(raw[pos + 4 : pos + 8], []).append(raw[pos + 8 : pos + 8 + length])
+        pos += 12 + length
+    header = chunks[b"IHDR"][0]
+    assert int.from_bytes(header[:4], "big") == 7 and int.from_bytes(header[4:8], "big") == 5
+    assert (b"sRGB" in chunks) == color
+    rows = np.frombuffer(zlib.decompress(chunks[b"IDAT"][0]), np.uint8).reshape(5, -1)
+    assert np.all(rows[:, 0] == 0)
+    expected = np.rint(data * 255).astype(np.uint8).reshape(5, -1)
+    assert np.array_equal(rows[:, 1:], expected)
+
+
+@pytest.mark.parametrize("mode", logic.GRADE_MODES)
+def test_grade_keeps_size_and_range(mode):
+    rgba = np.concatenate((_scene(24, 20), np.full((20, 24, 1), 0.7, np.float32)), axis=2)
+    out = logic.grade(rgba, mode, exposure=1.0, saturation=0.5, strength=1.0)
+    assert out.shape == rgba.shape and out.dtype == np.float32
+    assert float(out.min()) >= 0 and float(out.max()) <= 1
+
+
+def test_grade_alpha_preserved_except_key():
+    rgba = np.concatenate((_scene(24, 20), np.full((20, 24, 1), 0.7, np.float32)), axis=2)
+    for mode in ("grade", "line", "gray", "invert"):
+        assert np.array_equal(logic.grade(rgba, mode)[..., 3], rgba[..., 3]), mode
+    mirrored = logic.grade(rgba, "mirror")
+    assert np.array_equal(mirrored[..., 3], rgba[:, ::-1, 3])
+
+
+def test_key_only_removes_alpha_on_green_pixels():
+    rgba = np.zeros((4, 4, 4), np.float32)
+    rgba[..., 3] = 1.0
+    rgba[0, 0, :3] = (0.1, 0.9, 0.1)
+    rgba[1, 1, :3] = (0.5, 0.5, 0.5)
+    out = logic.grade(rgba, "key", strength=1.0)
+    assert out[0, 0, 3] < 1.0
+    assert out[1, 1, 3] == 1.0
+    assert np.all(out[..., 3] <= rgba[..., 3])
+
+
+def test_mirror_is_an_involution():
+    rgba = np.concatenate((_scene(9, 5), np.full((5, 9, 1), 0.3, np.float32)), axis=2)
+    twice = logic.grade(logic.grade(rgba, "mirror"), "mirror")
+    assert np.array_equal(twice, rgba)
+
+
+def test_relief_grid_indices_are_valid():
+    luma = _scene(300, 200)[..., 0]
+    verts, faces = logic.relief_grid(luma, 2.0)
+    assert len(verts) <= logic.RELIEF_SIDE**2 * 2 and len(faces) > 0
+    assert all(0 <= i < len(verts) for face in faces for i in face)
+
+
+def test_relief_rejects_narrow_image():
+    with pytest.raises(ValueError):
+        logic.relief_grid(np.zeros((1, 8), np.float32), 1.0)
+
+
+def test_texture_source_limits():
+    logic.check_texture_source(16, 16, 4, False)
+    for args in [(15, 64, 4, False), (64, 64, 3, False), (64, 64, 4, True)]:
+        with pytest.raises(ValueError):
+            logic.check_texture_source(*args)

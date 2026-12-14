@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: GPL-3.0-only. Migrated from MRelay/lookdev/{texture,imaging}.py.
+"""Lookdev operations on core.ops.REGISTRY: seamless textures, environments, grading and relief."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+import bpy
+import numpy as np
+
+from ..blender import prefs
+from ..core.ops import REGISTRY, Operation, Param, Result
+from . import logic
+
+SOURCE_SUFFIXES = {".png", ".jpg", ".jpeg"}
+
+
+def _source(value: str) -> Path:
+    root = prefs.project_root()
+    path = Path(bpy.path.abspath(value)).expanduser().resolve()
+    if path.suffix.lower() not in SOURCE_SUFFIXES or not path.is_file():
+        raise ValueError("请选择本机 PNG 或 JPEG 图片")
+    if not path.is_relative_to(root):
+        raise ValueError("图片必须位于项目目录内")
+    return path
+
+
+def _load_pixels(path: Path) -> np.ndarray:
+    image = bpy.data.images.load(str(path), check_existing=False)
+    try:
+        width, height = image.size
+        logic.check_texture_source(width, height, image.channels, image.is_float)
+        pixels = np.empty(width * height * 4, dtype=np.float32)
+        image.pixels.foreach_get(pixels)
+        return pixels.reshape(height, width, 4)
+    finally:
+        bpy.data.images.remove(image)
+
+
+def _folder(root: Path, name: str) -> Path:
+    folder = root / name / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8])
+    folder.mkdir(parents=True)
+    return folder
+
+
+def _write(folder: Path, maps) -> None:
+    for name, data, color in maps:
+        (folder / name).write_bytes(logic.encode_png(data, color))
+
+
+def _set_world(scene, path: Path) -> None:
+    image = bpy.data.images.load(str(path), check_existing=False)
+    world = bpy.data.worlds.new("MRelay · 全景")
+    try:
+        world.use_nodes = True
+        tree = world.node_tree
+        tree.nodes.clear()
+        env = tree.nodes.new("ShaderNodeTexEnvironment")
+        env.image = image
+        bg = tree.nodes.new("ShaderNodeBackground")
+        out = tree.nodes.new("ShaderNodeOutputWorld")
+        env.location = (-600, 0)
+        bg.location = (-240, 0)
+        tree.links.new(env.outputs["Color"], bg.inputs["Color"])
+        tree.links.new(bg.outputs["Background"], out.inputs["Surface"])
+        scene.world = world
+    except Exception:
+        bpy.data.worlds.remove(world)
+        bpy.data.images.remove(image)
+        raise
+
+
+def _make_texture(ctx, v):
+    source = _source(v["source"])
+    root = prefs.project_root()
+    rgb = logic.upright(_load_pixels(source))[..., :3]
+    maps = logic.texture_maps(rgb, v["kind"])
+    folder = _folder(root, "textures")
+    _write(folder, maps)
+    return Result(True, f"贴图已写入 {folder}", {"folder": str(folder)})
+
+
+def _make_environment(ctx, v):
+    source = _source(v["source"])
+    root = prefs.project_root()
+    rgb = logic.upright(_load_pixels(source))[..., :3]
+    maps = logic.environment_maps(rgb)
+    folder = _folder(root, "textures")
+    _write(folder, maps)
+    if v["apply_world"]:
+        _set_world(ctx.scene, folder / "Environment.png")
+    return Result(True, f"环境已写入 {folder}", {"folder": str(folder)})
+
+
+def _grade(ctx, v):
+    source = _source(v["source"])
+    pixels = _load_pixels(source)
+    logic.check_grade_size(pixels.shape[1], pixels.shape[0])
+    out = logic.grade(
+        logic.upright(pixels),
+        v["mode"],
+        exposure=v["exposure"],
+        saturation=v["saturation"],
+        strength=v["strength"],
+    )
+    folder = _folder(prefs.project_root(), "lookdev")
+    path = folder / f"{source.stem}-{v['mode']}.png"
+    path.write_bytes(logic.encode_png(out, color=True))
+    return Result(True, f"新图已保存 {path}", {"path": str(path)})
+
+
+def _relief(ctx, v):
+    source = _source(v["source"])
+    pixels = _load_pixels(source)
+    luma = logic.luminance(pixels)
+    verts, faces = logic.relief_grid(luma, v["strength"])
+    mesh = bpy.data.meshes.new("MRelay · 浮雕")
+    mesh.from_pydata(verts, [], faces)
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    ctx.scene.collection.objects.link(obj)
+    ctx.view_layer.objects.active = obj
+    obj.select_set(True)
+    return Result(True, f"已生成浮雕网格：{len(verts)} 个顶点", {"vertices": len(verts)})
+
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.make_texture",
+        label="导出无缝贴图",
+        description="在项目 textures 下另存无缝底色（tile）或估算的 PBR 五张图（pbr），忽略透明通道",
+        params=(
+            Param("source", "path", "图片（项目目录内）", required=True),
+            Param("kind", "enum", "类型", default="tile", choices=logic.TEXTURE_KINDS),
+        ),
+        run=_make_texture,
+        undo=False,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.make_environment",
+        label="修复接缝并设为环境",
+        description="把 2∶1 全景图修复接缝后保存到项目 textures 下，可选设为场景世界环境",
+        params=(
+            Param("source", "path", "全景图（项目目录内）", required=True),
+            Param("apply_world", "bool", "设为场景环境", default=True),
+        ),
+        run=_make_environment,
+        undo=False,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.grade_image",
+        label="图像处理",
+        description="对项目内图片做曝光、饱和、边线、去绿幕、黑白、负片或水平翻转，保存为新 PNG",
+        params=(
+            Param("source", "path", "图片（项目目录内）", required=True),
+            Param("mode", "enum", "操作", default="grade", choices=logic.GRADE_MODES),
+            Param("exposure", "float", "曝光", default=0.0, min=-6, max=6),
+            Param("saturation", "float", "饱和度", default=1.0, min=0, max=3),
+            Param("strength", "float", "强度", default=1.0, min=0.01, max=5),
+        ),
+        run=_grade,
+        undo=False,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.relief_mesh",
+        label="生成浮雕网格",
+        description="把项目内图片的亮度转为浮雕网格对象",
+        params=(
+            Param("source", "path", "图片（项目目录内）", required=True),
+            Param("strength", "float", "强度", default=1.0, min=0.01, max=5),
+        ),
+        run=_relief,
+    )
+)
