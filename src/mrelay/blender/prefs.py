@@ -47,6 +47,16 @@ class Preferences(bpy.types.AddonPreferences):
         default=False,
         description="仅人工开启：允许向上面的远程 LLM 主机发送对话请求，无需逐次确认",
     )
+    webhook_url: bpy.props.StringProperty(
+        name="通知 Webhook 地址",
+        default="",
+        description="可选：https 地址，主机须在外网白名单中；留空则通知只记录在本机",
+    )
+    webhook_standing: bpy.props.BoolProperty(
+        name="Webhook 长期许可",
+        default=False,
+        description="仅人工开启：允许向上面的 Webhook 主机转发通知，无需逐次确认",
+    )
     programs: bpy.props.StringProperty(
         name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
     )
@@ -81,6 +91,8 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "llm_remote_url")
         col.prop(self, "llm_remote_key_env")
         col.prop(self, "llm_remote_standing")
+        col.prop(self, "webhook_url")
+        col.prop(self, "webhook_standing")
         col.prop(self, "programs")
         col.prop(self, "mcp_enabled")
         col.prop(self, "auto_tidy")
@@ -135,6 +147,10 @@ def llm_remote_key_env() -> str:
     return get().llm_remote_key_env.strip()
 
 
+def webhook_url() -> str:
+    return get().webhook_url.strip()
+
+
 def egress_policy() -> egress.Policy:
     p = get()
     listed = {int(x) for x in _items(p.loopback_ports) if x.isdigit()}
@@ -144,6 +160,10 @@ def egress_policy() -> egress.Policy:
         host = (urlsplit(p.llm_remote_url).hostname or "").lower()
         if host in remote:
             standing.add((host, "llm.chat"))
+    if p.webhook_standing and p.webhook_url:
+        hook = (urlsplit(p.webhook_url).hostname or "").lower()
+        if hook in remote:
+            standing.add((hook, "notify.webhook"))
     return egress.Policy(
         loopback_ports=frozenset(listed | {p.comfy_port, p.llm_port}),
         remote_hosts=remote,

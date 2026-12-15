@@ -159,6 +159,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("mcp.read_proposal", "读取待审提案", "IMPORT"),
         _e("mcp.apply_proposal", "审核并应用提案", "CHECKMARK"),
     ),
+    "notify": (_e("notify.clear", "清空通知", "TRASH"),),
     "access": (
         _e("mcp.start", "启动 MCP 服务", "PLAY"),
         _e("mcp.stop", "停止 MCP 服务", "PAUSE"),
@@ -229,6 +230,7 @@ MODULE_OF_PREFIX = {
     "sandbox": "agent",
     "checkpoint": "agent",
     "acp": "agent",
+    "notify": "notify",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
@@ -258,6 +260,7 @@ NOT_DRAWN = frozenset(
         "generation.model_info",
         "acp.presets",
         "acp.probe",
+        "notify.send",
     }
 )
 

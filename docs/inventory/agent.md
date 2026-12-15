@@ -244,9 +244,9 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 模型发送通知 | send_notification: 重要结果、警告、错误发到活动岛 | tools/notification_tools.py:21; tools/notification_tools.py:31; tools/notification_tools.py:104 | 本机 (活动岛) | ❌ | 无对应 |
-| 通知转发 Webhook | 默认把通知转发到用户配置的外部 Webhook | tools/notification_tools.py:37 | 云端: 用户配置的 Webhook 地址 (模型触发, 默认开启) | ❌ | 无对应 (MRelay 源码中无 webhook) |
-| 活动岛 | 对话之外的运行状态与结果提示 | ui/conversation_activity.py:1; runtime/activity_records.py:1 | 无 | ❌ | 无对应 |
+| 模型发送通知 | send_notification: 重要结果、警告、错误发到活动岛 | tools/notification_tools.py:21; tools/notification_tools.py:31; tools/notification_tools.py:104 | 本机 (活动岛) | 🟡 | notify.send (notify/ops.py)：标题、正文、四档严重程度 (移植)、同 key 取代旧条目；写入 .mrelay/notifications.jsonl 并在 Agent 面板显示。写文件档位：默认“需确认”档位下拒绝，需自动执行或沙盒 |
+| 通知转发 Webhook | 默认把通知转发到用户配置的外部 Webhook | tools/notification_tools.py:37 | 云端: 用户配置的 Webhook 地址 (模型触发, 默认开启) | 🟡 | 默认关闭：需偏好设置中填写 https 地址、主机在外网白名单中、开启 Webhook 长期许可 (notify.webhook)，且 notify.send 的 forward 参数为真；只发送标题、正文、严重程度、来源与时间 (notify/logic.py webhook_body) |
+| 活动岛 | 对话之外的运行状态与结果提示 | ui/conversation_activity.py:1; runtime/activity_records.py:1 | 无 | 🟡 | ui/agent.py MRELAY_PT_agent_notify: 面板列出最近 8 条本机通知并可清空 (notify.clear)；Blender 状态栏报告与运行状态记录未做 |
 
 ## 十七、自动动作
 
