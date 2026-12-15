@@ -223,6 +223,35 @@ def _run_op(ctx, v):
     )
 
 
+def _preview_op(ctx, v):
+    """Run steps in a throwaway sandbox and report what they would change; the origin is never touched."""
+    origin = ctx.scene
+    if origin.get(observe.SANDBOX):
+        raise ValueError("沙盒中不能预演")
+    steps = _checked(v["steps_json"], "steps")
+    for step in steps:
+        effect = REGISTRY.get(step["op"]).effect
+        if effect not in logic.ALLOWED_EFFECTS:
+            raise ValueError(f"{step['op']} 的效果为 {effect}，预演中不允许")
+    win = getattr(ctx, "window", None) or bpy.context.window
+    before = _records(origin)
+    sandbox = observe.copy_scene(origin, f"{origin.name}__preview_{logic.new_run_id()}", win)
+    try:
+        rows, step_ok, _ = _execute(origin, sandbox, steps, [], win)
+        after = _records(sandbox)
+        out = observe.logic.diff(before, after)
+        out["touched"] = logic.changed_versions(logic.versions(before), logic.versions(after))
+    finally:
+        _drop_scene(sandbox)
+    text = (
+        f"预演 {len(steps)} 步（未应用）：新增 {len(out['added'])}，删除 {len(out['removed'])}，"
+        f"改动 {len(out['touched'])}（含网格与修改器）"
+    )
+    if not step_ok:
+        text += "；有步骤失败"
+    return Result(step_ok, text, {"steps": rows, "diff": out, "applied": False})
+
+
 def _plan_op(ctx, v):
     from .. import runtime as runtime_mod
     from ..scene_context.ops import prompt_for
@@ -594,6 +623,15 @@ _OPS = [
         description="读取本项目中某个角色预设的备注",
         params=(Param("role", "enum", "角色预设", required=True, choices=tuple(roles.PRESETS)),),
         run=_recall_op,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="scene.preview_changes",
+        label="预演修改",
+        description="在一次性沙盒中执行步骤并返回增删改清单，场景不改动（不落地、不进撤销栈）",
+        params=(_STEPS,),
+        run=_preview_op,
         undo=False,
         effect="readonly",
     ),
