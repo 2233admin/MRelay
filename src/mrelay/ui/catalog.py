@@ -1,7 +1,7 @@
 """Every operation the panels draw, grouped by the panel that draws it. Labels are the UI's own wording.
 
-Module of each id: project/scene/sheet/geometry M1, shots/lookdev/interaction M2, plan/conversation/skills/
-scheduling/mcp M3 (contract in docs/设计规范.md), generation M4, delivery M5.
+Module of each id: project/scene/sheet/geometry M1, shots/lookdev/interaction M2, lighting #15,
+plan/conversation/skills/scheduling/mcp M3 (contract in docs/设计规范.md), generation M4, delivery M5.
 """
 
 from __future__ import annotations
@@ -66,6 +66,14 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("shots.preview_range", "设置镜头区间", "PREVIEW_RANGE"),
         _e("shots.cut", "在当前帧切镜", "MARKER_HLT"),
         _e("shots.activate_camera", "切换相机", "VIEW_CAMERA"),
+    ),
+    "lighting": (
+        _e("lighting.three_point", "三点布光", "LIGHT"),
+        _e("lighting.add_light#point", "点光", "LIGHT_POINT", type="POINT"),
+        _e("lighting.add_light#sun", "平行光", "LIGHT_SUN", type="SUN"),
+        _e("lighting.add_light#spot", "聚光", "LIGHT_SPOT", type="SPOT"),
+        _e("lighting.add_light#area", "面光", "LIGHT_AREA", type="AREA"),
+        _e("lighting.set_world_strength", "环境亮度", "WORLD"),
     ),
     "media": (
         _e("shots.still", "相机出图", "RENDER_STILL"),
@@ -203,6 +211,7 @@ MODULE_OF_PREFIX = {
     "sheet": "scene",
     "geometry": "geometry",
     "shots": "shots",
+    "lighting": "lighting",
     "lookdev": "lookdev",
     "interaction": "interaction",
     "generation": "generation",
@@ -235,6 +244,7 @@ NOT_DRAWN = frozenset(
         "shots.set_lens",
         "shots.set_dof",
         "shots.jump_to_frame",
+        "lighting.list",
         "interaction.pin_at_pointer",
         "interaction.jump_to_step",
         "interaction.focus_step",

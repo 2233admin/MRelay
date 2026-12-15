@@ -6,6 +6,7 @@ from __future__ import annotations
 ACTIONS: dict[str, str] = {
     "mesh-editing": "geometry.add_modifier",
     "product-rendering": "shots.still",
+    "lighting-setup": "lighting.three_point",
     "scene-replication": "sheet.add_image",
     "ai-studio-asset-loader": "project.import_file",
     "create-agent-content": "skills.save_content",
@@ -28,7 +29,6 @@ DROPPED = (
     "node-graph-editing",
     "addon-development",
     "computer-use",
-    "lighting-setup",
     "shot-breakdown",
     "delivery-check",
 )
