@@ -18,6 +18,7 @@ from typing import Any
 from ..agent import acp_client
 from ..agent.runtime import Runtime
 from ..core.ops import project_path
+from ..memory import logic as memory_logic
 from . import history_query, queued_messages
 
 MAX_FILE = 16 * 1024**2
@@ -196,7 +197,7 @@ def attachment_kind(name: str) -> str:
 
 
 def attach(root: Path, ident: str, source: Path) -> dict[str, Any]:
-    """Copy a file into the project's attachment folder for this conversation; the copy is what is read later."""
+    """Copy a file into the project's attachment folder; the copy is what is read later."""
     source = Path(source).expanduser()
     if not source.is_file() or source.is_symlink():
         raise ValueError("附件必须是一个普通文件")
@@ -320,6 +321,9 @@ class Conversation:
             return None
 
         prompt = question
+        memo = memory_logic.prompt_block(self.root)
+        if memo:
+            prompt = memo + "\n" + prompt
         brief = reply_brief(self.record)
         if brief:
             prompt = "回复要求：\n" + brief + "\n" + prompt

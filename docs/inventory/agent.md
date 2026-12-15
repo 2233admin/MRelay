@@ -174,10 +174,10 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 用户级记忆文件 | 跨项目的已批准记忆, 存为 JSON | memory/store.py:3; memory/service.py:1 | 本机 | ❌ | 无对应 |
-| 项目级记忆 | 项目记忆存放在 .blend 内的文本块 | memory/blend_store.py:1 | 本机 | ❌ | 无对应 |
-| 模型提议记忆 | 模型调用 propose_memory, 用户逐条勾选后保存 | memory/tools.py:39; memory/tools.py:106; memory/tools.py:186 | 云端: 模型供应商 (提议内容发给模型) | ❌ | 无对应 |
-| 记忆注入提示 | 已批准记忆与工作区说明渲染为一条系统消息 | memory/context.py:1; agent_config.json:75-78 | 云端: 模型供应商 (每次运行) | 🟡 | agent/instructions.py:1 项目说明注入规划提示 (agent/planner.py:70) |
+| 用户级记忆文件 | 跨项目的已批准记忆, 存为 JSON | memory/store.py:3; memory/service.py:1 | 本机 | ❌ | 不移植: 跨项目的用户级记忆会写到项目之外, 违反记忆只属于当前项目的要求; 原版 memory/store.py 的 UserMemoryStore 未移植 |
+| 项目级记忆 | 项目记忆存放在 .blend 内的文本块 | memory/blend_store.py:1 | 本机 | ✅ | memory.add / memory.edit / memory.delete / memory.export (memory/ops.py); 存于 .mrelay/memory.json (memory/logic.py); 面板记忆 (ui/agent.py:MRELAY_PT_agent_memory) |
+| 模型提议记忆 | 模型调用 propose_memory, 用户逐条勾选后保存 | memory/tools.py:39; memory/tools.py:106; memory/tools.py:186 | 云端: 模型供应商 (提议内容发给模型) | ✅ | memory.propose (agent 可调用, 只进入待批准列表), memory.approve / memory.reject 逐条批准 (memory/ops.py); 候选不会自动落盘 |
+| 记忆注入提示 | 已批准记忆与工作区说明渲染为一条系统消息 | memory/context.py:1; agent_config.json:75-78 | 云端: 模型供应商 (每次运行) | ✅ | 已批准记忆渲染为提示块 (memory/logic.py:prompt_block), 注入对话 (conversation/logic.py:_ask) 与规划 (agent/ops.py:draft_plan); 项目说明仍经 agent/instructions.py |
 
 ## 十一、模型供应商与选择
 

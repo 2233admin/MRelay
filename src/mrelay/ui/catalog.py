@@ -124,6 +124,14 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("plan.replay", "回放演示", "LOOP_BACK"),
         _e("plan.export_markdown", "计划存为 Markdown", "EXPORT"),
     ),
+    "memory": (
+        _e("memory.add", "新增记忆", "ADD"),
+        _e("memory.edit", "编辑记忆", "GREASEPENCIL"),
+        _e("memory.delete", "删除记忆", "TRASH"),
+        _e("memory.approve", "批准记忆", "CHECKMARK"),
+        _e("memory.reject", "拒绝候选", "X"),
+        _e("memory.export", "导出记忆", "EXPORT"),
+    ),
     "approvals": (
         _e("approval.approve", "批准并执行", "CHECKMARK"),
         _e("approval.reject", "拒绝", "X"),
@@ -220,6 +228,10 @@ PASSED: dict[str, tuple[str, ...]] = {
     "interaction.cue_object": ("object",),
     "cards.send": ("card",),
     "cards.remove": ("card",),
+    "memory.edit": ("entry",),
+    "memory.delete": ("entry",),
+    "memory.approve": ("entry",),
+    "memory.reject": ("entry",),
     "approval.approve": ("ref",),
     "approval.reject": ("ref",),
     "conversation.regenerate": ("index",),
@@ -257,6 +269,7 @@ MODULE_OF_PREFIX = {
     "plan": "agent",
     "question": "agent",
     "approval": "agent",
+    "memory": "memory",
     "conversation": "conversation",
     "skills": "agent",
     "scheduling": "scheduling",
@@ -291,6 +304,7 @@ NOT_DRAWN = frozenset(
         "interaction.remove_step",
         "plan.propose",
         "question.ask",
+        "memory.propose",
         "agent.instructions_save",
     }
 )

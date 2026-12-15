@@ -6,6 +6,7 @@ from ..agent import approvals, instructions, questions
 from ..blender.operators import redraw_sidebars
 from ..conversation import logic as conv_logic
 from ..conversation import ops as conv_ops
+from ..memory import logic as memory_logic
 from . import logic
 from .common import Sidebar, log_dir, op, op_label, pending, result_line, runs, runs_in_order
 
@@ -318,6 +319,40 @@ class MRELAY_PT_agent_notes(Child, bpy.types.Panel):
 
 
 MAX_CARDS = 6
+MAX_MEMORY = 12
+
+
+class MRELAY_PT_agent_memory(Child, bpy.types.Panel):
+    bl_label = "记忆"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "memory"):
+            return
+        root = log_dir().parent
+        try:
+            data = memory_logic.load(root)
+        except ValueError as error:
+            layout.label(text=str(error), icon="ERROR")
+            return
+        op(layout, "memory.add")
+        for row in data["entries"][:MAX_MEMORY]:
+            line = layout.row(align=True)
+            line.label(text=f"[{memory_logic.KIND_LABELS.get(row['kind'], row['kind'])}] {row['content']}")
+            op(line, "memory.edit", entry=row["id"])
+            op(line, "memory.delete", entry=row["id"])
+        if not data["entries"]:
+            layout.label(text="还没有项目记忆")
+        if data["pending"]:
+            layout.label(text="模型提议（待批准）", icon="QUESTION")
+            for row in data["pending"][:MAX_MEMORY]:
+                box = layout.box()
+                box.label_multiline(text=row["content"], max_lines=3)
+                line = box.row(align=True)
+                op(line, "memory.approve", entry=row["id"])
+                op(line, "memory.reject", entry=row["id"])
+        op(layout, "memory.export")
+        result_line(layout, "memory")
 
 
 class MRELAY_PT_agent_approvals(Child, bpy.types.Panel):
@@ -370,4 +405,5 @@ classes = (
     MRELAY_PT_agent_cards,
     MRELAY_PT_agent_notes,
     MRELAY_PT_agent_approvals,
+    MRELAY_PT_agent_memory,
 )

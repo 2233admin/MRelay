@@ -8,6 +8,7 @@ import time
 
 from ..core import audit
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from ..memory import logic as memory_logic
 from . import approvals, cards, instructions, logic, planner, proposals, questions
 from . import runtime as runtime_mod
 from .skills import logic as skill_logic
@@ -54,6 +55,9 @@ def draft_plan(ctx, rt, brief, context="", *, team=False, demo=False, actor="hum
         from .scene_context.ops import prompt_for
 
         context = f"{prompt_for(scene)}\n\n{context}" if context else prompt_for(scene)
+    memo = memory_logic.prompt_block(rt.project_root)
+    if memo:
+        context = f"{memo}\n\n{context}" if context else memo
     steps = planner.steps_for(REGISTRY, rt, brief, context, team=team, demo=demo)
     raw = {"title": brief[:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
     return REGISTRY.invoke(

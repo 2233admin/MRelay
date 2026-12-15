@@ -354,6 +354,33 @@ def test_detach_removes_the_copy(env, tmp_path):
     assert not copy.exists() and convo.load(env.project_root, cid)["attachments"] == []
 
 
+def test_memory_is_project_scoped_and_needs_approval(env):
+    from mrelay.memory import logic as mem
+    from mrelay.memory import ops as _memory_ops  # noqa: F401
+
+    assert run("memory.add", {"content": "单位用毫米", "kind": "事实", "tags": "单位, 规范"}, env).ok
+    assert not run("memory.add", {"content": "单位用毫米"}, env).ok
+    proposed = run(
+        "memory.propose",
+        {"entries_json": json.dumps([{"content": "默认焦距 50", "kind": "偏好"}, {"content": "单位用毫米"}])},
+        env,
+        actor="agent",
+    )
+    assert proposed.ok and proposed.outputs["count"] == 1
+    data = mem.load(env.project_root)
+    assert len(data["entries"]) == 1 and len(data["pending"]) == 1
+    assert run("memory.approve", {"entry": data["pending"][0]["id"]}, env).ok
+    eid = mem.load(env.project_root)["entries"][-1]["id"]
+    assert run("memory.edit", {"entry": eid, "content": "单位统一用毫米", "kind": "流程", "tags": ""}, env).ok
+    block = mem.prompt_block(env.project_root)
+    assert "单位统一用毫米" in block and "[流程]" in block
+    assert not run("memory.reject", {"entry": "mem-missing"}, env).ok
+    assert run("memory.delete", {"entry": eid}, env).ok
+    exported = run("memory.export", {}, env)
+    assert exported.ok and (env.project_root / exported.outputs["path"]).is_file()
+    assert not run("memory.approve", {"entry": "mem-x"}, env, actor="agent").ok
+
+
 def test_schedule_add_due_run_remove(env):
     ident = run(
         "scheduling.add",
