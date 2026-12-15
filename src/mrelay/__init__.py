@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from . import ui
+from .agent import effects, mcp_ops
 from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations
 from .agent import runtime as _runtime
+from .agent.observe import ops as _observe_ops  # noqa: F401  registers operations
 from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
@@ -23,6 +25,7 @@ from .shots import ops as _shots_ops  # noqa: F401  registers operations
 
 def register():
     prefs.register()
+    effects.apply(REGISTRY)
     _runtime.set_runtime(prefs.runtime())
     _scene_ops.register()
     _space_map.register()
@@ -34,6 +37,7 @@ def register():
 
 
 def unregister():
+    mcp_ops.shutdown()
     ui.unregister()
     operators.unregister()
     interaction_ops.unregister()

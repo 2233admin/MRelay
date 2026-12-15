@@ -1,4 +1,5 @@
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,15 @@ FILES = sorted(PACKAGE.rglob("*.py"))
 # Feature names that can ride a standing permission, and the only files allowed to use them.
 STANDING_FEATURES = {"llm.chat": {"generation/llm.py", "blender/prefs.py"}}
 CONSENT_SITES = {"core/egress.py", "generation/cloud.py", "generation/ops.py"}
+# The only file allowed to listen on a socket. It may import server modules, never client ones.
+INGRESS = "core/ingress.py"
+OUTBOUND = {"urllib", "ssl", "socket", "requests", "urllib3", "httpx", "aiohttp", "ftplib"}
+OUTBOUND |= {"smtplib", "telnetlib", "websocket", "websockets", "asyncio"}
+LISTENERS = {"HTTPServer", "ThreadingHTTPServer", "TCPServer", "ThreadingTCPServer", "UDPServer"}
+# http.client is the one client library the three owners below may import; everything else stays out.
+PROXY = "agent/mcp_proxy.py"
+HTTP_CLIENT_OWNERS = {"core/egress.py", "core/ingress.py", PROXY}
+CONNECTORS = {"HTTPConnection", "HTTPSConnection", "create_connection", "urlopen"}
 
 
 def rel(path: Path) -> str:
@@ -77,6 +87,25 @@ def mints_consent(tree) -> bool:
     return False
 
 
+def listens(tree) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in LISTENERS:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in LISTENERS:
+            return True
+    return False
+
+
+def used_names(tree) -> set[str]:
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.add(node.attr)
+    return out
+
+
 def calls(tree):
     """Bare builtins as `name`, os functions as `os.name`."""
     for node in ast.walk(tree):
@@ -95,8 +124,15 @@ def test_boundaries(path):
     names = list(imports(tree))
     called = set(calls(tree))
     problems = []
-    if name != "core/egress.py":
+    if name == INGRESS:
+        problems += [n for n in names if hits(n, OUTBOUND)]
+        problems += [f"{u}()" for u in used_names(tree) & CONNECTORS]
+    elif name == PROXY:
+        problems += [n for n in names if hits(n, NETWORK) and not hits(n, {"http.client"})]
+    elif name != "core/egress.py":
         problems += [n for n in names if hits(n, NETWORK)]
+    if name != INGRESS and listens(tree):
+        problems.append("socket server created outside core/ingress.py")
     if name != "core/procenv.py":
         problems += [n for n in names if hits(n, PROCESS_MODULES)]
         problems += [f"{c}()" for c in called & {"os." + c for c in PROCESS_CALLS}]
@@ -118,3 +154,37 @@ def test_boundaries(path):
 
 def test_gate_sees_files():
     assert any(rel(p) == "core/egress.py" for p in FILES)
+
+
+def test_only_owners_import_http_client():
+    for path in FILES:
+        names = list(imports(ast.parse(path.read_text(encoding="utf-8"))))
+        if hits_any := [n for n in names if hits(n, {"http.client"})]:
+            assert rel(path) in HTTP_CLIENT_OWNERS, (rel(path), hits_any)
+
+
+def test_proxy_is_standalone_stdlib_and_loopback_only():
+    path = PACKAGE / PROXY
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "no relative imports: the proxy runs as a plain script"
+    for name in imports(tree):
+        assert name.split(".")[0] in sys.stdlib_module_names, name
+    # the only HTTP connection the proxy opens is to the literal loopback address
+    targets = [
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", "") == "HTTPConnection"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    ]
+    assert targets == ["127.0.0.1"], targets
+    text = path.read_text(encoding="utf-8")
+    assert "non-loopback" in text and 'parts.hostname != "127.0.0.1"' in text
+
+
+def test_ingress_has_no_connect_calls():
+    tree = ast.parse((PACKAGE / INGRESS).read_text(encoding="utf-8"))
+    assert not (used_names(tree) & CONNECTORS)

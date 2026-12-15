@@ -233,12 +233,30 @@ class MRELAY_PT_agent_notes(Child, bpy.types.Panel):
         result_line(layout, "instructions")
 
 
+class MRELAY_PT_agent_sandbox(Child, bpy.types.Panel):
+    bl_label = "沙盒与检查点"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "sandbox"):
+            return
+        row = layout.row(align=True)
+        op(row, "sandbox.open")
+        op(row, "sandbox.merge")
+        op(row, "sandbox.discard")
+        row = layout.row(align=True)
+        op(row, "checkpoint.create")
+        op(row, "checkpoint.restore")
+        result_line(layout, "sandbox")
+
+
 classes = (
     MRELAY_PT_agent,
     MRELAY_PT_agent_chat,
     MRELAY_PT_agent_skills,
     MRELAY_PT_agent_schedule,
     MRELAY_PT_agent_mcp,
+    MRELAY_PT_agent_sandbox,
     MRELAY_PT_agent_demo,
     MRELAY_PT_agent_cards,
     MRELAY_PT_agent_notes,

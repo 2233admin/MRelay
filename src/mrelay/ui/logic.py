@@ -316,3 +316,9 @@ def selection_brief(items: Sequence[tuple[str, str]], active: str = "") -> str:
     if active:
         text += f"；活动物体：{active}"
     return text
+
+
+def client_config(python: str, script: str, project: str) -> str:
+    """The MCP entry a client such as Claude Code reads: the stdio proxy pointed at this project."""
+    config = {"mcpServers": {"mrelay": {"command": python, "args": [script, "--project", project]}}}
+    return json.dumps(config, ensure_ascii=False, indent=2)

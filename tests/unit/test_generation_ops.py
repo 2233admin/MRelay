@@ -192,7 +192,7 @@ def test_cloud_send_without_key_env_is_refused(host, monkeypatch):
 
 
 def test_cloud_preview_reports_allowlist_without_network(host, fake):
-    result = run("generation.cloud_preview", {"kind": "text3d", "prompt": "a chair"}, host)
+    result = run("generation.cloud_preview", {"kind": "text3d", "prompt": "a chair"}, host, actor="human")
     assert result.ok
     assert result.outputs["allowed"] is False
     assert result.outputs["method"] == "POST" and len(result.outputs["sha256"]) == 64

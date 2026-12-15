@@ -556,6 +556,7 @@ _op(
     "列出将发送给 Tripo 的内容，不联网",
     _cloud_preview,
     (KIND, REGION, PROMPT, SOURCE_OPT, SOURCE_2, SOURCE_3, SOURCE_4),
+    agent=False,
 )
 _op(
     "generation.cloud_send",
@@ -583,6 +584,7 @@ _op(
     "查询 Tripo 任务，完成后下载 GLB 到任务目录",
     _cloud_fetch,
     (TASK_NAME,),
+    agent=False,
 )
 _op(
     "generation.custom",

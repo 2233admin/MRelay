@@ -148,6 +148,17 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("mcp.read_proposal", "读取待审提案", "IMPORT"),
         _e("mcp.apply_proposal", "审核并应用提案", "CHECKMARK"),
     ),
+    "access": (
+        _e("mcp.start", "启动 MCP 服务", "PLAY"),
+        _e("mcp.stop", "停止 MCP 服务", "PAUSE"),
+    ),
+    "sandbox": (
+        _e("sandbox.open", "打开沙盒", "SCENE_DATA"),
+        _e("sandbox.merge", "合并沙盒", "AUTOMERGE_ON"),
+        _e("sandbox.discard", "丢弃沙盒", "TRASH"),
+        _e("checkpoint.create", "创建检查点", "KEYFRAME_HLT"),
+        _e("checkpoint.restore", "恢复检查点", "LOOP_BACK"),
+    ),
     "demo": (
         _e("interaction.set_recording#on", "录制选区变化", "REC", enabled=True),
         _e("interaction.set_recording#off", "结束录制", "SNAP_FACE", enabled=False),
@@ -203,10 +214,12 @@ MODULE_OF_PREFIX = {
     "mcp": "agent",
     "agent": "agent",
     "cards": "agent",
+    "sandbox": "agent",
+    "checkpoint": "agent",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
-UI_LOCAL = frozenset({"mrelay.logs_refresh", "mrelay.unavailable"})
+UI_LOCAL = frozenset({"mrelay.logs_refresh", "mrelay.unavailable", "mrelay.copy_client_config"})
 NATIVE = frozenset({"wm.path_open"})
 
 # Registered by a module but deliberately not drawn: covered by native UI, or not a README feature.

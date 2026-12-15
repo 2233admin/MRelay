@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import bpy
 
+from ..agent import mcp_ops
 from ..blender import prefs
-from .common import Sidebar, draw_log, log_dir, op
+from .common import Sidebar, draw_log, log_dir, op, result_line
 
 
 class MRELAY_PT_services_settings(bpy.types.Panel):
@@ -51,6 +52,28 @@ class Child(Sidebar):
     bl_options = {"DEFAULT_CLOSED"}
 
 
+class MRELAY_PT_services_access(Child, bpy.types.Panel):
+    bl_label = "Agent 接入"
+    bl_options = set()
+
+    def draw(self, context):
+        layout = self.layout
+        p = prefs.get()
+        status = mcp_ops.status()
+        col = layout.column(align=True)
+        col.prop(p, "permission_tier")
+        col.prop(p, "mcp_enabled")
+        if status["running"]:
+            col.label(text=f"运行中：{status['url']}", icon="LINKED")
+        else:
+            col.label(text="MCP 服务未运行", icon="UNLINKED")
+        row = layout.row(align=True)
+        op(row, "mcp.start")
+        op(row, "mcp.stop")
+        layout.operator("mrelay.copy_client_config", icon="COPYDOWN")
+        result_line(layout, "access")
+
+
 class MRELAY_PT_services_egress(Child, bpy.types.Panel):
     bl_label = "出网记录"
     bl_options = set()
@@ -76,6 +99,7 @@ class MRELAY_PT_services_runs(Child, bpy.types.Panel):
 classes = (
     MRELAY_PT_services_settings,
     MRELAY_PT_services,
+    MRELAY_PT_services_access,
     MRELAY_PT_services_egress,
     MRELAY_PT_services_procs,
     MRELAY_PT_services_runs,

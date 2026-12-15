@@ -4,20 +4,26 @@ MCP 客户端通过标准输入输出启动本地 Python 进程。每个 Agent �
 
 ## 接入
 
-使用 Python 3.11 或更新版本。在 Blender 中选择项目，导出场景检查报告。在支持 stdio MCP 的客户端中添加以下配置，将示例中的两个路径改为实际脚本和项目目录。程序要求目录已存在，建议指定专用项目目录。
+最简单的方式是在 Blender 的「本机服务与出网 · Agent 接入」中启动 MCP 服务，再点「复制客户端配置」。复制的内容使用 Blender 自带的 Python，并指向扩展内的 `mcp_proxy.py` 与当前项目目录，无需另装 Python。粘贴到支持 stdio MCP 的客户端配置即可。下面的示例仅供手动配置时参考，其中的路径需改为实际安装位置和项目目录。
 
 ```json
 {
   "mcpServers": {
     "mrelay": {
-      "command": "python",
-      "args": ["D:/MRelay/tools/mcp_server.py", "--root", "D:/Studio/ProjectA"]
+      "command": "C:/Program Files/Blender Foundation/Blender 5.3/5.3/python/bin/python.exe",
+      "args": [
+        "C:/Users/you/AppData/Roaming/Blender Foundation/Blender/5.3/extensions/user_default/mrelay/agent/mcp_proxy.py",
+        "--project",
+        "D:/Studio/ProjectA"
+      ]
     }
   }
 }
 ```
 
-如果客户端采用其他配置格式，使用相同的 command 和 args。直接在终端运行会等待客户端发来 JSON-RPC 消息。可在源码根目录运行 `python tests/test_mcp.py` 做离线检查。
+代理文件 `src/mrelay/agent/mcp_proxy.py` 只用标准库，可以单独运行：`python <路径>/mcp_proxy.py --project <目录>`。它只连接 127.0.0.1 上的本机 Blender 服务，服务未运行时退回到待审核提案队列。`tools/mcp_server.py` 只是转发到上述文件的兼容入口，新配置请直接指向代理文件。
+
+客户端通过标准输入输出启动代理进程，代理再经本机 HTTP 转发给 Blender。直接在终端运行会等待客户端发来 JSON-RPC 消息。离线检查可在源码根目录运行 `uv run --no-project --with pytest pytest tests/unit/test_mcp_server.py`。
 
 ## 给 Agent 的任务示例
 
