@@ -397,37 +397,44 @@ def _remove_scene(sandbox: bpy.types.Scene) -> None:
             bpy.data.collections.remove(coll)
 
 
-def _open_op(ctx, v):
-    origin = ctx.scene
-    name = v["name"].strip()
+def copy_scene(origin: bpy.types.Scene, name: str, window=None) -> bpy.types.Scene:
+    """A full copy of origin named name, marked as a sandbox of origin. Shared by sandbox.open and squads."""
     if not name or bpy.data.scenes.get(name):
         raise ValueError("沙盒名为空或已存在")
     if origin.get(SANDBOX):
         raise ValueError("当前场景本身是沙盒")
-    if origin.get(ACTIVE) and bpy.data.scenes.get(origin[ACTIVE]):
-        raise ValueError("已有进行中的沙盒")
     originals = list(origin.objects)
     for obj in originals:
         obj[SOURCE] = obj.name
     before = {s.name for s in bpy.data.scenes}
-    window = getattr(ctx, "window", None)
+    # The copy operator reads the window's scene, so pin the window to the origin for the copy.
+    win = window or bpy.context.window
     try:
-        with bpy.context.temp_override(scene=origin, **({"window": window} if window else {})):
+        with bpy.context.temp_override(scene=origin, **({"window": win} if win else {})):
             bpy.ops.scene.new(type="FULL_COPY")
     finally:
         for obj in originals:
             if SOURCE in obj:
                 del obj[SOURCE]
-        if window is not None:
-            window.scene = origin
+        if win is not None:
+            win.scene = origin
     copy = next(s for s in bpy.data.scenes if s.name not in before)
     copy.name = name
     copy[SANDBOX] = True
     copy[ORIGIN] = origin.name
     if ACTIVE in copy:
         del copy[ACTIVE]
-    origin[ACTIVE] = name
-    return Result(True, f"沙盒已打开：{name}", {"scene": name})
+    return copy
+
+
+def _open_op(ctx, v):
+    origin = ctx.scene
+    name = v["name"].strip()
+    if origin.get(ACTIVE) and bpy.data.scenes.get(origin[ACTIVE]):
+        raise ValueError("已有进行中的沙盒")
+    copy = copy_scene(origin, name, getattr(ctx, "window", None))
+    origin[ACTIVE] = copy.name
+    return Result(True, f"沙盒已打开：{copy.name}", {"scene": copy.name})
 
 
 def _merge_op(ctx, v):
