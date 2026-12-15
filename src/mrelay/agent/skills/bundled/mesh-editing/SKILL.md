@@ -1,34 +1,30 @@
 ---
 name: mesh-editing
-description: "规划修改器、变换、原点与法线处理。优先使用可编辑副本和已允许的修改器操作。"
+description: "为活动网格添加基础几何或镜像、倒角、实体化、线性阵列、布尔修改器，并用观察与落地检查确认结果。变换、法线等其它网格操作不在本技能范围内。"
 license: GPL-3.0-only
 metadata:
   display_name: "网格编辑"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/mesh-editing/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
 # 网格编辑
 
-规划修改器、变换、原点与法线处理。优先使用可编辑副本和已允许的修改器操作。
+## 何时使用
+- 需要新建基础几何体，或给模型加修改器。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 操作顺序
+1. `observe.scene`（`scope` 为 SELECTED）：确认活动对象是网格，且处于物体模式。
+2. `checkpoint.create`（`label`）：记录检查点。
+3. `geometry.add_primitive`：`shape` 取 box、sphere、cylinder、cone、torus，配合 `size_*` 与 `pos_*`。
+4. `geometry.add_modifier`：`kind` 取 MIRROR、BEVEL、SOLIDIFY、ARRAY、BOOLEAN。布尔的刀具需先选中。每次只添加一个修改器。
+5. 需要排成一组时用 `geometry.layout`（`mode` 取 GRID、ROW、COLUMN）。
 
-# Mesh Editing
+## 验收
+- `observe.scene` 中对象的 `bbox_min` 与 `bbox_max` 与预期尺寸一致，修改器已生效。
+- 对象需要立在地面上时，`verify.grounded`（`objects`，`tolerance`）通过。
+- 有布尔或阵列时，`observe.render`（`camera`）确认轮廓。
 
-Inspect the object first, then send one bounded batch; every batch is one undo step.
-
-
-## Workflow
-
-1. `get_object_detail_summary` for the target: type, mode, modifiers, animation, constraints, vertex count.
-3. `edit_mesh_objects` once; read `applied` and `error`, fix only the failing operation and resend the rest.
-4. Verify with `get_object_detail_summary` (counts, remaining modifiers) and `get_clean_view3d_as_image`; use `verify_scene_contract` for acceptance criteria.
-
-## Rules
-
-- Objects must be in Object mode and inside the current view layer; leave Edit mode first (`run_python` `bpy.ops.object.mode_set`) and say so.
-- Booleans, mirrors, arrays, decimation: add the modifier with `apply_scene_changes` (`add_modifier`), then `apply_modifier` here. Do not rebuild geometry by hand.
-- Joining keeps the target's data-block; other objects disappear. Ask before joining objects the user may still need separately.
-- One Ctrl+Z reverts the whole batch; mention that when reporting destructive results.
-- Anything not listed (edit-mode selections, UV work, sculpt) remains `run_python` territory - state that explicitly.
+## 边界
+- 修改在沙盒场景中完成（`sandbox.open`）。合并进工作场景需人工确认（`sandbox.merge`）。
+- 失败时用 `checkpoint.restore`（`checkpoint`）回退。

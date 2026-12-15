@@ -25,7 +25,6 @@ Use only the sections relevant to the user's goal. Thresholds are signals for in
 - Check very thin triangles, extreme poles, and dense topology where they cause shading or performance problems.
 - Preserve shape keys, UV layers, vertex colors, custom split normals, material indices, and vertex groups during repairs.
 
-When dedicated mesh inspection tools are unavailable, a read-only Blender Python check may use a temporary `bmesh` copied from the mesh. Avoid entering Edit Mode or changing selection merely to inspect topology.
 
 ## Materials and images
 

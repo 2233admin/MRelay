@@ -1,30 +1,35 @@
 ---
 name: ai-studio-asset-loader
-description: "按 MRelay 项目任务 ID 核对结果和来源，选择正确的素材导入方式。"
+description: "按项目台账任务编号导入或放置素材。先用 project.list_jobs 核对状态与结果，再选择导入当前场景、导入新场景，或贴到光标下的表面。"
 license: GPL-3.0-only
 metadata:
   display_name: "资产入库与导回"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/ai-studio-asset-loader/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
 # 资产入库与导回
 
-按 MRelay 项目任务 ID 核对结果和来源，选择正确的素材导入方式。
+## 何时使用
+- 用户给出任务编号，或要把已完成任务的结果放进场景。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 操作顺序
+1. `project.list_jobs`：找到任务，核对状态、类型和结果文件。
+2. 按结果选择导入方式：
+   - 网格结果导入当前场景或新场景：`project.import_result`（`job`，`separate` 为真时新建场景，`drop_in` 为真时落下入场）。
+   - 需要贴到光标下的表面：`project.place_asset`（`job`，`align`，`drop_in`）。
+   - 本地文件：`project.import_file`（`source`，必须在项目目录内）。
+3. 导入前后用 `observe.scene` 核对：同名对象是否已存在，避免重复导入。
 
-在场景与资产中按任务 ID 查找项目记录，核对状态、格式、来源和结果路径。图像、视频可转入参考画板；网格选择导入当前场景或新场景。已导入的对象先核对来源，避免重复。
+## 验收
+- `observe.scene` 中出现新对象，类型与任务一致，`visible` 为真。
 
+## 逐项报告
+- 编号不在台账中：报告为未找到。
+- 任务未完成且没有结果文件：报告为未就绪。
+- 台账存在但结果文件已被清理：报告为文件缺失。
+- 音频、文本或未知类型：不自动放入场景。
+- 导入操作失败：原样报告失败信息。
+- 场景中有疑似旧模型但证据不足：不自动关联，交由用户判断。
 
-
-逐项报告，其他编号继续加载：
-
-- `not_found`：编号不在当前项目历史中。
-- `not_ready`：任务未完成且没有输出。
-- `file_missing`：历史存在，但本地结果文件已被清理或未随 `.blend` 一起提供。
-- `unsupported_type`：音频、文本或未知类型，本 Skill 不自动放入场景。
-- `import_failed`：原生导入函数返回空值或抛出异常。
-- `ambiguous_existing_model`：存在疑似旧模型，但证据不足以自动关联。
-
-不要把失败项伪装成成功，也不要使用预览图替代视频或模型主输出。
+不要用预览图代替模型或视频的主输出。

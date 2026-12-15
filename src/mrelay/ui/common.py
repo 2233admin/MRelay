@@ -11,7 +11,7 @@ from . import catalog, logic
 
 CATEGORY = "MRelay"
 LOGS = {"EGRESS": "egress.jsonl", "PROCS": "procs.jsonl", "RUNS": "runs.jsonl"}
-SCOPES = ("EGRESS", "PROCS", "RUNS", "JOBS")
+SCOPES = ("EGRESS", "PROCS", "RUNS", "JOBS", "CARDS")
 cache = logic.Cache()
 
 
@@ -137,6 +137,8 @@ class MRELAY_PG_ui(bpy.types.PropertyGroup):
     runs_index: bpy.props.IntProperty()
     jobs: bpy.props.CollectionProperty(type=MRELAY_PG_log_row)
     jobs_index: bpy.props.IntProperty()
+    cards: bpy.props.CollectionProperty(type=MRELAY_PG_log_row)
+    cards_index: bpy.props.IntProperty()
     loaded: bpy.props.StringProperty()
 
 
@@ -164,6 +166,7 @@ def load_logs(state, which: str = "ALL", folder: Path | None = None):
         "PROCS": lambda: [logic.process_row(r) for r in logic.tail(folder / LOGS["PROCS"])],
         "RUNS": lambda: [logic.run_row(r, labels) for r in logic.tail(folder / LOGS["RUNS"])],
         "JOBS": lambda: [logic.job_row(j) for j in logic.jobs(folder.parent)],
+        "CARDS": lambda: logic.cards(folder.parent),
     }
     for scope in SCOPES if which == "ALL" else (which,):
         prop = scope.lower()
@@ -195,6 +198,7 @@ class MRELAY_OT_logs_refresh(bpy.types.Operator):
             ("PROCS", "进程", ""),
             ("RUNS", "运行", ""),
             ("JOBS", "任务", ""),
+            ("CARDS", "卡牌", ""),
         ],
         options={"SKIP_SAVE"},
     )

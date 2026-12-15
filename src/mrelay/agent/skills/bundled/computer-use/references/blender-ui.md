@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only | Tripo InfHeartOS/src/studio/agent/bundled_skills/computer-use/references/blender-ui.md | MRelay 2026-12-14: reference only -->
 # Locating Blender UI regions in desktop coordinates
 
-Blender exposes no accessibility tree, but this agent runs inside Blender, so exact editor geometry is available through `run_python`.
+For the user's own reference when clicking through Blender by hand. MRelay does not drive the desktop.
 
-## 1. Dump window / area / region rectangles
+Run this in Blender's Python console to list window, area and region rectangles:
 
 ```python
 import bpy
@@ -20,12 +20,12 @@ for wi, win in enumerate(bpy.context.window_manager.windows):
 
 Key facts about these numbers:
 
-- They are window-local coordinates with the origin at the BOTTOM-LEFT of the window's client area, y growing UPWARD - the opposite of desktop coordinates.
-- `bpy` does not report where the window sits on the screen. Get the Blender window's desktop frame from `computer_state` (the window list includes app name and frame rectangle).
+- They are window-local coordinates with the origin at the BOTTOM-LEFT of the window's client area, y growing UPWARD, the opposite of desktop coordinates.
+- Blender does not report where its window sits on the screen. Read the window frame from the operating system's window list.
 
-## 2. Convert to desktop coordinates
+## Convert to desktop coordinates
 
-Let `frame` be the Blender window rectangle from `computer_state` (desktop points, top-left origin), and `(ax, ay, aw, ah)` an area rect from the snippet above:
+Let `frame` be the Blender window rectangle (desktop points, top-left origin) and `(ax, ay, aw, ah)` an area rectangle from the output above:
 
 ```text
 desktop_left = frame.x + ax
@@ -34,16 +34,4 @@ center_x     = desktop_left + aw / 2
 center_y     = desktop_top + ah / 2
 ```
 
-Aligning to the frame's bottom edge sidesteps the title-bar height, because bpy's y origin is at the bottom of the client area which coincides with the bottom of the window frame.
-
-## 3. Verify before relying on it
-
-The formula can be off by a few points depending on OS decorations and display scale. Calibrate once per session:
-
-1. Pick an unambiguous target from the rects (e.g. the center of the 3D viewport `WINDOW` region).
-2. `computer_move` to the computed point, then `computer_state`.
-3. Compare the observed cursor position against the intended point; apply the constant offset, if any, to subsequent coordinates.
-
-## 4. Prefer bpy over clicking
-
-Anything achievable with `bpy.ops` / data API through `run_python` should be done that way. Typical cases where clicking Blender is justified: interactive gizmo drags with no operator equivalent, verifying actual on-screen rendering of the UI itself, or reproducing a user-reported UI bug.
+Aligning to the frame's bottom edge sidesteps the title-bar height. The offset can still differ by a few points depending on OS decorations and display scale, so check the point by hand once before relying on it.

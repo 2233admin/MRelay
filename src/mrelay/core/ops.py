@@ -139,9 +139,13 @@ def confine(op: Operation, values: Mapping[str, Any], root: Path | None) -> None
         inside(value, root)
 
 
+Observer = Callable[[Operation, Actor, dict[str, Any], Result], None]
+
+
 class Registry:
     def __init__(self):
         self._ops: dict[str, Operation] = {}
+        self._observers: list[Observer] = []
 
     def add(self, op: Operation) -> Operation:
         if op.id in self._ops:
@@ -151,6 +155,15 @@ class Registry:
 
     def get(self, ident: str) -> Operation:
         return self._ops[ident]
+
+    def add_observer(self, callback: Observer) -> None:
+        """Called after every invoke that reached an operation; an exception in one never breaks invoke."""
+        if callback not in self._observers:
+            self._observers.append(callback)
+
+    def remove_observer(self, callback: Observer) -> None:
+        if callback in self._observers:
+            self._observers.remove(callback)
 
     def all(self) -> list[Operation]:
         return sorted(self._ops.values(), key=lambda op: op.id)
@@ -169,6 +182,8 @@ class Registry:
         project_root: Path | None = None,
     ) -> Result:
         record: dict[str, Any] = {"op": ident, "actor": actor}
+        op: Operation | None = None
+        values: dict[str, Any] = {}
         try:
             op = self.get(ident)
             if actor != "human" and not (op.agent or (actor == "schedule" and op.scheduled)):
@@ -181,9 +196,20 @@ class Registry:
         except Exception as error:
             result = Result(False, f"{type(error).__name__}: {error}")
             record["trace"] = traceback.format_exc(limit=3)
+        if op is not None:
+            self._notify(op, actor, values, result, record)
         record.update(ok=result.ok, message=result.message, outputs=result.outputs)
         audit.append(log_path, record)
         return result
+
+    def _notify(
+        self, op: Operation, actor: Actor, values: dict[str, Any], result: Result, record: dict
+    ) -> None:
+        for callback in list(self._observers):
+            try:
+                callback(op, actor, values, result)
+            except Exception as error:
+                record["observer_error"] = f"{type(error).__name__}: {error}"
 
 
 REGISTRY = Registry()

@@ -41,6 +41,12 @@ BUNDLED = {
     "create-command-set",
     "create-workflow",
     "create-team",
+    "scene-layout",
+    "lighting-setup",
+    "lookdev-turntable",
+    "shot-breakdown",
+    "model-reveal",
+    "delivery-check",
 }
 
 

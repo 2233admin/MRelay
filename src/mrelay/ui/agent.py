@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import bpy
 
+from ..agent import instructions
 from . import logic
-from .common import Sidebar, op, op_label, pending, result_line, runs, runs_in_order
+from .common import Sidebar, log_dir, op, op_label, pending, result_line, runs, runs_in_order
 
 MAX_STEPS = 12
 STEP_ICONS = {"done": "CHECKMARK", "running": "PLAY", "failed": "ERROR"}
@@ -118,6 +119,7 @@ class MRELAY_PT_agent_skills(Child, bpy.types.Panel):
         row = layout.row(align=True)
         op(row, "skills.use_for_plan")
         op(row, "skills.fill_chat")
+        op(layout, "skills.export_claude")
         result_line(layout, "skills")
 
 
@@ -182,6 +184,55 @@ class MRELAY_PT_agent_demo(Child, bpy.types.Panel):
         result_line(layout, "demo")
 
 
+class MRELAY_PT_agent_cards(Child, bpy.types.Panel):
+    bl_label = "卡牌"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "cards"):
+            return
+        state = context.window_manager.mrelay_ui
+        op(layout, "cards.save")
+        if not state.cards:
+            layout.label(text="还没有卡牌")
+            return
+        layout.template_list(
+            "MRELAY_UL_log",
+            "cards",
+            state,
+            "cards",
+            state,
+            "cards_index",
+            item_dyntip_propname="detail",
+            rows=4,
+        )
+        if 0 <= state.cards_index < len(state.cards):
+            card = state.cards[state.cards_index].key
+            row = layout.row(align=True)
+            op(row, "cards.send", card=card)
+            op(row, "cards.remove", card=card)
+        result_line(layout, "cards")
+
+
+class MRELAY_PT_agent_notes(Child, bpy.types.Panel):
+    bl_label = "项目说明"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "instructions"):
+            return
+        root = log_dir().parent
+        target = instructions.path(root)
+        op(layout, "agent.instructions_open")
+        row = layout.row()
+        row.enabled = target.is_file()
+        row.operator("wm.path_open", text="打开说明文件", icon="FILEBROWSER").filepath = str(target)
+        text = instructions.read(root)
+        if text:
+            layout.box().label_multiline(text=text, max_lines=6)
+        result_line(layout, "instructions")
+
+
 classes = (
     MRELAY_PT_agent,
     MRELAY_PT_agent_chat,
@@ -189,4 +240,6 @@ classes = (
     MRELAY_PT_agent_schedule,
     MRELAY_PT_agent_mcp,
     MRELAY_PT_agent_demo,
+    MRELAY_PT_agent_cards,
+    MRELAY_PT_agent_notes,
 )

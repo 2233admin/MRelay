@@ -1,31 +1,30 @@
 ---
 name: scene-replication
-description: "根据获准使用的参考素材拆分主体和空间关系，在独立场景中组合可编辑的几何与光照。"
+description: "根据已获授权使用的参考图，拆分前中后景与比例关系。在独立沙盒场景中用参考画板和基础几何搭建可编辑的布景，再用同机位渲染对比。"
 license: GPL-3.0-only
 metadata:
-  display_name: "场景参考重建"
+  display_name: "参考场景重建"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/scene-replication/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
-# 场景参考重建
+# 参考场景重建
 
-根据获准使用的参考素材拆分主体和空间关系，在独立场景中组合可编辑的几何与光照。
+## 何时使用
+- 用户提供了已获授权使用的参考图，要求搭出相近的场景。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## 步骤
+1. 记录参考：主体、空间层次、机位、镜头感觉、光照方向，以及必须对齐的关系。无法确定的尺寸与遮挡写为假设。
+2. `sandbox.open`（`name`）：所有改动只在沙盒场景中完成。
+3. `sheet.new` 或 `sheet.add_image`：把参考图放进画板作为对照，再用 `sheet.arrange` 排列。
+4. 搭建：`geometry.add_primitive` 做体块；项目已有的资产用 `project.place_asset`（`job`，`align`）放入。
+5. 同机位对比：`shots.create_shot`（`mode` 为 static）设置相机，`observe.render`（`camera`）与参考图比较比例与轮廓。
 
-## 参考拆分
+## 验收
+- `verify.in_frame`（`camera`，`objects`，`margin`）通过。
+- 主要轮廓与比例和参考图一致，偏差写入报告。
 
-   - Identify the moment, subject, setting, era, camera angle, lens feel, lighting, color language, depth layers, and must-match relationships.
-   - If a user reference already exists, use it as the visual target; do not generate a replacement image without a reason.
-   - Record unresolved geometry, scale, and occlusion assumptions.
-
-按前中后景建立资产清单，记录单位、比例、遮挡、相机、灯光和素材来源。仅使用本人创作或已获授权的参考素材。在独立集合中搭建几何，优先沿用项目已有资产。用同机位预览比较比例、轮廓和光影。
-
-
-
-- Tripo generation is the default for visible 3D assets; primitive modeling is the exception and must be justified.
-- Never bypass image or model generation permission gates, upload approval, budget limits, or file overwrite confirmation.
-- Do not use a preview image as a substitute for a successful 3D model output.
-- Do not delete or overwrite the user's scene. Build in an isolated root collection and keep source assets editable.
-- If a crop is ambiguous, ask for one focused decision or record the ambiguity; do not invent hidden geometry as fact.
+## 边界
+- 只使用获授权的素材。不把看不见的几何当作事实。
+- 三维素材以生成结果为准，预览图不能代替模型。
+- 合并进工作场景需人工确认（`sandbox.merge`）。

@@ -574,6 +574,21 @@ REGISTRY.add(
     )
 )
 
+
+def _on_invoke(op, actor, values, result):
+    """Registry observer: an Agent, MCP or scheduled operation points at its targets while display is on."""
+    scene = bpy.context.scene
+    if scene is None or not hasattr(scene, "mr_demo"):
+        return
+    if not logic.should_cue(op.id, actor, result.ok, scene.mr_demo.show):
+        return
+    selected = [obj.name for obj in bpy.context.view_layer.objects if obj.select_get()]
+    for name in logic.cue_targets(result.outputs, selected):
+        obj = scene.objects.get(name)
+        if obj is not None:
+            _append(bpy.context, logic.DEFAULT_ROLE, op.label, op.label, obj=obj)
+
+
 classes = (MR_PG_cue, MR_PG_demo)
 
 
@@ -582,6 +597,7 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.mr_demo = PointerProperty(type=MR_PG_demo)
+    REGISTRY.add_observer(_on_invoke)
     bpy.app.handlers.load_post.append(_on_load)
     if not bpy.app.background:
         _handler = bpy.types.SpaceView3D.draw_handler_add(draw, (), "WINDOW", "POST_PIXEL")
@@ -589,6 +605,7 @@ def register():
 
 def unregister():
     global _handler
+    REGISTRY.remove_observer(_on_invoke)
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     if _handler is not None:

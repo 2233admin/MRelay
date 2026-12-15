@@ -8,7 +8,7 @@ import json
 from ...core.ops import REGISTRY, Operation, Param, Result
 from .. import ops as agent_ops
 from .. import runtime as runtime_mod
-from . import actions, content, logic
+from . import actions, content, export, logic
 
 _SKILL = Param("skill", "str", "技能编号", required=True)
 
@@ -70,6 +70,21 @@ def _save_content(ctx, v):
     return Result(True, f"已保存 {document['id']}", {"id": document["id"], "kind": document["kind"]})
 
 
+def _export(ctx, v):
+    rt = runtime_mod.current()
+    report = export.export_skills(rt.project_root, overwrite=v["overwrite"])
+    text = f"已导出 {len(report.written)} 个技能到 .claude/skills"
+    if report.skipped:
+        text += f"，跳过已存在的 {len(report.skipped)} 个"
+    if report.invalid:
+        text += f"，{len(report.invalid)} 个无法解析"
+    return Result(
+        True,
+        text,
+        {"written": report.written, "skipped": report.skipped, "invalid": report.invalid},
+    )
+
+
 _OPS = [
     Operation(
         id="skills.reload",
@@ -112,6 +127,15 @@ _OPS = [
         description="执行技能对应的直接动作，参数按该操作的定义填写",
         params=(_SKILL, Param("params_json", "str", "参数（JSON 对象）", default="{}")),
         run=_act,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="skills.export_claude",
+        label="导出到 .claude/skills",
+        description="把内置技能与项目技能复制到项目的 .claude/skills，供 Claude Code 加载",
+        params=(Param("overwrite", "bool", "覆盖已有技能", default=False),),
+        run=_export,
         undo=False,
         agent=False,
     ),

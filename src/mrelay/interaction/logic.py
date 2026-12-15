@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import hypot
 
 ROLES = ("建模", "摄影", "灯光", "复核", "导出")
 DEFAULT_ROLE = "复核"
 MAX_STEPS = 1024
+CUE_ACTORS = ("agent", "mcp", "schedule")
+MAX_CUES_PER_OP = 4
 MESSAGE_LIMIT = 239
 SPEEDS = {"0.5": 0.5, "1": 1.0, "2": 2.0, "4": 4.0, "step": 1.0}
 ELLIPSIS = "…"
@@ -64,6 +66,20 @@ def next_step(index: int, count: int, phase: float, playing: bool, single: bool)
     if phase < 1 or not playing or single or index + 1 >= count:
         return None
     return index + 1
+
+
+def should_cue(op_id: str, actor: str, ok: bool, display_on: bool) -> bool:
+    """Only finished, successful work by a non-human actor is shown, and never the walkthrough's own ops."""
+    return actor in CUE_ACTORS and ok and display_on and not op_id.startswith("interaction.")
+
+
+def cue_targets(outputs: Mapping[str, object], selected: Sequence[str]) -> list[str]:
+    """Objects named in the result (outputs `objects` or `object`), else the current selection."""
+    named = outputs.get("objects")
+    if not isinstance(named, (list, tuple)):
+        named = [outputs["object"]] if isinstance(outputs.get("object"), str) else []
+    picked = [name for name in named if isinstance(name, str) and name] or list(selected)
+    return list(dict.fromkeys(picked))[:MAX_CUES_PER_OP]
 
 
 def new_objects(previous: set[int], current: dict[int, str]) -> list[int]:

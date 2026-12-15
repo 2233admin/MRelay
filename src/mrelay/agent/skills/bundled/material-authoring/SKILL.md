@@ -1,67 +1,36 @@
 ---
 name: material-authoring
-description: "以物理材质和贴图通道组织材质，在一致的光照下检查。可调用本地贴图面板配套处理。"
+description: "检查 Blender 材质的 PBR 参数与贴图通道。用 lookdev.make_texture 导出无缝底色或 PBR 贴图，再用 observe.render 与 verify.exposure 验收。MRelay 没有写入材质参数与节点的操作。"
 license: GPL-3.0-only
 metadata:
   display_name: "材质制作"
 ---
 
-<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/material-authoring/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+<!-- 改写自 Tripo InfHeartOS 同名技能（GPL-3.0-only）；MRelay M7b 按注册操作与 M7 接口约定重写。 -->
 
 # 材质制作
 
-以物理材质和贴图通道组织材质，在一致的光照下检查。可调用本地贴图面板配套处理。
+## 何时使用
+- 检查或安排物体的材质外观，或为材质准备贴图。
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+## MRelay 能做的
+1. `observe.scene`：读取各对象的 `materials`，确认材质名称与数量。
+2. `lookdev.make_texture`（`source`，`kind`）：`tile` 导出无缝底色，`pbr` 估算五张 PBR 图。忽略透明通道，结果保存在项目 textures 下。
 
-配套资料：references/pbr-guide.md。
+## 人工完成的部分
+- 金属度、粗糙度、法线强度、颜色空间与节点连接没有注册操作。给出手工步骤，由用户在材质面板中修改。
+- 参数起点参见 `references/pbr-guide.md`。非金属的金属度通常接近 0。
 
-# Material Authoring
+## 验收
+- `observe.render`（`camera`）在中性光照下出图。
+- `verify.exposure`（`path`，`low`，`high`）确认没有大面积过曝或欠曝。
 
-Build the simplest node graph that reproduces the requested appearance under representative lighting.
+## 诊断顺序
+1. 法线方向、缩放与 UV。
+2. 贴图缺失与颜色空间。
+3. 节点连接与通道打包。
+4. 参数数值与法线强度。
+5. 光照、曝光与色彩管理。
 
-## Workflow
-
-1. Identify the target:
-   - Confirm the affected objects and whether to edit, duplicate, or replace existing materials.
-   - Determine the render engine and whether the result must survive export.
-   - From references, separate observations about base color, microsurface, reflectance, transmission, relief, and scale.
-2. Inspect before editing:
-   - Read material slots, node graphs, image paths, UV maps, object scale, color spaces, and render settings.
-   - Check the material under neutral lighting before diagnosing it from the current artistic lighting.
-3. Choose a model:
-   - Use Principled BSDF for standard dielectric, metallic, coated, translucent, and transmissive surfaces.
-   - Add specialized nodes only when the requested phenomenon cannot be represented clearly with Principled BSDF.
-   - Read `references/pbr-guide.md` for parameter interpretation, texture conventions, and common material starting points.
-4. Build coherently:
-   - For structured node work load the `node-graph-editing` Skill: `get_node_graph` reads exact node/socket names and `edit_node_graph` applies one undoable batch; reserve `run_python` for what those operations cannot express.
-   - Keep base color as color data.
-   - Treat roughness, metallic, normal, height, opacity, masks, and packed channels as non-color data.
-   - Apply mapping at real or intentionally art-directed scale.
-   - Route normal maps through a Normal Map node; distinguish bump from true displacement.
-   - Avoid duplicate gamma correction, arbitrary values outside physical ranges, and node complexity without visible benefit.
-5. Validate:
-   - Preview with enough environment structure to reveal diffuse color, roughness, reflections, and relief.
-   - Check grazing angles, highlight width, texture scale, seams, transparency, and silhouette.
-   - Compare against the reference while acknowledging lighting-dependent uncertainty.
-6. Iterate surgically:
-   - Change one material property group at a time.
-   - Correct geometry, UV, normals, lighting, or color management issues at their source instead of hiding them in the shader.
-7. Preserve and report:
-   - Do not overwrite shared or linked materials without confirming all users should change.
-   - Keep existing animation, drivers, custom node groups, and texture paths unless replacement is requested.
-
-## Diagnosis order
-
-When a material looks wrong, check:
-
-1. Object normals, scale, UVs, and tangent requirements.
-2. Missing images and image color spaces.
-3. Node connections and channel packing.
-4. Principled parameter values and normal strength.
-5. Lighting, world reflections, exposure, and view transform.
-6. Engine-specific transmission, displacement, transparency, and shadow settings.
-
-## Result format
-
-Report affected materials, node or parameter changes, texture assumptions, preview conditions, visual verification, and any engine or export limitations.
+## 边界
+- 共享或链接的材质不直接覆盖，先确认所有使用者都应改变。
