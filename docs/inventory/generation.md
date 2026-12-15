@@ -1,8 +1,8 @@
 # 原版生成能力清单（src/studio 生成链路）
 
 范围：generation/、providers/（含 builders/）、model_services/、clients/、refinement/、tasks/、core/、config/。
-原版根目录：/home/claude/untrusted/infheart/InfHeartOS/src/studio（只读）。
-MRelay：/home/claude/mrelay/src/mrelay/generation；操作表 /home/claude/inventory/mrelay_ops.tsv。
+原版根目录：原版 src/studio（只读）。
+MRelay：src/mrelay/generation；操作表 （当时的注册表导出）。
 行号以原版文件为准；MRelay 行号以 MRelay 文件为准。
 
 ## 一、3D 生成（Tripo，经 DCC 中转）

@@ -1,8 +1,8 @@
 # 原版 Agent 子系统能力清单 (src/studio/agent)
 
-- 原版根目录: `/home/claude/untrusted/infheart/InfHeartOS/src/studio/agent/`。下文路径均相对此目录; `../` 指上一级 `src/studio/`。
+- 原版根目录: `原版 src/studio/agent/`。下文路径均相对此目录; `../` 指上一级 `src/studio/`。
 - 规模: 目录内约 320 个 `.py` 文件 (不含 `acp/_yaml/` 之外的数据文件), 另有 `bundled_*` 的 JSON 与 `SKILL.md`。任务说明中的 "54 files" 与实际不符, 本清单按实际目录覆盖。
-- MRelay 对照依据: `/home/claude/inventory/mrelay_ops.tsv` (135 条 op) 与 `/home/claude/mrelay/src/mrelay/` 源码。MRelay op 的注册位置见 `ui/catalog.py` 与各模块 `_op(...)`。
+- MRelay 对照依据: `（当时的注册表导出）` (135 条 op) 与 `src/mrelay/` 源码。MRelay op 的注册位置见 `ui/catalog.py` 与各模块 `_op(...)`。
 - 状态: ✅ 有对应且行为基本一致; 🟡 有对应但范围或机制不同; ❌ 无对应 (未在 MRelay 源码中找到)。
 - 外发列: 无 / 本机 / 云端 (注明发往谁)。"用户触发" 指需用户操作; "模型触发" 指模型调用工具时发生。
 

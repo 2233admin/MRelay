@@ -1,8 +1,8 @@
 # 杂项区域盘点：能力表与外发审计
 
-原版根目录：`/home/claude/untrusted/infheart/InfHeartOS/`（下表路径相对此根，行号为原版文件行号）。
+原版根目录：`原版 `（下表路径相对此根，行号为原版文件行号）。
 只读检查：只用 grep / 读文件，未执行、未导入、未安装任何原版代码。
-MRelay 对照依据：`/home/claude/inventory/mrelay_ops.tsv`、`/home/claude/mrelay/src/mrelay`、`/home/claude/mrelay/docs/功能完整性对照.md`、`/home/claude/mrelay/docs/原版对照与取舍.md`、`/home/claude/mrelay/docs/功能对照.md`。
+MRelay 对照依据：`（当时的注册表导出）`、`src/mrelay`、`docs/功能完整性对照.md`、`docs/架构.md`、`docs/功能对照.md`。
 
 图例：✅ 已有　🟡 部分　❌ 未做　➖ 取舍不做（账号、积分、充值、陪伴；另有遥测、云备份、训练场、音效，按 MRelay 文档不做）
 

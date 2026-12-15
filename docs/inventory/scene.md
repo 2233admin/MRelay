@@ -1,7 +1,7 @@
 # 场景区能力清单（原版 InfHeartOS）
 
-原版路径基准：`/home/claude/untrusted/infheart/InfHeartOS/src/`（表中 `file:line` 相对此目录）。
-MRelay 路径基准：`/home/claude/mrelay/src/mrelay/`。
+原版路径基准：`原版 src/`（表中 `file:line` 相对此目录）。
+MRelay 路径基准：`src/mrelay/`。
 
 口径：
 - 外发：`无` = 只改 Blender 场景数据，不写外部文件；`本机` = 写剪贴板、本地文件、本地服务或本地 Agent；`云端` = 调用远程模型、上传或付费生成。

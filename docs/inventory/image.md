@@ -1,6 +1,6 @@
 # 图像能力清单（InfHeartOS 原版 vs MRelay）
 
-原版路径相对于 `/home/claude/untrusted/infheart/InfHeartOS/src/`，MRelay 路径相对于 `/home/claude/mrelay/src/mrelay/`。MRelay 状态以 `/home/claude/inventory/mrelay_ops.tsv` 的 op 为准（括号内为 tsv 行号）。
+原版路径相对于 `原版 src/`，MRelay 路径相对于 `src/mrelay/`。MRelay 状态以 `（当时的注册表导出）` 的 op 为准（括号内为 tsv 行号）。
 
 ## 一、编辑器工具轨（image_edit）
 

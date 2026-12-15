@@ -1,11 +1,11 @@
 # InfHeartOS 用户可见能力清单（GUI / 面板 / 组件 / 右键菜单 / Blender 面板）
 
 范围：`src/studio/component/`、`src/studio/gui/`、`src/studio/panels/`、`src/studio/context_menu/`、`src/ui/`、`src/gizmo/`、`src/property/`、`src/notification/`。
-原版位置相对于 `/home/claude/untrusted/infheart/InfHeartOS/`。只列用户能做的事，不列内部控件骨架。
+原版位置相对于 `原版 `。只列用户能做的事，不列内部控件骨架。
 
 外发口径：无 = 不发起网络请求；本机 = 仅在本机读写；云端 = 调用账户、模型、反馈、公告、更新或 Webhook 等远端接口。
 MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Blender 原生面板/控件）；🟡 仅部分覆盖、op 只给 agent 调用或未绘制；❌ 无对应。
-判断依据：`/home/claude/inventory/mrelay_ops.tsv` 的 op 清单与 `/home/claude/mrelay/src/mrelay/ui/catalog.py` 的按钮清单。
+判断依据：`（当时的注册表导出）` 的 op 清单与 `src/mrelay/ui/catalog.py` 的按钮清单。
 
 
 ### 一、工作台外壳与导航
