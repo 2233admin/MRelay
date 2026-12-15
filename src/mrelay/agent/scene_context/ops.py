@@ -12,6 +12,7 @@ import platform
 from dataclasses import asdict
 from typing import Any
 
+import addon_utils
 import bpy
 
 from ...core.ops import REGISTRY, Operation, Param, Result
@@ -267,6 +268,21 @@ def _blend_summary_op(ctx, v):
     )
 
 
+def _addons_op(ctx, v):
+    rows = []
+    for module in addon_utils.modules():
+        name = module.__name__
+        _default, loaded = addon_utils.check(name)
+        if v["enabled_only"] and not loaded:
+            continue
+        info = addon_utils.module_bl_info(module) or {}
+        version = ".".join(str(part) for part in info.get("version", ()))
+        rows.append(
+            {"module": name, "name": info.get("name", name), "version": version, "enabled": bool(loaded)}
+        )
+    return Result(True, f"{len(rows)} 个插件", {"addons": rows})
+
+
 _OPS = [
     Operation(
         id="scene.context",
@@ -368,6 +384,15 @@ _OPS = [
         params=(_OBJECT, Param("modifier", "str", "修改器名", required=True)),
         run=_apply_modifier_op,
         effect="undoable",
+    ),
+    Operation(
+        id="scene.addons",
+        label="插件列表",
+        description="已安装插件的模块名、名称、版本与启用状态（只读，不重载）",
+        params=(Param("enabled_only", "bool", "只列出已启用的插件", default=False),),
+        run=_addons_op,
+        undo=False,
+        effect="readonly",
     ),
     Operation(
         id="project.blend_summary",

@@ -110,12 +110,12 @@
 | 对象详情 / 窗口布局 JSON | get_object_detail_summary、get_screenshot_of_window_as_json | tools/blender_scene/inspect_tools.py:645; tools/blender_scene/inspect_tools.py:671 | 云端: 模型供应商 | 🟡 | observe.object_detail 已做 (修改器关键参数、约束、子物体); observe.window_layout 只给编辑区列表，无 JSON 截图 |
 | 截图 (窗口/区域/视口干净截图) | 把 Blender 截图内联给模型 | tools/blender_scene/capture_tools.py:208; tools/blender_scene/capture_tools.py:233; tools/blender_scene/capture_tools.py:264 | 云端: 模型供应商 (图片) | 🟡 | observe.render 生成预览文件 (agent/observe/ops.py:499), 不回传给模型 |
 | 视口与正式渲染 | 缩略图与视口渲染到文件 | tools/blender_scene/render_tools.py:597; tools/blender_scene/render_tools.py:636 | 本机 | ✅ | observe.render (agent/observe/ops.py:499); shots.still (ui/catalog.py:79) |
-| 已保存图片复核 | 把本地图片内联给模型, 逐像素校验裁剪 | tools/blender_scene/image_review_tools.py:273; tools/blender_scene/image_review_tools.py:298 | 云端: 模型供应商 (图片) | ❌ | 未做：需要把图片回传给模型 |
+| 已保存图片复核 | 把本地图片内联给模型, 逐像素校验裁剪 | tools/blender_scene/image_review_tools.py:273; tools/blender_scene/image_review_tools.py:298 | 云端: 模型供应商 (图片) | 🟡 | image.inspect（尺寸、透明度、内容范围、贴边）与 image.compare_crop（裁剪与源图逐像素比对）；本地读取，不回传图片给模型 (agent/review/ops.py) |
 | 批量场景修改 (可撤销) | apply_scene_changes: 一批对象修改, 作为一次撤销步骤 | tools/blender_scene/action_tools.py:496; tools/blender_scene/action_ops.py:1 | 无 | 🟡 | geometry.add_primitive / add_modifier 与 scene.collection_* 等单项操作; 无通用批量变换与预览 |
 | 修改预览 | preview_scene_changes: 只预演不落地 | tools/blender_scene/action_tools.py:478 | 无 | ❌ | 未做：预演批量修改依赖批量修改，本轮未移植 |
 | 集合与数据块编辑 | 建、改名、移动、删除集合, 链接对象 | tools/blender_scene/data_tools.py:356 | 无 | 🟡 | scene.collection_new / _move / _remove 已做; 数据块改名、链接未做 |
 | 网格编辑 | 应用修改器、合并、原点、转网格等 (需 mesh-editing 技能) | tools/blender_scene/mesh_tools.py:308 | 无 | 🟡 | geometry.apply_modifier 应用修改器 (agent/scene_context/ops.py); 合并、原点、转网格未做 |
-| 节点图读写 | 读取与批量编辑节点树 (需 node-graph-editing 技能) | tools/blender_scene/node_tools.py:900; tools/blender_scene/node_tools.py:923 | 无 | ❌ | 未做：本轮未移植节点图工具 |
+| 节点图读写 | 读取与批量编辑节点树 (需 node-graph-editing 技能) | tools/blender_scene/node_tools.py:900; tools/blender_scene/node_tools.py:923 | 无 | 🟡 | nodes.read 与 nodes.edit：材质、几何节点组、合成节点组的节点、插槽、连线；add / remove / set_inputs / link / unlink，整批可撤销；无 set_properties 与指针属性 (agent/nodes/ops.py) |
 | 动画与关键帧 | 动画摘要、关键帧读写、跳帧 (需 animation-keyframes 技能) | tools/blender_scene/animation_tools.py:677; tools/blender_scene/animation_tools.py:716; tools/blender_scene/animation_tools.py:743 | 无 | 🟡 | shots.jump_to_frame 已有; 关键帧读写未做 |
 | 场景设置 | 渲染、采样、帧、单位、色彩管理、世界、相机的读写 | tools/blender_scene/scene_settings_tools.py:389; tools/blender_scene/scene_settings_tools.py:402 | 无 | 🟡 | scene.settings / scene.set_settings: 帧范围、帧率、渲染引擎、单位; 相机与色彩管理未做 |
 | 视图导航 | 切换工作区、编辑器类型, 在视口取景对象 | tools/blender_scene/navigate_tools.py:329; tools/blender_scene/navigate_tools.py:346; tools/blender_scene/navigate_tools.py:370; tools/blender_scene/navigate_tools.py:391 | 无 | ❌ | 未做：编辑区切换与视口取景需要窗口上下文，本轮未移植 |
@@ -123,15 +123,15 @@
 | 文件摘要 | 数据块计数、缺失文件、链接库、路径、用途推断 | tools/blender_scene/blendfile_tools.py:519; tools/blender_scene/blendfile_tools.py:533; tools/blender_scene/blendfile_tools.py:545; tools/blender_scene/blendfile_tools.py:557; tools/blender_scene/blendfile_tools.py:569 | 无 | 🟡 | project.blend_summary: 数据块计数、缺失图片与链接库; 用途推断未做 |
 | 场景合同验证 | 按明确验收条件检查场景, 可带视觉证据 | tools/blender_scene/verification_tools.py:656; runtime/appearance_check.py:1 | 无 | 🟡 | verify.in_frame / verify.grounded / verify.exposure / verify.naming / verify.no_overlap (agent/observe/ops.py:511-556), 固定五项 |
 | 参考图场景重建 | 从参考图创建场景, 检查与路由编辑槽位 | tools/blender_scene/refinement_tools.py:158; tools/blender_scene/refinement_tools.py:170; tools/blender_scene/refinement_tools.py:179; ../refinement/tool_scope.py:27-34 | 云端: 模型供应商与生成服务 | ❌ | 未做：依赖生成服务与参考图 |
-| 场景自动整理 | 运行结束后把手工部件组化、修正原点 | scene_tidy.py:1 | 无 | ❌ | 未做：本轮未移植 |
-| 场景构建 (图生场景) | start_scene_build / inspect_scene_build, 一次性规划并建造整个空间 | tools/scene_build_tools.py:63; tools/scene_build_tools.py:76; ui/scene_build_card.py:1 | 云端: 生成服务 (确认后) | ❌ | 未做：依赖云端生成服务 |
+| 场景自动整理 | 运行结束后把手工部件组化、修正原点 | scene_tidy.py:1 | 无 | 🟡 | scene.tidy 手动整理（分组、回正原点，可撤销）；小队合并后按偏好 auto_tidy 自动整理（默认开，可在偏好设置关闭）；无单次运行结束的钩子 (agent/tidy/ops.py) |
+| 场景构建 (图生场景) | start_scene_build / inspect_scene_build, 一次性规划并建造整个空间 | tools/scene_build_tools.py:63; tools/scene_build_tools.py:76; ui/scene_build_card.py:1 | 云端: 生成服务 (确认后) | 🟡 | build.validate 与 build.apply：按结构化规格放入基础几何（最多 200 个，可带集合与颜色）；云端规划未做 (agent/build/ops.py) |
 | 后台 Blender 构建 | 在后台 Blender 进程运行 Python 构建脚本, 完成后落地 | tools/background_build_tools.py:52; tools/background_build_tools.py:90; background_blender.py:1 | 无 | ❌ | 未做：本轮未移植 |
 | Forma 参数化装配 | 准备并应用 Forma 草稿为一个装配 | tools/forma_tools.py:51-52; tools/forma_tools.py:92; tools/forma_tools.py:343-344; forma_runtime.py:1 | 无 | ❌ | 未做：Forma 原生二进制不带入 (docs/重写方案.md) |
 | 主题集合方案 | 读取主题集合并提交生产计划 | tools/theme_tools.py:32; tools/theme_tools.py:35 | 云端: 模型供应商 | ❌ | 未做：依赖模型供应商 |
 | 训练场景工具 | 训练流程中仅限五个受控场景动作 | ../training/tool_scope.py:22-26; tools/training_tools.py:59 | 无 | ❌ | 未做：训练流程不在本轮范围 |
 | 资产放置与导入 | 把导入或生成的资产命名、定位并放入场景 | tools/asset_placement.py:1 | 无 | ✅ | project.place_asset (project/ops.py:200); project.import_result (ui/catalog.py:45) |
 | Blender 内 Python 执行 | run_python 在主线程执行脚本, 结果写入 result | tools/blender_dev_tools.py:37; tools/blender_dev_tools.py:188 | 无 | ❌ | 不做：动态执行被边界门禁止 (docs/重写方案.md) |
-| 插件重载与列出 | reload_addon、list_addons | tools/blender_dev_tools.py:38-39; tools/blender_dev_tools.py:218; tools/blender_dev_tools.py:239 | 无 | ❌ | 不做：插件管理不在场景工具范围 |
+| 插件重载与列出 | reload_addon、list_addons | tools/blender_dev_tools.py:38-39; tools/blender_dev_tools.py:218; tools/blender_dev_tools.py:239 | 无 | 🟡 | scene.addons 只读列出模块、名称、版本与启用状态 (agent/scene_context/ops.py)；重载不做 |
 
 ## 七、生成与资产
 
@@ -278,6 +278,6 @@
 
 ## 十九、计数
 
-- 能力行总数: 168 (按表格行计数; 分组行如 Blender 工具组按一行计)。
-- ✅ 32 / 🟡 42 / ❌ 94。
+- 能力行总数: 169 (按表格行计数; 分组行如 Blender 工具组按一行计)。
+- ✅ 34 / 🟡 54 / ❌ 81 (M13b 第六节补全后重新计数; 此前的计数未随状态更新)。
 - 引用检查: 525 处 file:line 引用已逐一核对, 文件存在且行号在范围内。

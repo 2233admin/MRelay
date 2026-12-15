@@ -19,6 +19,7 @@ from ...blender import prefs
 from ...core.ops import REGISTRY, Operation, Param, Result, inside
 from ..logic import check_steps, parse_steps
 from ..observe import ops as observe
+from ..tidy import ops as tidy
 from . import logic
 
 _LOG = "runs.jsonl"
@@ -278,7 +279,14 @@ def _merge_op(ctx, v):
         merged.append(handoff.role)
     state["handoffs"] = [h.to_dict() for h in handoffs]
     _save(state)
-    return Result(True, f"已合并 {len(merged)} 份交接", {"merged": merged, "skipped": skipped})
+    tidied = None
+    if merged_names and prefs.auto_tidy():
+        tidied = tidy.tidy_objects(
+            origin, [origin.objects[n] for n in sorted(merged_names) if n in origin.objects]
+        )
+    return Result(
+        True, f"已合并 {len(merged)} 份交接", {"merged": merged, "skipped": skipped, "tidied": tidied}
+    )
 
 
 def _discard_op(ctx, v):

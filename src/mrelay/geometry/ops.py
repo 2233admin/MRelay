@@ -25,7 +25,7 @@ def _require_object_mode(context):
         raise ValueError("请使用可编辑场景的物体模式")
 
 
-def _build(mesh, shape: str, size) -> None:
+def build_mesh(mesh, shape: str, size) -> None:
     bm = bmesh.new()
     try:
         if shape == "box":
@@ -73,7 +73,7 @@ def _add_primitive(context, values):
     material = bpy.data.materials.new("MRelay · RGB")
     obj = None
     try:
-        _build(mesh, part.shape, part.size)
+        build_mesh(mesh, part.shape, part.size)
         material.diffuse_color = (*part.color, 1)
         shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
         shader.inputs["Base Color"].default_value = (*part.color, 1)
