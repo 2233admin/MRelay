@@ -1,0 +1,283 @@
+# 原版 Agent 子系统能力清单 (src/studio/agent)
+
+- 原版根目录: `/home/claude/untrusted/infheart/InfHeartOS/src/studio/agent/`。下文路径均相对此目录; `../` 指上一级 `src/studio/`。
+- 规模: 目录内约 320 个 `.py` 文件 (不含 `acp/_yaml/` 之外的数据文件), 另有 `bundled_*` 的 JSON 与 `SKILL.md`。任务说明中的 "54 files" 与实际不符, 本清单按实际目录覆盖。
+- MRelay 对照依据: `/home/claude/inventory/mrelay_ops.tsv` (135 条 op) 与 `/home/claude/mrelay/src/mrelay/` 源码。MRelay op 的注册位置见 `ui/catalog.py` 与各模块 `_op(...)`。
+- 状态: ✅ 有对应且行为基本一致; 🟡 有对应但范围或机制不同; ❌ 无对应 (未在 MRelay 源码中找到)。
+- 外发列: 无 / 本机 / 云端 (注明发往谁)。"用户触发" 指需用户操作; "模型触发" 指模型调用工具时发生。
+
+## 一、对话与回合
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 单回合循环 | LLM 流式 → 工具调用 → 结果回填 → 再请求, 直到无工具调用 | runtime/agent_loop.py:1; runtime/agent_loop.py:2652 | 云端: 用户配置的模型供应商 (或官方通道) | 🟡 | conversation.send (ui/catalog.py:128); 本地 LocalModelAgent 非流式 (conversation/logic.py:174) |
+| 发送消息 | 提交一条用户消息开始一次运行 | runtime/service.py:2276 | 云端: 所选模型供应商 | ✅ | conversation.send (ui/catalog.py:128) |
+| 流式输出 (SSE) | Chat Completions / Responses 的 SSE 增量解析 | llm/openai_client.py:1; llm/openai_client.py:1242; llm/openai_client.py:1295; llm/stream_parser.py:208 | 云端: 模型供应商 | ❌ | 无流式 (generation/llm.py:59 chat 为一次性调用) |
+| 中断运行 | 停止当前回合, 取消网络流 | runtime/service.py:3619; llm/openai_client.py:409 | 无 | 🟡 | conversation.cancel 调用 chat.stop() (ui/catalog.py:129; conversation/ops.py:47-54), 仅限提问 |
+| 排队追加消息 | 运行中追加用户消息, 可撤回、可转为插话 (steer) | runtime/service.py:2990; runtime/service.py:3182; runtime/service.py:3211; runtime/service.py:3238 | 无 | 🟡 | conversation/queued_messages.py:36 enqueue, :61 consume; 仅文本, 无媒体 (conversation/queued_messages.py:4) |
+| 删除消息 | 删除指定消息 | runtime/service.py:3523 | 无 | ❌ | 无对应 |
+| 重试消息 | 从某条消息重新发起回合 | runtime/service.py:3552; runtime/service.py:3827 | 云端: 模型供应商 | ❌ | 无对应 |
+| 上下文压缩 (手动) | 把历史压缩为摘要 | runtime/service.py:2218; context_budget.py:379 | 云端: 模型供应商 (压缩由模型完成) | ❌ | 无对应 (conversation/logic.py:139 transcript 仅截断 8000 字) |
+| 上下文压缩 (自动) | 请求超过阈值 (0.8) 时自动压缩 | agent_config.json:123; context_budget.py:1 | 云端: 模型供应商 | ❌ | 无对应 |
+| 下一步建议 | 对一条已完成回复请求工具无关的建议 | runtime/suggestion_requests.py:1; runtime/service.py:2185; ui/suggestion_chips.py:1 | 云端: 模型供应商 (用户点击后) | ❌ | 无对应 |
+| 会话列表与历史 | 列出、搜索历史会话 | runtime/service.py:610; runtime/service.py:770; sessions/history_query.py:1 | 无 | ✅ | conversation.search (ui/catalog.py:130); conversation/logic.py:95 search |
+| 新建会话 | 新建一个对话 | runtime/service.py:968 | 无 | ✅ | conversation.new (ui/catalog.py:127) |
+| 恢复会话 | 打开历史会话继续 | ui/session_history.py:1; runtime/service.py:719 | 无 | ✅ | conversation.resume (ui/catalog.py:131) |
+| 草稿保存 | 保存输入框草稿与附件引用 | runtime/service.py:812; runtime/service.py:840 | 无 | 🟡 | conversation.draft 为 "整理需求" (ui/catalog.py:132) |
+| 重命名 / 置顶 / 归档 | 修改会话标题与状态 | runtime/service.py:782; runtime/service.py:792; runtime/service.py:801 | 无 | ❌ | 无对应 |
+| 删除会话 | 预览后删除会话及其子会话 | runtime/service.py:1434; runtime/service.py:1461; runtime/service.py:1464 | 无 | ❌ | 无对应 |
+| 会话续接到当前项目 | 把历史会话接入当前打开的文件 | runtime/service.py:702; runtime/service.py:719; project_handoff.py:1 | 无 | ❌ | 无对应 |
+| 模型切换交接 | 换模型或换外部代理时, 把错过的消息以文字交给下一个执行者 | sessions/handoff.py:1 | 无 | ❌ | 无对应 |
+| 工作区绑定 | 把会话绑定到一个编码工作目录 | runtime/service.py:1668; runtime/service.py:1689; workspace_bind.py:56 | 无 | 🟡 | project.set_root (ui/catalog.py:29); 无审批 |
+| 回复风格 | 详细度 (concise 等) 与用户自定义指令 | reply_style.py:1; agent_config.json:57-60; runtime/service.py:4664 | 无 | ❌ | 无对应 |
+| 回复语言 | 模型输出语言策略 | runtime/service.py:4218; language.py:1 | 无 | ❌ | 无对应 |
+| 项目说明文件 | 工作区与项目说明的读写, 注入记忆与规划提示 | memory/context.py:1 | 本机 (写 .blend/工作区) | 🟡 | agent.instructions_open (ui/catalog.py:147); agent.instructions_save (ui/catalog.py:253); agent/instructions.py:1 |
+| 对话主题与模式菜单 | 模式 (Execute/Plan)、Team、Demo、权限、模型等按会话保存 | new_chat_settings.py:21-24; new_chat_settings.py:35-60; runtime/service.py:1084 | 无 | 🟡 | 仅计划/执行两种视图 (conversation.to_plan, ui/catalog.py:133) |
+
+## 二、计划与提问
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 计划模式 | 模型提交结构化计划 (submit_plan), 由人审批后执行 | tools/plan_tools.py:159; tools/plan_tools.py:173; runtime/service.py:4037 | 云端: 模型供应商 | ✅ | plan.propose (agent/ops.py:46; ui/catalog.py:252); plan.draft (ui/catalog.py:116) |
+| 批准计划 | 人批准一个待定计划 | runtime/service.py:4272 | 无 | ✅ | plan.approve (ui/catalog.py:117) |
+| 驳回 / 取消计划 | 放弃待定计划 | runtime/service.py:4277; runtime/service.py:4295 | 无 | ✅ | plan.reject (ui/catalog.py:119) |
+| 修改计划 | 人提交修改意见后重新规划 | tools/plan_tools.py:129 (render_plan_result); runtime/service.py:4277 | 云端: 模型供应商 | ✅ | plan.revise (ui/catalog.py:118) |
+| 任务续跑与停止 | 角色任务的续跑与停止 (原版无独立计划暂停); MRelay 另有计划的逐步执行与接管 | runtime/service.py:1194; runtime/service.py:3619 | 无 | 🟡 | plan.run_next (ui/catalog.py:120); plan.pause (:121); plan.resume (:122); plan.takeover (:123) |
+| 计划回放 | 按步骤回放已执行计划 | visibility/replay_timeline.py:1 | 无 | ✅ | plan.replay (ui/catalog.py:124) |
+| 计划存为 Markdown | 把计划导出为文件 | runtime/service.py:4402 | 本机 (写文件) | ❌ | 无对应 (mcp.export_report 导出的是场景报告, ui/catalog.py:155) |
+| 提问卡片 (ask_user) | 模型结构化提问, 用户选择答案 | tools/question_tools.py:24; tools/question_tools.py:299; runtime/service.py:3838 | 无 | ❌ | 无对应 (conversation/logic.py:51 仅存问答记录) |
+| 跳过 / 取消提问 | 跳过或取消一个待答问题 | runtime/service.py:3886; runtime/service.py:3896 | 无 | 🟡 | conversation.cancel 取消整个提问 (ui/catalog.py:129) |
+| 待办清单 | 模型维护 todo 列表 | tools/todo_tools.py:17; tools/todo_tools.py:235 | 无 | ❌ | 无对应 |
+| 检查点续跑 | 运行因忙碌或无进展在检查点暂停后, 自动或手动续跑 | runtime/service.py:3699; tools/todo_tools.py:48; runtime/service.py:3715 | 云端: 模型供应商 (续跑时) | 🟡 | checkpoint.create / checkpoint.restore 为场景快照 (ui/catalog.py:167-168), 不是续跑机制 |
+| 确认未完成内容 | 对未完成回合做确认 | runtime/service.py:3134 | 无 | ❌ | 无对应 |
+
+## 三、审批与权限
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 权限档位 | 需确认 / 自动执行 / 完全访问三档 | new_chat_settings.py:22; ui/permission_control.py:20; ui/permission_control.py:25-33; runtime/service.py:4239 | 无 | ✅ | core/tiers.py:4 TIERS (需确认/自动执行/完全访问); core/tiers.py:14 decide |
+| 按会话的编码审批卡片 | 文件写入、shell、Blender 内 Python 等操作弹卡, 可记忆授权 | coding_approval.py:132; coding_approval.py:278-282; ui/approval_overlay.py:322 | 无 | 🟡 | core/tiers.py:14 返回 PENDING 写入运行日志, 无逐操作卡片 |
+| 只读 MCP 工具免审 | MCP 工具 annotations.readOnlyHint 为真时直接放行 | tools/router.py:886-903; mcp/manager.py:300 | 无 | 🟡 | core/tiers.py:14 中 readonly 直接 ALLOW (同一原则, 不针对 MCP) |
+| 附件外发审批 | 把本地附件发往远程 MCP 服务器前逐次确认 | attachment_approval.py:28; attachment_approval.py:53 | 无 | ❌ | 无对应 |
+| 工作区绑定审批 | 未绑定工作区时的主动绑定请求 | workspace_bind.py:56; workspace_bind.py:63 | 无 | 🟡 | project.set_root 为人工操作, 无审批门 (ui/catalog.py:29) |
+| 生成花费与上传审批 | 生成前预览积分与上传内容, 用户确认后发送 | tools/generation_tools.py:407 (描述); ui/scene_build_card.py:1 | 云端: 内置生成服务 (确认后) | ✅ | generation/cloud.py:1 (发送前需预览与同意); generation.cloud_preview (ui/catalog.py:91); generation.cloud_send (ui/catalog.py:92) |
+| 权限设置面板 | 设置权限档位与记忆授权 | ui/approval_overlay.py:1084; ui/approval_overlay.py:1213 | 无 | 🟡 | 档位在 core/tiers.py:4, 无专门面板 |
+
+## 四、团队、子代理与角色
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 团队模式 (squad) | 多个角色并行建造, 含规划、制作、验收职责 | runtime/service.py:4061; runtime/squad_runtime.py:199; runtime/squad_plan.py:367 | 云端: 模型供应商 (每个角色一条请求) | ❌ | 无对应 |
+| 派发分析 | 先分析场景与任务, 再切分给多个角色 | runtime/dispatch_plan.py:113; runtime/dispatch_plan.py:167 | 云端: 模型供应商 | ❌ | 无对应 |
+| 并行角色协作 | 有界并行的观察与建造回合 | runtime/squad_collaboration.py:84; runtime/squad_collaboration.py:171 | 云端: 模型供应商 | ❌ | 无对应 |
+| 子代理派生 | 模型可派生子代理 (spawn_subagent) | tools/subagent_tools.py:19-23; tools/subagent_tools.py:84; runtime/subagent_coordinator.py:127; agent_config.json:119 (max_spawn_depth=1) | 云端: 模型供应商 | ❌ | 无对应 (agent/acp_client.py:105 spawn 指外部进程) |
+| 等待子代理 | 等待子代理完成 (wait_subagents) | tools/subagent_tools.py:136; tools/router.py:250; runtime/subagent_coordinator.py:270 | 无 | ❌ | 无对应 |
+| 列出 / 发消息 / 取消子代理 | list_subagents、send_subagent、cancel_subagent | tools/subagent_tools.py:168; tools/subagent_tools.py:190; tools/subagent_tools.py:217; runtime/subagent_coordinator.py:350; runtime/subagent_coordinator.py:377; runtime/subagent_coordinator.py:426 | 云端: 模型供应商 (send 时) | ❌ | 无对应 |
+| 子代理转向 | 用户向正在运行的子代理追加指令 | runtime/service.py:3097 | 云端: 模型供应商 | ❌ | 无对应 |
+| 角色 (hero) 目录 | 内置角色、团队、工作流、命令集 (bundled_roles 10 个, bundled_teams 4 个) | runtime/service.py:1141; roles/manager.py:29; roles/registry.py:1 | 无 | ❌ | 无对应 |
+| 角色激活与装备 | 激活角色、装备到会话 | runtime/service.py:1204; runtime/service.py:1243; runtime/service.py:1588 | 无 | ❌ | 无对应 |
+| 角色任务挂载与运行 | 把任务挂到角色并可启动、恢复、停止 | runtime/service.py:1156; runtime/service.py:1187; roles/manager.py:268; roles/runner.py:41 | 云端: 模型供应商 (阶段执行时) | ❌ | 无对应 |
+| 角色记忆与档案 | 角色的语音、记忆、卡牌引用、临时角色 | roles/profile_manager.py:1; roles/manager.py:337; roles/manager.py:365 | 无 | ❌ | 无对应 |
+| 角色卡任务 (cards) | 基于本地卡牌的有限任务, 计划与检查点 | roles/card_tasks.py:1; roles/card_planning.py:1; roles/card_task_plan.py:1 | 无 | 🟡 | cards.save / cards.send / cards.remove (ui/catalog.py:143-145); agent/cards.py:1 保存提示词卡, 无角色任务 |
+| 角色对白 | 伴随角色的对白, 仅用户显式提问时调用一次无工具模型回复 | runtime/companion_talk.py:1; runtime/companion_talk.py:4 | 云端: 模型供应商 (用户提问时) | ❌ | 无对应 |
+| 内容安装 (角色/团队/工作流) | 预览并安装模型生成的角色或工作流内容 | tools/content_authoring_tools.py:37-38; tools/content_authoring_tools.py:159; tools/content_authoring_tools.py:184 | 无 | 🟡 | agent/skills/content.py:1 (审阅后的文档, 不执行代码); skills.save_content (agent/skills/actions.py:12) 仅人工保存 |
+| 外部角色 | 由外部代理扮演角色 | runtime/service.py:2875 | 云端: 外部代理服务 | ❌ | 无对应 |
+
+## 五、演示、讲解与舞台
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 演示模式 (demonstrate) | 模型在用户面前逐步操作界面演示 | tools/demo_tools.py:41; tools/demo_tools.py:580; tools/demo_tools.py:595; runtime/service.py:4080 | 云端: 模型供应商 | 🟡 | interaction.cue_object / cue_point / step / play 记录并回放步骤 (ui/catalog.py:173-180), 非实时演示 |
+| 演示节奏与人数 | 演示速度、逐步模式、角色人数 | runtime/service.py:4104; runtime/service.py:4163 | 无 | 🟡 | interaction.step / interaction.play (ui/catalog.py:177; interaction/ops.py:506) |
+| 指向提示 (point_to) | 在界面上标出该看哪里, 不替用户操作 | tools/guide_tools.py:32; tools/guide_tools.py:290; runtime/service.py:4183 | 无 | ✅ | interaction.cue_point (ui/catalog.py:175); interaction.pin_at_pointer (ui/catalog.py:248) |
+| 解说 (narration) | 基于真实事件的有界旁白, 本地生成 | runtime/narration.py:1; runtime/narration_phrases.py:1 | 无 | ❌ | 无对应 |
+| 角色语音合成 | 本地生成的虚构音节语音 (非真实语音) | runtime/character_speech.py:1; runtime/character_speech.py:9 | 无 | ❌ | 无对应 |
+| 训练旁白 | 训练流程中的宿主反馈 | runtime/training_narration.py:1 | 无 | ❌ | 无对应 |
+| 视口镜头导演 | Agent 工作时视口相机的运镜 | visibility/director.py:1; visibility/crew.py:1 | 无 | ❌ | 无对应 |
+| 心跳监测 | 检测运行中各环节是否仍在响应 | visibility/heartbeat.py:1 | 无 | ❌ | 无对应 |
+| 任务结算卡 | 任务结束后的结算页与对话卡片 | visibility/settlement.py:1; ui/settlement_card.py:1 | 无 | ❌ | 无对应 |
+| 任务回放时间线 | 整段任务的章节与时间线回放 | visibility/replay_timeline.py:1 | 无 | 🟡 | automation/ops.py:1 回放查看器; plan.replay (ui/catalog.py:124) |
+| 任务日志与检查点 | 记录场景变更步骤, 可对比快照 | visibility/journal.py:1; call_journal.py:1; tools/blender_scene/journal_hooks.py:1 | 无 | ✅ | checkpoint.create (ui/catalog.py:167); observe.diff (agent/observe/ops.py:490) |
+| 中断后不重复执行 | 恢复时依据持久化调用记录判断场景变更是否已发生 | call_journal.py:1; tools/call_markers.py:1 | 无 | ❌ | 无对应 |
+| 生成占位符 | 生成前在场景中放置占位物 | runtime/service.py:4126; tools/generation_placeholders.py:1; tools/build_placeholder_tools.py:27; tools/build_placeholder_tools.py:35 | 无 | ❌ | 无对应 |
+
+## 六、场景上下文与场景工具 (Blender 内)
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 场景状态注入 | 每次运行开始时把文件、场景、选择的快照注入提示 | scene_context.py:111; scene_context.py:84; agent_config.json:79-82 | 云端: 模型供应商 (每次运行) | ❌ | 无自动注入 (agent/planner.py:20 目录仅用于规划) |
+| 场景摘要 (对象树) | get_objects_summary: 集合与对象树, 分页 | tools/blender_scene/inspect_tools.py:605 | 云端: 模型供应商 (作为工具结果) | 🟡 | observe.scene (agent/observe/ops.py:481) 只读, 信息量较少 |
+| 对象详情 / 窗口布局 JSON | get_object_detail_summary、get_screenshot_of_window_as_json | tools/blender_scene/inspect_tools.py:645; tools/blender_scene/inspect_tools.py:671 | 云端: 模型供应商 | ❌ | 无对应 |
+| 截图 (窗口/区域/视口干净截图) | 把 Blender 截图内联给模型 | tools/blender_scene/capture_tools.py:208; tools/blender_scene/capture_tools.py:233; tools/blender_scene/capture_tools.py:264 | 云端: 模型供应商 (图片) | 🟡 | observe.render 生成预览文件 (agent/observe/ops.py:499), 不回传给模型 |
+| 视口与正式渲染 | 缩略图与视口渲染到文件 | tools/blender_scene/render_tools.py:597; tools/blender_scene/render_tools.py:636 | 本机 | ✅ | observe.render (agent/observe/ops.py:499); shots.still (ui/catalog.py:79) |
+| 已保存图片复核 | 把本地图片内联给模型, 逐像素校验裁剪 | tools/blender_scene/image_review_tools.py:273; tools/blender_scene/image_review_tools.py:298 | 云端: 模型供应商 (图片) | ❌ | 无对应 |
+| 批量场景修改 (可撤销) | apply_scene_changes: 一批对象修改, 作为一次撤销步骤 | tools/blender_scene/action_tools.py:496; tools/blender_scene/action_ops.py:1 | 无 | 🟡 | geometry.add_primitive (ui/catalog.py:54); lighting.add_light (lighting/ops.py:208); geometry.add_modifier (agent/skills/actions.py:7); 无通用变换 |
+| 修改预览 | preview_scene_changes: 只预演不落地 | tools/blender_scene/action_tools.py:478 | 无 | ❌ | 无对应 |
+| 集合与数据块编辑 | 建、改名、移动、删除集合, 链接对象 | tools/blender_scene/data_tools.py:356 | 无 | 🟡 | scene.rename (ui/catalog.py:33); scene.duplicate (ui/catalog.py:32); 无集合操作 |
+| 网格编辑 | 应用修改器、合并、原点、转网格等 (需 mesh-editing 技能) | tools/blender_scene/mesh_tools.py:308 | 无 | 🟡 | geometry.add_modifier (agent/skills/actions.py:7) 仅添加修改器 |
+| 节点图读写 | 读取与批量编辑节点树 (需 node-graph-editing 技能) | tools/blender_scene/node_tools.py:900; tools/blender_scene/node_tools.py:923 | 无 | ❌ | 无对应 |
+| 动画与关键帧 | 动画摘要、关键帧读写、跳帧 (需 animation-keyframes 技能) | tools/blender_scene/animation_tools.py:677; tools/blender_scene/animation_tools.py:716; tools/blender_scene/animation_tools.py:743 | 无 | 🟡 | shots.jump_to_frame (ui/catalog.py:246); 无关键帧 |
+| 场景设置 | 渲染、采样、帧、单位、色彩管理、世界、相机的读写 | tools/blender_scene/scene_settings_tools.py:389; tools/blender_scene/scene_settings_tools.py:402 | 无 | 🟡 | lighting.set_world_strength (ui/catalog.py:76); shots.set_lens (ui/catalog.py:244); shots.set_dof (ui/catalog.py:245) |
+| 视图导航 | 切换工作区、编辑器类型, 在视口取景对象 | tools/blender_scene/navigate_tools.py:329; tools/blender_scene/navigate_tools.py:346; tools/blender_scene/navigate_tools.py:370; tools/blender_scene/navigate_tools.py:391 | 无 | ❌ | 无对应 (scene.set_camera 仅设相机, ui/catalog.py:241) |
+| 语义检索与关系 | 搜索场景实体、读取对象关系子图 | tools/blender_scene/semantic_tools.py:536; tools/blender_scene/semantic_tools.py:586 | 无 | ❌ | 无对应 |
+| 文件摘要 | 数据块计数、缺失文件、链接库、路径、用途推断 | tools/blender_scene/blendfile_tools.py:519; tools/blender_scene/blendfile_tools.py:533; tools/blender_scene/blendfile_tools.py:545; tools/blender_scene/blendfile_tools.py:557; tools/blender_scene/blendfile_tools.py:569 | 无 | ❌ | 无对应 |
+| 场景合同验证 | 按明确验收条件检查场景, 可带视觉证据 | tools/blender_scene/verification_tools.py:656; runtime/appearance_check.py:1 | 无 | 🟡 | verify.in_frame / verify.grounded / verify.exposure / verify.naming / verify.no_overlap (agent/observe/ops.py:511-556), 固定五项 |
+| 参考图场景重建 | 从参考图创建场景, 检查与路由编辑槽位 | tools/blender_scene/refinement_tools.py:158; tools/blender_scene/refinement_tools.py:170; tools/blender_scene/refinement_tools.py:179; ../refinement/tool_scope.py:27-34 | 云端: 模型供应商与生成服务 | ❌ | 无对应 |
+| 场景自动整理 | 运行结束后把手工部件组化、修正原点 | scene_tidy.py:1 | 无 | ❌ | 无对应 |
+| 场景构建 (图生场景) | start_scene_build / inspect_scene_build, 一次性规划并建造整个空间 | tools/scene_build_tools.py:63; tools/scene_build_tools.py:76; ui/scene_build_card.py:1 | 云端: 生成服务 (确认后) | ❌ | 无对应 |
+| 后台 Blender 构建 | 在后台 Blender 进程运行 Python 构建脚本, 完成后落地 | tools/background_build_tools.py:52; tools/background_build_tools.py:90; background_blender.py:1 | 无 | ❌ | 无对应 |
+| Forma 参数化装配 | 准备并应用 Forma 草稿为一个装配 | tools/forma_tools.py:51-52; tools/forma_tools.py:92; tools/forma_tools.py:343-344; forma_runtime.py:1 | 无 | ❌ | 无对应 |
+| 主题集合方案 | 读取主题集合并提交生产计划 | tools/theme_tools.py:32; tools/theme_tools.py:35 | 云端: 模型供应商 | ❌ | 无对应 |
+| 训练场景工具 | 训练流程中仅限五个受控场景动作 | ../training/tool_scope.py:22-26; tools/training_tools.py:59 | 无 | ❌ | 无对应 |
+| 资产放置与导入 | 把导入或生成的资产命名、定位并放入场景 | tools/asset_placement.py:1 | 无 | ✅ | project.place_asset (project/ops.py:200); project.import_result (ui/catalog.py:45) |
+| Blender 内 Python 执行 | run_python 在主线程执行脚本, 结果写入 result | tools/blender_dev_tools.py:37; tools/blender_dev_tools.py:188 | 无 | ❌ | 无对应 (MRelay 只允许注册操作, agent/planner.py:3) |
+| 插件重载与列出 | reload_addon、list_addons | tools/blender_dev_tools.py:38-39; tools/blender_dev_tools.py:218; tools/blender_dev_tools.py:239 | 无 | ❌ | 无对应 |
+
+## 七、生成与资产
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 能力状态查询 | 查询图像、视频、3D 是否可用 (登录、配额等) | tools/generation_tools.py:56; tools/generation_tools.py:370; tools/capability_registry.py:1 | 无 | ✅ | generation.check_services (ui/catalog.py:100) |
+| 模型目录 | 列出内置图像、视频、3D 模型 | tools/generation_tools.py:384 | 无 | ✅ | generation.list_models (ui/catalog.py:84) |
+| 文生图 / 参考图生图 | 提交异步图像生成任务 | tools/generation_tools.py:407 | 云端: 内置生成服务 (确认后上传参考图) | ✅ | generation.image (ui/catalog.py:85) |
+| 视频生成 | 文生视频与图生视频异步任务 | tools/generation_tools.py:446 | 云端: 内置生成服务 | ✅ | generation.image_to_video (ui/catalog.py:87); generation.first_last_video (agent/effects.py:23) |
+| 3D 生成 | 文生、单图、多视图生成 3D 模型 | tools/generation_tools.py:501 | 云端: 内置生成服务 | ✅ | generation.image_to_glb (ui/catalog.py:88) |
+| 任务查询 | 查询生成任务状态与产物, 可等待 (最长 600 秒) | tools/generation_tools.py:627 | 云端: 内置生成服务 | ✅ | generation.fetch (generation/ops.py:552) |
+| 导入生成模型 | 把生成的 3D 模型导入当前场景 | tools/generation_tools.py:656 | 无 | ✅ | project.import_result (ui/catalog.py:45) |
+| 批量 3D 资产 | 一次生成多个整体资产并放置 (单次最多 MAX_BATCH_ASSETS) | tools/generation_tools.py:673; tools/asset_batches.py:1 | 云端: 内置生成服务 (确认后) | 🟡 | generation.image_to_glb 单个生成 (ui/catalog.py:88), 无批量 |
+| 生成路由策略 | 内置优先或仅内置, 回退时询问, 默认模型 | agent_config.json:102-112; config.py:88-89 | 无 | 🟡 | generation/ops.py:410 与 generation/cloud.py 分别调用, 无路由策略 |
+| 生成服务与云端 | 内置云端生成与本地服务 (ComfyUI 等) | tools/generation_tools.py:407 (描述) | 云端: 内置生成服务 | 🟡 | generation/cloud.py:1 (Tripo v3, 需同意); generation/comfy.py:1 (本机 ComfyUI) |
+
+## 八、文件、命令、计算机与网页工具
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 工作区文件读写 | read_file、list_directory、write_file、edit_file、glob_files、grep_files | tools/file_tools.py:506; tools/file_tools.py:532; tools/file_tools.py:583; tools/file_tools.py:605; tools/file_tools.py:640; tools/file_tools.py:676 | 无 (结果作为工具输出发给模型) | ❌ | 无对应 |
+| 命令执行 | run_command 在绑定工作区执行终端命令 | tools/shell_tools.py:28; tools/shell_tools.py:237 | 本机 (命令输出发给模型) | ❌ | 无对应 (core/procenv.py 只为 MCP/ACP 启动进程) |
+| 附件只读工具 | inspect、read、search、list 会话附件 | tools/attachment_tools.py:1147; tools/attachment_tools.py:1163; tools/attachment_tools.py:1201; tools/attachment_tools.py:1230 | 云端: 模型供应商 (内容发给模型) | ❌ | 无对应 |
+| 计算机控制 | computer_* 十二个工具, 经 cua-driver 控制桌面 | tools/computer_tools.py:52-63; tools/computer_tools.py:128; tools/computer_tools.py:255 | 本机 (屏幕截图等发给模型) | ❌ | 无对应 (agent/skills/actions.py:31 只列出技能名) |
+| 网页搜索 | web_search, 经官方搜索服务, 按积分计费 | tools/web_tools.py:18; tools/web_tools.py:62; web/official_search.py:26; web/official_search.py:111; web/service.py:88 | 云端: 插件账号的官方搜索服务 (POST /v1/search/web) | ❌ | 无对应 |
+| 网页抓取 | web_fetch, 直接抓取 URL (DNS 固定, 有地址安全检查) | tools/web_tools.py:119; web/service.py:124; web/http_transport.py:1 | 云端: 模型指定的任意公网 URL | ❌ | 无对应 (core/egress.py:1 为唯一网络出口, 仅生成服务) |
+| 网页配置 | 启用、结果数、超时、缓存 | agent_config.json:64-74; runtime/service.py:4659 | 无 | ❌ | 无对应 |
+
+## 九、附件
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 附件管理 | 会话附件身份、元数据与持久化副本 | attachments.py:1; sessions/attachment_storage.py:1 | 本机 | 🟡 | project.import_file (ui/catalog.py:42); 无会话附件概念 |
+| 附件引用与选择 | 输入框中的附件引用与选择器 | ui/attachment_mentions.py:1; attachment_references.py:1 | 无 | ❌ | 无对应 |
+| 图片传输方式 | base64 内联或先上传 OSS 后给 URL, 默认 base64 | attachment_transport.py:1; config.py:67-69; config.py:2441-2443 | 云端: 模型供应商 (base64) 或账号 OSS (url) | ❌ | 无对应 |
+| 附件上传到账号 OSS | URL 传输时把附件上传到插件账号的存储 | official_attachment_uploader.py:56-59 | 云端: 插件账号 OSS | ❌ | 无对应 |
+| 图片被拒后跳过 | 模型拒绝的图片从后续轮次中移除 | image_guard.py:1 | 无 | ❌ | 无对应 |
+
+## 十、记忆
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 用户级记忆文件 | 跨项目的已批准记忆, 存为 JSON | memory/store.py:3; memory/service.py:1 | 本机 | ❌ | 无对应 |
+| 项目级记忆 | 项目记忆存放在 .blend 内的文本块 | memory/blend_store.py:1 | 本机 | ❌ | 无对应 |
+| 模型提议记忆 | 模型调用 propose_memory, 用户逐条勾选后保存 | memory/tools.py:39; memory/tools.py:106; memory/tools.py:186 | 云端: 模型供应商 (提议内容发给模型) | ❌ | 无对应 |
+| 记忆注入提示 | 已批准记忆与工作区说明渲染为一条系统消息 | memory/context.py:1; agent_config.json:75-78 | 云端: 模型供应商 (每次运行) | 🟡 | agent/instructions.py:1 项目说明注入规划提示 (agent/planner.py:70) |
+
+## 十一、模型供应商与选择
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 自定义 OpenAI 兼容供应商 | 用户填写 base_url、密钥、接口模式 (chat 或 responses) | config.py:1400-1439; config.py:232; provider_discovery.py:41; request_headers.py:1 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:59 chat 只连本机回环服务; generation/llm.py:91 remote_chat 仅限允许清单 (generation/llm.py:148) |
+| 模型列表发现 | 调用 GET /models 获取模型 ID | provider_discovery.py:41; provider_discovery.py:28 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:49 models (仅回环) |
+| 官方积分 LLM 服务 | 插件账号的积分计费模型并入模型列表 | official_provider.py:1; official_provider.py:67-68; official_account.py:23-24 | 云端: 插件账号的官方服务 | ❌ | 无对应 |
+| 推理强度控制 | 按模型设置推理强度 | model_capabilities.py:1; ui/model_reasoning_control.py:1; config.py:237 | 无 | ❌ | 无对应 |
+| 请求超时与重试 | 读超时 300 秒, 最多重试 5 次, 退避 | agent_config.json:116-118 | 无 | ❌ | 无对应 |
+| 并行工具调用 | 同一回合最多 4 个工具并行 | agent_config.json:121; runtime/agent_loop.py:609 | 无 | ❌ | 无对应 |
+| HTTP 追踪记录 | 请求与响应追踪写入本机 | agent_config.json:114; llm/openai_client.py:133 | 本机 | ❌ | 无对应 |
+| 用量统计与提供方计费 | 请求用量、每任务 token 上限、上下文占用 | usage.py:1; token_budget.py:1; ui/token_usage.py:1 | 无 | ❌ | 无对应 |
+| 创建方式选择 | 自动、生成、实时、Blender、Forma 五种建造方式 | creation_strategy.py:23-24; runtime/service.py:4140 | 无 | ❌ | 无对应 |
+
+## 十二、MCP 客户端与服务端
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| MCP 服务器配置 | 在 mcp_servers 中配置多个服务器并启停 | agent_config.json:43; mcp/manager.py:71; runtime/service.py:4679 | 无 | ✅ | mcp.start / mcp.stop (ui/catalog.py:160-161); agent/mcp_client.py:47 parse_servers |
+| MCP stdio 客户端 | 启动本地子进程并通过标准输入输出通信 | mcp/client.py:553; mcp/client.py:474 | 本机 | ✅ | agent/mcp_client.py:67 StdioClient; agent/mcp_client.py:108 call_tool |
+| MCP HTTP 客户端 | 直连 Streamable HTTP 服务器 | mcp/client.py:1119 | 云端或局域网: 用户配置的服务器地址 | ❌ | 无对应 (仅 stdio) |
+| MCP 工具暴露给模型 | 外部 MCP 工具按 server 前缀并入工具表 | mcp/manager.py:222; mcp/manager.py:261; mcp/manager.py:269 | 云端: 模型供应商 (工具结果); 工具输入发给对应 MCP 服务器 | 🟡 | agent/mcp_client.py:108 调用; 无模型侧工具表 |
+| MCP 资源与提示词 | 模型可列出和读取资源与提示词 | tools/mcp_resource_tools.py:21-24; tools/mcp_resource_tools.py:53; tools/mcp_resource_tools.py:68; tools/mcp_resource_tools.py:88; tools/mcp_resource_tools.py:100; mcp/client.py:542; mcp/client.py:547 | 云端: 模型供应商 (内容) | ❌ | 无对应 (core/ingress.py:205 仅服务端 resources/list) |
+| 内置 MCP 服务端 | 本机回环 Streamable HTTP 服务, 把生成与 Blender 工具暴露给外部客户端 | mcp/builtin_server.py:1; mcp/builtin_server.py:394; mcp/builtin_server.py:465; mcp/builtin_server.py:562 | 本机 (回环地址, 端口 55452, 需令牌) | ✅ | core/ingress.py:1 回环 MCP HTTP; core/ops.py:1 同一操作表供 UI、Agent、MCP 共用; agent/mcp_proxy.py:1 |
+| MCP 运行环境托管 | 下载并私有安装 uv 与 Node (PyPI、npm、GitHub、nodejs.org 镜像) | mcp/runtime_install.py:75; mcp/runtime_install.py:196; mcp/runtime_install.py:224; mcp/runtime_install.py:228; runtime/service.py:4566 | 云端: PyPI/npm/GitHub/nodejs 镜像 (用户点击安装时) | ❌ | 无对应 |
+| MCP 诊断与网络探测 | 检查每个服务器所需运行时并探测网络 | mcp/doctor.py:359; mcp/doctor.py:395-411; runtime/service.py:4583 | 云端: PyPI、npm、GitHub、nodejs 探测请求 (仅 include_network 时) | ❌ | 无对应 |
+| 附件发送至远程 MCP | 本地附件发给远程服务器前需逐次确认 | attachment_approval.py:1 | 云端: 远程 MCP 服务器 (确认后) | ❌ | 无对应 |
+
+## 十三、外部 ACP 代理
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 外部代理预设 | Codex、Claude Agent、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 六个预设 | agent_config.json:3-10; acp/profiles.py:1; acp/detect.py:27-28 | 云端: 所选代理的服务商 (对话内容) | 🟡 | conversation/logic.py:167 _connect 按用户给出的程序启动; 无预设 |
+| 外部代理连接 | 通过 ACP v1 stdio 与外部代理长连接 | acp/client.py:1; acp/host.py:1; runtime/service.py:2463 | 本机进程 + 代理服务商 | ✅ | agent/acp_client.py:1; agent/acp_client.py:105 spawn; agent/acp_client.py:120 request |
+| 外部代理模型选择 | 读取代理宣告的模型与推理选项 | acp/options.py:1; runtime/service.py:1029; runtime/service.py:2579 | 无 | ❌ | 无对应 |
+| 外部代理自动安装 | npx 缓存、Claude 独立适配器、Antigravity、DeepSeek 运行时下载 | acp/npm_runtime.py:1; acp/claude_runtime.py:131; acp/antigravity_runtime.py:119; acp/dsh_runtime.py:92 | 云端: npm、GitHub Releases、PyPI (首次使用或安装时) | ❌ | 无对应 |
+| 外部代理可用性检查 | 检测本机是否安装代理与是否已登录 | acp/detect.py:1; runtime/service.py:2730 | 无 | ❌ | 无对应 |
+| 外部代理的 Blender 场景端点 | 为外部代理提供会话专属的场景 MCP 端点 | acp/scene.py:1; acp/scene_stdio.py:1 | 本机 (回环) | 🟡 | core/ingress.py:1 回环服务, 非按会话 |
+
+## 十四、技能 (Skills)
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 技能发现与启用 | 扫描内置、数据目录、~/.agents/skills 与自定义根目录, 可单独启停 | skills/registry.py:87-101; skills/registry.py:291; agent_config.json:86-101; runtime/service.py:4697 | 本机 | ✅ | agent/skills/registry.py:1; skills.reload (ui/catalog.py:136); agent/skills/logic.py:1 |
+| 技能斜杠调用 | 显式 /skill-name 或 $skill-name 调用 | skills/invocation.py:1; ui/skill_menu.py:1 | 无 | ✅ | agent/skills/invocation.py:1 (同一文档字符串) |
+| 技能加载 (模型自主) | 模型调用 skill_load 读取技能说明 | skills/tools.py:15-17; skills/tools.py:80 | 云端: 模型供应商 (技能正文) | 🟡 | skills.run / skills.fill_chat 为人工操作 (ui/catalog.py:137, :139), 模型侧无加载工具 |
+| 技能资源读取与检索 | skill_read_resource 与 skill_search, 只读文本, 不执行脚本 | skills/tools.py:106; skills/tools.py:110; skills/tools.py:139; skills/parser.py:33 | 云端: 模型供应商 | 🟡 | agent/skills/logic.py:1 只读 Markdown, 不执行技能代码 |
+| 技能不执行脚本 | 技能只提供文字与资源, 不运行其中脚本 | skills/tools.py:110; skills/parser.py:33 | 无 | ✅ | agent/skills/logic.py:1 "no skill code runs" |
+| 内置技能库 | 19 个内置 SKILL.md (建模、渲染、烘焙、诊断等) | bundled_skills/computer-use/SKILL.md:1 (同级另有 18 个技能目录) | 无 | 🟡 | agent/skills/content.py:1 (审阅后的文档); 无完整对应 |
+
+## 十五、定时任务
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 定时消息规则 | 一次性、间隔、每日、每周四种规则, 无 cron | scheduled/models.py:78; scheduled/models.py:91; scheduled/models.py:111; scheduled/models.py:120; scheduled/calculator.py:51 | 无 | ✅ | scheduling/calculator.py:1 (同样的四种规则) |
+| 定时调度器 | 插件内计时器在到点时投递消息 | scheduled/service.py:121; scheduled/service.py:128-135; scheduled/service.py:148 | 无 | ✅ | scheduling/runner.py:1 Blender 计时器 |
+| 定时投递目标 | 投递到当前会话或新会话 | scheduled/models.py:28; scheduled/models.py:224; runtime/service.py:1093 | 云端: 模型供应商 (运行时) | 🟡 | scheduling/logic.py:1 只生成计划草稿, 不投递消息 |
+| 定时任务的启停、立即运行、删除 | 管理定时任务 | ui/scheduled_tasks.py:1; scheduled/service.py:156 | 无 | ✅ | scheduling.toggle (ui/catalog.py:150); scheduling.run_now (ui/catalog.py:151); scheduling.remove (ui/catalog.py:152) |
+| 投递状态记录 | 记录已投递、排队、错过、失败 | scheduled/models.py:224-226; scheduled/models.py:28 | 无 | ❌ | 无对应 |
+| 定时添加 | 新建定时任务 | ui/scheduled_tasks.py:1 | 无 | ✅ | scheduling.add (ui/catalog.py:149) |
+
+## 十六、通知
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 模型发送通知 | send_notification: 重要结果、警告、错误发到活动岛 | tools/notification_tools.py:21; tools/notification_tools.py:31; tools/notification_tools.py:104 | 本机 (活动岛) | ❌ | 无对应 |
+| 通知转发 Webhook | 默认把通知转发到用户配置的外部 Webhook | tools/notification_tools.py:37 | 云端: 用户配置的 Webhook 地址 (模型触发, 默认开启) | ❌ | 无对应 (MRelay 源码中无 webhook) |
+| 活动岛 | 对话之外的运行状态与结果提示 | ui/conversation_activity.py:1; runtime/activity_records.py:1 | 无 | ❌ | 无对应 |
+
+## 十七、自动动作
+
+| 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
+|---|---|---|---|---|---|
+| 自动续跑就绪任务 | 任务列表有剩余时, 用户说"继续"后自动接续 | runtime/service.py:3715; runtime/service.py:3803; runtime/service.py:3821 | 云端: 模型供应商 | ❌ | 无对应 |
+| 自动标题 | 运行标题取自启动该运行的请求 | runtime/run_title.py:1; runtime/run_title.py:38 | 无 | 🟡 | conversation/logic.py:87 title_of 取首问前 64 字 |
+| 自动压缩上下文 | 超过阈值自动压缩历史 | context_budget.py:1; agent_config.json:123 | 云端: 模型供应商 | ❌ | 无对应 |
+| 任务令牌上限自动停止 | 为无单价的模型设置单任务上限 | token_budget.py:1 | 无 | ❌ | 无对应 |
+| 项目文件事件 | Blender 文件打开、保存、切换的事件处理, 可暂停运行 | project_lifecycle.py:1; runtime/service.py:3658 | 无 | ❌ | 无对应 |
+| 检查点自动暂停 | 忙碌、停滞或无进展时自动在检查点暂停 | tools/todo_tools.py:48; tools/todo_tools.py:179-183 | 无 | ❌ | 无对应 |
+| 连接 ACP 自动检查 | 后台检查外部代理的安装与登录状态 | runtime/service.py:2730 | 无 | ❌ | 无对应 |
+
+## 十八、汇总: 向机器外发送数据的能力
+
+以下均为向机器外发送内容的能力。
+
+1. 模型供应商 (用户配置的 OpenAI 兼容地址): 对话、场景快照、记忆、附件 (base64)、工具结果发送给用户选择的供应商。用户发送消息即触发; 场景快照与记忆每次运行自动注入。位置: config.py:1400-1439; runtime/agent_loop.py:1; scene_context.py:111。
+2. 插件账号的官方 LLM 与官方搜索: 用户选择官方通道时发送对话与搜索词。用户选择后触发。位置: official_provider.py:67-68; web/official_search.py:26。
+3. 网页抓取: 模型指定任意公网 URL 直接访问。模型触发 (用户开启网页功能后默认可用)。位置: web/service.py:124; web/http_transport.py:1。
+4. 附件上传到账号 OSS: URL 传输模式下每轮自动上传未传过的附件。用户选择传输方式后自动。位置: official_attachment_uploader.py:56-59; config.py:2441-2443。
+5. 内置生成服务 (图像、视频、3D、批量 3D): 参考图与提示词上传并按积分计费。模型触发, 但需按权限档位确认或审批。位置: tools/generation_tools.py:407; tools/generation_tools.py:673。
+6. 通知 Webhook: 模型发送的通知默认转发到用户配置的 Webhook。模型触发, 默认开启。位置: tools/notification_tools.py:37。
+7. 远程 MCP 服务器 (HTTP) 与附件: 工具调用与附件发往用户配置的远程地址; 附件每次需审批。用户配置后由模型触发。位置: mcp/client.py:1119; attachment_approval.py:28。
+8. 外部 ACP 代理: 对话内容发给所选代理的服务商 (如 Codex、Claude、OpenCode)。用户选择代理后触发。位置: agent_config.json:3-10; acp/detect.py:27-28。
+9. 运行环境与代理下载: 访问 PyPI、npm、GitHub、nodejs.org 镜像并下载运行时; 网络探测请求。用户点击安装或诊断时触发; 外部代理首次使用时也会下载。位置: mcp/runtime_install.py:75-228; mcp/doctor.py:395-411; acp/claude_runtime.py:131。
+10. 计算机控制依赖安装: 用户在偏好设置中按需安装 cua-driver (PyPI)。用户触发。位置: tools/computer_tools.py:1。
+11. 模型发起的网络内容 (web_search 结果): 搜索结果作为工具输出回到模型供应商。模型触发。位置: tools/web_tools.py:62。
+
+## 十九、计数
+
+- 能力行总数: 168 (按表格行计数; 分组行如 Blender 工具组按一行计)。
+- ✅ 32 / 🟡 42 / ❌ 94。
+- 引用检查: 525 处 file:line 引用已逐一核对, 文件存在且行号在范围内。
