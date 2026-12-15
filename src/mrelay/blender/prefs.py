@@ -47,6 +47,16 @@ class Preferences(bpy.types.AddonPreferences):
         default=False,
         description="仅人工开启：允许向上面的远程 LLM 主机发送对话请求，无需逐次确认",
     )
+    auto_notify_missed: bpy.props.BoolProperty(
+        name="打开项目时记录错过的定时规划",
+        default=True,
+        description="只写本机通知，不起草计划，不联网",
+    )
+    auto_acp_check: bpy.props.BoolProperty(
+        name="打开项目时检查外部代理是否安装",
+        default=False,
+        description="只查找 PATH 与登记状态，不启动代理，不检查登录",
+    )
     webhook_url: bpy.props.StringProperty(
         name="通知 Webhook 地址",
         default="",
@@ -91,6 +101,9 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "llm_remote_url")
         col.prop(self, "llm_remote_key_env")
         col.prop(self, "llm_remote_standing")
+        col.label(text="自动动作（打开项目时）")
+        col.prop(self, "auto_notify_missed")
+        col.prop(self, "auto_acp_check")
         col.prop(self, "webhook_url")
         col.prop(self, "webhook_standing")
         col.prop(self, "programs")
@@ -149,6 +162,16 @@ def llm_remote_key_env() -> str:
 
 def webhook_url() -> str:
     return get().webhook_url.strip()
+
+
+def automation_enabled(key: str) -> bool:
+    """The on/off switch of one automatic action; with the add-on not registered, its default."""
+    from ..automation import actions
+
+    try:
+        return bool(getattr(get(), key))
+    except KeyError:
+        return next(action.default for action in actions.ACTIONS if action.key == key)
 
 
 def egress_policy() -> egress.Policy:

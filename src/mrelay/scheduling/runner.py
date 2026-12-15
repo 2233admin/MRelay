@@ -9,10 +9,14 @@ import time
 
 import bpy
 
+from ..agent import acp_profiles
 from ..agent import logic as agent_logic
 from ..agent import runtime as runtime_mod
+from ..automation import actions
+from ..blender import prefs
 from ..core import audit
 from ..core.ops import REGISTRY
+from ..notify import logic as notify_logic
 from . import logic
 from . import ops as sched_ops
 
@@ -56,12 +60,22 @@ def _tick() -> float | None:
 
 
 def reconcile_on_open() -> list[dict]:
-    """Skip occurrences that passed while Blender was closed; they are recorded, never drafted."""
+    """Skip occurrences that passed while Blender was closed; they are recorded, never drafted.
+
+    Then the automatic actions whose switches are on record their local notices."""
     try:
-        root = runtime_mod.current().project_root
+        rt = runtime_mod.current()
     except RuntimeError:
         return []
-    return logic.skip_missed(root, time.time())
+    root = rt.project_root
+    missed = logic.skip_missed(root, time.time())
+    enabled = {action.key: prefs.automation_enabled(action.key) for action in actions.ACTIONS}
+    acp_rows = None
+    if enabled["auto_acp_check"]:
+        acp_rows = [acp_profiles.status(p, rt.processes.programs) for p in acp_profiles.PRESETS]
+    for fields in actions.notices_on_open(enabled, missed, acp_rows):
+        notify_logic.append(notify_logic.log_path(root), notify_logic.validate(**fields))
+    return missed
 
 
 def arm() -> None:

@@ -256,9 +256,9 @@
 | 自动标题 | 运行标题取自启动该运行的请求 | runtime/run_title.py:1; runtime/run_title.py:38 | 无 | 🟡 | conversation/logic.py:87 title_of 取首问前 64 字 |
 | 自动压缩上下文 | 超过阈值自动压缩历史 | context_budget.py:1; agent_config.json:123 | 云端: 模型供应商 | ❌ | 无对应 |
 | 任务令牌上限自动停止 | 为无单价的模型设置单任务上限 | token_budget.py:1 | 无 | ❌ | 无对应 |
-| 项目文件事件 | Blender 文件打开、保存、切换的事件处理, 可暂停运行 | project_lifecycle.py:1; runtime/service.py:3658 | 无 | ❌ | 无对应 |
+| 项目文件事件 | Blender 文件打开、保存、切换的事件处理, 可暂停运行 | project_lifecycle.py:1; runtime/service.py:3658 | 无 | 🟡 | 打开项目时 (load_post 与注册) 对定时规划做错过处理并记录本机通知 (scheduling/runner.py reconcile_on_open, automation/actions.py)；保存与切换事件不暂停运行 |
 | 检查点自动暂停 | 忙碌、停滞或无进展时自动在检查点暂停 | tools/todo_tools.py:48; tools/todo_tools.py:179-183 | 无 | ❌ | 无对应 |
-| 连接 ACP 自动检查 | 后台检查外部代理的安装与登录状态 | runtime/service.py:2730 | 无 | ❌ | 无对应 |
+| 连接 ACP 自动检查 | 后台检查外部代理的安装与登录状态 | runtime/service.py:2730 | 无 | 🟡 | 偏好设置开关 auto_acp_check (默认关)：打开项目时只检查 PATH 与登记，写一条本机通知；不检查登录，不在连接时触发 (automation/actions.py) |
 
 ## 十八、汇总: 向机器外发送数据的能力
 
