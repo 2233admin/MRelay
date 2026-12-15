@@ -91,7 +91,7 @@ _OPS = [
         ),
         run=_propose,
         undo=False,
-        effect="writes_files",
+        effect="readonly",
     ),
     Operation(
         id="memory.approve",
