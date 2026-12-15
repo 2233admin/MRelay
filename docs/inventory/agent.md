@@ -235,9 +235,9 @@
 |---|---|---|---|---|---|
 | 定时消息规则 | 一次性、间隔、每日、每周四种规则, 无 cron | scheduled/models.py:78; scheduled/models.py:91; scheduled/models.py:111; scheduled/models.py:120; scheduled/calculator.py:51 | 无 | ✅ | scheduling/calculator.py:1 (同样的四种规则) |
 | 定时调度器 | 插件内计时器在到点时投递消息 | scheduled/service.py:121; scheduled/service.py:128-135; scheduled/service.py:148 | 无 | ✅ | scheduling/runner.py:1 Blender 计时器 |
-| 定时投递目标 | 投递到当前会话或新会话 | scheduled/models.py:28; scheduled/models.py:224; runtime/service.py:1093 | 云端: 模型供应商 (运行时) | 🟡 | scheduling/logic.py:1 只生成计划草稿, 不投递消息 |
+| 定时投递目标 | 投递到当前会话或新会话 | scheduled/models.py:28; scheduled/models.py:224; runtime/service.py:1093 | 云端: 模型供应商 (运行时) | 🟡 | scheduling/logic.py 只生成计划草稿，不投递消息；每条规划保存时区 zone（创建后固定，与原版 timezone 字段一致）；错过的时刻在打开项目时跳过并记录，不补跑 (原版 skip_past_occurrences 同策略) |
 | 定时任务的启停、立即运行、删除 | 管理定时任务 | ui/scheduled_tasks.py:1; scheduled/service.py:156 | 无 | ✅ | scheduling.toggle (ui/catalog.py:150); scheduling.run_now (ui/catalog.py:151); scheduling.remove (ui/catalog.py:152) |
-| 投递状态记录 | 记录已投递、排队、错过、失败 | scheduled/models.py:224-226; scheduled/models.py:28 | 无 | ❌ | 无对应 |
+| 投递状态记录 | 记录已投递、排队、错过、失败 | scheduled/models.py:224-226; scheduled/models.py:28 | 无 | ✅ | scheduling/logic.py: 每条规划记录 last_status (never、claimed、drafted、missed、failed) 与 missed_count；claim 先于起草写入，重启不会重复；列表行带 status、zone、missed (scheduling/logic.py list_schedules) |
 | 定时添加 | 新建定时任务 | ui/scheduled_tasks.py:1 | 无 | ✅ | scheduling.add (ui/catalog.py:149) |
 
 ## 十六、通知
