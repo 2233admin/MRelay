@@ -14,7 +14,7 @@ from mrelay.agent.skills import logic as skill_logic
 from mrelay.agent.skills import ops as _skill_ops  # noqa: F401
 from mrelay.automation import logic as auto
 from mrelay.conversation import logic as convo
-from mrelay.conversation import ops as _conv_ops  # noqa: F401
+from mrelay.conversation import ops as _conv_ops
 from mrelay.core import audit, egress, procenv
 from mrelay.core.ops import REGISTRY, Operation, Param, Result
 from mrelay.scheduling import logic as sched
@@ -164,8 +164,11 @@ def test_conversation_send_persist_search_fork_draft(env):
     created = run("conversation.new", {}, env)
     cid = created.outputs["session"]
     answer = run("conversation.send", {"text": "你好世界", "scene_info": False, "reference": ""}, env)
-    assert answer.ok and answer.outputs["reply"].startswith("回复") and answer.outputs["session"] == cid
+    assert answer.ok and answer.outputs["session"] == cid
+    _conv_ops._live[cid].thread.join(timeout=20)
+    assert _conv_ops.progress(cid)["busy"] is False and _conv_ops.progress(cid)["error"] == ""
     record = convo.load(env.project_root, cid)
+    assert record["turns"][0]["answer"].startswith("回复")
     assert len(record["turns"]) == 1 and record["session"]
     found = run("conversation.search", {"keyword": "你好"}, env, actor="agent")
     assert found.outputs["count"] == 1 and [row["id"] for row in json.loads(found.outputs["results"])] == [
@@ -175,6 +178,60 @@ def test_conversation_send_persist_search_fork_draft(env):
     assert "你好世界" in run("conversation.draft", {}, env).outputs["draft"]
     fork = convo.fork(env.project_root, cid)
     assert fork["forked_from"] == cid and fork["turns"] == record["turns"] and fork["session"] == ""
+
+
+def _settle(cid):
+    chat = _conv_ops._live.get(cid)
+    if chat is not None and chat.thread is not None:
+        chat.thread.join(timeout=20)
+
+
+def test_conversation_turn_edits_queue_and_metadata(env):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    for text in ("第一问", "第二问"):
+        assert run("conversation.send", {"text": text, "scene_info": False, "reference": ""}, env).ok
+        _settle(cid)
+    turns = convo.load(env.project_root, cid)["turns"]
+    assert [t["question"] for t in turns] == ["第一问", "第二问"]
+
+    assert run("conversation.regenerate", {"index": 1}, env).ok
+    _settle(cid)
+    assert [t["question"] for t in convo.load(env.project_root, cid)["turns"]] == ["第一问", "第二问"]
+
+    assert run("conversation.edit_resend", {"index": 0, "text": "改过的"}, env).ok
+    _settle(cid)
+    # Editing turn 0 drops everything after it, so only the edited question remains.
+    assert [t["question"] for t in convo.load(env.project_root, cid)["turns"]] == ["改过的"]
+    assert not run("conversation.regenerate", {"index": 9}, env).ok
+
+    assert run("conversation.delete_turn", {"index": 0}, env).ok
+    assert convo.load(env.project_root, cid)["turns"] == []
+
+    chat = _conv_ops._open(env, cid)
+    chat.enqueue("待撤回")
+    assert run("conversation.withdraw", {}, env).outputs["text"] == "待撤回"
+    assert convo.load(env.project_root, cid)["pending"] == []
+
+    assert run("conversation.send", {"text": "归档前", "scene_info": False, "reference": ""}, env).ok
+    _settle(cid)
+    assert run("conversation.rename", {"title": "新标题"}, env).ok
+    assert run("conversation.pin", {"pinned": True}, env).ok
+    assert run("conversation.archive", {"archived": True}, env).ok
+    assert convo.search(env.project_root, "") == []
+    rows = convo.search(env.project_root, "", include_archived=True)
+    assert rows[0]["title"] == "新标题" and rows[0]["pinned"] and rows[0]["archived"]
+
+    assert run("conversation.set_reply", {"style": "简洁", "language": "中文", "custom": "别用表格"}, env).ok
+    record = convo.load(env.project_root, cid)
+    assert record["style"] == "简洁" and record["language"] == "中文"
+    assert "别用表格" in convo.reply_brief(record)
+
+    assert not run("conversation.delete", {"confirm": False}, env).ok
+    assert convo.current_id(env.project_root) == cid
+    assert run("conversation.delete", {"confirm": True}, env).ok
+    assert convo.current_id(env.project_root) == ""
+    with pytest.raises(ValueError):
+        convo.load(env.project_root, cid)
 
 
 def test_conversation_queue_and_record_validation(env):

@@ -3,6 +3,9 @@ from __future__ import annotations
 import bpy
 
 from ..agent import instructions
+from ..blender.operators import redraw_sidebars
+from ..conversation import logic as conv_logic
+from ..conversation import ops as conv_ops
 from . import logic
 from .common import Sidebar, log_dir, op, op_label, pending, result_line, runs, runs_in_order
 
@@ -83,6 +86,20 @@ class Child(Sidebar):
     bl_options = {"DEFAULT_CLOSED"}
 
 
+STREAM_INTERVAL = 0.25
+
+
+def _stream_tick():
+    """Redraws the chat panel while a reply is arriving. It stops on its own once nothing is busy."""
+    redraw_sidebars(bpy.context)
+    return STREAM_INTERVAL if conv_ops.any_busy() else None
+
+
+def ensure_stream() -> None:
+    if conv_ops.any_busy() and not bpy.app.timers.is_registered(_stream_tick):
+        bpy.app.timers.register(_stream_tick, first_interval=STREAM_INTERVAL)
+
+
 class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
     bl_label = "对话"
 
@@ -90,19 +107,61 @@ class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
         layout = self.layout
         if pending(layout, "chat"):
             return
+        root = log_dir().parent
+        ident = conv_logic.current_id(root)
+        record = None
+        if ident:
+            try:
+                record = conv_logic.load(root, ident)
+            except ValueError as error:
+                layout.label(text=str(error), icon="ERROR")
+        state = conv_ops.progress(ident)
         row = layout.row(align=True)
         op(row, "conversation.new")
         op(row, "conversation.search")
         op(row, "conversation.resume")
-        reply = logic.latest_reply(runs())
-        if reply:
-            layout.box().label_multiline(text=reply, max_lines=12)
+        if record is not None:
+            op(layout, "conversation.rename")
+            row = layout.row(align=True)
+            op(row, "conversation.pin#on")
+            op(row, "conversation.pin#off")
+            op(row, "conversation.archive#on")
+            op(row, "conversation.archive#off")
+        if state["busy"]:
+            ensure_stream()
+            box = layout.box()
+            box.label(text="回复中…", icon="SORTTIME")
+            if state["partial"]:
+                box.label_multiline(text=state["partial"], max_lines=12)
+        else:
+            if record and record["turns"]:
+                layout.box().label_multiline(text=record["turns"][-1]["answer"], max_lines=12)
+            elif not record and (reply := logic.latest_reply(runs())):
+                layout.box().label_multiline(text=reply, max_lines=12)
+            if state["error"]:
+                layout.label(text=state["error"], icon="ERROR")
+        if record and record["pending"]:
+            layout.label(text=f"排队 {len(record['pending'])} 条", icon="TIME")
         row = layout.row(align=True)
         op(row, "conversation.send")
         op(row, "conversation.cancel")
+        row.enabled = state["busy"]
+        if record is not None and record["pending"]:
+            op(layout, "conversation.withdraw")
+        last = len(record["turns"]) - 1 if record else -1
+        if last >= 0:
+            row = layout.row(align=True)
+            op(row, "conversation.regenerate", index=last)
+            op(row, "conversation.edit_resend", index=last)
+            op(row, "conversation.delete_turn", index=last)
         row = layout.row(align=True)
         op(row, "conversation.draft")
         op(row, "conversation.to_plan")
+        row = layout.row(align=True)
+        op(row, "conversation.set_reply")
+        op(row, "conversation.save_input")
+        if record is not None:
+            op(layout, "conversation.delete")
         result_line(layout, "chat")
 
 

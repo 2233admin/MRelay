@@ -10,27 +10,27 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 单回合循环 | LLM 流式 → 工具调用 → 结果回填 → 再请求, 直到无工具调用 | runtime/agent_loop.py:1; runtime/agent_loop.py:2652 | 云端: 用户配置的模型供应商 (或官方通道) | 🟡 | conversation.send (ui/catalog.py:128); 本地 LocalModelAgent 非流式 (conversation/logic.py:174) |
+| 单回合循环 | LLM 流式 → 工具调用 → 结果回填 → 再请求, 直到无工具调用 | runtime/agent_loop.py:1; runtime/agent_loop.py:2652 | 云端: 用户配置的模型供应商 (或官方通道) | 🟡 | conversation.send 在工作线程中运行一回合 (conversation/logic.py:Conversation.dispatch); 无工具循环, 本机模型只回答一次 (conversation/logic.py:Conversation._ask) |
 | 发送消息 | 提交一条用户消息开始一次运行 | runtime/service.py:2276 | 云端: 所选模型供应商 | ✅ | conversation.send (ui/catalog.py:128) |
-| 流式输出 (SSE) | Chat Completions / Responses 的 SSE 增量解析 | llm/openai_client.py:1; llm/openai_client.py:1242; llm/openai_client.py:1295; llm/stream_parser.py:208 | 云端: 模型供应商 | ❌ | 无流式 (generation/llm.py:59 chat 为一次性调用) |
-| 中断运行 | 停止当前回合, 取消网络流 | runtime/service.py:3619; llm/openai_client.py:409 | 无 | 🟡 | conversation.cancel 调用 chat.stop() (ui/catalog.py:129; conversation/ops.py:47-54), 仅限提问 |
-| 排队追加消息 | 运行中追加用户消息, 可撤回、可转为插话 (steer) | runtime/service.py:2990; runtime/service.py:3182; runtime/service.py:3211; runtime/service.py:3238 | 无 | 🟡 | conversation/queued_messages.py:36 enqueue, :61 consume; 仅文本, 无媒体 (conversation/queued_messages.py:4) |
-| 删除消息 | 删除指定消息 | runtime/service.py:3523 | 无 | ❌ | 无对应 |
-| 重试消息 | 从某条消息重新发起回合 | runtime/service.py:3552; runtime/service.py:3827 | 云端: 模型供应商 | ❌ | 无对应 |
+| 流式输出 (SSE) | Chat Completions / Responses 的 SSE 增量解析 | llm/openai_client.py:1; llm/openai_client.py:1242; llm/openai_client.py:1295; llm/stream_parser.py:208 | 云端: 模型供应商 | 🟡 | 面板逐块显示 ACP 增量 (conversation/logic.py:_ask handle, ui/agent.py:MRELAY_PT_agent_chat); 本机 LLM 调用仍为一次性 (generation/llm.py:chat), 增量只在一次回复结束时到达, SSE 解析留给供应商工作 |
+| 中断运行 | 停止当前回合, 取消网络流 | runtime/service.py:3619; llm/openai_client.py:409 | 无 | 🟡 | conversation.cancel 设置取消标志 (conversation/logic.py:stop), 面板不再阻塞, 可随时点击; 本机 LLM 的 HTTP 请求不能中止, 回复被丢弃 |
+| 排队追加消息 | 运行中追加用户消息, 可撤回、可转为插话 (steer) | runtime/service.py:2990; runtime/service.py:3182; runtime/service.py:3211; runtime/service.py:3238 | 无 | 🟡 | conversation.send 回复中自动排队, conversation.withdraw 撤回 (conversation/logic.py:enqueue/withdraw); 回复结束后自动发出下一条; 无插话 (steer), 无工具边界; 仅文本, 无媒体 |
+| 删除消息 | 删除指定消息 | runtime/service.py:3523 | 无 | ✅ | conversation.delete_turn (conversation/ops.py:_delete_turn; 删除一轮, 之后上下文按剩余消息重建) |
+| 重试消息 | 从某条消息重新发起回合 | runtime/service.py:3552; runtime/service.py:3827 | 云端: 模型供应商 | ✅ | conversation.regenerate (conversation/ops.py:_regenerate; 截断到该轮后重新提问) |
 | 上下文压缩 (手动) | 把历史压缩为摘要 | runtime/service.py:2218; context_budget.py:379 | 云端: 模型供应商 (压缩由模型完成) | ❌ | 无对应 (conversation/logic.py:139 transcript 仅截断 8000 字) |
 | 上下文压缩 (自动) | 请求超过阈值 (0.8) 时自动压缩 | agent_config.json:123; context_budget.py:1 | 云端: 模型供应商 | ❌ | 无对应 |
 | 下一步建议 | 对一条已完成回复请求工具无关的建议 | runtime/suggestion_requests.py:1; runtime/service.py:2185; ui/suggestion_chips.py:1 | 云端: 模型供应商 (用户点击后) | ❌ | 无对应 |
 | 会话列表与历史 | 列出、搜索历史会话 | runtime/service.py:610; runtime/service.py:770; sessions/history_query.py:1 | 无 | ✅ | conversation.search (ui/catalog.py:130); conversation/logic.py:95 search |
 | 新建会话 | 新建一个对话 | runtime/service.py:968 | 无 | ✅ | conversation.new (ui/catalog.py:127) |
 | 恢复会话 | 打开历史会话继续 | ui/session_history.py:1; runtime/service.py:719 | 无 | ✅ | conversation.resume (ui/catalog.py:131) |
-| 草稿保存 | 保存输入框草稿与附件引用 | runtime/service.py:812; runtime/service.py:840 | 无 | 🟡 | conversation.draft 为 "整理需求" (ui/catalog.py:132) |
-| 重命名 / 置顶 / 归档 | 修改会话标题与状态 | runtime/service.py:782; runtime/service.py:792; runtime/service.py:801 | 无 | ❌ | 无对应 |
-| 删除会话 | 预览后删除会话及其子会话 | runtime/service.py:1434; runtime/service.py:1461; runtime/service.py:1464 | 无 | ❌ | 无对应 |
+| 草稿保存 | 保存输入框草稿与附件引用 | runtime/service.py:812; runtime/service.py:840 | 无 | 🟡 | conversation.save_input 保存输入框文字 (conversation/ops.py:_save_input); 附件引用待第九节 |
+| 重命名 / 置顶 / 归档 | 修改会话标题与状态 | runtime/service.py:782; runtime/service.py:792; runtime/service.py:801 | 无 | ✅ | conversation.rename / conversation.pin / conversation.archive (conversation/ops.py); 归档默认不出现在 conversation.search |
+| 删除会话 | 预览后删除会话及其子会话 | runtime/service.py:1434; runtime/service.py:1461; runtime/service.py:1464 | 无 | ✅ | conversation.delete (conversation/ops.py:_delete; 需勾选确认; 结果给出轮数; 原版子会话不存在于 MRelay) |
 | 会话续接到当前项目 | 把历史会话接入当前打开的文件 | runtime/service.py:702; runtime/service.py:719; project_handoff.py:1 | 无 | ❌ | 无对应 |
 | 模型切换交接 | 换模型或换外部代理时, 把错过的消息以文字交给下一个执行者 | sessions/handoff.py:1 | 无 | ❌ | 无对应 |
 | 工作区绑定 | 把会话绑定到一个编码工作目录 | runtime/service.py:1668; runtime/service.py:1689; workspace_bind.py:56 | 无 | 🟡 | project.set_root (ui/catalog.py:29); 无审批 |
-| 回复风格 | 详细度 (concise 等) 与用户自定义指令 | reply_style.py:1; agent_config.json:57-60; runtime/service.py:4664 | 无 | ❌ | 无对应 |
-| 回复语言 | 模型输出语言策略 | runtime/service.py:4218; language.py:1 | 无 | ❌ | 无对应 |
+| 回复风格 | 详细度 (concise 等) 与用户自定义指令 | reply_style.py:1; agent_config.json:57-60; runtime/service.py:4664 | 无 | ✅ | conversation.set_reply 的详细度 (conversation/logic.py:reply_brief, 随提问注入) |
+| 回复语言 | 模型输出语言策略 | runtime/service.py:4218; language.py:1 | 无 | ✅ | conversation.set_reply 的回复语言 (conversation/logic.py:LANGUAGE_NOTES) |
 | 项目说明文件 | 工作区与项目说明的读写, 注入记忆与规划提示 | memory/context.py:1 | 本机 (写 .blend/工作区) | 🟡 | agent.instructions_open (ui/catalog.py:147); agent.instructions_save (ui/catalog.py:253); agent/instructions.py:1 |
 | 对话主题与模式菜单 | 模式 (Execute/Plan)、Team、Demo、权限、模型等按会话保存 | new_chat_settings.py:21-24; new_chat_settings.py:35-60; runtime/service.py:1084 | 无 | 🟡 | 仅计划/执行两种视图 (conversation.to_plan, ui/catalog.py:133) |
 
