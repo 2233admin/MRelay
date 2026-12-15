@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from . import ui
+from .agent import acp_ops as _acp_ops  # noqa: F401  registers operations
 from .agent import effects, mcp_ops
 from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations

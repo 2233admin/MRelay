@@ -228,6 +228,7 @@ MODULE_OF_PREFIX = {
     "cards": "agent",
     "sandbox": "agent",
     "checkpoint": "agent",
+    "acp": "agent",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
@@ -255,6 +256,8 @@ NOT_DRAWN = frozenset(
         "plan.propose",
         "agent.instructions_save",
         "generation.model_info",
+        "acp.presets",
+        "acp.probe",
     }
 )
 

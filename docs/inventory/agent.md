@@ -211,11 +211,11 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 外部代理预设 | Codex、Claude Agent、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 六个预设 | agent_config.json:3-10; acp/profiles.py:1; acp/detect.py:27-28 | 云端: 所选代理的服务商 (对话内容) | 🟡 | conversation/logic.py:167 _connect 按用户给出的程序启动; 无预设 |
+| 外部代理预设 | Codex、Claude Agent、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 六个预设 | agent_config.json:3-10; acp/profiles.py:1; acp/detect.py:27-28 | 云端: 所选代理的服务商 (对话内容) | 🟡 | agent/acp_profiles.py PRESETS 六个预设，from_config 可替换或新增；acp.presets 只读列出安装与登记状态；对话连接仍由 conversation 的 _connect 按已登记程序启动，预设未参与启动 |
 | 外部代理连接 | 通过 ACP v1 stdio 与外部代理长连接 | acp/client.py:1; acp/host.py:1; runtime/service.py:2463 | 本机进程 + 代理服务商 | ✅ | agent/acp_client.py:1; agent/acp_client.py:105 spawn; agent/acp_client.py:120 request |
-| 外部代理模型选择 | 读取代理宣告的模型与推理选项 | acp/options.py:1; runtime/service.py:1029; runtime/service.py:2579 | 无 | ❌ | 无对应 |
+| 外部代理模型选择 | 读取代理宣告的模型与推理选项 | acp/options.py:1; runtime/service.py:1029; runtime/service.py:2579 | 无 | 🟡 | agent/acp_options.py select_options (移植); acp.probe 人工启动已登记的代理，读取模型与选项后关闭 (agent/acp_ops.py probe_agent)；对话中尚不切换模型 |
 | 外部代理自动安装 | npx 缓存、Claude 独立适配器、Antigravity、DeepSeek 运行时下载 | acp/npm_runtime.py:1; acp/claude_runtime.py:131; acp/antigravity_runtime.py:119; acp/dsh_runtime.py:92 | 云端: npm、GitHub Releases、PyPI (首次使用或安装时) | ❌ | 无对应 |
-| 外部代理可用性检查 | 检测本机是否安装代理与是否已登录 | acp/detect.py:1; runtime/service.py:2730 | 无 | ❌ | 无对应 |
+| 外部代理可用性检查 | 检测本机是否安装代理与是否已登录 | acp/detect.py:1; runtime/service.py:2730 | 无 | 🟡 | agent/acp_profiles.py status: 本机是否安装 (PATH 查找，不启动) 与是否已登记；登录状态未检查 |
 | 外部代理的 Blender 场景端点 | 为外部代理提供会话专属的场景 MCP 端点 | acp/scene.py:1; acp/scene_stdio.py:1 | 本机 (回环) | 🟡 | core/ingress.py:1 回环服务, 非按会话 |
 
 ## 十四、技能 (Skills)
