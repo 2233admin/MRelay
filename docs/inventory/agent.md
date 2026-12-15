@@ -67,19 +67,19 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 团队模式 (squad) | 多个角色并行建造, 含规划、制作、验收职责 | runtime/service.py:4061; runtime/squad_runtime.py:199; runtime/squad_plan.py:367 | 云端: 模型供应商 (每个角色一条请求) | 🟡 | squad.run 在沙盒副本中按角色执行步骤并验证，合并回工作场景 (agent/squad/ops.py); 步骤由人或规划给出，无模型派发分析 |
-| 派发分析 | 先分析场景与任务, 再切分给多个角色 | runtime/dispatch_plan.py:113; runtime/dispatch_plan.py:167 | 云端: 模型供应商 | 🟡 | squad.assign 按目标对象分组后分给角色 (agent/squad/logic.py:assign); 无模型派发分析 |
+| 团队模式 (squad) | 多个角色并行建造, 含规划、制作、验收职责 | runtime/service.py:4061; runtime/squad_runtime.py:199; runtime/squad_plan.py:367 | 云端: 模型供应商 (每个角色一条请求) | 🟡 | squad.plan 从自然语言目标读出角色数、副本与组队，并由本机模型规划步骤 (agent/squad/brief.py, plan_rules.py); squad.run 在沙盒副本中按角色执行并验证，合并回工作场景 (agent/squad/ops.py)；角色按顺序执行，原版并行未做 |
+| 派发分析 | 先分析场景与任务, 再切分给多个角色 | runtime/dispatch_plan.py:113; runtime/dispatch_plan.py:167 | 云端: 模型供应商 | 🟡 | squad.plan 读取场景上下文后规划步骤，再按目标对象轮转分给角色 (agent/squad/brief.py, logic.py:assign)；没有原版的多轮派发分析 |
 | 并行角色协作 | 有界并行的观察与建造回合 | runtime/squad_collaboration.py:84; runtime/squad_collaboration.py:171 | 云端: 模型供应商 | 🟡 | 角色在各自沙盒中依次执行 (Blender 单线程)，无观察与建造交错 (agent/squad/ops.py:_run_op) |
-| 子代理派生 | 模型可派生子代理 (spawn_subagent) | tools/subagent_tools.py:19-23; tools/subagent_tools.py:84; runtime/subagent_coordinator.py:127; agent_config.json:119 (max_spawn_depth=1) | 云端: 模型供应商 | ❌ | 未做：需要模型工具循环 (spawn_subagent)，当前无 agent loop |
-| 等待子代理 | 等待子代理完成 (wait_subagents) | tools/subagent_tools.py:136; tools/router.py:250; runtime/subagent_coordinator.py:270 | 无 | ❌ | 未做：squad.run 同步完成无需等待；模型侧的等待随子代理一并不做 |
-| 列出 / 发消息 / 取消子代理 | list_subagents、send_subagent、cancel_subagent | tools/subagent_tools.py:168; tools/subagent_tools.py:190; tools/subagent_tools.py:217; runtime/subagent_coordinator.py:350; runtime/subagent_coordinator.py:377; runtime/subagent_coordinator.py:426 | 云端: 模型供应商 (send 时) | 🟡 | squad.handoffs 列出交接记录 (agent/squad/ops.py); 发消息与取消未做 |
-| 子代理转向 | 用户向正在运行的子代理追加指令 | runtime/service.py:3097 | 云端: 模型供应商 | ❌ | 未做：依赖运行中的子代理，本分支没有 |
-| 角色 (hero) 目录 | 内置角色、团队、工作流、命令集 (bundled_roles 10 个, bundled_teams 4 个) | runtime/service.py:1141; roles/manager.py:29; roles/registry.py:1 | 无 | ❌ | 未做：内置角色目录本轮不移植 |
+| 子代理派生 | 模型可派生子代理 (spawn_subagent) | tools/subagent_tools.py:19-23; tools/subagent_tools.py:84; runtime/subagent_coordinator.py:127; agent_config.json:119 (max_spawn_depth=1) | 云端: 模型供应商 | ✅ | subagent.spawn 按角色预设在沙盒副本中登记步骤，状态为待执行 (agent/squad/ops.py) |
+| 等待子代理 | 等待子代理完成 (wait_subagents) | tools/subagent_tools.py:136; tools/router.py:250; runtime/subagent_coordinator.py:270 | 无 | ✅ | subagent.wait 依次执行待执行的子代理并判定验证结果；单线程同步完成，无后台等待 (agent/squad/ops.py:_wait_op) |
+| 列出 / 发消息 / 取消子代理 | list_subagents、send_subagent、cancel_subagent | tools/subagent_tools.py:168; tools/subagent_tools.py:190; tools/subagent_tools.py:217; runtime/subagent_coordinator.py:350; runtime/subagent_coordinator.py:377; runtime/subagent_coordinator.py:426 | 云端: 模型供应商 (send 时) | 🟡 | subagent.list 与 subagent.cancel 已做；subagent.steer 只能在执行前替换步骤，没有发消息给运行中的子代理 (agent/squad/ops.py) |
+| 子代理转向 | 用户向正在运行的子代理追加指令 | runtime/service.py:3097 | 云端: 模型供应商 | 🟡 | subagent.steer 仅在执行前替换步骤与验证；运行中转向依赖后台执行，本分支没有 (agent/squad/ops.py:_steer_op) |
+| 角色 (hero) 目录 | 内置角色、团队、工作流、命令集 (bundled_roles 10 个, bundled_teams 4 个) | runtime/service.py:1141; roles/manager.py:29; roles/registry.py:1 | 无 | 🟡 | role.list 列出四个角色预设：能力、允许使用的操作前缀、默认技能 (agent/squad/roles.py)；原版 10 个内置角色与 4 个团队未移植，也没有角色人格 |
 | 角色激活与装备 | 激活角色、装备到会话 | runtime/service.py:1204; runtime/service.py:1243; runtime/service.py:1588 | 无 | ❌ | 未做：依赖角色目录 |
 | 角色任务挂载与运行 | 把任务挂到角色并可启动、恢复、停止 | runtime/service.py:1156; runtime/service.py:1187; roles/manager.py:268; roles/runner.py:41 | 云端: 模型供应商 (阶段执行时) | ❌ | 未做：依赖角色目录与模型阶段执行 |
-| 角色记忆与档案 | 角色的语音、记忆、卡牌引用、临时角色 | roles/profile_manager.py:1; roles/manager.py:337; roles/manager.py:365 | 无 | ❌ | 未做：角色档案本轮不移植 |
+| 角色记忆与档案 | 角色的语音、记忆、卡牌引用、临时角色 | roles/profile_manager.py:1; roles/manager.py:337; roles/manager.py:365 | 无 | 🟡 | role.remember / role.recall 把备注记入项目级记忆 .mrelay/memory/roles.json (agent/squad/ops.py)；语音、卡牌引用与临时角色未移植 |
 | 角色卡任务 (cards) | 基于本地卡牌的有限任务, 计划与检查点 | roles/card_tasks.py:1; roles/card_planning.py:1; roles/card_task_plan.py:1 | 无 | 🟡 | cards.save / cards.send / cards.remove (ui/catalog.py:143-145); agent/cards.py:1 保存提示词卡, 无角色任务 |
-| 角色对白 | 伴随角色的对白, 仅用户显式提问时调用一次无工具模型回复 | runtime/companion_talk.py:1; runtime/companion_talk.py:4 | 云端: 模型供应商 (用户提问时) | ❌ | 未做：需要模型回复，本轮不移植 |
+| 角色对白 | 伴随角色的对白, 仅用户显式提问时调用一次无工具模型回复 | runtime/companion_talk.py:1; runtime/companion_talk.py:4 | 云端: 模型供应商 (用户提问时) | ❌ | 不移植：用户规定不做角色对白、语音与伴随功能 (需求范围) |
 | 内容安装 (角色/团队/工作流) | 预览并安装模型生成的角色或工作流内容 | tools/content_authoring_tools.py:37-38; tools/content_authoring_tools.py:159; tools/content_authoring_tools.py:184 | 无 | 🟡 | agent/skills/content.py:1 (审阅后的文档, 不执行代码); skills.save_content (agent/skills/actions.py:12) 仅人工保存 |
 | 外部角色 | 由外部代理扮演角色 | runtime/service.py:2875 | 云端: 外部代理服务 | ❌ | 未做：外部代理扮演角色，依赖 ACP 侧改造 |
 

@@ -134,6 +134,9 @@ class Handoff:
     accepted: bool = False
     reason: str = ""
     status: str = "ready"
+    preset: str = ""
+    planned: list[dict[str, Any]] = field(default_factory=list)
+    checks: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +150,9 @@ class Handoff:
             "accepted": self.accepted,
             "reason": self.reason,
             "status": self.status,
+            "preset": self.preset,
+            "planned": list(self.planned),
+            "checks": list(self.checks),
         }
 
     @staticmethod
@@ -162,6 +168,9 @@ class Handoff:
             accepted=bool(data["accepted"]),
             reason=data["reason"],
             status=data["status"],
+            preset=data.get("preset", ""),
+            planned=list(data.get("planned", [])),
+            checks=list(data.get("checks", [])),
         )
 
 
