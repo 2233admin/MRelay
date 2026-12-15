@@ -67,21 +67,21 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 团队模式 (squad) | 多个角色并行建造, 含规划、制作、验收职责 | runtime/service.py:4061; runtime/squad_runtime.py:199; runtime/squad_plan.py:367 | 云端: 模型供应商 (每个角色一条请求) | ❌ | 无对应 |
-| 派发分析 | 先分析场景与任务, 再切分给多个角色 | runtime/dispatch_plan.py:113; runtime/dispatch_plan.py:167 | 云端: 模型供应商 | ❌ | 无对应 |
-| 并行角色协作 | 有界并行的观察与建造回合 | runtime/squad_collaboration.py:84; runtime/squad_collaboration.py:171 | 云端: 模型供应商 | ❌ | 无对应 |
-| 子代理派生 | 模型可派生子代理 (spawn_subagent) | tools/subagent_tools.py:19-23; tools/subagent_tools.py:84; runtime/subagent_coordinator.py:127; agent_config.json:119 (max_spawn_depth=1) | 云端: 模型供应商 | ❌ | 无对应 (agent/acp_client.py:105 spawn 指外部进程) |
-| 等待子代理 | 等待子代理完成 (wait_subagents) | tools/subagent_tools.py:136; tools/router.py:250; runtime/subagent_coordinator.py:270 | 无 | ❌ | 无对应 |
-| 列出 / 发消息 / 取消子代理 | list_subagents、send_subagent、cancel_subagent | tools/subagent_tools.py:168; tools/subagent_tools.py:190; tools/subagent_tools.py:217; runtime/subagent_coordinator.py:350; runtime/subagent_coordinator.py:377; runtime/subagent_coordinator.py:426 | 云端: 模型供应商 (send 时) | ❌ | 无对应 |
-| 子代理转向 | 用户向正在运行的子代理追加指令 | runtime/service.py:3097 | 云端: 模型供应商 | ❌ | 无对应 |
-| 角色 (hero) 目录 | 内置角色、团队、工作流、命令集 (bundled_roles 10 个, bundled_teams 4 个) | runtime/service.py:1141; roles/manager.py:29; roles/registry.py:1 | 无 | ❌ | 无对应 |
-| 角色激活与装备 | 激活角色、装备到会话 | runtime/service.py:1204; runtime/service.py:1243; runtime/service.py:1588 | 无 | ❌ | 无对应 |
-| 角色任务挂载与运行 | 把任务挂到角色并可启动、恢复、停止 | runtime/service.py:1156; runtime/service.py:1187; roles/manager.py:268; roles/runner.py:41 | 云端: 模型供应商 (阶段执行时) | ❌ | 无对应 |
-| 角色记忆与档案 | 角色的语音、记忆、卡牌引用、临时角色 | roles/profile_manager.py:1; roles/manager.py:337; roles/manager.py:365 | 无 | ❌ | 无对应 |
+| 团队模式 (squad) | 多个角色并行建造, 含规划、制作、验收职责 | runtime/service.py:4061; runtime/squad_runtime.py:199; runtime/squad_plan.py:367 | 云端: 模型供应商 (每个角色一条请求) | 🟡 | squad.run 在沙盒副本中按角色执行步骤并验证，合并回工作场景 (agent/squad/ops.py); 步骤由人或规划给出，无模型派发分析 |
+| 派发分析 | 先分析场景与任务, 再切分给多个角色 | runtime/dispatch_plan.py:113; runtime/dispatch_plan.py:167 | 云端: 模型供应商 | 🟡 | squad.assign 按目标对象分组后分给角色 (agent/squad/logic.py:assign); 无模型派发分析 |
+| 并行角色协作 | 有界并行的观察与建造回合 | runtime/squad_collaboration.py:84; runtime/squad_collaboration.py:171 | 云端: 模型供应商 | 🟡 | 角色在各自沙盒中依次执行 (Blender 单线程)，无观察与建造交错 (agent/squad/ops.py:_run_op) |
+| 子代理派生 | 模型可派生子代理 (spawn_subagent) | tools/subagent_tools.py:19-23; tools/subagent_tools.py:84; runtime/subagent_coordinator.py:127; agent_config.json:119 (max_spawn_depth=1) | 云端: 模型供应商 | ❌ | 未做：需要模型工具循环 (spawn_subagent)，当前无 agent loop |
+| 等待子代理 | 等待子代理完成 (wait_subagents) | tools/subagent_tools.py:136; tools/router.py:250; runtime/subagent_coordinator.py:270 | 无 | ❌ | 未做：squad.run 同步完成无需等待；模型侧的等待随子代理一并不做 |
+| 列出 / 发消息 / 取消子代理 | list_subagents、send_subagent、cancel_subagent | tools/subagent_tools.py:168; tools/subagent_tools.py:190; tools/subagent_tools.py:217; runtime/subagent_coordinator.py:350; runtime/subagent_coordinator.py:377; runtime/subagent_coordinator.py:426 | 云端: 模型供应商 (send 时) | 🟡 | squad.handoffs 列出交接记录 (agent/squad/ops.py); 发消息与取消未做 |
+| 子代理转向 | 用户向正在运行的子代理追加指令 | runtime/service.py:3097 | 云端: 模型供应商 | ❌ | 未做：依赖运行中的子代理，本分支没有 |
+| 角色 (hero) 目录 | 内置角色、团队、工作流、命令集 (bundled_roles 10 个, bundled_teams 4 个) | runtime/service.py:1141; roles/manager.py:29; roles/registry.py:1 | 无 | ❌ | 未做：内置角色目录本轮不移植 |
+| 角色激活与装备 | 激活角色、装备到会话 | runtime/service.py:1204; runtime/service.py:1243; runtime/service.py:1588 | 无 | ❌ | 未做：依赖角色目录 |
+| 角色任务挂载与运行 | 把任务挂到角色并可启动、恢复、停止 | runtime/service.py:1156; runtime/service.py:1187; roles/manager.py:268; roles/runner.py:41 | 云端: 模型供应商 (阶段执行时) | ❌ | 未做：依赖角色目录与模型阶段执行 |
+| 角色记忆与档案 | 角色的语音、记忆、卡牌引用、临时角色 | roles/profile_manager.py:1; roles/manager.py:337; roles/manager.py:365 | 无 | ❌ | 未做：角色档案本轮不移植 |
 | 角色卡任务 (cards) | 基于本地卡牌的有限任务, 计划与检查点 | roles/card_tasks.py:1; roles/card_planning.py:1; roles/card_task_plan.py:1 | 无 | 🟡 | cards.save / cards.send / cards.remove (ui/catalog.py:143-145); agent/cards.py:1 保存提示词卡, 无角色任务 |
-| 角色对白 | 伴随角色的对白, 仅用户显式提问时调用一次无工具模型回复 | runtime/companion_talk.py:1; runtime/companion_talk.py:4 | 云端: 模型供应商 (用户提问时) | ❌ | 无对应 |
+| 角色对白 | 伴随角色的对白, 仅用户显式提问时调用一次无工具模型回复 | runtime/companion_talk.py:1; runtime/companion_talk.py:4 | 云端: 模型供应商 (用户提问时) | ❌ | 未做：需要模型回复，本轮不移植 |
 | 内容安装 (角色/团队/工作流) | 预览并安装模型生成的角色或工作流内容 | tools/content_authoring_tools.py:37-38; tools/content_authoring_tools.py:159; tools/content_authoring_tools.py:184 | 无 | 🟡 | agent/skills/content.py:1 (审阅后的文档, 不执行代码); skills.save_content (agent/skills/actions.py:12) 仅人工保存 |
-| 外部角色 | 由外部代理扮演角色 | runtime/service.py:2875 | 云端: 外部代理服务 | ❌ | 无对应 |
+| 外部角色 | 由外部代理扮演角色 | runtime/service.py:2875 | 云端: 外部代理服务 | ❌ | 未做：外部代理扮演角色，依赖 ACP 侧改造 |
 
 ## 五、演示、讲解与舞台
 
@@ -105,33 +105,33 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 场景状态注入 | 每次运行开始时把文件、场景、选择的快照注入提示 | scene_context.py:111; scene_context.py:84; agent_config.json:79-82 | 云端: 模型供应商 (每次运行) | ❌ | 无自动注入 (agent/planner.py:20 目录仅用于规划) |
-| 场景摘要 (对象树) | get_objects_summary: 集合与对象树, 分页 | tools/blender_scene/inspect_tools.py:605 | 云端: 模型供应商 (作为工具结果) | 🟡 | observe.scene (agent/observe/ops.py:481) 只读, 信息量较少 |
-| 对象详情 / 窗口布局 JSON | get_object_detail_summary、get_screenshot_of_window_as_json | tools/blender_scene/inspect_tools.py:645; tools/blender_scene/inspect_tools.py:671 | 云端: 模型供应商 | ❌ | 无对应 |
+| 场景状态注入 | 每次运行开始时把文件、场景、选择的快照注入提示 | scene_context.py:111; scene_context.py:84; agent_config.json:79-82 | 云端: 模型供应商 (每次运行) | 🟡 | scene.context 生成运行头 (agent/scene_context/ops.py); 规划时注入 (agent/ops.py:draft_plan)，其他运行不注入 |
+| 场景摘要 (对象树) | get_objects_summary: 集合与对象树, 分页 | tools/blender_scene/inspect_tools.py:605 | 云端: 模型供应商 (作为工具结果) | ✅ | observe.objects 分页对象树，深度优先 (agent/scene_context/ops.py) |
+| 对象详情 / 窗口布局 JSON | get_object_detail_summary、get_screenshot_of_window_as_json | tools/blender_scene/inspect_tools.py:645; tools/blender_scene/inspect_tools.py:671 | 云端: 模型供应商 | 🟡 | observe.object_detail 已做 (修改器关键参数、约束、子物体); observe.window_layout 只给编辑区列表，无 JSON 截图 |
 | 截图 (窗口/区域/视口干净截图) | 把 Blender 截图内联给模型 | tools/blender_scene/capture_tools.py:208; tools/blender_scene/capture_tools.py:233; tools/blender_scene/capture_tools.py:264 | 云端: 模型供应商 (图片) | 🟡 | observe.render 生成预览文件 (agent/observe/ops.py:499), 不回传给模型 |
 | 视口与正式渲染 | 缩略图与视口渲染到文件 | tools/blender_scene/render_tools.py:597; tools/blender_scene/render_tools.py:636 | 本机 | ✅ | observe.render (agent/observe/ops.py:499); shots.still (ui/catalog.py:79) |
-| 已保存图片复核 | 把本地图片内联给模型, 逐像素校验裁剪 | tools/blender_scene/image_review_tools.py:273; tools/blender_scene/image_review_tools.py:298 | 云端: 模型供应商 (图片) | ❌ | 无对应 |
-| 批量场景修改 (可撤销) | apply_scene_changes: 一批对象修改, 作为一次撤销步骤 | tools/blender_scene/action_tools.py:496; tools/blender_scene/action_ops.py:1 | 无 | 🟡 | geometry.add_primitive (ui/catalog.py:54); lighting.add_light (lighting/ops.py:208); geometry.add_modifier (agent/skills/actions.py:7); 无通用变换 |
-| 修改预览 | preview_scene_changes: 只预演不落地 | tools/blender_scene/action_tools.py:478 | 无 | ❌ | 无对应 |
-| 集合与数据块编辑 | 建、改名、移动、删除集合, 链接对象 | tools/blender_scene/data_tools.py:356 | 无 | 🟡 | scene.rename (ui/catalog.py:33); scene.duplicate (ui/catalog.py:32); 无集合操作 |
-| 网格编辑 | 应用修改器、合并、原点、转网格等 (需 mesh-editing 技能) | tools/blender_scene/mesh_tools.py:308 | 无 | 🟡 | geometry.add_modifier (agent/skills/actions.py:7) 仅添加修改器 |
-| 节点图读写 | 读取与批量编辑节点树 (需 node-graph-editing 技能) | tools/blender_scene/node_tools.py:900; tools/blender_scene/node_tools.py:923 | 无 | ❌ | 无对应 |
-| 动画与关键帧 | 动画摘要、关键帧读写、跳帧 (需 animation-keyframes 技能) | tools/blender_scene/animation_tools.py:677; tools/blender_scene/animation_tools.py:716; tools/blender_scene/animation_tools.py:743 | 无 | 🟡 | shots.jump_to_frame (ui/catalog.py:246); 无关键帧 |
-| 场景设置 | 渲染、采样、帧、单位、色彩管理、世界、相机的读写 | tools/blender_scene/scene_settings_tools.py:389; tools/blender_scene/scene_settings_tools.py:402 | 无 | 🟡 | lighting.set_world_strength (ui/catalog.py:76); shots.set_lens (ui/catalog.py:244); shots.set_dof (ui/catalog.py:245) |
-| 视图导航 | 切换工作区、编辑器类型, 在视口取景对象 | tools/blender_scene/navigate_tools.py:329; tools/blender_scene/navigate_tools.py:346; tools/blender_scene/navigate_tools.py:370; tools/blender_scene/navigate_tools.py:391 | 无 | ❌ | 无对应 (scene.set_camera 仅设相机, ui/catalog.py:241) |
-| 语义检索与关系 | 搜索场景实体、读取对象关系子图 | tools/blender_scene/semantic_tools.py:536; tools/blender_scene/semantic_tools.py:586 | 无 | ❌ | 无对应 |
-| 文件摘要 | 数据块计数、缺失文件、链接库、路径、用途推断 | tools/blender_scene/blendfile_tools.py:519; tools/blender_scene/blendfile_tools.py:533; tools/blender_scene/blendfile_tools.py:545; tools/blender_scene/blendfile_tools.py:557; tools/blender_scene/blendfile_tools.py:569 | 无 | ❌ | 无对应 |
+| 已保存图片复核 | 把本地图片内联给模型, 逐像素校验裁剪 | tools/blender_scene/image_review_tools.py:273; tools/blender_scene/image_review_tools.py:298 | 云端: 模型供应商 (图片) | ❌ | 未做：需要把图片回传给模型 |
+| 批量场景修改 (可撤销) | apply_scene_changes: 一批对象修改, 作为一次撤销步骤 | tools/blender_scene/action_tools.py:496; tools/blender_scene/action_ops.py:1 | 无 | 🟡 | geometry.add_primitive / add_modifier 与 scene.collection_* 等单项操作; 无通用批量变换与预览 |
+| 修改预览 | preview_scene_changes: 只预演不落地 | tools/blender_scene/action_tools.py:478 | 无 | ❌ | 未做：预演批量修改依赖批量修改，本轮未移植 |
+| 集合与数据块编辑 | 建、改名、移动、删除集合, 链接对象 | tools/blender_scene/data_tools.py:356 | 无 | 🟡 | scene.collection_new / _move / _remove 已做; 数据块改名、链接未做 |
+| 网格编辑 | 应用修改器、合并、原点、转网格等 (需 mesh-editing 技能) | tools/blender_scene/mesh_tools.py:308 | 无 | 🟡 | geometry.apply_modifier 应用修改器 (agent/scene_context/ops.py); 合并、原点、转网格未做 |
+| 节点图读写 | 读取与批量编辑节点树 (需 node-graph-editing 技能) | tools/blender_scene/node_tools.py:900; tools/blender_scene/node_tools.py:923 | 无 | ❌ | 未做：本轮未移植节点图工具 |
+| 动画与关键帧 | 动画摘要、关键帧读写、跳帧 (需 animation-keyframes 技能) | tools/blender_scene/animation_tools.py:677; tools/blender_scene/animation_tools.py:716; tools/blender_scene/animation_tools.py:743 | 无 | 🟡 | shots.jump_to_frame 已有; 关键帧读写未做 |
+| 场景设置 | 渲染、采样、帧、单位、色彩管理、世界、相机的读写 | tools/blender_scene/scene_settings_tools.py:389; tools/blender_scene/scene_settings_tools.py:402 | 无 | 🟡 | scene.settings / scene.set_settings: 帧范围、帧率、渲染引擎、单位; 相机与色彩管理未做 |
+| 视图导航 | 切换工作区、编辑器类型, 在视口取景对象 | tools/blender_scene/navigate_tools.py:329; tools/blender_scene/navigate_tools.py:346; tools/blender_scene/navigate_tools.py:370; tools/blender_scene/navigate_tools.py:391 | 无 | ❌ | 未做：编辑区切换与视口取景需要窗口上下文，本轮未移植 |
+| 语义检索与关系 | 搜索场景实体、读取对象关系子图 | tools/blender_scene/semantic_tools.py:536; tools/blender_scene/semantic_tools.py:586 | 无 | 🟡 | scene.find 按名称与类型查找; 关系子图未做 |
+| 文件摘要 | 数据块计数、缺失文件、链接库、路径、用途推断 | tools/blender_scene/blendfile_tools.py:519; tools/blender_scene/blendfile_tools.py:533; tools/blender_scene/blendfile_tools.py:545; tools/blender_scene/blendfile_tools.py:557; tools/blender_scene/blendfile_tools.py:569 | 无 | 🟡 | project.blend_summary: 数据块计数、缺失图片与链接库; 用途推断未做 |
 | 场景合同验证 | 按明确验收条件检查场景, 可带视觉证据 | tools/blender_scene/verification_tools.py:656; runtime/appearance_check.py:1 | 无 | 🟡 | verify.in_frame / verify.grounded / verify.exposure / verify.naming / verify.no_overlap (agent/observe/ops.py:511-556), 固定五项 |
-| 参考图场景重建 | 从参考图创建场景, 检查与路由编辑槽位 | tools/blender_scene/refinement_tools.py:158; tools/blender_scene/refinement_tools.py:170; tools/blender_scene/refinement_tools.py:179; ../refinement/tool_scope.py:27-34 | 云端: 模型供应商与生成服务 | ❌ | 无对应 |
-| 场景自动整理 | 运行结束后把手工部件组化、修正原点 | scene_tidy.py:1 | 无 | ❌ | 无对应 |
-| 场景构建 (图生场景) | start_scene_build / inspect_scene_build, 一次性规划并建造整个空间 | tools/scene_build_tools.py:63; tools/scene_build_tools.py:76; ui/scene_build_card.py:1 | 云端: 生成服务 (确认后) | ❌ | 无对应 |
-| 后台 Blender 构建 | 在后台 Blender 进程运行 Python 构建脚本, 完成后落地 | tools/background_build_tools.py:52; tools/background_build_tools.py:90; background_blender.py:1 | 无 | ❌ | 无对应 |
-| Forma 参数化装配 | 准备并应用 Forma 草稿为一个装配 | tools/forma_tools.py:51-52; tools/forma_tools.py:92; tools/forma_tools.py:343-344; forma_runtime.py:1 | 无 | ❌ | 无对应 |
-| 主题集合方案 | 读取主题集合并提交生产计划 | tools/theme_tools.py:32; tools/theme_tools.py:35 | 云端: 模型供应商 | ❌ | 无对应 |
-| 训练场景工具 | 训练流程中仅限五个受控场景动作 | ../training/tool_scope.py:22-26; tools/training_tools.py:59 | 无 | ❌ | 无对应 |
+| 参考图场景重建 | 从参考图创建场景, 检查与路由编辑槽位 | tools/blender_scene/refinement_tools.py:158; tools/blender_scene/refinement_tools.py:170; tools/blender_scene/refinement_tools.py:179; ../refinement/tool_scope.py:27-34 | 云端: 模型供应商与生成服务 | ❌ | 未做：依赖生成服务与参考图 |
+| 场景自动整理 | 运行结束后把手工部件组化、修正原点 | scene_tidy.py:1 | 无 | ❌ | 未做：本轮未移植 |
+| 场景构建 (图生场景) | start_scene_build / inspect_scene_build, 一次性规划并建造整个空间 | tools/scene_build_tools.py:63; tools/scene_build_tools.py:76; ui/scene_build_card.py:1 | 云端: 生成服务 (确认后) | ❌ | 未做：依赖云端生成服务 |
+| 后台 Blender 构建 | 在后台 Blender 进程运行 Python 构建脚本, 完成后落地 | tools/background_build_tools.py:52; tools/background_build_tools.py:90; background_blender.py:1 | 无 | ❌ | 未做：本轮未移植 |
+| Forma 参数化装配 | 准备并应用 Forma 草稿为一个装配 | tools/forma_tools.py:51-52; tools/forma_tools.py:92; tools/forma_tools.py:343-344; forma_runtime.py:1 | 无 | ❌ | 未做：Forma 原生二进制不带入 (docs/重写方案.md) |
+| 主题集合方案 | 读取主题集合并提交生产计划 | tools/theme_tools.py:32; tools/theme_tools.py:35 | 云端: 模型供应商 | ❌ | 未做：依赖模型供应商 |
+| 训练场景工具 | 训练流程中仅限五个受控场景动作 | ../training/tool_scope.py:22-26; tools/training_tools.py:59 | 无 | ❌ | 未做：训练流程不在本轮范围 |
 | 资产放置与导入 | 把导入或生成的资产命名、定位并放入场景 | tools/asset_placement.py:1 | 无 | ✅ | project.place_asset (project/ops.py:200); project.import_result (ui/catalog.py:45) |
-| Blender 内 Python 执行 | run_python 在主线程执行脚本, 结果写入 result | tools/blender_dev_tools.py:37; tools/blender_dev_tools.py:188 | 无 | ❌ | 无对应 (MRelay 只允许注册操作, agent/planner.py:3) |
-| 插件重载与列出 | reload_addon、list_addons | tools/blender_dev_tools.py:38-39; tools/blender_dev_tools.py:218; tools/blender_dev_tools.py:239 | 无 | ❌ | 无对应 |
+| Blender 内 Python 执行 | run_python 在主线程执行脚本, 结果写入 result | tools/blender_dev_tools.py:37; tools/blender_dev_tools.py:188 | 无 | ❌ | 不做：动态执行被边界门禁止 (docs/重写方案.md) |
+| 插件重载与列出 | reload_addon、list_addons | tools/blender_dev_tools.py:38-39; tools/blender_dev_tools.py:218; tools/blender_dev_tools.py:239 | 无 | ❌ | 不做：插件管理不在场景工具范围 |
 
 ## 七、生成与资产
 
