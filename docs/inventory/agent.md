@@ -42,14 +42,14 @@
 | 批准计划 | 人批准一个待定计划 | runtime/service.py:4272 | 无 | ✅ | plan.approve (ui/catalog.py:117) |
 | 驳回 / 取消计划 | 放弃待定计划 | runtime/service.py:4277; runtime/service.py:4295 | 无 | ✅ | plan.reject (ui/catalog.py:119) |
 | 修改计划 | 人提交修改意见后重新规划 | tools/plan_tools.py:129 (render_plan_result); runtime/service.py:4277 | 云端: 模型供应商 | ✅ | plan.revise (ui/catalog.py:118) |
-| 任务续跑与停止 | 角色任务的续跑与停止 (原版无独立计划暂停); MRelay 另有计划的逐步执行与接管 | runtime/service.py:1194; runtime/service.py:3619 | 无 | 🟡 | plan.run_next (ui/catalog.py:120); plan.pause (:121); plan.resume (:122); plan.takeover (:123) |
+| 任务续跑与停止 | 角色任务的续跑与停止 (原版无独立计划暂停); MRelay 另有计划的逐步执行与接管 | runtime/service.py:1194; runtime/service.py:3619 | 无 | 🟡 | plan.run_next/pause/resume/takeover 只覆盖计划步骤; 角色任务续跑属于团队模块 (第四节), 未移植 |
 | 计划回放 | 按步骤回放已执行计划 | visibility/replay_timeline.py:1 | 无 | ✅ | plan.replay (ui/catalog.py:124) |
-| 计划存为 Markdown | 把计划导出为文件 | runtime/service.py:4402 | 本机 (写文件) | ❌ | 无对应 (mcp.export_report 导出的是场景报告, ui/catalog.py:155) |
-| 提问卡片 (ask_user) | 模型结构化提问, 用户选择答案 | tools/question_tools.py:24; tools/question_tools.py:299; runtime/service.py:3838 | 无 | ❌ | 无对应 (conversation/logic.py:51 仅存问答记录) |
-| 跳过 / 取消提问 | 跳过或取消一个待答问题 | runtime/service.py:3886; runtime/service.py:3896 | 无 | 🟡 | conversation.cancel 取消整个提问 (ui/catalog.py:129) |
-| 待办清单 | 模型维护 todo 列表 | tools/todo_tools.py:17; tools/todo_tools.py:235 | 无 | ❌ | 无对应 |
-| 检查点续跑 | 运行因忙碌或无进展在检查点暂停后, 自动或手动续跑 | runtime/service.py:3699; tools/todo_tools.py:48; runtime/service.py:3715 | 云端: 模型供应商 (续跑时) | 🟡 | checkpoint.create / checkpoint.restore 为场景快照 (ui/catalog.py:167-168), 不是续跑机制 |
-| 确认未完成内容 | 对未完成回合做确认 | runtime/service.py:3134 | 无 | ❌ | 无对应 |
+| 计划存为 Markdown | 把计划导出为文件 | runtime/service.py:4402 | 本机 (写文件) | ✅ | plan.export_markdown (agent/ops.py:_export_markdown; 写入 .mrelay/plans/<编号>.md) |
+| 提问卡片 (ask_user) | 模型结构化提问, 用户选择答案 | tools/question_tools.py:24; tools/question_tools.py:299; runtime/service.py:3838 | 无 | ✅ | question.ask (agent, 只记录, 不改场景) 与 question.answer; 面板提问卡 (ui/agent.py:draw_questions); 计划有待答提问时不能批准或执行 (agent/ops.py:_wait_for_answers); 存于 .mrelay/questions.json (agent/questions.py) |
+| 跳过 / 取消提问 | 跳过或取消一个待答问题 | runtime/service.py:3886; runtime/service.py:3896 | 无 | ✅ | question.skip (agent/ops.py:_question_skip); 面板提问卡按钮 |
+| 待办清单 | 模型维护 todo 列表 | tools/todo_tools.py:17; tools/todo_tools.py:235 | 无 | ❌ | 未移植: 待办由模型通过工具维护, 本机模型无工具调用循环 (第一节单回合循环未移植工具) |
+| 检查点续跑 | 运行因忙碌或无进展在检查点暂停后, 自动或手动续跑 | runtime/service.py:3699; tools/todo_tools.py:48; runtime/service.py:3715 | 云端: 模型供应商 (续跑时) | 🟡 | 未移植续跑: checkpoint.create/restore 仍是场景快照; 续跑依赖角色任务 (第四节) |
+| 确认未完成内容 | 对未完成回合做确认 | runtime/service.py:3134 | 无 | ❌ | 未移植: 依赖原版未完成回合的状态机 (runtime/service.py:3134); MRelay 回合失败后保留草稿与排队消息 |
 
 ## 三、审批与权限
 
