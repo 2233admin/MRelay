@@ -9,6 +9,7 @@ from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
+from .core import requests_gate
 from .core.ops import REGISTRY
 from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
 from .generation import ops as _generation_ops  # noqa: F401  registers operations
@@ -26,6 +27,7 @@ from .shots import ops as _shots_ops  # noqa: F401  registers operations
 
 def register():
     prefs.register()
+    requests_gate.configure(prefs.egress_policy)
     effects.apply(REGISTRY)
     _runtime.set_runtime(prefs.runtime())
     _scene_ops.register()
@@ -34,10 +36,16 @@ def register():
     interaction_ops.register()
     operators.register()
     ui.register()
+    from . import infheart
+
+    infheart.register()
     _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
 
 
 def unregister():
+    from . import infheart
+
+    infheart.unregister()
     mcp_ops.shutdown()
     ui.unregister()
     operators.unregister()
@@ -46,4 +54,5 @@ def unregister():
     _space_map.unregister()
     _scene_ops.unregister()
     _runtime.set_runtime(None)
+    requests_gate.configure(None)
     prefs.unregister()
