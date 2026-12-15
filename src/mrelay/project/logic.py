@@ -41,6 +41,9 @@ def _save(folder: Path, item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+save_job = _save
+
+
 def read_job(root: Path, ident: str) -> dict[str, Any]:
     return json.loads((job_folder(root, ident) / "job.json").read_text(encoding="utf-8"))
 

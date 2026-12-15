@@ -45,10 +45,10 @@ MRelay 对照依据：`/home/claude/inventory/mrelay_ops.tsv`、`/home/claude/mr
 
 | 能力 | 说明 | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 资产库快照与导入 | 按资产拖放数据做库快照，资产传输与校验 | src/utils/asset_library_snapshot.py:20-64；src/utils/asset_transfer.py:33-49 | 无 | 🟡 | project.import_file、project.ingest_inbox（src/mrelay/ui/catalog.py:42；ui/project.py:62）；拖进场景未做（功能完整性对照.md:13 缺拖放） |
-| 放入场景并贴到表面 | 资产按法线或高度贴到表面，并约束到地面 | src/utils/placement_alignment.py:29-47；src/utils/ground_place.py:28 | 无 | 🟡 | project.place_asset（src/mrelay/agent/skills/actions.py:19）；geometry.place_on_surface（src/mrelay/geometry/ops.py:408）功能完整性对照.md:17 🟡 |
-| 点云与笔画拾取 | 对点云和蜡笔数据做最近点命中 | src/utils/point_pick.py:36-84 | 无 | ❌ | 功能完整性对照.md:20 点云 ❌ |
-| 剪贴板图片 | 读取剪贴板图片并存为文件 | src/utils/clipboard.py:64-127 | 无 | ❌ | 剪贴板入库未做（功能完整性对照.md:13 缺剪贴板）；src/mrelay/ui/common.py:154 只复制 MCP 配置 |
+| 资产库快照与导入 | 按资产拖放数据做库快照，资产传输与校验 | src/utils/asset_library_snapshot.py:20-64；src/utils/asset_transfer.py:33-49 | 无 | ✅ | project.import_file、project.ingest_inbox、library.bundle_import；拖入视口 library.drop |
+| 放入场景并贴到表面 | 资产按法线或高度贴到表面，并约束到地面 | src/utils/placement_alignment.py:29-47；src/utils/ground_place.py:28 | 无 | ✅ | project.place_asset（align 与光标贴地）；library.drop 复用 |
+| 点云与笔画拾取 | 对点云和蜡笔数据做最近点命中 | src/utils/point_pick.py:36-84 | 无 | ❌ | 未移植：点云拾取不在 M10 范围 |
+| 剪贴板图片 | 读取剪贴板图片并存为文件 | src/utils/clipboard.py:64-127 | 无 | ❌ | 未移植：剪贴板入库不在 M10 范围 |
 | 图片上传前处理 | 检查图片 MIME、生成上传对象 | src/utils/image_processor.py:54-69 | 无（上传由生成模块发起） | 🟡 | 图像处理 lookdev.grade_image（功能完整性对照.md:29 🟡） |
 | 画板比例预设 | 21:9、16:9、9:16、4:3、3:4 等像素与实物尺寸 | src/config/whiteboard_presets.py:1-32 | 无 | 🟡 | sheet.new（src/mrelay/ui/project.py:87）；功能完整性对照.md:16 画板 🟡 |
 | 电脑操作组件 | 用 pip 在 Blender 私有目录安装 cua-driver 组件 | src/utils/computer_use_deps.py:478-482；src/ops/agent_computer_use.py:25 | 云端：pip 索引（见 P20） | ❌ | 无对应 |

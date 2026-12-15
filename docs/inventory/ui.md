@@ -79,20 +79,20 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 
 | 能力 | 说明 | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 历史面板 | 生成结果的浏览、筛选与网格预览 | src/studio/panels/history_panel.py:819 | 本机 | 🟡 | 资产与历史面板，无任务列表；`project.import_result` (catalog.py:45) |
-| 资产库浏览 | 卡片网格、搜索与筛选的资产库 | src/studio/component/asset_browser.py:182 | 本机 | 🟡 | 资产与历史面板；放入场景仅 agent 可调用；`project.import_result` (catalog.py:45)、`project.place_asset` (mrelay_ops.tsv:90，未绘制) |
-| 资产检查器 | 单个或批量编辑名称与信息，并执行操作 | src/studio/component/asset_inspector.py:92 | 本机 | ❌ | 无 |
-| 资产快速预览（Quick Look） | 临时的工作台预览 | src/studio/component/asset_quick_look.py:26 | 本机 | ❌ | 无 |
-| 资产详情视图 | 居中展示资产详情，不弹模态 | src/studio/component/asset_viewer.py:61 | 本机 | ❌ | 无 |
-| 资产标签管理 | 标签选择与集中管理 | src/studio/component/asset_tags.py:19 | 本机 | ❌ | 无 |
+| 历史面板 | 生成结果的浏览、筛选与网格预览 | src/studio/panels/history_panel.py:819 | 本机 | 🟡 | library.history 版本列表；生成任务列表未变 |
+| 资产库浏览 | 卡片网格、搜索与筛选的资产库 | src/studio/component/asset_browser.py:182 | 本机 | ✅ | 资产库面板（UIList，缩略图、筛选、最近移除） |
+| 资产检查器 | 单个或批量编辑名称与信息，并执行操作 | src/studio/component/asset_inspector.py:92 | 本机 | ❌ | 未移植：批量编辑走 library.rename / library.tag 对话框，无检查器窗口 |
+| 资产快速预览（Quick Look） | 临时的工作台预览 | src/studio/component/asset_quick_look.py:26 | 本机 | ❌ | 未移植：没有临时预览窗口 |
+| 资产详情视图 | 居中展示资产详情，不弹模态 | src/studio/component/asset_viewer.py:61 | 本机 | ❌ | 未移植：没有详情视图 |
+| 资产标签管理 | 标签选择与集中管理 | src/studio/component/asset_tags.py:19 | 本机 | ✅ | library.tag；标签显示在资产行上 |
 | 资产 AI 视觉打标 | 调用视觉模型生成标签，经确认后逐项审阅 | src/studio/component/asset_tagging.py:33 | 云端 | ❌ | 无 |
 | 资产 AI 命名审核 | 调用模型生成名称，冻结批次后可整批撤销 | src/studio/component/asset_naming.py:36 | 云端 | ❌ | 无 |
 | 资产批量导入 | 经事务化导入器批量导入文件 | src/studio/component/asset_import.py:54 | 本机 | ✅ | 导入文件与收取 inbox；`project.import_file` (catalog.py:42)、`project.ingest_inbox` (catalog.py:41) |
-| 资产导出 | 将所选资产导出到文件夹或 ZIP | src/studio/component/asset_export.py:29 | 本机 | 🟡 | 仅保存所选网格（GLB），无批量 ZIP 或文件夹导出；`project.snapshot` (catalog.py:43) |
-| 资产回收与清除确认 | 资产库内的回收与彻底清除确认 | src/studio/component/asset_lifecycle.py:32 | 本机 | ❌ | 无 |
-| 资产移动到其他库 | 移动资产时的进度对话框 | src/studio/component/asset_library_move_dialog.py:21 | 本机 | ❌ | 无 |
+| 资产导出 | 将所选资产导出到文件夹或 ZIP | src/studio/component/asset_export.py:29 | 本机 | ✅ | library.export：文件夹或 zip |
+| 资产回收与清除确认 | 资产库内的回收与彻底清除确认 | src/studio/component/asset_lifecycle.py:32 | 本机 | ✅ | library.remove / restore；library.purge 需勾选确认 |
+| 资产移动到其他库 | 移动资产时的进度对话框 | src/studio/component/asset_library_move_dialog.py:21 | 本机 | 🟡 | library.export（zip）与 library.bundle_import；无进度对话框，不原地移动 |
 | 参考图选取器 | 在共享资产库窗口中挑选参考 | src/studio/component/asset_picker.py:18 | 本机 | ❌ | 无 |
-| 资产筛选条件 | 顶部条件条与锚定菜单的筛选 | src/studio/component/asset_filters.py:47 | 本机 | ❌ | 无 |
+| 资产筛选条件 | 顶部条件条与锚定菜单的筛选 | src/studio/component/asset_filters.py:47 | 本机 | ✅ | 资产库面板的搜索与类型筛选 |
 | 颜色标签 | 按颜色标记、筛选与分配卡片 | src/studio/gui/components/color_tags.py:1 | 本机 | ❌ | 无 |
 | 在线生成历史 | 云端生成记录的浏览与下载 | src/studio/component/online_history_window.py:32 | 云端 | 🟡 | 仅查询云端任务，无历史浏览窗口；`generation.cloud_fetch` (catalog.py:93) |
 | 卡片库（提示词卡与个人卡组） | 新建、发送、移除卡牌 | src/studio/component/card_library.py:72 | 本机 | ✅ | 卡牌面板；`cards.save` (catalog.py:143)、`cards.send` (catalog.py:144)、`cards.remove` (catalog.py:145) |
@@ -100,7 +100,7 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 | 提示词文本动作 | 改写、翻译、存为卡片（调用模型） | src/studio/component/card_text_actions.py:45 | 云端 | ❌ | 无 |
 | 卡牌执行计费确认 | 按次计费的卡牌运行前显式确认 | src/studio/component/card_agent_charge.py:9 | 云端 | ❌ | 无 |
 | 翻译校对工作台 | 译文逐行校对，定位界面文字 | src/studio/component/translation_workbench.py:44 | 本机 | ❌ | 无 |
-| 主题库 | 主题集合浏览，独立于生成 | src/studio/component/theme_library.py:17 | 本机 | ❌ | 无 |
+| 主题库 | 主题集合浏览，独立于生成 | src/studio/component/theme_library.py:17 | 本机 | 🟡 | 资产库面板的集合列表（含主题集合）；主题生成面板未移植 |
 | 主题生成 | 左侧生成器，产出主题 | src/studio/component/theme_generation.py:40 | 云端 | ❌ | 无 |
 | 材质生成 | 为一个模型生成新材质，支持版本与对比 | src/studio/component/material_generation_panel.py:127 | 云端 | 🟡 | 仅导出无缝底色与 PBR 贴图（本地），无材质生成；`lookdev.make_texture` (catalog.py:96) |
 | 无缝贴图生成 | 提示词生成可平铺的 PBR 贴图 | src/studio/component/seamless_texture_form.py:115 | 云端 | 🟡 | 仅导出本地贴图；`lookdev.make_texture` (catalog.py:96) |
@@ -111,14 +111,14 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 
 | 能力 | 说明 | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 资产拖拽 | 在参考区、场景与资产库之间拖拽资产 | src/studio/gui/asset_drag.py:230 | 本机 | ❌ | 无 |
+| 资产拖拽 | 在参考区、场景与资产库之间拖拽资产 | src/studio/gui/asset_drag.py:230 | 本机 | 🟡 | 视口拖入（library.drop）；参考区与资产库之间拖拽未做 |
 | 提示词拖拽 | 文字卡片拖入输入框 | src/studio/gui/prompt_drag.py:189 | 本机 | ❌ | 无 |
 | 历史结果吸附到参考格 | 拖拽历史结果到参考格，带吸附与落点动画 | src/studio/gui/drag_snap.py:174 | 本机 | ❌ | 无 |
-| 拖入场景落地 | 释放时按表面对齐放置，并显示落点预览 | src/studio/gui/scene_drop_placement.py:1 | 本机 | 🟡 | 放入场景并贴到表面仅 agent 可调用；`project.place_asset` (mrelay_ops.tsv:90，未绘制) |
+| 拖入场景落地 | 释放时按表面对齐放置，并显示落点预览 | src/studio/gui/scene_drop_placement.py:1 | 本机 | 🟡 | library.drop 在 3D 光标处贴地；没有释放位置预览 |
 | 多视图参考分发 | 一组资产按顺序分发到多个空参考位 | src/studio/gui/multiview_reference_drop.py:27 | 本机 | ❌ | 无 |
 | 参考图列表 | 缩略图网格，悬停预览，末格添加 | src/studio/component/reference_image_strip.py:108 | 本机 | 🟡 | 参考画板可添加图片，无按生成分组的参考列表；`sheet.add_image` (catalog.py:50) |
 | 局部参考（点与区域） | 在场景中拾取点或区域作为参考 | src/studio/component/local_reference_ui.py:60 | 本机 | ❌ | 无 |
-| @ 引用选择器 | 在提示词或 Agent 模式中 @ 选择参考 | src/studio/gui/mention_picker.py:116 | 本机 | ❌ | 无 |
+| @ 引用选择器 | 在提示词或 Agent 模式中 @ 选择参考 | src/studio/gui/mention_picker.py:116 | 本机 | 🟡 | library.prompt_refs 解析 @ 引用；没有选择弹窗 |
 
 ### 七、生成面板
 

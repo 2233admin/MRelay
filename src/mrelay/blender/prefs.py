@@ -56,6 +56,12 @@ class Preferences(bpy.types.AddonPreferences):
     mcp_port: bpy.props.IntProperty(
         name="MCP 端口", default=0, min=0, max=65535, description="0 表示由系统分配"
     )
+    autosave_enabled: bpy.props.BoolProperty(
+        name="自动保存恢复副本",
+        default=True,
+        description="定时把当前场景写入项目目录的 .mrelay/autosave，供崩溃后恢复",
+    )
+    autosave_interval: bpy.props.IntProperty(name="自动保存间隔（秒）", default=120, min=30, max=3600)
     permission_tier: bpy.props.EnumProperty(
         name="Agent 权限",
         items=[
@@ -80,6 +86,8 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "mcp_enabled")
         col.prop(self, "mcp_port")
         col.prop(self, "permission_tier")
+        col.prop(self, "autosave_enabled")
+        col.prop(self, "autosave_interval")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
 
 
@@ -111,6 +119,10 @@ def llm_port() -> int:
 
 def permission_tier() -> str:
     return get().permission_tier
+
+
+def autosave_settings() -> tuple[bool, float]:
+    return bool(get().autosave_enabled), float(get().autosave_interval)
 
 
 def log_dir() -> Path:

@@ -90,12 +90,19 @@ _LOADERS = {
 }
 
 
+def _current_scene(context):
+    """The window's scene; in background runs without a window, the context scene."""
+    return context.window.scene if context.window else context.scene
+
+
 def _import_result(context, values):
     path = logic.importable_result(prefs.project_root(), values["job"])
     suffix = path.suffix.lower()
-    original = context.window.scene
+    original = _current_scene(context)
     before = set(bpy.data.objects)
     if values["separate"]:
+        if context.window is None:
+            raise ValueError("另建场景需要一个窗口")
         context.window.scene = bpy.data.scenes.new("Relay · " + path.stem)
     try:
         if suffix in logic.IMAGES:
@@ -103,13 +110,13 @@ def _import_result(context, values):
             obj = bpy.data.objects.new(path.stem, None)
             obj.empty_display_type = "IMAGE"
             obj.data = image
-            context.window.scene.collection.objects.link(obj)
+            _current_scene(context).collection.objects.link(obj)
         elif "FINISHED" not in _LOADERS[suffix](str(path)):
             raise RuntimeError("导入已取消")
-        context.window.scene["mrelay_last_source"] = f"{values['job']} · {path.name}"
+        _current_scene(context)["mrelay_last_source"] = f"{values['job']} · {path.name}"
     except Exception:
         if values["separate"]:
-            failed = context.window.scene
+            failed = _current_scene(context)
             context.window.scene = original
             bpy.data.scenes.remove(failed)
         raise

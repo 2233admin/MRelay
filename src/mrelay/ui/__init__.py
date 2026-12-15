@@ -9,9 +9,15 @@ import contextlib
 
 
 def panels() -> tuple[type, ...]:
-    from . import agent, production, project, services
+    from . import agent, library, production, project, services
 
-    return (*project.classes, *production.classes, *agent.classes, *services.classes)
+    return (
+        *project.classes,
+        *library.PANELS,
+        *production.classes,
+        *agent.classes,
+        *services.classes,
+    )
 
 
 def _reload_logs(*_args):
@@ -32,11 +38,12 @@ def _first_load():
 def register():
     import bpy
 
-    from . import common, menu
+    from . import common, library, menu
 
     common.register()
     for cls in panels():
         bpy.utils.register_class(cls)
+    library.register()
     menu.register()
     bpy.app.handlers.load_post.append(bpy.app.handlers.persistent(_reload_logs))
     bpy.app.timers.register(_first_load, first_interval=0.1)
@@ -45,13 +52,14 @@ def register():
 def unregister():
     import bpy
 
-    from . import common, menu
+    from . import common, library, menu
 
     if bpy.app.timers.is_registered(_first_load):
         bpy.app.timers.unregister(_first_load)
     if _reload_logs in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_reload_logs)
     menu.unregister()
+    library.unregister()
     for cls in reversed(panels()):
         bpy.utils.unregister_class(cls)
     common.unregister()

@@ -92,6 +92,32 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("generation.cloud_send", "确认并发送", "CHECKMARK"),
         _e("generation.cloud_fetch", "查询云端任务", "IMPORT"),
     ),
+    "library": (
+        _e("library.favorite#on", "收藏", "SOLO_ON", favorite=True),
+        _e("library.favorite#off", "取消收藏", "SOLO_OFF", favorite=False),
+        _e("library.tag", "编辑标签", "BOOKMARKS"),
+        _e("library.remove", "移入最近移除", "TRASH"),
+        _e("library.restore", "恢复", "LOOP_BACK"),
+        _e("library.purge", "彻底删除", "X"),
+        _e("library.thumbnail", "生成缩略图", "IMAGE_DATA", size=256),
+        _e("library.rename", "批量改名", "SORTALPHA"),
+        _e("library.rename_undo", "撤销上次改名", "LOOP_BACK"),
+        _e("library.export#folder", "导出所选", "EXPORT", mode="FOLDER"),
+        _e("library.export#zip", "打包导出", "PACKAGE", mode="ZIP"),
+        _e("library.bundle_import", "从资产包导入", "IMPORT"),
+        _e("library.relink", "重新连接丢失文件", "LINKED"),
+        _e("library.collection_create", "新建集合", "NEWFOLDER"),
+        _e("library.collection_add", "加入集合", "ADD", remove=False),
+        _e("library.collection_add#remove", "移出集合", "REMOVE", remove=True),
+        _e("library.collection_delete", "删除集合", "TRASH"),
+        _e("library.save_version", "另存为新版本", "FILE_NEW"),
+        _e("library.history", "版本历史", "RECOVER_LAST"),
+        _e("library.reuse_params", "复用参数", "PRESET"),
+        _e("library.retry", "重新生成", "FILE_REFRESH"),
+        _e("library.theme_create", "新建主题集合", "MATERIAL"),
+        _e("library.theme_assemble", "装配计划条目", "MESH_CUBE"),
+        _e("library.autosave", "立即写入恢复副本", "FILE_BACKUP"),
+    ),
     "texture": (
         _e("lookdev.make_texture#tile", "导出无缝底色", "TEXTURE", kind="tile"),
         _e("lookdev.make_texture#pbr", "导出 PBR 贴图", "MATERIAL", kind="pbr"),
@@ -187,6 +213,17 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
 # Parameters the panels fill in at draw time from the scene, a list selection or the runs log.
 PASSED: dict[str, tuple[str, ...]] = {
     "project.import_result": ("job",),
+    **{
+        f"library.{name}": ("ids",)
+        for name in ("favorite", "tag", "remove", "restore", "purge", "thumbnail", "export", "rename")
+    },
+    "library.collection_add": ("ids", "collection"),
+    "library.collection_delete": ("collection",),
+    "library.save_version": ("source",),
+    "library.history": ("source",),
+    "library.reuse_params": ("source",),
+    "library.retry": ("source",),
+    "library.theme_assemble": ("collection",),
     "scene.switch": ("scene",),
     "shots.preview_range": ("camera",),
     "shots.cut": ("camera",),
@@ -207,6 +244,7 @@ ENTRIES: dict[str, Entry] = {e.key: e for entries in SECTIONS.values() for e in 
 EXPECTED: frozenset[str] = frozenset(e.id for e in ENTRIES.values())
 MODULE_OF_PREFIX = {
     "project": "project",
+    "library": "project",
     "scene": "scene",
     "sheet": "scene",
     "geometry": "geometry",
@@ -235,6 +273,12 @@ NATIVE = frozenset({"wm.path_open"})
 NOT_DRAWN = frozenset(
     {
         "project.list_jobs",
+        "library.list",
+        "library.compare",
+        "library.prompt_refs",
+        "library.inbox_pending",
+        "library.collection_rename",
+        "library.drop",
         "scene.list",
         "scene.save_card",
         "scene.remove_card",
