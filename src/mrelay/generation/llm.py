@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -187,3 +188,127 @@ def _content(answer: Any) -> str:
 
 def remote_allowed(policy: egress.Policy, url: str) -> bool:
     return (urlsplit(url).hostname or "", "llm.chat") in policy.standing
+
+
+def parse_sse(chunks: Iterable[bytes]) -> Iterator[str]:
+    """Text deltas of an OpenAI-style event stream. Lines may split across chunks; [DONE] ends it."""
+    buffer = b""
+    for chunk in chunks:
+        buffer += chunk
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            text = line.strip().decode("utf-8", "replace")
+            if not text.startswith("data:"):
+                continue
+            payload = text[5:].strip()
+            if payload == "[DONE]":
+                return
+            try:
+                event = json.loads(payload)
+                delta = event["choices"][0]["delta"].get("content")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                raise ServiceError("流式回复格式无效") from None
+            if isinstance(delta, str) and delta:
+                yield delta
+
+
+def _stream_post(
+    policy: egress.Policy,
+    url: str,
+    *,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    cancel: threading.Event | None,
+    timeout: float,
+    connect: Any = None,
+) -> Iterator[str]:
+    data = json.dumps(body, ensure_ascii=False).encode()
+    extra = {} if connect is None else {"connect": connect}
+    chunks = egress.stream(
+        policy,
+        "POST",
+        url,
+        feature="llm.chat",
+        body=data,
+        headers={"Content-Type": "application/json", **headers},
+        timeout=timeout,
+        max_bytes=MAX_BYTES,
+        cancel=cancel,
+        **extra,
+    )
+    return _translate(parse_sse(chunks))
+
+
+def _translate(deltas: Iterator[str]) -> Iterator[str]:
+    try:
+        yield from deltas
+    except egress.StreamFailed as error:
+        raise ServiceError(f"LLM 服务 HTTP {error.status}") from None
+
+
+def chat_stream(
+    policy: egress.Policy,
+    port: int,
+    *,
+    model: str,
+    system: str,
+    user: str,
+    cancel: threading.Event | None = None,
+    max_tokens: int = 1024,
+    timeout: float = 120.0,
+    connect: Any = None,
+) -> Iterator[str]:
+    """Text deltas from the local service. Checks run when called; cancel stops between deltas."""
+    if not model or not 1 <= max_tokens <= 8192:
+        raise ServiceError("模型名为空或 max_tokens 超出范围")
+    body = {
+        "model": model,
+        "stream": True,
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    return _stream_post(
+        policy,
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        body=body,
+        headers={},
+        cancel=cancel,
+        timeout=timeout,
+        connect=connect,
+    )
+
+
+def remote_chat_stream(
+    policy: egress.Policy,
+    base_url: str,
+    api_key: str,
+    *,
+    model: str,
+    system: str,
+    user: str,
+    cancel: threading.Event | None = None,
+    max_tokens: int = 1024,
+    timeout: float = 120.0,
+    connect: Any = None,
+) -> Iterator[str]:
+    """Text deltas from a remote OpenAI-compatible service; needs the standing permission."""
+    if not model or not 1 <= max_tokens <= 8192:
+        raise ServiceError("模型名为空或 max_tokens 超出范围")
+    key = _key(api_key)
+    body = {
+        "model": model,
+        "stream": True,
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    return _stream_post(
+        policy,
+        base_url.rstrip("/") + "/chat/completions",
+        body=body,
+        headers={"Authorization": "Bearer " + key},
+        cancel=cancel,
+        timeout=timeout,
+        connect=connect,
+    )
