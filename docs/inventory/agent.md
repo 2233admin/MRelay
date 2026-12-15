@@ -23,7 +23,7 @@
 | 会话列表与历史 | 列出、搜索历史会话 | runtime/service.py:610; runtime/service.py:770; sessions/history_query.py:1 | 无 | ✅ | conversation.search (ui/catalog.py:130); conversation/logic.py:95 search |
 | 新建会话 | 新建一个对话 | runtime/service.py:968 | 无 | ✅ | conversation.new (ui/catalog.py:127) |
 | 恢复会话 | 打开历史会话继续 | ui/session_history.py:1; runtime/service.py:719 | 无 | ✅ | conversation.resume (ui/catalog.py:131) |
-| 草稿保存 | 保存输入框草稿与附件引用 | runtime/service.py:812; runtime/service.py:840 | 无 | 🟡 | conversation.save_input 保存输入框文字 (conversation/ops.py:_save_input); 附件引用待第九节 |
+| 草稿保存 | 保存输入框草稿与附件引用 | runtime/service.py:812; runtime/service.py:840 | 无 | ✅ | conversation.save_input 保存输入框文字; 附件引用随会话保存 (conversation/logic.py:attachments) |
 | 重命名 / 置顶 / 归档 | 修改会话标题与状态 | runtime/service.py:782; runtime/service.py:792; runtime/service.py:801 | 无 | ✅ | conversation.rename / conversation.pin / conversation.archive (conversation/ops.py); 归档默认不出现在 conversation.search |
 | 删除会话 | 预览后删除会话及其子会话 | runtime/service.py:1434; runtime/service.py:1461; runtime/service.py:1464 | 无 | ✅ | conversation.delete (conversation/ops.py:_delete; 需勾选确认; 结果给出轮数; 原版子会话不存在于 MRelay) |
 | 会话续接到当前项目 | 把历史会话接入当前打开的文件 | runtime/service.py:702; runtime/service.py:719; project_handoff.py:1 | 无 | ❌ | 无对应 |
@@ -164,11 +164,11 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 附件管理 | 会话附件身份、元数据与持久化副本 | attachments.py:1; sessions/attachment_storage.py:1 | 本机 | 🟡 | project.import_file (ui/catalog.py:42); 无会话附件概念 |
-| 附件引用与选择 | 输入框中的附件引用与选择器 | ui/attachment_mentions.py:1; attachment_references.py:1 | 无 | ❌ | 无对应 |
-| 图片传输方式 | base64 内联或先上传 OSS 后给 URL, 默认 base64 | attachment_transport.py:1; config.py:67-69; config.py:2441-2443 | 云端: 模型供应商 (base64) 或账号 OSS (url) | ❌ | 无对应 |
-| 附件上传到账号 OSS | URL 传输时把附件上传到插件账号的存储 | official_attachment_uploader.py:56-59 | 云端: 插件账号 OSS | ❌ | 无对应 |
-| 图片被拒后跳过 | 模型拒绝的图片从后续轮次中移除 | image_guard.py:1 | 无 | ❌ | 无对应 |
+| 附件管理 | 会话附件身份、元数据与持久化副本 | attachments.py:1; sessions/attachment_storage.py:1 | 本机 | ✅ | conversation.attach / conversation.detach: 复制到 .mrelay/attachments/<会话>/ 并记入会话 (conversation/logic.py:attach); 文本附件随下一条提问读取, 其余只给路径 |
+| 附件引用与选择 | 输入框中的附件引用与选择器 | ui/attachment_mentions.py:1; attachment_references.py:1 | 无 | ✅ | 面板文件选择 (conversation.attach 的 source 路径参数) 与附件列表 (ui/agent.py); 未移植输入框内 @ 引用 (Blender 面板无文本补全) |
+| 图片传输方式 | base64 内联或先上传 OSS 后给 URL, 默认 base64 | attachment_transport.py:1; config.py:67-69; config.py:2441-2443 | 云端: 模型供应商 (base64) 或账号 OSS (url) | ❌ | 未移植: 本机 LLM 调用为纯文本消息 (generation/llm.py:chat), 图片以路径提示给出, 不作为图像发送; 需多模态供应商支持后再做 |
+| 附件上传到账号 OSS | URL 传输时把附件上传到插件账号的存储 | official_attachment_uploader.py:56-59 | 云端: 插件账号 OSS | ❌ | 不移植（规则 3 删除）: 账号存储上传属于账号与云端同步路径 |
+| 图片被拒后跳过 | 模型拒绝的图片从后续轮次中移除 | image_guard.py:1 | 无 | ❌ | 未移植: 依赖图片作为模型输入, 当前不发送图片内容 (见图片传输方式) |
 
 ## 十、记忆
 

@@ -167,6 +167,12 @@ class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
         row.enabled = state["busy"]
         if record is not None and record["pending"]:
             op(layout, "conversation.withdraw")
+        if record is not None:
+            for item in record.get("attachments", []):
+                row = layout.row(align=True)
+                row.label(text=item["name"], icon="FILE")
+                op(row, "conversation.detach", attachment=item["id"])
+            op(layout, "conversation.attach")
         last = len(record["turns"]) - 1 if record else -1
         if last >= 0:
             row = layout.row(align=True)

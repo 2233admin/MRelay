@@ -17,12 +17,20 @@ from typing import Any
 
 from ..agent import acp_client
 from ..agent.runtime import Runtime
+from ..core.ops import project_path
 from . import history_query, queued_messages
 
 MAX_FILE = 16 * 1024**2
 MAX_QUESTION = 8192
 MAX_TITLE = 64
 MAX_CUSTOM = 400
+MAX_ATTACHMENTS = 16
+MAX_ATTACHMENT_BYTES = 16 * 1024**2
+MAX_ATTACHMENT_TEXT = 8000
+TEXT_SUFFIXES = frozenset(
+    {".txt", ".md", ".json", ".csv", ".tsv", ".py", ".yaml", ".yml", ".toml", ".xml", ".log", ".glsl"}
+)
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOCAL_PROFILE = hashlib.sha256(b"local-llm").hexdigest()
 STYLE_NOTES = {"简洁": "回答要简洁，先给结论。", "详细": "回答要详细，分步骤说明。"}
@@ -96,6 +104,7 @@ def new_record(profile: str = _LOCAL_PROFILE) -> dict[str, Any]:
         "language": "",
         "custom": "",
         "input": "",
+        "attachments": [],
     }
 
 
@@ -175,6 +184,52 @@ def reply_brief(record: dict[str, Any]) -> str:
         record.get("custom", ""),
     ]
     return "\n".join(part for part in parts if part)
+
+
+def attachment_kind(name: str) -> str:
+    suffix = Path(name).suffix.lower()
+    if suffix in TEXT_SUFFIXES:
+        return "text"
+    if suffix in IMAGE_SUFFIXES:
+        return "image"
+    return "file"
+
+
+def attach(root: Path, ident: str, source: Path) -> dict[str, Any]:
+    """Copy a file into the project's attachment folder for this conversation; the copy is what is read later."""
+    source = Path(source).expanduser()
+    if not source.is_file() or source.is_symlink():
+        raise ValueError("附件必须是一个普通文件")
+    size = source.stat().st_size
+    if size > MAX_ATTACHMENT_BYTES:
+        raise ValueError("附件超过 16 MiB")
+    item = {
+        "id": uuid.uuid4().hex,
+        "name": source.name[:128],
+        "kind": attachment_kind(source.name),
+        "size": size,
+    }
+    target = project_path(
+        Path(".mrelay") / "attachments" / ident / f"{item['id']}-{item['name']}", Path(root)
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(source.read_bytes())
+    item["path"] = target.relative_to(Path(root).resolve()).as_posix()
+    return item
+
+
+def attachment_context(root: Path, attachments: list[dict[str, Any]]) -> str:
+    """Text attachments are read and quoted; images and other files are named, not read."""
+    blocks = []
+    for item in attachments:
+        if item["kind"] == "text":
+            text = (Path(root) / item["path"]).read_text(encoding="utf-8", errors="replace")
+            blocks.append(f"[附件 {item['name']}]\n{text[:MAX_ATTACHMENT_TEXT]}")
+        else:
+            blocks.append(
+                f"[附件 {item['name']}] 路径：{item['path']}（{item['kind']}，本机文本模型不读取其内容）"
+            )
+    return "\n".join(blocks)
 
 
 def transcript(record: dict[str, Any], limit: int = 8000) -> str:

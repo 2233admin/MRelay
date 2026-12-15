@@ -320,6 +320,40 @@ def test_held_back_run_becomes_card_and_approval_runs_it(env):
     assert approvals.pending(audit.read(env.log_path)) == []
 
 
+def test_attachments_copy_quote_then_clear_on_send(env, tmp_path):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    notes = tmp_path / "notes.txt"
+    notes.write_text("材料正文", encoding="utf-8")
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"\x89PNG")
+    added = run("conversation.attach", {"source": str(notes)}, env)
+    assert added.ok
+    assert run("conversation.attach", {"source": str(picture)}, env).ok
+    record = convo.load(env.project_root, cid)
+    kinds = {item["name"]: item["kind"] for item in record["attachments"]}
+    assert kinds == {"notes.txt": "text", "shot.png": "image"}
+    copied = env.project_root / record["attachments"][0]["path"]
+    assert copied.is_file() and copied.read_text(encoding="utf-8") == "材料正文"
+    assert run("conversation.send", {"text": "看附件", "scene_info": False, "reference": ""}, env).ok
+    _settle(cid)
+    record = convo.load(env.project_root, cid)
+    assert "材料正文" in record["turns"][0]["context"] and "shot.png" in record["turns"][0]["context"]
+    assert record["attachments"] == []
+    assert not run("conversation.detach", {"attachment": "nope"}, env).ok
+
+
+def test_detach_removes_the_copy(env, tmp_path):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    source = tmp_path / "data.csv"
+    source.write_text("a,b\n1,2\n", encoding="utf-8")
+    run("conversation.attach", {"source": str(source)}, env)
+    item = convo.load(env.project_root, cid)["attachments"][0]
+    copy = env.project_root / item["path"]
+    assert copy.is_file()
+    assert run("conversation.detach", {"attachment": item["id"]}, env).ok
+    assert not copy.exists() and convo.load(env.project_root, cid)["attachments"] == []
+
+
 def test_schedule_add_due_run_remove(env):
     ident = run(
         "scheduling.add",

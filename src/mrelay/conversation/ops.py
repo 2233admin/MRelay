@@ -53,11 +53,40 @@ def _send(ctx, v):
         if scene.ok:
             parts.append(json.dumps(scene.outputs, ensure_ascii=False))
     chat = _open(rt, ident)
+    attached = chat.record.get("attachments", [])
+    if attached:
+        parts.append(logic.attachment_context(rt.project_root, attached))
     state = chat.send(v["text"], "\n".join(parts))
+    if attached:
+        chat.update(attachments=[])
     if state == "queued":
         waiting = len(chat.record["pending"])
         return Result(True, f"已排队，第 {waiting} 条", {"session": ident, "queued": waiting})
     return Result(True, "已开始回复", {"session": ident})
+
+
+def _attach(ctx, v):
+    rt = runtime_mod.current()
+    chat = _current_chat(rt)
+    attached = list(chat.record.get("attachments", []))
+    if len(attached) >= logic.MAX_ATTACHMENTS:
+        raise ValueError(f"附件最多 {logic.MAX_ATTACHMENTS} 个")
+    item = logic.attach(rt.project_root, chat.record["id"], v["source"])
+    chat.update(attachments=[*attached, item])
+    return Result(True, f"已添加附件：{item['name']}", {"attachment": item["id"]})
+
+
+def _detach(ctx, v):
+    rt = runtime_mod.current()
+    chat = _current_chat(rt)
+    attached = list(chat.record.get("attachments", []))
+    match = [item for item in attached if item["id"] == v["attachment"]]
+    if not match:
+        raise ValueError("没有这个附件")
+    chat.update(attachments=[item for item in attached if item["id"] != v["attachment"]])
+    copy = rt.project_root / match[0]["path"]
+    copy.unlink(missing_ok=True)
+    return Result(True, f"已移除附件：{match[0]['name']}", {"attachment": v["attachment"]})
 
 
 def _cancel(ctx, v):
@@ -240,6 +269,24 @@ _OPS = [
         label="取消提问",
         description="取消正在进行的提问，并返回当前需求草稿",
         run=_cancel,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="conversation.attach",
+        label="添加附件",
+        description="把一个文件复制进项目的会话附件目录，下一条提问时附上（文本内容会被读取）",
+        params=(Param("source", "path", "附件文件", required=True),),
+        run=_attach,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="conversation.detach",
+        label="移除附件",
+        description="移除一个待发附件并删除其副本",
+        params=(Param("attachment", "str", "附件编号", required=True),),
+        run=_detach,
         undo=False,
         agent=False,
     ),

@@ -137,6 +137,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("conversation.send", "发送消息", "PLAY"),
         _e("conversation.cancel", "取消提问", "CANCEL"),
         _e("conversation.withdraw", "撤回排队消息", "BACK"),
+        _e("conversation.attach", "添加附件", "FILEBROWSER"),
+        _e("conversation.detach", "移除附件", "X"),
         _e("conversation.regenerate", "重新生成", "FILE_REFRESH"),
         _e("conversation.edit_resend", "编辑并重发", "GREASEPENCIL"),
         _e("conversation.delete_turn", "删除此条", "TRASH"),
