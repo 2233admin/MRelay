@@ -24,3 +24,6 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 "src/mrelay/lookdev/panorama.py" = ["E501", "RUF005", "RUF046"]
 "src/mrelay/lookdev/tiling.py" = ["E501", "B905"]
 "src/mrelay/ui/*.py" = ["RUF012"]
+# Ported InfHeartOS tools: comments, docstrings and zips kept as the original wrote them.
+"src/mrelay/ui/viewport.py" = ["E501"]
+"src/mrelay/geometry/*.py" = ["E501", "B905", "RUF005", "RUF007", "RUF012"]

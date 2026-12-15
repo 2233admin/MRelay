@@ -228,7 +228,10 @@ def layout_moves(
     jitter: float,
     seed: int,
     active: str | None,
+    plane: str = "GROUND",
 ) -> dict[str, tuple[float, float, float]]:
+    if plane == "WALL" and mode in ("GRID", "ROW", "COLUMN"):
+        return wall_offsets(items, mode=mode, columns=columns, gap=gap)
     if mode == "GROUND":
         return {b.key: (0.0, 0.0, -b.minimum[2]) for b in items}
     if mode in AXES:
@@ -250,6 +253,34 @@ def layout_moves(
             for key, (x, y, z) in plan.items()
         }
     return plan_offsets(items, mode=mode, columns=columns, gap=gap)
+
+
+def wall_offsets(
+    bounds: Sequence[RelayBounds], *, mode: str = "GRID", columns: int = 0, gap: float = 0.2
+) -> dict[str, tuple[float, float, float]]:
+    """Stand boards side by side in their XZ plane, like a wall (ported from InfHeartOS
+    src/utils/asset_arrangement_layout.py wall_layout_offsets).
+
+    Input order runs left to right, then top to bottom; the union stays centred in X, every
+    item's Y midpoint lands on the selection's, and the bottom row rests on the lowest bottom.
+    """
+    if not bounds:
+        return {}
+    projected = [
+        RelayBounds(
+            b.key, (b.minimum[0], b.minimum[2], b.minimum[1]), (b.maximum[0], b.maximum[2], b.maximum[1])
+        )
+        for b in bounds
+    ]
+    center_x = _midpoint(min(b.minimum[0] for b in bounds), max(b.maximum[0] for b in bounds))
+    center_y = _midpoint(min(b.minimum[1] for b in bounds), max(b.maximum[1] for b in bounds))
+    floor = min(b.minimum[2] for b in bounds)
+    planar = plan_offsets(
+        projected, mode=mode, columns=columns, gap=gap, anchor=(center_x, 0.0, center_y), depth_align="CENTER"
+    )
+    lowest = min(b.minimum[2] + planar[b.key][1] for b in bounds)
+    lift = _finite(floor - lowest, "Z translation")
+    return {key: (x, depth, _finite(z + lift, "Z translation")) for key, (x, z, depth) in planar.items()}
 
 
 Vec = tuple[float, float, float]
@@ -317,11 +348,13 @@ def place_on_surface(
     *,
     offset: float = 0.0,
     align: bool = False,
+    rotation: Matrix3 | None = None,
 ) -> tuple[Matrix3, Vec]:
     """Rotation and translation that stand points on the plane through hit with the given normal.
 
     A point x moves to pivot + t + R (x - pivot). The lowest point along the normal ends
-    up at hit + offset * normal, so nothing in points sinks below the surface.
+    up at hit + offset * normal, so nothing in points sinks below the surface. With ``align`` the
+    rotation is ``rotation`` when given (the place tool's up axis and turn), else +Z onto the normal.
     """
     if not points:
         raise ValueError("没有可放置的几何")
@@ -329,7 +362,7 @@ def place_on_surface(
     pivot = _vector("pivot", pivot)
     hit = _vector("hit", hit)
     offset = _finite(offset, "offset")
-    rotation = align_matrix(n) if align else _IDENTITY
+    rotation = (rotation or align_matrix(n)) if align else _IDENTITY
     lowest = min(_dot(n, _apply(rotation, _sub(_vector("point", p), pivot))) for p in points)
     shift = _dot(n, hit) + offset - _dot(n, pivot) - lowest
     return rotation, _scale(n, shift)

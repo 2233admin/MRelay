@@ -58,6 +58,48 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("geometry.add_modifier#array", "线性阵列", "MOD_ARRAY", kind="ARRAY"),
         _e("geometry.add_modifier#boolean", "添加布尔", "MOD_BOOLEAN", kind="BOOLEAN"),
     ),
+    "viewport": (
+        _e("geometry.place_on_surface", "贴附到表面", "SNAP_FACE"),
+        _e("geometry.align_view#Align_Left_Up", "左上", "NONE", mode="Align_Left_Up"),
+        _e("geometry.align_view#Align_Up", "上", "NONE", mode="Align_Up"),
+        _e("geometry.align_view#Align_Right_Up", "右上", "NONE", mode="Align_Right_Up"),
+        _e("geometry.align_view#Align_Left", "左", "NONE", mode="Align_Left"),
+        _e("geometry.align_view#Align_Center", "居中", "NONE", mode="Align_Center"),
+        _e("geometry.align_view#Align_Right", "右", "NONE", mode="Align_Right"),
+        _e("geometry.align_view#Align_Left_Down", "左下", "NONE", mode="Align_Left_Down"),
+        _e("geometry.align_view#Align_Down", "下", "NONE", mode="Align_Down"),
+        _e("geometry.align_view#Align_Right_Down", "右下", "NONE", mode="Align_Right_Down"),
+        _e("geometry.center_view#horizontal", "水平居中", "CENTER_ONLY", horizontal=True),
+        _e("geometry.center_view#vertical", "竖直居中", "CENTER_ONLY", horizontal=False),
+        _e("geometry.distribute_view#horizontal", "水平分布", "ALIGN_JUSTIFY", horizontal=True),
+        _e("geometry.distribute_view#vertical", "竖直分布", "ALIGN_JUSTIFY", horizontal=False),
+        _e("geometry.align#align", "包围盒对齐", "ALIGN_CENTER", mode="ALIGN"),
+        _e("geometry.align#distribute", "等距分布", "ALIGN_JUSTIFY", mode="DISTRIBUTION"),
+        _e("geometry.align#world", "对齐到世界原点", "WORLD", mode="ORIGINAL"),
+        _e("geometry.align#active", "对齐到活动物体", "PIVOT_ACTIVE", mode="ACTIVE"),
+        _e("geometry.align#cursor", "对齐到游标", "PIVOT_CURSOR", mode="CURSOR"),
+        _e("geometry.pack#row", "水平紧凑排布", "SNAP_EDGE", mode="ROW"),
+        _e("geometry.pack#column", "竖直紧凑排布", "SNAP_EDGE", mode="COLUMN"),
+        _e("geometry.pack#grid", "网格紧凑排布", "SNAP_GRID", mode="GRID"),
+        _e("geometry.match_size#length", "按长度匹配尺寸", "FULLSCREEN_ENTER", axis="LENGTH"),
+        _e("geometry.match_size#width", "按宽度匹配尺寸", "FULLSCREEN_ENTER", axis="WIDTH"),
+        _e("geometry.match_size#overall", "同尺寸匹配", "FULLSCREEN_ENTER", axis="OVERALL"),
+        _e("geometry.group", "打组", "GROUP"),
+        _e("geometry.ungroup", "解组", "X"),
+        _e("geometry.group_exit", "退出组", "BACK"),
+        _e("geometry.lock#lock", "锁定选中", "LOCKED", action="LOCK"),
+        _e("geometry.lock#unlock", "解锁", "UNLOCKED", action="UNLOCK"),
+        _e("geometry.lock#unlock_all", "全部解锁", "UNLOCKED", action="UNLOCK_ALL"),
+        _e("geometry.scatter_apply", "应用散布", "CHECKMARK"),
+        _e("geometry.scatter_clear", "清除散布", "TRASH"),
+        _e("geometry.scatter_weights", "随机权重", "SORTBYEXT"),
+        _e("geometry.add_whiteboard#21_9", "21:9", "MESH_PLANE", preset="21_9"),
+        _e("geometry.add_whiteboard#16_9", "16:9", "MESH_PLANE", preset="16_9"),
+        _e("geometry.add_whiteboard#9_16", "9:16", "MESH_PLANE", preset="9_16"),
+        _e("geometry.add_whiteboard#4_3", "4:3", "MESH_PLANE", preset="4_3"),
+        _e("geometry.add_whiteboard#3_4", "3:4", "MESH_PLANE", preset="3_4"),
+        _e("geometry.add_whiteboard#1_1", "1:1", "MESH_PLANE", preset="1_1"),
+    ),
     "shots": (
         _e("shots.create_shot#static", "定机", "CAMERA_DATA", mode="static"),
         _e("shots.create_shot#orbit", "环绕", "CON_FOLLOWPATH", mode="orbit"),
@@ -195,6 +237,7 @@ PASSED: dict[str, tuple[str, ...]] = {
     "generation.cloud_fetch": ("task",),
     "generation.cloud_send": ("kind", "region", "prompt", "source", "host", "path", "sha256"),
     "interaction.cue_object": ("object",),
+    "geometry.lock": ("names",),
     "cards.send": ("card",),
     "cards.remove": ("card",),
     **{
@@ -228,8 +271,16 @@ MODULE_OF_PREFIX = {
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
-UI_LOCAL = frozenset({"mrelay.logs_refresh", "mrelay.unavailable", "mrelay.copy_client_config"})
-NATIVE = frozenset({"wm.path_open"})
+UI_LOCAL = frozenset(
+    {
+        "mrelay.logs_refresh",
+        "mrelay.unavailable",
+        "mrelay.copy_client_config",
+        "mrelay.arrange",
+        "mrelay.tool_group_rename",
+    }
+)
+NATIVE = frozenset({"wm.path_open", "wm.tool_set_by_id"})
 
 # Registered by a module but deliberately not drawn: covered by native UI, or not a README feature.
 NOT_DRAWN = frozenset(
@@ -241,6 +292,17 @@ NOT_DRAWN = frozenset(
         "scene.set_camera",
         "scene.capture_view",
         "geometry.layout",
+        "geometry.scatter",
+        "geometry.move",
+        "geometry.rotate",
+        "geometry.scale",
+        "geometry.stretch",
+        "geometry.set_place_axis",
+        "geometry.scatter_stamp",
+        "geometry.scatter_erase",
+        "geometry.scatter_replace",
+        "geometry.group_rename",
+        "geometry.clear_mesh",
         "shots.set_lens",
         "shots.set_dof",
         "shots.jump_to_frame",

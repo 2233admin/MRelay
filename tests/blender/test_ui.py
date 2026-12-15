@@ -85,6 +85,11 @@ class Layout:
         assert getattr(bpy.types, panel, None) is not None
         self.log["popovers"].append(panel)
 
+    def menu(self, menu, text="", icon="NONE", **kw):
+        self._icon(icon)
+        assert getattr(bpy.types, menu, None) is not None, menu
+        self.log["popovers"].append(menu)
+
     def progress(self, factor=0.0, text="", **kw):
         assert 0.0 <= factor <= 1.0
         self.log["labels"].append(text)
