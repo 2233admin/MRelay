@@ -245,6 +245,39 @@ def test_conversation_queue_and_record_validation(env):
         convo.load(env.project_root, "../../etc")
 
 
+def test_open_question_holds_plan_until_answered(env):
+    steps = json.dumps([{"op": "test.echo", "params": {"n": 1}}])
+    plan = run("plan.propose", {"title": "a", "steps_json": steps}, env, actor="agent").outputs["plan_id"]
+    asked = run(
+        "question.ask",
+        {"text": "选哪个？", "options_json": '["A", "B"]', "plan_id": plan},
+        env,
+        actor="agent",
+    )
+    assert asked.ok
+    qid = asked.outputs["question"]
+    held = run("plan.approve", {"plan_id": plan}, env)
+    assert not held.ok and "提问" in held.message
+    assert not run("question.answer", {"question": qid, "answer": "C"}, env).ok
+    assert not run("question.answer", {"question": qid, "answer": "A"}, env, actor="agent").ok
+    assert run("question.answer", {"question": qid, "answer": "A"}, env).ok
+    assert not run("question.skip", {"question": qid}, env).ok
+    assert run("plan.approve", {"plan_id": plan}, env).ok
+    export = run("plan.export_markdown", {"plan_id": plan}, env)
+    body = (env.project_root / export.outputs["path"]).read_text(encoding="utf-8")
+    assert export.ok and body.startswith("# a") and "test.echo" in body
+
+
+def test_question_can_be_skipped_and_free_text(env):
+    free = run("question.ask", {"text": "目标尺寸？"}, env, actor="agent").outputs["question"]
+    assert run("question.answer", {"question": free, "answer": "2 米"}, env).ok
+    skipped = run("question.ask", {"text": "颜色？", "options_json": '["红"]'}, env, actor="agent")
+    assert run("question.skip", {"question": skipped.outputs["question"]}, env).ok
+    assert not run(
+        "question.ask", {"text": "x", "options_json": '["a","b","c","d","e"]'}, env, actor="agent"
+    ).ok
+
+
 def test_schedule_add_due_run_remove(env):
     ident = run(
         "scheduling.add",

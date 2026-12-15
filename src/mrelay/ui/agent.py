@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import bpy
 
-from ..agent import instructions
+from ..agent import instructions, questions
 from ..blender.operators import redraw_sidebars
 from ..conversation import logic as conv_logic
 from ..conversation import ops as conv_ops
@@ -56,6 +56,23 @@ def draw_plan(layout, plan: dict):
         op(row, "plan.revise", **pid)
 
 
+MAX_QUESTIONS = 4
+
+
+def draw_questions(layout, root) -> None:
+    """Open clarifying questions. A plan that has one open waits until it is answered or skipped."""
+    for row in questions.open_questions(root)[:MAX_QUESTIONS]:
+        box = layout.box()
+        box.label_multiline(text=row["text"], max_lines=4)
+        if row["options"]:
+            col = box.column(align=True)
+            for choice in row["options"]:
+                op(col, "question.answer", text=choice, question=row["id"], answer=choice)
+        else:
+            op(box, "question.answer", text="回答…", question=row["id"])
+        op(box, "question.skip", question=row["id"])
+
+
 class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
     bl_label = "Agent"
     bl_order = 2
@@ -67,6 +84,7 @@ class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
         layout = self.layout
         if pending(layout, "plan"):
             return
+        draw_questions(layout, log_dir().parent)
         plan = logic.latest_plan(runs_in_order())
         if plan and plan["state"] in ACTIVE:
             draw_plan(layout, plan)
@@ -78,6 +96,7 @@ class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
         op(layout, "plan.draft")
         if plan and plan["state"] in ("done", "failed", "human"):
             op(layout, "plan.replay", plan_id=plan["plan_id"])
+            op(layout, "plan.export_markdown", plan_id=plan["plan_id"])
         result_line(layout, "plan")
 
 

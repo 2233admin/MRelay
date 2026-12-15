@@ -122,6 +122,11 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("plan.resume", "继续", "PLAY"),
         _e("plan.takeover", "接管", "HAND"),
         _e("plan.replay", "回放演示", "LOOP_BACK"),
+        _e("plan.export_markdown", "计划存为 Markdown", "EXPORT"),
+    ),
+    "question": (
+        _e("question.answer", "回答提问", "CHECKMARK"),
+        _e("question.skip", "跳过提问", "CANCEL"),
     ),
     "chat": (
         _e("conversation.new", "新建会话", "ADD"),
@@ -214,7 +219,17 @@ PASSED: dict[str, tuple[str, ...]] = {
     "conversation.delete_turn": ("index",),
     **{
         f"plan.{name}": ("plan_id",)
-        for name in ("approve", "revise", "reject", "run_next", "pause", "resume", "takeover", "replay")
+        for name in (
+            "approve",
+            "revise",
+            "reject",
+            "run_next",
+            "pause",
+            "resume",
+            "takeover",
+            "replay",
+            "export_markdown",
+        )
     },
 }
 
@@ -232,6 +247,7 @@ MODULE_OF_PREFIX = {
     "generation": "generation",
     "delivery": "delivery",
     "plan": "agent",
+    "question": "agent",
     "conversation": "conversation",
     "skills": "agent",
     "scheduling": "scheduling",
@@ -265,6 +281,7 @@ NOT_DRAWN = frozenset(
         "interaction.focus_step",
         "interaction.remove_step",
         "plan.propose",
+        "question.ask",
         "agent.instructions_save",
     }
 )
