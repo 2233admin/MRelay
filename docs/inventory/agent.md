@@ -87,13 +87,13 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 演示模式 (demonstrate) | 模型在用户面前逐步操作界面演示 | tools/demo_tools.py:41; tools/demo_tools.py:580; tools/demo_tools.py:595; runtime/service.py:4080 | 云端: 模型供应商 | 🟡 | interaction.cue_object / cue_point / step / play 记录并回放步骤 (ui/catalog.py:173-180), 非实时演示 |
+| 演示模式 (demonstrate) | 模型在用户面前逐步操作界面演示 | tools/demo_tools.py:41; tools/demo_tools.py:580; tools/demo_tools.py:595; runtime/service.py:4080 | 云端: 模型供应商 | 🟡 | interaction.cue_object / cue_point / step / play 记录并回放步骤 (ui/catalog.py:173-180)；interaction.narrate 开启后，智能体、MCP 与定时操作的结果各记为一行解说步骤，显示在视口 (interaction/ops.py)；非实时演示 |
 | 演示节奏与人数 | 演示速度、逐步模式、角色人数 | runtime/service.py:4104; runtime/service.py:4163 | 无 | 🟡 | interaction.step / interaction.play (ui/catalog.py:177; interaction/ops.py:506) |
 | 指向提示 (point_to) | 在界面上标出该看哪里, 不替用户操作 | tools/guide_tools.py:32; tools/guide_tools.py:290; runtime/service.py:4183 | 无 | ✅ | interaction.cue_point (ui/catalog.py:175); interaction.pin_at_pointer (ui/catalog.py:248) |
-| 解说 (narration) | 基于真实事件的有界旁白, 本地生成 | runtime/narration.py:1; runtime/narration_phrases.py:1 | 无 | ❌ | 无对应 |
-| 角色语音合成 | 本地生成的虚构音节语音 (非真实语音) | runtime/character_speech.py:1; runtime/character_speech.py:9 | 无 | ❌ | 无对应 |
+| 解说 (narration) | 基于真实事件的有界旁白, 本地生成 | runtime/narration.py:1; runtime/narration_phrases.py:1 | 无 | ✅ | interaction.narrate 开关；interaction/logic.py:narration 本地从真实操作结果生成一行（完成或未完成加原因，120 字上限），不调用模型，显示为视口文字卡片 (interaction/ops.py:_on_invoke) |
+| 角色语音合成 | 本地生成的虚构音节语音 (非真实语音) | runtime/character_speech.py:1; runtime/character_speech.py:9 | 无 | ❌ | 不移植：用户规定不做角色语音与伴随功能 (需求范围) |
 | 训练旁白 | 训练流程中的宿主反馈 | runtime/training_narration.py:1 | 无 | ❌ | 无对应 |
-| 视口镜头导演 | Agent 工作时视口相机的运镜 | visibility/director.py:1; visibility/crew.py:1 | 无 | ❌ | 无对应 |
+| 视口镜头导演 | Agent 工作时视口相机的运镜 | visibility/director.py:1; visibility/crew.py:1 | 无 | ❌ | 未接入：interaction/logic.py:choreograph 提供多路径点的指针路径纯函数（两点与 drag_point 一致），但没有操作提供路径点；镜头运镜未做 |
 | 心跳监测 | 检测运行中各环节是否仍在响应 | visibility/heartbeat.py:1 | 无 | ❌ | 无对应 |
 | 任务结算卡 | 任务结束后的结算页与对话卡片 | visibility/settlement.py:1; ui/settlement_card.py:1 | 无 | ❌ | 无对应 |
 | 任务回放时间线 | 整段任务的章节与时间线回放 | visibility/replay_timeline.py:1 | 无 | 🟡 | automation/ops.py:1 回放查看器; plan.replay (ui/catalog.py:124) |

@@ -46,6 +46,7 @@ class MR_PG_demo(bpy.types.PropertyGroup):
     index: IntProperty(default=0, min=0)
     show: BoolProperty(default=False)
     recording: BoolProperty(options={"SKIP_SAVE"})
+    narrating: BoolProperty(options={"SKIP_SAVE"})
 
 
 def _redraw():
@@ -241,6 +242,14 @@ def _set_recording(ctx, v):
         record_changes(ctx)
         _activate(scene)
     return Result(True, "录制中" if cfg.recording else "已停止录制")
+
+
+def _narrate(ctx, v):
+    cfg = ctx.scene.mr_demo
+    cfg.narrating = v["enabled"]
+    if cfg.narrating:
+        _activate(ctx.scene)
+    return Result(True, "解说已开启" if cfg.narrating else "解说已关闭")
 
 
 def _play(ctx, v):
@@ -451,6 +460,16 @@ REGISTRY.add(
 )
 REGISTRY.add(
     Operation(
+        id="interaction.narrate",
+        label="解说开关",
+        description="开启后，智能体、MCP 与定时操作的结果各记为一行解说步骤，显示在视口，只读取结果",
+        params=(Param("enabled", "bool", "解说", default=True),),
+        run=_narrate,
+        agent=False,
+    )
+)
+REGISTRY.add(
+    Operation(
         id="interaction.set_recording",
         label="录制选区变化",
         description="开始或结束录制：录制期间，新选中的物体自动记为步骤（只读取选区）",
@@ -580,6 +599,10 @@ def _on_invoke(op, actor, values, result):
     scene = bpy.context.scene
     if scene is None or not hasattr(scene, "mr_demo"):
         return
+    if scene.mr_demo.narrating and logic.should_narrate(op.id, actor):
+        _append(
+            bpy.context, logic.DEFAULT_ROLE, logic.narration(op.label, result.ok, result.message), op.label
+        )
     if not logic.should_cue(op.id, actor, result.ok, scene.mr_demo.show):
         return
     selected = [obj.name for obj in bpy.context.view_layer.objects if obj.select_get()]
