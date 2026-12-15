@@ -199,12 +199,12 @@
 |---|---|---|---|---|---|
 | MCP 服务器配置 | 在 mcp_servers 中配置多个服务器并启停 | agent_config.json:43; mcp/manager.py:71; runtime/service.py:4679 | 无 | ✅ | mcp.start / mcp.stop (ui/catalog.py:160-161); agent/mcp_client.py:47 parse_servers |
 | MCP stdio 客户端 | 启动本地子进程并通过标准输入输出通信 | mcp/client.py:553; mcp/client.py:474 | 本机 | ✅ | agent/mcp_client.py:67 StdioClient; agent/mcp_client.py:108 call_tool |
-| MCP HTTP 客户端 | 直连 Streamable HTTP 服务器 | mcp/client.py:1119 | 云端或局域网: 用户配置的服务器地址 | ❌ | 无对应 (仅 stdio) |
+| MCP HTTP 客户端 | 直连 Streamable HTTP 服务器 | mcp/client.py:1119 | 云端或局域网: 用户配置的服务器地址 | 🟡 | agent/mcp_http.py HttpClient: 仅回环服务器 (非回环地址直接拒绝), 每次请求经 core.egress 且端口须已登记; 远程服务器未做 (需另行设计的同意路径); 响应支持 JSON 与 SSE |
 | MCP 工具暴露给模型 | 外部 MCP 工具按 server 前缀并入工具表 | mcp/manager.py:222; mcp/manager.py:261; mcp/manager.py:269 | 云端: 模型供应商 (工具结果); 工具输入发给对应 MCP 服务器 | 🟡 | agent/mcp_client.py:108 调用; 无模型侧工具表 |
-| MCP 资源与提示词 | 模型可列出和读取资源与提示词 | tools/mcp_resource_tools.py:21-24; tools/mcp_resource_tools.py:53; tools/mcp_resource_tools.py:68; tools/mcp_resource_tools.py:88; tools/mcp_resource_tools.py:100; mcp/client.py:542; mcp/client.py:547 | 云端: 模型供应商 (内容) | ❌ | 无对应 (core/ingress.py:205 仅服务端 resources/list) |
+| MCP 资源与提示词 | 模型可列出和读取资源与提示词 | tools/mcp_resource_tools.py:21-24; tools/mcp_resource_tools.py:53; tools/mcp_resource_tools.py:68; tools/mcp_resource_tools.py:88; tools/mcp_resource_tools.py:100; mcp/client.py:542; mcp/client.py:547 | 云端: 模型供应商 (内容) | 🟡 | agent/mcp_client.py ProtocolMethods: list_resources, read_resource, list_prompts, get_prompt (上限 200 条、URI 2048 字符、正文 8000 字符, 二进制不内联); 同时适用于 stdio 与回环 HTTP 客户端; 未暴露为模型工具 (无模型工具循环) |
 | 内置 MCP 服务端 | 本机回环 Streamable HTTP 服务, 把生成与 Blender 工具暴露给外部客户端 | mcp/builtin_server.py:1; mcp/builtin_server.py:394; mcp/builtin_server.py:465; mcp/builtin_server.py:562 | 本机 (回环地址, 端口 55452, 需令牌) | ✅ | core/ingress.py:1 回环 MCP HTTP; core/ops.py:1 同一操作表供 UI、Agent、MCP 共用; agent/mcp_proxy.py:1 |
-| MCP 运行环境托管 | 下载并私有安装 uv 与 Node (PyPI、npm、GitHub、nodejs.org 镜像) | mcp/runtime_install.py:75; mcp/runtime_install.py:196; mcp/runtime_install.py:224; mcp/runtime_install.py:228; runtime/service.py:4566 | 云端: PyPI/npm/GitHub/nodejs 镜像 (用户点击安装时) | ❌ | 无对应 |
-| MCP 诊断与网络探测 | 检查每个服务器所需运行时并探测网络 | mcp/doctor.py:359; mcp/doctor.py:395-411; runtime/service.py:4583 | 云端: PyPI、npm、GitHub、nodejs 探测请求 (仅 include_network 时) | ❌ | 无对应 |
+| MCP 运行环境托管 | 下载并私有安装 uv 与 Node (PyPI、npm、GitHub、nodejs.org 镜像) | mcp/runtime_install.py:75; mcp/runtime_install.py:196; mcp/runtime_install.py:224; mcp/runtime_install.py:228; runtime/service.py:4566 | 云端: PyPI/npm/GitHub/nodejs 镜像 (用户点击安装时) | ❌ | 不做：下载运行时属于网络安装，移植规则 3 要求由人在系统中自行安装；服务器只能使用已登记的程序 (core/procenv.py) |
+| MCP 诊断与网络探测 | 检查每个服务器所需运行时并探测网络 | mcp/doctor.py:359; mcp/doctor.py:395-411; runtime/service.py:4583 | 云端: PyPI、npm、GitHub、nodejs 探测请求 (仅 include_network 时) | ❌ | 不做：网络探测依赖运行时托管 (见上一行)；程序登记检查已在 core/procenv.py resolve 中 |
 | 附件发送至远程 MCP | 本地附件发给远程服务器前需逐次确认 | attachment_approval.py:1 | 云端: 远程 MCP 服务器 (确认后) | ❌ | 无对应 |
 
 ## 十三、外部 ACP 代理
