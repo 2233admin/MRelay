@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import bpy
 
-from ..agent import instructions, questions
+from ..agent import approvals, instructions, questions
 from ..blender.operators import redraw_sidebars
 from ..conversation import logic as conv_logic
 from ..conversation import ops as conv_ops
@@ -311,6 +311,31 @@ class MRELAY_PT_agent_notes(Child, bpy.types.Panel):
         result_line(layout, "instructions")
 
 
+MAX_CARDS = 6
+
+
+class MRELAY_PT_agent_approvals(Child, bpy.types.Panel):
+    bl_label = "审批"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "approvals"):
+            return
+        cards = approvals.pending(runs_in_order())
+        if not cards:
+            layout.label(text="没有待审批的操作", icon="CHECKMARK")
+        for card in cards[:MAX_CARDS]:
+            box = layout.box()
+            box.label(text=f"{op_label(card['op'])} · {card['tier']}", icon="INFO")
+            note = ", ".join(f"{k}={v}" for k, v in sorted(card["params"].items()))[:120]
+            if note:
+                box.label(text=note)
+            row = box.row(align=True)
+            op(row, "approval.approve", ref=card["ref"])
+            op(row, "approval.reject", ref=card["ref"])
+        result_line(layout, "approvals")
+
+
 class MRELAY_PT_agent_sandbox(Child, bpy.types.Panel):
     bl_label = "沙盒与检查点"
 
@@ -338,4 +363,5 @@ classes = (
     MRELAY_PT_agent_demo,
     MRELAY_PT_agent_cards,
     MRELAY_PT_agent_notes,
+    MRELAY_PT_agent_approvals,
 )

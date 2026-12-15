@@ -124,6 +124,10 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("plan.replay", "回放演示", "LOOP_BACK"),
         _e("plan.export_markdown", "计划存为 Markdown", "EXPORT"),
     ),
+    "approvals": (
+        _e("approval.approve", "批准并执行", "CHECKMARK"),
+        _e("approval.reject", "拒绝", "X"),
+    ),
     "question": (
         _e("question.answer", "回答提问", "CHECKMARK"),
         _e("question.skip", "跳过提问", "CANCEL"),
@@ -214,6 +218,8 @@ PASSED: dict[str, tuple[str, ...]] = {
     "interaction.cue_object": ("object",),
     "cards.send": ("card",),
     "cards.remove": ("card",),
+    "approval.approve": ("ref",),
+    "approval.reject": ("ref",),
     "conversation.regenerate": ("index",),
     "conversation.edit_resend": ("index",),
     "conversation.delete_turn": ("index",),
@@ -248,6 +254,7 @@ MODULE_OF_PREFIX = {
     "delivery": "delivery",
     "plan": "agent",
     "question": "agent",
+    "approval": "agent",
     "conversation": "conversation",
     "skills": "agent",
     "scheduling": "scheduling",

@@ -56,12 +56,12 @@
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
 | 权限档位 | 需确认 / 自动执行 / 完全访问三档 | new_chat_settings.py:22; ui/permission_control.py:20; ui/permission_control.py:25-33; runtime/service.py:4239 | 无 | ✅ | core/tiers.py:4 TIERS (需确认/自动执行/完全访问); core/tiers.py:14 decide |
-| 按会话的编码审批卡片 | 文件写入、shell、Blender 内 Python 等操作弹卡, 可记忆授权 | coding_approval.py:132; coding_approval.py:278-282; ui/approval_overlay.py:322 | 无 | 🟡 | core/tiers.py:14 返回 PENDING 写入运行日志, 无逐操作卡片 |
-| 只读 MCP 工具免审 | MCP 工具 annotations.readOnlyHint 为真时直接放行 | tools/router.py:886-903; mcp/manager.py:300 | 无 | 🟡 | core/tiers.py:14 中 readonly 直接 ALLOW (同一原则, 不针对 MCP) |
-| 附件外发审批 | 把本地附件发往远程 MCP 服务器前逐次确认 | attachment_approval.py:28; attachment_approval.py:53 | 无 | ❌ | 无对应 |
-| 工作区绑定审批 | 未绑定工作区时的主动绑定请求 | workspace_bind.py:56; workspace_bind.py:63 | 无 | 🟡 | project.set_root 为人工操作, 无审批门 (ui/catalog.py:29) |
+| 按会话的编码审批卡片 | 文件写入、shell、Blender 内 Python 等操作弹卡, 可记忆授权 | coding_approval.py:132; coding_approval.py:278-282; ui/approval_overlay.py:322 | 无 | 🟡 | 审批卡片 (ui/agent.py:MRELAY_PT_agent_approvals) 与 approval.approve / approval.reject (agent/approvals.py), 覆盖被档位拦下的操作 (core/ops.py pending 记录); 未移植编码类操作 (文件、shell、Blender 内 Python, 属第八节) 与按会话记住授权 |
+| 只读 MCP 工具免审 | MCP 工具 annotations.readOnlyHint 为真时直接放行 | tools/router.py:886-903; mcp/manager.py:300 | 无 | 🟡 | 未移植: 免审规则属于 MCP 客户端, 第十二节 (另一 worker); core/tiers.py 的 readonly 放行只按操作效果, 不看 MCP 注解 |
+| 附件外发审批 | 把本地附件发往远程 MCP 服务器前逐次确认 | attachment_approval.py:28; attachment_approval.py:53 | 无 | ❌ | 未移植: 逐次确认只针对远程 MCP 服务器 (第十二节); 发给模型的附件走 generation/llm.py:chat 经 core/egress.py, 远程 LLM 需要长期许可 (blender/prefs.py) |
+| 工作区绑定审批 | 未绑定工作区时的主动绑定请求 | workspace_bind.py:56; workspace_bind.py:63 | 无 | 🟡 | 未移植: 工作区绑定属于编码工具 (第八节); project.set_root 仍是人工操作, 无审批门 (ui/catalog.py) |
 | 生成花费与上传审批 | 生成前预览积分与上传内容, 用户确认后发送 | tools/generation_tools.py:407 (描述); ui/scene_build_card.py:1 | 云端: 内置生成服务 (确认后) | ✅ | generation/cloud.py:1 (发送前需预览与同意); generation.cloud_preview (ui/catalog.py:91); generation.cloud_send (ui/catalog.py:92) |
-| 权限设置面板 | 设置权限档位与记忆授权 | ui/approval_overlay.py:1084; ui/approval_overlay.py:1213 | 无 | 🟡 | 档位在 core/tiers.py:4, 无专门面板 |
+| 权限设置面板 | 设置权限档位与记忆授权 | ui/approval_overlay.py:1084; ui/approval_overlay.py:1213 | 无 | 🟡 | 档位在 ui/services.py 的 permission_tier 设置; 未移植按会话记住授权的面板 |
 
 ## 四、团队、子代理与角色
 

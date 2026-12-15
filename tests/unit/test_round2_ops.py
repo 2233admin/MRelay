@@ -278,6 +278,48 @@ def test_question_can_be_skipped_and_free_text(env):
     ).ok
 
 
+def test_held_back_run_becomes_card_and_approval_runs_it(env):
+    from mrelay.agent import approvals
+
+    if "test.merge_me" not in {op.id for op in REGISTRY.all()}:
+        REGISTRY.add(
+            Operation(
+                id="test.merge_me",
+                label="合并",
+                description="test",
+                run=lambda ctx, v: Result(True, "merged", {"n": v["n"]}),
+                params=(Param("n", "int", "n", required=True),),
+                undo=False,
+                effect="merges",
+            )
+        )
+
+    def gated(n):
+        return REGISTRY.invoke(
+            "test.merge_me",
+            {"n": n},
+            None,
+            actor="agent",
+            log_path=env.log_path,
+            project_root=env.project_root,
+            tier="需确认",
+        )
+
+    held = gated(7)
+    assert not held.ok and held.outputs.get("pending") is True
+    cards = approvals.pending(audit.read(env.log_path))
+    assert [c["op"] for c in cards] == ["test.merge_me"] and cards[0]["params"] == {"n": 7}
+    rejected = run("approval.reject", {"ref": cards[0]["ref"]}, env)
+    assert rejected.ok and approvals.pending(audit.read(env.log_path)) == []
+    assert not run("approval.approve", {"ref": cards[0]["ref"]}, env).ok
+
+    gated(8)
+    card = approvals.pending(audit.read(env.log_path))[0]
+    approved = run("approval.approve", {"ref": card["ref"]}, env)
+    assert approved.ok and approved.outputs["n"] == 8
+    assert approvals.pending(audit.read(env.log_path)) == []
+
+
 def test_schedule_add_due_run_remove(env):
     ident = run(
         "scheduling.add",

@@ -8,7 +8,7 @@ import time
 
 from ..core import audit
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import cards, instructions, logic, planner, proposals, questions
+from . import approvals, cards, instructions, logic, planner, proposals, questions
 from . import runtime as runtime_mod
 from .skills import logic as skill_logic
 
@@ -199,6 +199,17 @@ def _export_markdown(ctx, v):
     )
 
 
+def _approval_decide(ctx, v, *, approve: bool):
+    rt = _rt()
+    card = approvals.find(audit.read(rt.log_path), v["ref"])
+    if not approve:
+        return Result(True, f"已拒绝：{card['op']}", {"ref": card["ref"]})
+    result = REGISTRY.invoke(
+        card["op"], card["params"], ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+    return Result(result.ok, result.message, {"ref": card["ref"], **result.outputs})
+
+
 def _question_ask(ctx, v):
     rt = _rt()
     options = questions.parse_options(v["options_json"])
@@ -268,6 +279,7 @@ def _mcp_export(ctx, v):
     return Result(True, f"报告已导出：{path.name}", {"path": path.relative_to(rt.project_root).as_posix()})
 
 
+_REF = Param("ref", "str", "审批编号", required=True)
 _PLAN_ID = Param("plan_id", "str", "计划编号", required=True)
 _PROPOSAL = Param("proposal", "str", "提案文件名", required=True)
 
@@ -427,6 +439,24 @@ _OPS += [
         run=_question_ask,
         undo=False,
         effect="readonly",
+    ),
+    Operation(
+        id="approval.approve",
+        label="批准并执行",
+        description="人工批准一条被档位拦下的操作，并以人工身份执行",
+        params=(_REF,),
+        run=lambda ctx, v: _approval_decide(ctx, v, approve=True),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="approval.reject",
+        label="拒绝",
+        description="人工拒绝一条被档位拦下的操作，不执行",
+        params=(_REF,),
+        run=lambda ctx, v: _approval_decide(ctx, v, approve=False),
+        undo=False,
+        agent=False,
     ),
     Operation(
         id="question.answer",
