@@ -5,6 +5,7 @@ from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations
 from .agent import runtime as _runtime
 from .agent.observe import ops as _observe_ops  # noqa: F401  registers operations
+from .agent.scene_context import ops as _scene_context_ops  # noqa: F401  registers operations
 from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs

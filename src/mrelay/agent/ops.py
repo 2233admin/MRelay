@@ -49,6 +49,11 @@ def _propose(ctx, v):
 
 def draft_plan(ctx, rt, brief, context="", *, team=False, demo=False, actor="human"):
     """Plan a brief with the local model and submit it for review; the shared path for every drafting op."""
+    scene = getattr(ctx, "scene", None)
+    if scene is not None:
+        from .scene_context.ops import prompt_for
+
+        context = f"{prompt_for(scene)}\n\n{context}" if context else prompt_for(scene)
     steps = planner.steps_for(REGISTRY, rt, brief, context, team=team, demo=demo)
     raw = {"title": brief[:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
     return REGISTRY.invoke(
