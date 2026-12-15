@@ -117,8 +117,8 @@ MRelay 路径基准：`/home/claude/mrelay/src/mrelay/`。
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
 | bas.drag_image 拖动图像平面 | 在视口拖动图像平面到新位置 | ops/drag_image.py:24 | 无 | ❌ | 未移植：视口内拖动已放置的图像平面需要 modal 操作，M10 不含 |
-| bas.import_and_drag_image 导入并放置图像 | 把图像导入为平面并进入拖动 | ops/drag_image.py:61 | 无 | 🟡 | library.drop：拖入视口后放到 3D 光标处，没有跟随拖动 |
-| bas.import_and_drag_model 导入并放置模型 | 导入模型文件后拖动放置 | ops/drag_model.py:25 | 无 | 🟡 | library.drop：网格经 project.place_asset 贴到光标下表面；没有跟随拖动 |
+| bas.import_and_drag_image 导入并放置图像 | 把图像导入为平面并进入拖动 | ops/drag_image.py:61 | 无 | 🟡 | library.drop：拖入视口后放到指针射线命中的表面，无命中时落在 z=0 地面；没有跟随拖动 |
+| bas.import_and_drag_model 导入并放置模型 | 导入模型文件后拖动放置 | ops/drag_model.py:25 | 无 | 🟡 | library.drop：网格沿指针射线贴到命中表面（复用 place_on_surface）；没有跟随拖动 |
 | bas.import_and_drag_video 导入并放置视频 | 导入视频为平面并拖动放置 | ops/drag_video.py:22 | 无 | 🟡 | library.drop 只入库视频，不放入视口；封面需登记 ffmpeg（library.thumbnail） |
 | bas.import_and_drag_splat 放置高斯点云 | 点击放置 Gaussian Splat | ops/drag_splat.py:45 | 无 | ❌ | 未移植：高斯点云不在 M10 范围 |
 | bas.drop_asset 放置资产 | 把资产加入场景或替换兼容内容，一步撤销 | ops/asset_drop.py:792 | 无 | ✅ | project.place_asset（mrelay project/ops.py:200） |

@@ -136,6 +136,8 @@ def test_export_zip_then_bundle_import_into_another_project(enabled, tmp_path):
     assert zip_path.is_file() and zip_path.is_relative_to(Path(enabled.project_root))
 
     other = tmp_path / "other-project"
+    (other / "inbox").mkdir(parents=True)
+    unrelated = _png(other / "inbox" / "unrelated.png")
     previous = enabled.project_root
     enabled.project_root = str(other)
     try:
@@ -145,6 +147,10 @@ def test_export_zip_then_bundle_import_into_another_project(enabled, tmp_path):
         assert imported.ok, imported.message
         restored = next(r for r in library.records(other) if r["name"] == "bundle.png")
         assert restored["favorite"] is True and restored["tags"] == ["hero"]
+        assert [r["name"] for r in library.records(other)] == ["bundle.png"]
+        assert unrelated.is_file()
+        pending = [p.name for p in library.pending_inbox(other)]
+        assert pending == ["unrelated.png"], pending
     finally:
         enabled.project_root = previous
 
@@ -163,6 +169,41 @@ def test_drop_image_and_mesh_into_scene(enabled):
     assert result.ok, result.message
     placed = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.name.startswith("input")]
     assert placed, [o.name for o in bpy.context.scene.objects]
+
+
+def _pointer_ray(values=(3.0, 4.0, 10.0), direction=(0.0, 0.0, -1.0)):
+    ox, oy, oz = values
+    dx, dy, dz = direction
+    return {"has_ray": True, "ox": ox, "oy": oy, "oz": oz, "dx": dx, "dy": dy, "dz": dz}
+
+
+def test_drop_lands_under_pointer_ray_on_ground(enabled):
+    root = Path(enabled.project_root)
+    obj = root / "pointer.obj"
+    obj.write_text(OBJ_CUBE, encoding="utf-8")
+    bpy.context.scene.cursor.location = (-7.0, -7.0, 9.0)
+    values = {"source": str(obj), **_pointer_ray()}
+    result = _run("library.drop", values)
+    assert result.ok, result.message
+    placed = [bpy.data.objects[name] for name in result.outputs["objects"]]
+    assert placed
+    xs = [c[0] for o in placed for c in (o.matrix_world @ Vector(corner) for corner in o.bound_box)]
+    ys = [c[1] for o in placed for c in (o.matrix_world @ Vector(corner) for corner in o.bound_box)]
+    zs = [c[2] for o in placed for c in (o.matrix_world @ Vector(corner) for corner in o.bound_box)]
+    assert (min(xs) + max(xs)) / 2 == pytest.approx(3.0, abs=1e-3)
+    assert (min(ys) + max(ys)) / 2 == pytest.approx(4.0, abs=1e-3)
+    assert min(zs) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_drop_without_pointer_in_background_uses_cursor(enabled):
+    root = Path(enabled.project_root)
+    png = _png(root / "cursor.png")
+    bpy.context.scene.cursor.location = (2.0, 3.0, 0.0)
+    before = set(bpy.data.objects)
+    assert _run("library.drop", {"source": str(png)}).ok
+    new = [o for o in bpy.data.objects if o not in before]
+    assert new and new[0].location.x == pytest.approx(2.0, abs=1e-3)
+    assert new[0].location.y == pytest.approx(3.0, abs=1e-3)
 
 
 def test_drop_refuses_unsupported_file(enabled):

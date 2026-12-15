@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import bpy
+from bpy_extras import view3d_utils
 
 from ..blender import prefs
 from ..core.ops import REGISTRY
@@ -14,15 +15,36 @@ from ..core.ops import REGISTRY
 class MRELAY_OT_asset_file_drop(bpy.types.Operator):
     bl_idname = "mrelay.asset_file_drop"
     bl_label = "拖入资产"
-    bl_description = "把拖入视口的文件入库，并放到 3D 光标处"
+    bl_description = "把拖入视口的文件入库，并放到指针下的表面"
     bl_options = {"INTERNAL"}  # noqa: RUF012
 
     filepath: bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE", "HIDDEN"})
 
+    def invoke(self, context, event):
+        params: dict = {"source": self.filepath}
+        region, rv3d = context.region, context.region_data
+        if region is not None and rv3d is not None and context.area and context.area.type == "VIEW_3D":
+            point = (event.mouse_region_x, event.mouse_region_y)
+            origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, point)
+            direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, point)
+            params.update(
+                has_ray=True,
+                ox=float(origin.x),
+                oy=float(origin.y),
+                oz=float(origin.z),
+                dx=float(direction.x),
+                dy=float(direction.y),
+                dz=float(direction.z),
+            )
+        return self._run(context, params)
+
     def execute(self, context):
+        return self._run(context, {"source": self.filepath})
+
+    def _run(self, context, params):
         result = REGISTRY.invoke(
             "library.drop",
-            {"source": self.filepath},
+            params,
             context,
             actor="human",
             log_path=prefs.log_dir() / "runs.jsonl",

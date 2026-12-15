@@ -105,13 +105,14 @@ def export_zip(
     return zip_path, len(entries)
 
 
-def read_bundle(bundle_path: Path, inbox: Path, guard: logic.Guard | None) -> list[dict[str, Any]]:
-    """Extracts a bundle into the project inbox, checking each file's hash against the manifest.
+def read_bundle(bundle_path: Path, staging: Path, guard: logic.Guard | None) -> list[dict[str, Any]]:
+    """Extracts a bundle into a fresh staging folder, checking each file's hash against the manifest.
 
+    Only the bundle's own files are extracted, so nothing else in the project inbox is touched.
     Member names may not contain folders; anything not in the manifest or with a bad hash is refused.
-    Returns the manifest entries whose files were written.
+    Returns the manifest entries, each with ``staged`` set to the extracted file.
     """
-    inbox.mkdir(parents=True, exist_ok=True)
+    staging.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(bundle_path) as bundle:
         manifest = json.loads(bundle.read(MANIFEST).decode("utf-8"))
         listed = {entry["file"]: entry for entry in manifest.get("assets", [])}
@@ -123,7 +124,7 @@ def read_bundle(bundle_path: Path, inbox: Path, guard: logic.Guard | None) -> li
                 raise ValueError(f"资产包中有未登记的文件：{member}")
             if Path(member).suffix.lower() not in logic.MEDIA:
                 raise ValueError(f"资产包中有不支持的文件类型：{member}")
-            target = _free_name(inbox, member)
+            target = staging / member
             if guard:
                 guard(target)
             with bundle.open(member) as source, target.open("wb") as sink:
@@ -131,17 +132,8 @@ def read_bundle(bundle_path: Path, inbox: Path, guard: logic.Guard | None) -> li
             if logic.digest(target) != listed[member]["sha256"]:
                 target.unlink(missing_ok=True)
                 raise ValueError(f"资产包校验失败：{member}")
-            written.append({**listed[member], "inbox_file": target.name})
+            written.append({**listed[member], "staged": str(target)})
     return written
-
-
-def _free_name(folder: Path, member: str) -> Path:
-    target = folder / member
-    stem, suffix, count = Path(member).stem, Path(member).suffix, 2
-    while target.exists():
-        target = folder / f"{stem} ({count}){suffix}"
-        count += 1
-    return target
 
 
 def apply_bundle_metadata(root: Path, entries: list[dict[str, Any]], ingested: list[dict[str, Any]]) -> int:

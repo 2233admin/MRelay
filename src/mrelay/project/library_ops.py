@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,10 @@ from mathutils import Vector
 from ..blender import prefs
 from ..core import procenv
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from ..geometry import logic as geometry
+from ..geometry.ops import surface_hit
 from . import autosave, exchange, library, logic, naming, theme, tokens, versions
+from . import ops as project_ops
 
 _LAST_RECOVERY: list[float] = []
 _SCHEDULE: list[autosave.AutosaveSchedule] = []
@@ -288,8 +293,12 @@ def _bundle_import(context, values):
     source = Path(bpy.path.abspath(values["source"])).expanduser().resolve()
     if source.suffix.lower() != ".zip" or not source.is_file():
         raise ValueError("请选择资产包（zip）")
-    entries = exchange.read_bundle(source, root / "inbox", _guard(root))
-    added = logic.ingest_inbox(root, _guard(root))
+    staging = root / "staging" / uuid.uuid4().hex
+    try:
+        entries = exchange.read_bundle(source, staging, _guard(root))
+        added = [logic.store_asset(root, Path(e["staged"]), _guard(root)) for e in entries]
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     applied = exchange.apply_bundle_metadata(root, entries, added)
     return Result(
         True, f"已导入 {len(added)} 个资产，恢复 {applied} 份标签与参数", {"jobs": [j["id"] for j in added]}
@@ -357,8 +366,30 @@ def _inbox(context, values):
     return Result(True, f"收件箱中有 {len(pending)} 个待收取文件", {"pending": [p.name for p in pending]})
 
 
+def _pointer_target(context, origin, direction):
+    """Where a dropped file lands: the surface under the pointer ray, else the z = 0 ground under it."""
+    hit = surface_hit(context, origin, direction, [])
+    if hit is not None:
+        return hit
+    ground = geometry.ray_plane_hit(origin, direction, 0.0)
+    if ground is None:
+        raise ValueError("指针下方没有可放置的表面")
+    return Vector(ground), Vector((0.0, 0.0, 1.0))
+
+
+def _drop_target(context, values):
+    """Pointer ray in a 3D view; the 3D cursor only where there is no 3D view."""
+    if values["has_ray"]:
+        origin = (values["ox"], values["oy"], values["oz"])
+        direction = (values["dx"], values["dy"], values["dz"])
+        return _pointer_target(context, origin, direction)
+    if context.region_data is not None:
+        raise ValueError("拖入 3D 视图时缺少指针位置")
+    return Vector(context.scene.cursor.location), Vector((0.0, 0.0, 1.0))
+
+
 def _drop(context, values):
-    """Brings a file dragged into the viewport into the library, then places it at the 3D cursor."""
+    """Brings a file dropped into the viewport into the library and places it where the pointer is."""
     root = _root()
     source = Path(bpy.path.abspath(values["source"])).expanduser().resolve()
     if not source.is_file() or source.suffix.lower() not in logic.MEDIA:
@@ -366,16 +397,23 @@ def _drop(context, values):
     record = logic.store_asset(root, source, _guard(root))
     suffix = source.suffix.lower()
     if suffix in _MESH_SUFFIXES:
-        placed = REGISTRY.invoke("project.place_asset", {"job": record["id"]}, context, actor="human")
-        return Result(placed.ok, placed.message, {"job": record["id"]})
+        location, normal = _drop_target(context, values)
+        names = project_ops.place_mesh_at(context, Path(record["result"]), location, normal)
+        return Result(True, f"已放到表面：{source.name}", {"job": record["id"], "objects": names})
     if suffix in _IMAGE_SUFFIXES:
+        location, _normal = _drop_target(context, values)
+        before = set(bpy.data.objects)
         shown = REGISTRY.invoke(
             "project.import_result",
             {"job": record["id"], "separate": False, "drop_in": False},
             context,
             actor="human",
         )
-        return Result(shown.ok, shown.message, {"job": record["id"]})
+        if not shown.ok:
+            return Result(False, shown.message, {"job": record["id"]})
+        for obj in [o for o in bpy.data.objects if o not in before]:
+            obj.location = location
+        return Result(True, shown.message, {"job": record["id"]})
     return Result(True, f"已入库 {source.name}（视频不直接放入视口）", {"job": record["id"]})
 
 
@@ -698,9 +736,18 @@ _op(
 _op(
     "library.drop",
     "拖入视口",
-    "把拖入视口的文件入库，并放到 3D 光标处（网格、图像）",
+    "把拖入视口的文件入库，并放到指针下的表面（网格、图像）",
     _drop,
-    params=(Param("source", "path", "文件", required=True, subtype="FILE_PATH"),),
+    params=(
+        Param("source", "path", "文件", required=True, subtype="FILE_PATH"),
+        Param("has_ray", "bool", "是否给出指针射线", default=False),
+        Param("ox", "float", "射线起点 X", default=0.0),
+        Param("oy", "float", "射线起点 Y", default=0.0),
+        Param("oz", "float", "射线起点 Z", default=0.0),
+        Param("dx", "float", "射线方向 X", default=0.0),
+        Param("dy", "float", "射线方向 Y", default=0.0),
+        Param("dz", "float", "射线方向 Z", default=0.0),
+    ),
     undo=False,
     agent=False,
     effect="undoable",

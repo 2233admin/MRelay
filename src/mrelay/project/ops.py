@@ -143,6 +143,46 @@ def _bbox_center(points):
     return Vector([(low[i] + high[i]) * 0.5 for i in range(3)])
 
 
+def _settle(context, roots, created, location, normal, align):
+    """Stands the created objects on the surface point (location, normal), bounding-box centre over it."""
+    graph = context.evaluated_depsgraph_get()
+    points = [p for ob in created if ob.type == "MESH" for p in world_points(ob, graph)]
+    center = _bbox_center(points)
+    rotation, move = geometry.place_on_surface(
+        points, tuple(center), tuple(location), tuple(normal), align=align
+    )
+    rot4 = Matrix(rotation).to_4x4()
+    pivot = Vector(center)
+    lateral = geometry.footprint_offset(center, location, normal)
+    transform = Matrix.Translation(pivot + Vector(move) + Vector(lateral)) @ rot4 @ Matrix.Translation(-pivot)
+    for ob in roots:
+        ob.matrix_world = transform @ ob.matrix_world
+    context.view_layer.update()
+
+
+def place_mesh_at(context, path: Path, location, normal, *, align: bool = False) -> list[str]:
+    """Imports a mesh file and stands it on the given surface point. Returns the new root object names.
+
+    The caller casts its ray before the import, so the new objects cannot block the hit.
+    """
+    if path.suffix.lower() not in PLACEABLE or not path.is_file():
+        raise ValueError("只能放置 glb、obj、fbx 或 stl 网格素材")
+    before = set(bpy.data.objects)
+    try:
+        if "FINISHED" not in _LOADERS[path.suffix.lower()](str(path)):
+            raise RuntimeError("导入已取消")
+        created = [ob for ob in bpy.data.objects if ob not in before]
+        roots = [ob for ob in created if ob.parent is None or ob.parent not in created]
+        if not any(ob.type == "MESH" for ob in created):
+            raise ValueError("素材中没有网格")
+        _settle(context, roots, created, location, normal, align)
+    except Exception:
+        for ob in [ob for ob in bpy.data.objects if ob not in before]:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        raise
+    return [ob.name for ob in roots]
+
+
 def _place_asset(context, values):
     root = prefs.project_root()
     if bool(values["job"]) == bool(values["source"]):
@@ -177,15 +217,7 @@ def _place_asset(context, values):
         if found is None:
             raise ValueError("光标下方没有表面")
         location, normal = found
-        rotation, move = geometry.place_on_surface(
-            points, tuple(center), tuple(location), tuple(normal), align=values["align"]
-        )
-        rot4 = Matrix(rotation).to_4x4()
-        pivot = Vector(center)
-        transform = Matrix.Translation(pivot + Vector(move)) @ rot4 @ Matrix.Translation(-pivot)
-        for ob in roots:
-            ob.matrix_world = transform @ ob.matrix_world
-        context.view_layer.update()
+        _settle(context, roots, created, location, normal, values["align"])
     except Exception:
         for ob in [ob for ob in bpy.data.objects if ob not in before]:
             bpy.data.objects.remove(ob, do_unlink=True)

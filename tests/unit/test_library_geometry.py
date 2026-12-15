@@ -160,3 +160,54 @@ def test_modes_and_filenames():
     assert autosave_filename("/x/y/shot.blend", 7) == "shot_7_autosave.blend"
     located = autosave_location("/proj", "/x/shot.blend", 7)
     assert located.endswith("/proj/.mrelay/autosave/shot_7_autosave.blend")
+
+
+def test_ray_plane_hit_lies_on_plane_and_on_ray():
+    from mrelay.geometry import logic as geo
+
+    rng = random.Random(24)
+    for _ in range(300):
+        level = rng.uniform(-3, 3)
+        origin = (rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(-5, 5))
+        direction = (rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, -0.05))
+        hit = geo.ray_plane_hit(origin, direction, level)
+        if origin[2] < level:
+            assert hit is None
+            continue
+        assert hit is not None
+        z = hit[2]
+        assert z == pytest.approx(level)
+        t = (level - origin[2]) / direction[2]
+        assert t >= 0
+        for k in range(2):
+            assert hit[k] == pytest.approx(origin[k] + t * direction[k])
+
+
+def test_ray_plane_hit_refuses_parallel_and_upward_rays():
+    from mrelay.geometry import logic as geo
+
+    assert geo.ray_plane_hit((0, 0, 5), (1, 0, 0)) is None
+    assert geo.ray_plane_hit((0, 0, 5), (0, 0, 1)) is None
+    assert geo.ray_plane_hit((0, 0, -5), (0, 0, -1)) is None
+    assert geo.ray_plane_hit((3, 4, 10), (0, 0, -1)) == (3.0, 4.0, 0.0)
+
+
+def test_footprint_offset_is_tangent_and_reaches_hit():
+    from mrelay.geometry import logic as geo
+
+    rng = random.Random(7)
+    for _ in range(300):
+        normal = [rng.uniform(-1, 1) for _ in range(3)]
+        length = sum(c * c for c in normal) ** 0.5
+        if length < 0.1:
+            continue
+        n = [c / length for c in normal]
+        center = [rng.uniform(-5, 5) for _ in range(3)]
+        hit = [rng.uniform(-5, 5) for _ in range(3)]
+        off = geo.footprint_offset(tuple(center), tuple(hit), tuple(normal))
+        moved = [center[k] + off[k] for k in range(3)]
+        height_gap = sum((center[k] - hit[k]) * n[k] for k in range(3))
+        assert sum(off[k] * n[k] for k in range(3)) == pytest.approx(0.0, abs=1e-9)
+        assert sum((moved[k] - hit[k]) * n[k] for k in range(3)) == pytest.approx(height_gap)
+        lateral = [moved[k] - hit[k] - n[k] * height_gap for k in range(3)]
+        assert all(abs(v) < 1e-9 for v in lateral)

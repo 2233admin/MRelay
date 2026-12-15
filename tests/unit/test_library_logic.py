@@ -234,12 +234,17 @@ def test_export_folder_and_zip_roundtrip_metadata(tmp_path):
     assert count == 1
 
     target = tmp_path / "other"
-    entries = exchange.read_bundle(bundle, target / "inbox", guard=None)
+    logic.ensure(target)
+    (target / "inbox" / "unrelated.png").write_bytes(b"someone else's pending file")
+    entries = exchange.read_bundle(bundle, target / "staging" / "one", guard=None)
     assert entries[0]["tags"] == ["furniture"]
-    added = logic.ingest_inbox(target)
+    added = [logic.store_asset(target, Path(e["staged"])) for e in entries]
     assert exchange.apply_bundle_metadata(target, entries, added) == 1
     restored = library.records(target)[0]
     assert restored["favorite"] is True and restored["tags"] == ["furniture"]
+    # Bundle files never go through the inbox: an unrelated pending file stays pending.
+    assert [p.name for p in library.pending_inbox(target)] == ["unrelated.png"]
+    assert [r["name"] for r in library.records(target)] == ["Chair_1.png"]
 
 
 def test_bundle_refuses_unlisted_or_tampered_members(tmp_path):

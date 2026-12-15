@@ -114,7 +114,7 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 | 资产拖拽 | 在参考区、场景与资产库之间拖拽资产 | src/studio/gui/asset_drag.py:230 | 本机 | 🟡 | 视口拖入（library.drop）；参考区与资产库之间拖拽未做 |
 | 提示词拖拽 | 文字卡片拖入输入框 | src/studio/gui/prompt_drag.py:189 | 本机 | ❌ | 无 |
 | 历史结果吸附到参考格 | 拖拽历史结果到参考格，带吸附与落点动画 | src/studio/gui/drag_snap.py:174 | 本机 | ❌ | 无 |
-| 拖入场景落地 | 释放时按表面对齐放置，并显示落点预览 | src/studio/gui/scene_drop_placement.py:1 | 本机 | 🟡 | library.drop 在 3D 光标处贴地；没有释放位置预览 |
+| 拖入场景落地 | 释放时按表面对齐放置，并显示落点预览 | src/studio/gui/scene_drop_placement.py:1 | 本机 | 🟡 | library.drop 沿指针射线落到命中表面或 z=0 地面；没有释放位置预览 |
 | 多视图参考分发 | 一组资产按顺序分发到多个空参考位 | src/studio/gui/multiview_reference_drop.py:27 | 本机 | ❌ | 无 |
 | 参考图列表 | 缩略图网格，悬停预览，末格添加 | src/studio/component/reference_image_strip.py:108 | 本机 | 🟡 | 参考画板可添加图片，无按生成分组的参考列表；`sheet.add_image` (catalog.py:50) |
 | 局部参考（点与区域） | 在场景中拾取点或区域作为参考 | src/studio/component/local_reference_ui.py:60 | 本机 | ❌ | 无 |

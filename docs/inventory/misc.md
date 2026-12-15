@@ -46,7 +46,7 @@ MRelay 对照依据：`/home/claude/inventory/mrelay_ops.tsv`、`/home/claude/mr
 | 能力 | 说明 | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
 | 资产库快照与导入 | 按资产拖放数据做库快照，资产传输与校验 | src/utils/asset_library_snapshot.py:20-64；src/utils/asset_transfer.py:33-49 | 无 | ✅ | project.import_file、project.ingest_inbox、library.bundle_import；拖入视口 library.drop |
-| 放入场景并贴到表面 | 资产按法线或高度贴到表面，并约束到地面 | src/utils/placement_alignment.py:29-47；src/utils/ground_place.py:28 | 无 | ✅ | project.place_asset（align 与光标贴地）；library.drop 复用 |
+| 放入场景并贴到表面 | 资产按法线或高度贴到表面，并约束到地面 | src/utils/placement_alignment.py:29-47；src/utils/ground_place.py:28 | 无 | ✅ | project.place_asset（align 与表面贴放）；library.drop 沿指针射线复用 |
 | 点云与笔画拾取 | 对点云和蜡笔数据做最近点命中 | src/utils/point_pick.py:36-84 | 无 | ❌ | 未移植：点云拾取不在 M10 范围 |
 | 剪贴板图片 | 读取剪贴板图片并存为文件 | src/utils/clipboard.py:64-127 | 无 | ❌ | 未移植：剪贴板入库不在 M10 范围 |
 | 图片上传前处理 | 检查图片 MIME、生成上传对象 | src/utils/image_processor.py:54-69 | 无（上传由生成模块发起） | 🟡 | 图像处理 lookdev.grade_image（功能完整性对照.md:29 🟡） |
