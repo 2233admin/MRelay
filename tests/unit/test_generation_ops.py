@@ -11,6 +11,8 @@ from mrelay.generation import logic, ops  # noqa: F401  registers operations
 KEY = "tsk_SECRET_OPS_VALUE_999"
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 EXPECTED = {
+    "generation.model_info",
+    "generation.test_connection",
     "generation.image",
     "generation.inpaint",
     "generation.image_to_video",

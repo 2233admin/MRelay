@@ -183,13 +183,13 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 自定义 OpenAI 兼容供应商 | 用户填写 base_url、密钥、接口模式 (chat 或 responses) | config.py:1400-1439; config.py:232; provider_discovery.py:41; request_headers.py:1 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:59 chat 只连本机回环服务; generation/llm.py:91 remote_chat 仅限允许清单 (generation/llm.py:148) |
-| 模型列表发现 | 调用 GET /models 获取模型 ID | provider_discovery.py:41; provider_discovery.py:28 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:49 models (仅回环) |
+| 自定义 OpenAI 兼容供应商 | 用户填写 base_url、密钥、接口模式 (chat 或 responses) | config.py:1400-1439; config.py:232; provider_discovery.py:41; request_headers.py:1 | 云端: 用户所配置的供应商 | 🟡 | 单一远程地址 (prefs llm_remote_url, 密钥来自环境变量 llm_remote_key_env, 生成与对话都经 core.egress 长期许可); 仅 chat_completions，无 responses 模式、无多供应商、无自定义请求头 (generation/llm.py remote_chat) |
+| 模型列表发现 | 调用 GET /models 获取模型 ID | provider_discovery.py:41; provider_discovery.py:28 | 云端: 用户所配置的供应商 | ✅ | generation/llm.py remote_models (GET /models 经 core.egress, 需长期许可); generation.test_connection 人工测试 (ui/services.py); 解析上下文与输出上限 (generation/capabilities.py parse_catalog) |
 | 官方积分 LLM 服务 | 插件账号的积分计费模型并入模型列表 | official_provider.py:1; official_provider.py:67-68; official_account.py:23-24 | 云端: 插件账号的官方服务 | ❌ | 无对应 |
-| 推理强度控制 | 按模型设置推理强度 | model_capabilities.py:1; ui/model_reasoning_control.py:1; config.py:237 | 无 | ❌ | 无对应 |
+| 推理强度控制 | 按模型设置推理强度 | model_capabilities.py:1; ui/model_reasoning_control.py:1; config.py:237 | 无 | 🟡 | generation/capabilities.py 移植了档位表与按编号匹配 (generation.model_info 只读输出); 请求中不下发推理参数，无逐模型控件 |
 | 请求超时与重试 | 读超时 300 秒, 最多重试 5 次, 退避 | agent_config.json:116-118 | 无 | ❌ | 无对应 |
 | 并行工具调用 | 同一回合最多 4 个工具并行 | agent_config.json:121; runtime/agent_loop.py:609 | 无 | ❌ | 无对应 |
-| HTTP 追踪记录 | 请求与响应追踪写入本机 | agent_config.json:114; llm/openai_client.py:133 | 本机 | ❌ | 无对应 |
+| HTTP 追踪记录 | 请求与响应追踪写入本机 | agent_config.json:114; llm/openai_client.py:133 | 本机 | 🟡 | core/egress.py 把每次请求的方法、主机、路径、字节数与结果写入 .mrelay/egress.jsonl; 不记录正文与密钥，响应内容不入日志 |
 | 用量统计与提供方计费 | 请求用量、每任务 token 上限、上下文占用 | usage.py:1; token_budget.py:1; ui/token_usage.py:1 | 无 | ❌ | 无对应 |
 | 创建方式选择 | 自动、生成、实时、Blender、Forma 五种建造方式 | creation_strategy.py:23-24; runtime/service.py:4140 | 无 | ❌ | 无对应 |
 

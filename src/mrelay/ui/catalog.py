@@ -97,7 +97,10 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.make_texture#pbr", "导出 PBR 贴图", "MATERIAL", kind="pbr"),
         _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
     ),
-    "services": (_e("generation.check_services", "检查本机服务", "FILE_REFRESH"),),
+    "services": (
+        _e("generation.check_services", "检查本机服务", "FILE_REFRESH"),
+        _e("generation.test_connection", "测试远程连接", "LINKED"),
+    ),
     "delivery": (
         _e("delivery.usd_export#selection", "导出所选", "EXPORT", selection=True),
         _e("delivery.usd_export#all", "导出全场景", "EXPORT", selection=False),
@@ -251,6 +254,7 @@ NOT_DRAWN = frozenset(
         "interaction.remove_step",
         "plan.propose",
         "agent.instructions_save",
+        "generation.model_info",
     }
 )
 

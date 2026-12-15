@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from ..core import egress
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import cloud, comfy, llm, logic
+from . import capabilities, cloud, comfy, llm, logic
 
 TASK = re.compile(r"\d{8}_\d{6}_[0-9a-f]{8}")
 SUFFIXES = {
@@ -605,4 +605,86 @@ _op(
     "检查本机服务",
     "逐个检查已登记的本机回环端口是否可达，只读，给出可达或原因",
     _check_services,
+)
+
+
+def _model_info(host: Any, v: dict) -> Result:
+    """Capability of one model ID. Declared limits from the provider win over the built-in table."""
+    info = capabilities.capability_of(v["model"], v["preset"])
+    declared = v.get("declared") or "{}"
+    try:
+        extra = json.loads(declared)
+    except ValueError:
+        raise ValueError("declared 须为 JSON 对象") from None
+    if not isinstance(extra, dict):
+        raise ValueError("declared 须为 JSON 对象")
+    for key in ("context_window", "max_output_tokens"):
+        if type(extra.get(key)) is int and extra[key] > 0:
+            info[key] = extra[key]
+    summary = (
+        f"{v['model']}：上下文 {info['context_window'] or '未知'}，"
+        f"输出上限 {info['max_output_tokens'] or '未知'}，"
+        f"图像输入 {'是' if info['vision'] else '否'}，"
+        f"思考档位 {info['reasoning_label']}"
+    )
+    return Result(True, summary, {"capability": info})
+
+
+def _test_connection(host: Any, v: dict) -> Result:
+    """User-triggered check of the remote provider. Needs the human-set standing permission and an env key."""
+    policy = host.egress_policy()
+    url = host.llm_remote_url()
+    if not url:
+        raise ValueError("请在偏好设置中填写远程 LLM 地址")
+    if not llm.remote_allowed(policy, url):
+        raise ValueError("远程模型需在偏好设置中加入外网白名单并开启“对话”长期许可")
+    env_name = host.llm_remote_key_env()
+    key = os.environ.get(env_name, "")
+    if not key:
+        raise ValueError(f"环境变量 {env_name} 未设置（密钥不写入偏好设置）")
+    models = llm.remote_models(policy, url, key)
+    ids = [row["id"] for row in models]
+    chosen = v["model"].strip()
+    if chosen and chosen not in ids:
+        return Result(False, f"连接正常，但模型 {chosen} 不在服务商列表中", {"count": len(ids)})
+    capability = capabilities.capability_of(chosen or ids[0])
+    for row in models:
+        if row["id"] == (chosen or ids[0]):
+            for key_name in ("context_window", "max_output_tokens"):
+                if key_name in row:
+                    capability[key_name] = row[key_name]
+    return Result(
+        True,
+        f"连接正常：服务商返回 {len(ids)} 个模型",
+        {"count": len(ids), "models": ids[:200], "capability": capability},
+    )
+
+
+REGISTRY.add(
+    Operation(
+        id="generation.model_info",
+        label="模型能力",
+        description="按模型编号查询上下文长度、输出上限、图像输入与思考档位（内置表与服务商声明）",
+        params=(
+            Param("model", "str", "模型编号", required=True),
+            Param("preset", "str", "思考档位预设，auto 为按编号匹配", default="auto"),
+            Param("declared", "str", "服务商声明的限制（JSON 对象，可省略）", default=""),
+        ),
+        run=lambda context, values: _model_info(None, values),
+        undo=False,
+        agent=True,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="generation.test_connection",
+        label="测试远程连接",
+        description="人工触发：请求远程服务商的模型列表并检查所选模型，密钥只从环境变量读取",
+        params=(Param("model", "str", "要检查的模型编号（留空取第一个）", default=""),),
+        run=lambda context, values: _test_connection(_host(context), values),
+        undo=False,
+        agent=False,
+        effect="readonly",
+    )
 )

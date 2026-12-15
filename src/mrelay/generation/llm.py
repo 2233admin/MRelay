@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core import egress
+from . import capabilities
 
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -104,9 +105,7 @@ def remote_chat(
     """Chat with a remote OpenAI-compatible service. The key goes only into the Authorization header."""
     if not model or not 1 <= max_tokens <= 8192:
         raise ServiceError("模型名为空或 max_tokens 超出范围")
-    key = api_key.strip()
-    if not key or len(key) > 512 or not key.isascii() or not key.isprintable():
-        raise ServiceError("请在环境变量中设置有效的 LLM 密钥")
+    key = _key(api_key)
     body = {
         "model": model,
         "temperature": temperature,
@@ -133,6 +132,47 @@ def remote_chat(
     except ValueError:
         raise ServiceError("远程 LLM 服务返回了无效 JSON") from None
     return _content(answer)
+
+
+def remote_models(
+    policy: egress.Policy,
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float = 20.0,
+    connect: Any = None,
+) -> list[dict[str, Any]]:
+    """GET /models on a remote OpenAI-compatible service: identity and declared token limits only."""
+    key = _key(api_key)
+    extra = {} if connect is None else {"connect": connect}
+    response = egress.request(
+        policy,
+        "GET",
+        base_url.rstrip("/") + "/models",
+        feature="llm.models",
+        headers={"Accept": "application/json", "Authorization": "Bearer " + key},
+        timeout=timeout,
+        max_bytes=MAX_BYTES,
+        **extra,
+    )
+    if response.status != 200:
+        raise ServiceError(f"远程 LLM 服务 HTTP {response.status}")
+    try:
+        answer = json.loads(response.body)
+    except ValueError:
+        raise ServiceError("远程 LLM 服务返回了无效 JSON") from None
+    try:
+        return capabilities.parse_catalog(answer)
+    except ValueError as error:
+        raise ServiceError(str(error)) from None
+
+
+def _key(api_key: str) -> str:
+    """The key comes from an environment variable and is only ever sent in the Authorization header."""
+    key = api_key.strip()
+    if not key or len(key) > 512 or not key.isascii() or not key.isprintable():
+        raise ServiceError("请在环境变量中设置有效的 LLM 密钥")
+    return key
 
 
 def _content(answer: Any) -> str:
