@@ -10,8 +10,8 @@ from ..core import egress, procenv
 ROOT = __package__.rsplit(".", 1)[0]
 
 
-class Preferences(bpy.types.AddonPreferences):
-    bl_idname = ROOT
+class MRelaySettings:
+    """MRelay's settings; mixed into whichever AddonPreferences class owns the add-on."""
 
     project_root: bpy.props.StringProperty(
         name="项目目录", subtype="DIR_PATH", default=str(Path.home() / "MRelayProjects" / "default")
@@ -65,9 +65,14 @@ class Preferences(bpy.types.AddonPreferences):
         ],
         default="需确认",
     )
+    infheart_standing_hosts: bpy.props.StringProperty(
+        name="原版请求长期许可的主机",
+        default="",
+        description="逗号分隔。原版代码向这些主机发送带内容的请求时无需逐次确认；主机仍须在外网白名单中且已开启联网",
+    )
 
-    def draw(self, context):
-        col = self.layout.column()
+    def draw_mrelay(self, layout):
+        col = layout.column()
         col.prop(self, "project_root")
         col.prop(self, "loopback_ports")
         col.prop(self, "comfy_port")
@@ -80,7 +85,18 @@ class Preferences(bpy.types.AddonPreferences):
         col.prop(self, "mcp_enabled")
         col.prop(self, "mcp_port")
         col.prop(self, "permission_tier")
+        col.prop(self, "infheart_standing_hosts")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
+
+
+class Preferences(MRelaySettings, bpy.types.AddonPreferences):
+    bl_idname = ROOT
+
+    def draw(self, context):
+        self.draw_mrelay(self.layout)
+
+
+_owned = False
 
 
 def get() -> Preferences:
@@ -134,6 +150,9 @@ def egress_policy() -> egress.Policy:
         host = (urlsplit(p.llm_remote_url).hostname or "").lower()
         if host in remote:
             standing.add((host, "llm.chat"))
+    for host in _items(p.infheart_standing_hosts):
+        if host.lower() in remote:
+            standing.add((host.lower(), "infheart.http"))
     return egress.Policy(
         loopback_ports=frozenset(listed | {p.comfy_port, p.llm_port}),
         remote_hosts=remote,
@@ -161,9 +180,16 @@ def runtime():
     )
 
 
-def register():
-    bpy.utils.register_class(Preferences)
+def register(own: bool = True):
+    """Register MRelay's own class unless the ported original provides the combined one."""
+    global _owned
+    _owned = own
+    if own:
+        bpy.utils.register_class(Preferences)
 
 
 def unregister():
-    bpy.utils.unregister_class(Preferences)
+    global _owned
+    if _owned:
+        bpy.utils.unregister_class(Preferences)
+    _owned = False

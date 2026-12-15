@@ -26,7 +26,6 @@ import os
 import re
 import shutil
 import stat as stat_module
-import subprocess
 import sys
 import threading
 import time
@@ -426,10 +425,6 @@ def _safe_workspace_link_target(
     return target
 
 
-def _subprocess_creation_flags() -> int:
-    if sys.platform == "win32":
-        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1293,7 +1288,7 @@ class FileTools:
             raise ValueError(
                 f"Search path is not a directory: {workspace.display(base)}"
             )
-        rg_path = shutil.which("rg")
+        rg_path = None  # MRelay: search runs in Python; no external rg process
         if rg_path:
             results = self._grep_with_rg(
                 rg_path,
@@ -1375,98 +1370,6 @@ class FileTools:
             )
         return "\n".join(lines)
 
-    def _grep_with_rg(
-        self,
-        rg_path: str,
-        workspace: WorkspaceLike,
-        base: Path,
-        pattern: str,
-        glob_filter: str | None,
-        type_filter: str | None,
-        case_insensitive: bool,
-        multiline: bool,
-        before_context: int,
-        after_context: int,
-        output_mode: str,
-        cancel: threading.Event,
-    ) -> list[str]:
-        """以 ripgrep 子进程检索; 输出路径统一映射为 workspace display."""
-        command = [
-            rg_path,
-            "--color",
-            "never",
-            "--hidden",
-            "--no-ignore",
-            "--max-filesize",
-            "1M",
-        ]
-        for excluded in _RG_EXCLUDED_GLOBS:
-            command.extend(["--glob", excluded])
-        if output_mode == "content":
-            command.append("--json")
-        elif output_mode == "files_with_matches":
-            command.append("-l")
-        elif output_mode == "count":
-            command.append("-c")
-        if case_insensitive:
-            command.append("-i")
-        if multiline:
-            command.extend(["-U", "--multiline-dotall"])
-        if before_context:
-            command.extend(["-B", str(before_context)])
-        if after_context:
-            command.extend(["-A", str(after_context)])
-        if glob_filter:
-            command.extend(["--glob", glob_filter])
-        if type_filter:
-            command.extend(["--type", type_filter])
-        command.extend(["-e", pattern, "."])
-        process = subprocess.Popen(
-            command,
-            cwd=str(base),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=_subprocess_creation_flags(),
-        )
-        deadline = time.monotonic() + _GREP_RG_TIMEOUT_SECONDS
-        while True:
-            if cancel.is_set():
-                process.kill()
-                process.communicate()
-                raise RuntimeError(_CANCELLED_MESSAGE)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                process.kill()
-                process.communicate()
-                raise RuntimeError(
-                    f"rg timed out after {int(_GREP_RG_TIMEOUT_SECONDS)} seconds."
-                )
-            try:
-                stdout, stderr = process.communicate(
-                    timeout=min(0.2, max(0.01, remaining))
-                )
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if process.returncode == 1:
-            return []  # rg 退出码 1 = 无匹配
-        if process.returncode != 0:
-            detail = (stderr or "").strip() or f"exit code {process.returncode}"
-            raise ValueError(f"rg failed: {detail}")
-        if output_mode == "content":
-            return self._parse_rg_json(workspace, base, stdout)
-        results = []
-        for line in stdout.splitlines():
-            if not line:
-                continue
-            mapped = self._map_rg_line(workspace, base, line, output_mode)
-            if mapped is not None:
-                results.append(mapped)
-        return results
 
     @classmethod
     def _parse_rg_json(

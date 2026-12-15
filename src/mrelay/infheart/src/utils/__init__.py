@@ -16,7 +16,9 @@ from .pkg_installer import PkgInstaller
 from .image_processor import ImageProcessor, PreparedUpload, guess_image_mime_type
 from .clipboard import ClipboardContent, read_clipboard, save_clipboard_image
 from .. import logger
-from ... import __package__ as base_name
+from ... import __package__ as _vendored_package
+
+base_name = _vendored_package.rsplit(".", 1)[0]  # the add-on is MRelay; this package lives inside it
 
 if TYPE_CHECKING:
     from ..preferences import BlenderAIStudioPref

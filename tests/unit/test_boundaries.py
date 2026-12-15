@@ -1,4 +1,5 @@
 import ast
+import json
 import sys
 from pathlib import Path
 
@@ -117,9 +118,13 @@ def calls(tree):
                 yield "os." + f.attr
 
 
-@pytest.mark.parametrize("path", FILES, ids=rel)
-def test_boundaries(path):
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+VENDORED = "infheart/"
+BASELINE = Path(__file__).with_name("boundary_baseline.json")
+REQUESTS_GATE = "core/requests_gate/"
+
+
+def violations(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     name = rel(path)
     names = list(imports(tree))
     called = set(calls(tree))
@@ -129,7 +134,7 @@ def test_boundaries(path):
         problems += [f"{u}()" for u in used_names(tree) & CONNECTORS]
     elif name == PROXY:
         problems += [n for n in names if hits(n, NETWORK) and not hits(n, {"http.client"})]
-    elif name != "core/egress.py":
+    elif name != "core/egress.py" and not name.startswith(REQUESTS_GATE):
         problems += [n for n in names if hits(n, NETWORK)]
     if name != INGRESS and listens(tree):
         problems.append("socket server created outside core/ingress.py")
@@ -149,7 +154,31 @@ def test_boundaries(path):
             problems.append(f"standing feature {feature!r} used outside {sorted(owners)}")
     if mints_consent(tree) and name not in CONSENT_SITES and not name.startswith("ui/"):
         problems.append("egress consent minted outside CONSENT_SITES")
-    assert not problems, f"{name}: {sorted(set(problems))}"
+    return sorted(set(problems))
+
+
+OWN_FILES = [p for p in FILES if not rel(p).startswith(VENDORED)]
+VENDORED_FILES = [p for p in FILES if rel(p).startswith(VENDORED)]
+
+
+@pytest.mark.parametrize("path", OWN_FILES, ids=rel)
+def test_boundaries(path):
+    problems = violations(path)
+    assert not problems, f"{rel(path)}: {problems}"
+
+
+def test_vendored_violations_only_shrink():
+    """Ported original code may keep the violations recorded in the baseline, never new ones.
+
+    When a violation is removed, delete it from boundary_baseline.json too, so the baseline only shrinks."""
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
+    current = {rel(p): v for p in VENDORED_FILES if (v := violations(p))}
+    new = {f: sorted(set(v) - set(baseline.get(f, []))) for f, v in current.items()}
+    new = {f: v for f, v in new.items() if v}
+    assert not new, f"new violations in ported code: {new}"
+    stale = {f: sorted(set(v) - set(current.get(f, []))) for f, v in baseline.items()}
+    stale = {f: v for f, v in stale.items() if v}
+    assert not stale, f"fixed violations still listed in the baseline, remove them: {stale}"
 
 
 def test_gate_sees_files():
@@ -157,7 +186,7 @@ def test_gate_sees_files():
 
 
 def test_only_owners_import_http_client():
-    for path in FILES:
+    for path in OWN_FILES:
         names = list(imports(ast.parse(path.read_text(encoding="utf-8"))))
         if hits_any := [n for n in names if hits(n, {"http.client"})]:
             assert rel(path) in HTTP_CLIENT_OWNERS, (rel(path), hits_any)

@@ -485,11 +485,8 @@ class AgentService(SquadRuntime):
             questions=QuestionTools(),
             plans=PlanTools(),
             files=FileTools(self._resolve_workspace, coding_approval.approve),
-            shell=ShellTools(self._resolve_workspace, coding_approval.approve),
-            blender_dev=BlenderDevTools(
-                self._resolve_workspace,
-                coding_approval.approve,
-            ),
+            shell=None,  # MRelay: no shell commands for the agent
+            blender_dev=None,  # MRelay: no arbitrary Python inside Blender
             blender_scene=(
                 BlenderSceneTools(self._resolve_workspace, coding_approval.approve)
                 if self.config.blender_tools_enabled()
@@ -498,7 +495,7 @@ class AgentService(SquadRuntime):
             forma=self.forma,
             builds=tuple(provider for provider in (self.build_placeholders, self.background_builds, self.scene_build)
                          if provider is not None),
-            computer=ComputerTools(coding_approval.approve),
+            computer=None,  # MRelay: no desktop control
             coding_approval=coding_approval,
             workspace_gate=self.workspace_bind_gate,
             content_authoring=(
@@ -507,11 +504,7 @@ class AgentService(SquadRuntime):
                 else None
             ),
             attachments=(AttachmentTools() if AttachmentTools is not None else None),
-            web=(
-                WebTools(self.config, coding_approval.approve)
-                if WebTools is not None
-                else None
-            ),
+            web=None,  # MRelay: no web search or fetch
             memory=MemoryTools(self.memory),
             mcp_resources=(MCPResourceTools(self.mcp) if MCPResourceTools is not None else None),
             guide=GuideTools(),

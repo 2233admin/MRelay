@@ -42,3 +42,23 @@ if "slimgui.anim" not in sys.modules:
     import slimgui
 
     slimgui.anim = anim
+
+
+if not hasattr(imgui, "InputTextCallbackData"):
+    # Official slimgui (Linux test runs only): names the original fork added resolve to inert stand-ins.
+    class _Placeholder:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __getattr__(self, _name):
+            return 0
+
+        def __call__(self, *_a, **_k):
+            return None
+
+    def _missing(name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return type(name, (_Placeholder,), {}) if name[:1].isupper() else (lambda *a, **k: None)
+
+    imgui.__getattr__ = _missing

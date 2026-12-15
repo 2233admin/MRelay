@@ -24,10 +24,29 @@ from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operatio
 from .scheduling import runner as _scheduler
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
 
+_infheart = None
+
+
+def _register_original() -> bool:
+    """Register the ported original; it brings the combined preferences. False if it cannot load here."""
+    global _infheart
+    try:
+        from . import infheart
+
+        infheart.register()
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        _infheart = None
+        return False
+    _infheart = infheart
+    return True
+
 
 def register():
-    prefs.register()
     requests_gate.configure(prefs.egress_policy)
+    prefs.register(own=not _register_original())
     effects.apply(REGISTRY)
     _runtime.set_runtime(prefs.runtime())
     _scene_ops.register()
@@ -36,16 +55,11 @@ def register():
     interaction_ops.register()
     operators.register()
     ui.register()
-    from . import infheart
-
-    infheart.register()
     _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
 
 
 def unregister():
-    from . import infheart
-
-    infheart.unregister()
+    global _infheart
     mcp_ops.shutdown()
     ui.unregister()
     operators.unregister()
@@ -54,5 +68,8 @@ def unregister():
     _space_map.unregister()
     _scene_ops.unregister()
     _runtime.set_runtime(None)
-    requests_gate.configure(None)
     prefs.unregister()
+    if _infheart is not None:
+        _infheart.unregister()
+        _infheart = None
+    requests_gate.configure(None)

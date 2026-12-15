@@ -57,7 +57,9 @@ from ..studio.gui.app.themes import theme_manager
 from ..studio.gui.interface_settings_store import (
     FIELDS as INTERFACE_FIELDS, SCALE_MODES, Value, interface_settings_store, release_interface_settings_store,
 )
-from ... import __package__ as base_name
+from ... import __package__ as _vendored_package
+
+base_name = _vendored_package.rsplit(".", 1)[0]
 
 if TYPE_CHECKING:
     from ..studio.customization.theme_migration import ThemeIdentity
@@ -304,6 +306,9 @@ _theme_migration_save_pending = False
 _customization_initial_save_attempts = 0
 
 
+from ....blender.prefs import MRelaySettings  # MRelay settings live in the same preferences
+
+
 class _BASThemePreferenceProbe(bpy.types.AddonPreferences):
     """Read saved enum integers without exposing retired choices in any UI."""
     bl_idname = base_name
@@ -527,6 +532,7 @@ def _update_corner_smoothing_scope(
 
 class BlenderAIStudioPref(
     bpy.types.AddonPreferences,
+    MRelaySettings,
     OnlineUpdate,
     Privacy,
     Debug,
@@ -1546,6 +1552,7 @@ class BlenderAIStudioPref(
         name="Page Type",
         items=[
             ("SETTING", "Settings", ""),
+            ("MRELAY", "MRelay", "Project folder, local services, network allowlist, Agent access"),
             ("AGENT", "Agent Mode", ""),
             ("UI", "UI", ""),
             ("SAFETY", "Safety", "Agent permission defaults and audit history"),
