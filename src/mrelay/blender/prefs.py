@@ -58,7 +58,7 @@ class Preferences(bpy.types.AddonPreferences):
     )
     auto_tidy: bpy.props.BoolProperty(
         name="小队合并后自动整理场景",
-        default=True,
+        default=False,
         description="合并小队交接后，把手工部件容器改为组，并把跑偏的原点移回部件中心；只改动本次合并的物体，可撤销",
     )
     permission_tier: bpy.props.EnumProperty(
