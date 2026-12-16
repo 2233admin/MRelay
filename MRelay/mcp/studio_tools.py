@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Studio chat provider. Agent workers never touch Blender or block its timer."""
+import json
+
+import bpy
+
+from ...src.studio.agent.creation_strategy import background_route
+from ...src.studio.agent.mcp.client import MCPImage, MCPToolResult
+from ...src.studio.agent.tools.main_thread import DeferredJob, MainThreadRunner, STATUS_DONE
+from .. import automation, mcp, project
+from ..production import crew, studio
+
+NAME = mcp.rust.NAME
+READ = {"scene", "inspect", "look", "measure"}
+OPS = READ | {"batch", "object", "set", "modifier", "material",
+              "mesh_edit", "nodes", "uv", "animate", "stage"}
+ROUTES = {"layout", "fallback", "user_asked"}
+
+
+def schema(name, description, properties, required):
+    return dict(type="function", function=dict(name=name, description=description,
+                parameters=dict(type="object", properties=properties, required=required, additionalProperties=False)))
+
+
+TOOLS = {
+    "mrelay_rust": schema("mrelay_rust",
+        "Use for live Blender operations. Start with scene, combine edits in batch "
+        "{steps:[{op, args}], atomic:true}, verify with measure {action:'check'} and "
+        "look {view:'angles'} for visual feedback. Set describe=true for an op's schema. "
+        "When background creation is active, use scene_route only for layout, fallback or explicit user request.",
+        dict(op=dict(type="string", enum=sorted(OPS)), args=dict(type="object"),
+             describe=dict(type="boolean"), scene_route=dict(type="string", enum=sorted(ROUTES))), ["op"]),
+    "mrelay_production": schema("mrelay_production",
+        "Stage a Blender production plan from this chat, or check status. For stage, provide model, camera, "
+        "light and review. Use source=selection and empty parts for selected objects. New parts use XYZ "
+        "degrees, full dimensions and linear RGB. No edits until the user approves in 制作计划. "
+        "Tell the user to review there. Do not repeat as direct edits.",
+        dict(action=dict(type="string", enum=["stage", "status"]),
+             **{k: v[1] for k, v in crew.ROLES.items()}), ["action"]),
+}
+
+
+def show_plan():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            if region:
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    bpy.context.window_manager.mr_studio.section = "PLAN"
+                    bpy.ops.wm.call_panel(name="MRELAY_PT_production", keep_open=True)
+                return
+
+
+def draw_plan_link(widgets, imgui):
+    st = bpy.context.window_manager.mr_studio
+    if st.proposal or automation.active:
+        from ...src.timer import Timer
+        label = "审阅制作计划" if st.proposal else "查看制作进度"
+        if widgets.button(label + "##MRelayPlan", (imgui.get_content_region_avail()[0], 0)):
+            Timer.put(show_plan)
+
+
+def production(args):
+    ctx = bpy.context
+    wm = ctx.window_manager
+    st, run = wm.mr_studio, wm.mr_run
+    if args.get("action") == "status":
+        return MCPToolResult(json.dumps(dict(active=bool(automation.active), pending=bool(st.proposal),
+            planning=bool(st.busy), status=st.status or run.status, rust=run.use_rust), ensure_ascii=False))
+    if args.get("action") != "stage" or set(args) != {"action", *crew.ROLES}:
+        raise ValueError("需要完整制作计划")
+    plan = {k: args[k] for k in crew.ROLES}
+    studio.stage_plan(ctx, plan)
+    st.section = "PLAN"
+    if run.use_rust and NAME not in mcp.servers and mcp.rust.EXE.is_file():
+        run.rust_launch = True
+    for area in ctx.screen.areas if ctx.screen else ():
+        area.tag_redraw()
+    return MCPToolResult(st.status + "。点击聊天里的「审阅制作计划」确认 Rust 执行与复核设置。")
+
+
+def validate_op(op, params):
+    if op not in OPS or not isinstance(params, dict) or "instance" in params:
+        raise ValueError("仅支持当前 Blender 的场景工具")
+    if op != "batch":
+        return [op]
+    steps = params.get("steps")
+    if not isinstance(steps, list) or not steps or len(steps) > 256:
+        raise ValueError("批量操作需要 1 至 256 步")
+    names = []
+    for step in steps:
+        if not isinstance(step, dict) or set(step) - {"op", "args"} or step.get("op") in ("batch", "look"):
+            raise ValueError("不支持嵌套批量操作或批内截图")
+        names.extend(validate_op(step.get("op"), step.get("args", {})))
+    return names
+
+
+def rust_job(op, params, describe, write, timeout):
+    root = project(bpy.context.window_manager.mrelay)
+    if automation.active or NAME in mcp.busy or (mcp.servers and mcp.base != root):
+        raise ValueError("请等待制作完成，或检查当前项目的 MCP 连接")
+    scene = bpy.context.scene.session_uid
+    owned = NAME not in mcp.servers
+    if owned:
+        mcp.base = root
+        mcp.connect(NAME, native_write=write)
+    client = mcp.servers[NAME]
+    sent = False
+
+    def cleanup():
+        if owned and mcp.servers.get(NAME) is client:
+            if NAME in mcp.busy:
+                return 0.2
+            mcp.disconnect(NAME)
+
+    def release():
+        # The next tool can start on the same timer tick. Never leave a delayed
+        # disconnect behind for a connection the next call might reuse.
+        if cleanup() is not None:
+            bpy.app.timers.register(cleanup, first_interval=0.2)
+
+    def poll():
+        nonlocal sent
+        if client is not mcp.servers.get(NAME) or bpy.context.scene.session_uid != scene:
+            return MCPToolResult("连接或场景已切换，请核对结果", is_error=True)
+        if NAME in mcp.busy:
+            return None
+        if client.status != "ready":
+            return MCPToolResult(mcp.results.get(NAME) or "Rust 连接失败", is_error=True)
+        if not sent:
+            if describe:
+                spec = next((t for t in client.tools if t["name"] == op), None)
+                return MCPToolResult(json.dumps(spec, ensure_ascii=False), is_error=spec is None)
+            if write and "--read-only" in client.args:
+                return MCPToolResult("当前 Rust 连接为只读，请先断开或切换到编辑模式", is_error=True)
+            mcp.invoke(NAME, op, params)
+            sent = True
+            return None
+        result = mcp.responses.get(NAME)
+        if result is None:
+            return MCPToolResult(mcp.results.get(NAME) or "Rust 无结果", is_error=True)
+        images = [MCPImage(i.data, i.mime_type) for i in result.images]
+        text = result.text
+        if not text or text == "(empty result)":
+            text = json.dumps(result.data, ensure_ascii=False)
+        return MCPToolResult(text, result.is_error, images)
+
+    return DeferredJob(poll, timeout, release)
+
+
+class StudioTools:
+    def __init__(self, enabled, approval):
+        self.enabled = enabled
+        self.approval = approval
+
+    def handles(self, name):
+        return name in TOOLS
+
+    def marks_call_start(self, name):
+        return self.handles(name)
+
+    def get_openai_tools(self, session):
+        return list(TOOLS.values()) if self.enabled() and session.interaction_mode != "plan" else []
+
+    def call(self, session, name, arguments_json, cancel, *, timeout=None):
+        try:
+            if not self.handles(name) or not self.get_openai_tools(session) or cancel.is_set():
+                raise ValueError("此会话未启用 Blender 执行工具")
+            args = json.loads(arguments_json)
+            if not isinstance(args, dict):
+                raise ValueError("工具参数必须是对象")
+            limit = 120 if timeout is None else max(0, timeout)
+            if name == "mrelay_production":
+                def start():
+                    return production(args)
+            else:
+                op, params = args.get("op"), args.get("args", {})
+                describe = args.get("describe") is True
+                ops = validate_op(op, params) if not describe else validate_op_name(op)
+                write = not describe and not set(ops) <= READ
+                if write:
+                    if "object" in ops and background_route(session) and args.get("scene_route") not in ROUTES:
+                        raise ValueError("使用当前会话的后台创建方式，或提供 scene_route")
+                    self.approval.approve_mcp_call(session, server_name=NAME, tool_name=op,
+                        annotations={"destructiveHint": True}, arguments_json=arguments_json,
+                        cancel=cancel, timeout=limit)
+
+                def start():
+                    return rust_job(op, params, describe, write, limit)
+            status, result = MainThreadRunner().run_deferred(start, cancel, limit)
+            if status == STATUS_DONE:
+                return result
+            message = str(result).strip().splitlines()[-1] if result else "请先核对场景，避免重复执行"
+            return MCPToolResult(f"{status}: {message}", is_error=True)
+        except (ValueError, TypeError, RuntimeError) as exc:
+            return MCPToolResult(str(exc), is_error=True)
+
+
+def validate_op_name(op):
+    if op not in OPS:
+        raise ValueError("未知 Rust 工具")
+    return [op]

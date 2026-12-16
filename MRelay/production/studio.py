@@ -439,21 +439,28 @@ class MR_PT_picture_model(bpy.types.Panel):
 
 def import_plan(ctx,text):
     """Stage data only. Approval and execution use the same path as local plans."""
-    from .. import automation
     from .compact import decode
+    stage_plan(ctx, decode(text))
+
+
+def stage_plan(ctx, plan):
+    from .. import automation
     wm=ctx.window_manager
     st=wm.mr_studio
     if automation.active or st.busy or st.proposal or wm.mr_run.queued:
         raise ValueError('请先处理当前计划')
-    plan=decode(text)
     plan.update(team=False,demo=False,speed=st.speed,recipient='all',skill='',opinions={})
     automation.validate(plan)
     st.origin=ctx.scene.name
-    st.selected='[]'
+    selected = automation.current_names(ctx) if plan['model']['source'] == 'selection' else []
+    if plan['model']['source'] == 'selection' and not selected:
+        raise ValueError("请先选择对象")
+    st.selected = json.dumps(selected, ensure_ascii=False)
     st.session_id=uuid.uuid4().hex
     wm.mr_run.approvals=''
     st.proposal=json.dumps(plan,ensure_ascii=False)
-    st.status=f"已导入 {len(plan['model']['parts'])} 件 · 审阅后批准"
+    count = len(selected) or len(plan["model"]["parts"])
+    st.status = f"已载入 {count} 件 · 审阅后批准"
 
 
 class MR_OT_import_plan(bpy.types.Operator):

@@ -91,7 +91,13 @@ Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质�
 python tools/update_studio.py "$env:APPDATA/Blender Foundation/Blender/5.3/scripts/addons/MRelayStudio"
 ```
 
-脚本更新 Studio 的 `native` 后端，并在偏好设置中加入一次性升级标记。首次打开默认启用最高档动效（60 帧目标）、角色、卡牌、页眉动画和完成庆祝。可在 Studio 设置中调整，重启保留选择。偏好设置源码会备份到 `.preferences-backup-时间戳`，原目录备份在 Studio 内的 `.native-backup-时间戳`。只启用 MRelayStudio，重启后自动打开原工作台。视口顶栏的「制作计划」和 N 侧栏的「MRelay → 制作规划与调度」共用同一份计划。生成或粘贴计划后，在审批区选择 Rust 执行与复核。原有 Agent 对话和制作计划仍是独立入口。
+脚本更新 Studio 的 `native` 后端以及原版 Agent、面板和偏好设置的连接代码。原文件备份在 Studio 内的 `.native-backup-时间戳` 和 `.studio-backup-时间戳`。只启用 MRelayStudio，重启后自动打开原工作台。首次升级默认使用最高档动效，之后保留手动设置。
+
+在原版 Agent 的执行模式里直接聊天即可。例如「检查当前场景，把时间轴切到第 7 帧，再发四视图」。`mrelay_rust` 连接当前 Blender，支持场景查询、批量编辑、测量和视觉检查。编辑沿用对话的 MCP 权限，禁用 Blender 工具后这两个入口都会关闭。不会开放任意脚本、文件操作或会话切换。
+
+说「用当前选区做一份制作计划，先给我审核」，Agent 可通过 `mrelay_production` 暂存方案和查询状态。聊天里的「审阅制作计划」、视口顶栏和 N 侧栏共用同一份方案。确认 Rust 选项并批准后执行。只读规划模式仍使用原版的计划流程。
+
+右侧默认打开资源分组，保留生成记录。视口顶栏 MRelay 旁的下拉菜单可切换左侧工作台、底部输入栏、空白提示和资源优先。输入栏隐藏时，待确认的问题仍能显示。
 
 **未安装 Studio 的用户**可使用独立版。在 Blender 5.3 的插件列表启用 MRelay。若安装过独立的 MRelayStudio，请先停用它，避免同时显示两套界面。打开 3D 视口 Gizmo，浮窗默认显示。关闭后可从侧栏窗口图标重新打开。工作台包含团队分工、资产浏览、技能与对话。团队分件制作沿用每个角色的交接流程，完成后再执行 Rust 复核。
 
