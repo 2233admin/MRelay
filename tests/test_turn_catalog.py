@@ -22,6 +22,14 @@ class TurnCatalogTests(unittest.TestCase):
         tools = self.turn.filter(self.tools, catalog.select(text))
         return {t["function"]["name"]: t["function"]["description"] for t in tools}
 
+    def test_pipeline_gate(self):
+        for prompt in ("检查角色网格", "/mesh-workflow Body", "asset review"):
+            self.assertIn("mrelay_pipeline_gate", self.visible(prompt))
+
+    def test_modeling_step(self):
+        self.assertIn("mrelay_model_step", self.visible("/mesh-workflow Body"))
+        self.assertNotIn("mrelay_model_step", self.visible("当前选区制作计划 Rust 批量复核，不建模，不用脚本"))
+
     def test_review(self):
         names = self.visible("当前选区制作计划 Rust 批量复核，不建模，不用脚本")
         self.assertTrue({"mrelay_production", "mrelay_rust", "verify_scene_contract"} <= names.keys())

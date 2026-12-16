@@ -14,6 +14,7 @@ from . import content, names
 
 
 _LABEL = {
+    "mesh-workflow":"检查选中网格并生成修复清单",
     "scene-health-check":"检查场景并生成报告",
     "render-troubleshooting":"检查相机与渲染设置",
     "uv-and-texture-baking":"在副本上展开 UV",
@@ -33,7 +34,7 @@ _LABEL = {
 }
 _COPIES = {"uv-and-texture-baking","material-authoring","animation-keyframes",
            "mesh-editing","node-graph-editing"}
-_READ = {"scene-health-check","render-troubleshooting","blender-scripting-guidelines"}
+_READ = {"mesh-workflow","scene-health-check","render-troubleshooting","blender-scripting-guidelines"}
 
 
 def _key(key):
@@ -51,7 +52,15 @@ def label(key):
 
 def _report(ctx, key):
     scene, render = ctx.scene, ctx.scene.render
-    if key=="scene-health-check":
+    if key=="mesh-workflow":
+        from ..automation.pipeline_gate import pipeline_gate
+        from ..automation.geometry_gate import summary
+        ctx.view_layer.update()
+        data = pipeline_gate(ctx, sorted(o.name for o in ctx.selected_objects if o.type=="MESH"),
+                             closed=ctx.window_manager.mr_run.mesh_closed)
+        rows = [summary(data)]
+        rows.extend(f"{task['object']} · {task['fix']}" for task in data["routing"]["tasks"][:5])
+    elif key=="scene-health-check":
         data = assistant_tools.describe(ctx)
         data.pop("example",None)
         rows=[f"{len(data['objects'])} 个对象，{len(data['issue_objects'])} 个需核查"]

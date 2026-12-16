@@ -1,6 +1,6 @@
 ---
 name: mesh-editing
-description: "规划修改器、变换、原点与法线处理。优先使用可编辑副本和已允许的修改器操作。"
+description: "按 LLM 建模管线的失败证据局部修复网格、修改器、变换、原点与法线，在可回退副本上复检。"
 license: GPL-3.0-only
 metadata:
   display_name: "网格编辑"
@@ -10,25 +10,19 @@ metadata:
 
 # 网格编辑
 
-规划修改器、变换、原点与法线处理。优先使用可编辑副本和已允许的修改器操作。
+## 定位问题
 
-只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+读取 mesh-workflow 的交付清单、最近一次 pipeline_gate 的 routing.tasks 及操作历史。用 object 和 samples 定位异常区域，核对当前模式、修改器、父级、约束、动画、形态键及共享数据。求值后的编号可能与可编辑网格不同，先定位对应面或在独立求值副本上重查。
 
-# Mesh Editing
+## 选择最小改动
 
-Inspect the object first, then send one bounded batch; every batch is one undo step.
+- 拓扑失败时先辨别开放边界是否符合设计。对意外裂缝、重复面、退化面和布尔碎片分别处理。保留 UV 缝、锐边与材质界线。检查边环后再用 stitch_patch 修补四边开口。
+- 超出预算时先找三角形贡献最大的部件，在副本上降低不可见细节、圆周分段或倒角密度。检查侧影和关节环线。保留参考原件。
+- 变换或法线异常时先检查负缩放和父级。只在目标允许时烘焙变换。确认法线朝向，再做平滑和角法线调整。
+- 材质、UV 或权重问题转到对应阶段，避免用重建网格掩盖关联数据缺失。
 
+## 执行与复查
 
-## Workflow
+从当前 mp.catalog() 选择操作，参考 mesh-workflow 的 references/modeling-tools.md。静态网格操作通常要求物体模式，edit_align 要求编辑模式。切换模式前保留选区与活动对象。只按授权改动，避免合并仍需独立活动的对象。
 
-1. `get_object_detail_summary` for the target: type, mode, modifiers, animation, constraints, vertex count.
-3. `edit_mesh_objects` once; read `applied` and `error`, fix only the failing operation and resend the rest.
-4. Verify with `get_object_detail_summary` (counts, remaining modifiers) and `get_clean_view3d_as_image`; use `verify_scene_contract` for acceptance criteria.
-
-## Rules
-
-- Objects must be in Object mode and inside the current view layer; leave Edit mode first (`run_python` `bpy.ops.object.mode_set`) and say so.
-- Booleans, mirrors, arrays, decimation: add the modifier with `apply_scene_changes` (`add_modifier`), then `apply_modifier` here. Do not rebuild geometry by hand.
-- Joining keeps the target's data-block; other objects disappear. Ask before joining objects the user may still need separately.
-- One Ctrl+Z reverts the whole batch; mention that when reporting destructive results.
-- Anything not listed (edit-mode selections, UV work, sculpt) remains `run_python` territory - state that explicitly.
+每次只改一个可逆单元。核对工具返回和改动前后的对象范围、三角形、边界及受影响通道。若失败，恢复到上次可用状态再更换办法。不要假定整批操作能一次撤销。变更拓扑后废弃旧编号，重查 UV、材质和蒙皮，最后以原条件重跑 pipeline_gate。

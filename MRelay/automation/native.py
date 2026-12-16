@@ -199,6 +199,8 @@ def review(ctx,j):
     if j['write']:
         publish(j,path,'四视图')
     if j['write'] and j['glb'] and j['plan']['model']['source']=='create':
+        from .geometry_gate import enforce
+        enforce(ctx,j)
         out=j['folder']/'model.glb'
         yield from call(j,'file',action='export',objects=names,path=str(out))
         if not out.is_file() or out.stat().st_size<12:raise ValueError('GLB 导出失败')

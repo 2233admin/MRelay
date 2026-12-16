@@ -443,13 +443,15 @@ def import_plan(ctx,text):
     stage_plan(ctx, decode(text))
 
 
-def stage_plan(ctx, plan):
+def stage_plan(ctx, plan, *, modeling=False):
     from .. import automation
     wm=ctx.window_manager
     st=wm.mr_studio
     if automation.active or st.busy or st.proposal or wm.mr_run.queued:
         raise ValueError('请先处理当前计划')
-    plan.update(team=False,demo=False,speed=st.speed,recipient='all',skill='',opinions={})
+    workflow = modeling or st.skill.strip() in {'mesh-workflow', 'bundled/mesh-workflow'}
+    plan.update(team=False,demo=False,speed=st.speed,recipient='all',
+                skill='mesh-workflow' if workflow else '',opinions={})
     automation.validate(plan)
     st.origin=ctx.scene.name
     selected = automation.current_names(ctx) if plan['model']['source'] == 'selection' else []

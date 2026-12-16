@@ -1,6 +1,6 @@
 # MRelay 0.1 · Skills 与协作内容
 
-本版从 InfHeartOS 移植 18 个技能目录、9 份 Markdown 参考资料，以及技能清单解析、注册、同名消歧和显式调用模块。技能用于提供任务说明和操作规范。实际可执行的功能取决于当前 Blender 版本、工具接口、模型和权限。
+内置 19 个技能和 10 份 Markdown 参考资料。原有 18 个技能及技能清单解析、注册、同名消歧和显式调用模块来自 InfHeartOS。技能用于提供任务说明和操作规范。实际可执行的功能取决于当前 Blender 版本、工具接口、模型和权限。
 
 ## 使用与配置
 
@@ -32,6 +32,7 @@
 | `uv-and-texture-baking` | 规划 UV 展开、像素密度、贴图通道与烘焙检查 | 烘焙指南 |
 | `animation-keyframes` | 检查动作、插值、关键帧和时间范围 | — |
 | `material-authoring` | 组织材质和贴图节点，排查表面效果 | PBR 指南 |
+| `mesh-workflow` | 按交付清单规划建模，检查预算、拓扑和可选资产条件，按失败项修复并复检 | [建模工具](MRelay/skills/bundled/mesh-workflow/references/modeling-tools.md) |
 | `mesh-editing` | 明确网格目标、修改器顺序和验证方式 | — |
 | `node-graph-editing` | 规划材质、合成、几何和环境节点连接 | — |
 | `product-rendering` | 安排构图、灯光、材质和预览 | 棚拍指南 |

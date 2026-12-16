@@ -25,7 +25,7 @@ def main(ctx):
     press(ctx,panel,'min')
     press(ctx,panel,'tab:SKILLS')
     ui=wm.mrelay_skills
-    assert field(wm)[1]=='query' and len(ui.catalog)==18
+    assert field(wm)[1]=='query' and len(ui.catalog)==19
     press(ctx,panel,'next')
     assert panel.page==1
     idx=next(i for i,row in enumerate(ui.catalog) if row.key=='scene-health-check')
