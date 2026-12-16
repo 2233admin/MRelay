@@ -115,6 +115,7 @@ def resume(ctx, source, animate=True):
         st.team = st.demo = True
         st.speed = ck["speed"]
         st.brief = job["brief"]
+        job.update(mesh_gate=data.get('mesh_gate',False),mesh_closed=data.get('mesh_closed',True))
         run.stage.begin(ctx, job)
         run.log(job, "恢复自 " + folder.name)
         ctx.window_manager.mr_run.destination = str(dest)

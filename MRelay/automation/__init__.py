@@ -70,6 +70,8 @@ class PlanInteractionState:
 
 
 reviews=PlanInteractionState()
+
+from . import geometry_gate, hard_surface
 active=None
 STEPS=('建模','灯光','摄影','复核','导出','预览')
 
@@ -82,6 +84,8 @@ class MRRun(bpy.types.PropertyGroup):
     approvals: StringProperty(options={'SKIP_SAVE'})
     clean_worker: BoolProperty(name='快速预览（后台跳过用户插件）',default=True)
     receipt: StringProperty(options={'SKIP_SAVE'})
+    mesh_gate: BoolProperty(name='启用几何门禁 · <12K 三角形', default=False)
+    mesh_closed: BoolProperty(name='要求封闭网格', default=True)
     result_id: StringProperty(options={'SKIP_SAVE'})
     result_outcome: StringProperty(options={'SKIP_SAVE'})
     rust_launch: BoolProperty(name='批准时启动本机 Rust（允许编辑）',options={'SKIP_SAVE'})
@@ -108,6 +112,9 @@ class MRRun(bpy.types.PropertyGroup):
 def log(job,msg):
     job['events'].append({'time':time.time(),'message':msg})
     data={k:job[k] for k in ('plan','steps','index','events','scene','files','revision','brief')}
+    data['mesh_gate']=job.get('mesh_gate',False)
+    data['mesh_closed']=job.get('mesh_closed',True)
+    if 'geometry' in job:data['geometry']=job['geometry']
     if 'verification' in job:data['verification']=job['verification']
     if job.get('recording') and job['plan'].get('assignments'):
         data['checkpoint'] = dict(objects=[o.name for o in job['objects']], partial=job.get('partial',{}),
@@ -204,6 +211,7 @@ def start(ctx,plan,animate=True):
                 events=[],files=[],paused=False,objects=selected,frame=ctx.scene.frame_current,root=root,
                 revision=1,awaiting=False,brief=st.brief,usd=cfg.usd,preview=cfg.preview)
     active.update(connection)
+    active.update(mesh_gate=cfg.mesh_gate or plan.get('skill') in ('mesh-workflow','bundled/mesh-workflow'),mesh_closed=cfg.mesh_closed)
     active['scene_id']=ctx.scene.session_uid
     cfg.receipt=''
     cfg.result_id = cfg.result_outcome = ''
@@ -332,6 +340,8 @@ def step(ctx):
     scene=ctx.scene
     if 'pending' not in j:
         notify('before',ctx,j,role)
+    if role in ('复核','导出','预览') and 'pending' not in j:
+        geometry_gate.enforce(ctx,j)
     if not manual and not native.advance(ctx,j,role):
         return
     share=next((r for r in p.get('object_work',[]) if r['agent_name']==role),None)
@@ -428,7 +438,10 @@ def step(ctx):
         if j.get('visual'):msg+=' · '+j['visual']
     elif role=='导出':
         if p.get('team'):handoff.verify(ctx,j)
-        path=usd_io.export_usd(ctx,directory=j['folder']/'USD',fmt='usdc',animation=True)
+        scoped = j.get('mesh_gate', False)
+        if scoped and set(j['objects']) != set(ctx.selected_objects):
+            raise ValueError('导出选区与已检查对象不一致')
+        path=usd_io.export_usd(ctx,directory=j['folder']/'USD',fmt='usdc',animation=True,selected=scoped)
         j['files'].append(str(path))
         ctx.window_manager.mrelay_usd.source=str(path)
         obj=j['objects'][0]
@@ -799,6 +812,7 @@ def register():
     from . import recovery
     recovery.register()
     stage.register()
+    hard_surface.register()
     bpy.utils.register_class(MRRun)
     bpy.types.WindowManager.mr_run=PointerProperty(type=MRRun)
     bpy.utils.register_class(MR_OT_run)
@@ -812,6 +826,7 @@ def unregister():
     hooks.clear()
     if bpy.app.timers.is_registered(tick):bpy.app.timers.unregister(tick)
     for session in reviews.session_ids():reviews.clear_session(session)
+    hard_surface.unregister()
     bpy.utils.unregister_class(MR_OT_run)
     del bpy.types.WindowManager.mr_run
     bpy.utils.unregister_class(MRRun)

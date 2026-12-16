@@ -18,6 +18,9 @@ READ = {"scene", "inspect", "look", "measure"}
 OPS = READ | {"batch", "object", "set", "modifier", "material",
               "mesh_edit", "nodes", "uv", "animate", "stage"}
 ROUTES = {"layout", "fallback", "user_asked"}
+MODEL_CREATORS = frozenset({"quad_sphere", "decal_match", "ink_compose", "punch_contours"})
+MODEL_STEPS = MODEL_CREATORS | {"cleanup", "boolean", "fuse", "rebuild", "profile_band",
+                                "center_mesh", "curve_batch"}
 
 
 def schema(name, description, properties, required):
@@ -25,7 +28,90 @@ def schema(name, description, properties, required):
                 parameters=dict(type="object", properties=properties, required=required, additionalProperties=False)))
 
 
+GATE_PARAMS = dict(
+    names=dict(type="array", items=dict(type="string", minLength=1),
+               minItems=1, uniqueItems=True, description="Explicit mesh names in the current view layer."),
+    limit_exclusive=dict(type="integer", minimum=1, maximum=12000, default=12000),
+    closed=dict(type="boolean", default=True),
+    require_connected=dict(type="boolean", default=False, description="One surface island per mesh."),
+    require_rig=dict(type="boolean", default=False),
+    require_weights=dict(type="boolean", default=False, description="Also requires a deforming armature."),
+    max_influences=dict(type="integer", minimum=1, default=4),
+    require_materials=dict(type="boolean", default=False),
+    require_uv=dict(type="boolean", default=False),
+)
+
+
+def pipeline_result(args):
+    """Main-thread only. No model-supplied operation name or script is dispatched."""
+    from ..automation.pipeline_gate import pipeline_gate
+    bpy.context.view_layer.update()
+    report = pipeline_gate(bpy.context, **args)
+    return MCPToolResult(json.dumps(report, ensure_ascii=False, allow_nan=False))
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("工具参数不能包含重复字段")
+    return obj
+
+
+def validate_model_step(args):
+    tool = args.get("tool")
+    params = args.get("params", {})
+    describe = args.get("describe", False)
+    if not isinstance(tool, str) or tool not in MODEL_STEPS:
+        raise ValueError("未开放此建模操作")
+    if args.keys() - {"tool", "params", "describe", "scene_route"} or type(describe) is not bool:
+        raise ValueError("建模操作参数错误")
+    if "scene_route" in args and args["scene_route"] not in ROUTES:
+        raise ValueError("无效的场景路径")
+    if not isinstance(params, dict) or (describe and params) or {"tool", "ctx"} & params.keys():
+        raise ValueError("请仅为执行操作提供 params 对象")
+    # Reject NaN, +/-Infinity and overflowing JSON exponents at every nesting level.
+    json.dumps(params, allow_nan=False)
+    if not describe:
+        for key in ("target", "source", "reference"):
+            if key in params and (not isinstance(params[key], str) or not params[key]):
+                raise ValueError("请使用非空对象名称")
+        if tool not in {"quad_sphere", "ink_compose"} and "target" not in params:
+            raise ValueError("请指定 target")
+        if (tool == "boolean") != ("source" in params):
+            raise ValueError("仅 boolean 要求指定 source")
+        if tool in {"quad_sphere", "ink_compose"} and "target" in params:
+            raise ValueError("该操作不接收 target")
+    return tool, params, describe
+
+
+def model_result(tool, params, describe):
+    """Main-thread only. Keep the full planner and its maintenance actions private."""
+    from ..automation import modeling_plan as mp
+    if describe:
+        signature = mp.catalog()[tool].replace("(ctx, obj,", "(ctx, target,")
+        result = dict(tool=tool, signature=signature, read_only=True,
+                      usage="Omit ctx. Pass object names as strings inside params.")
+    else:
+        result = mp.step(bpy.context, tool, **params)
+    return MCPToolResult(json.dumps(result, ensure_ascii=False, allow_nan=False))
+
+
 TOOLS = {
+    "mrelay_model_step": schema("mrelay_model_step",
+        "Describe or run one allowlisted modeling operation. First use tool and describe=true "
+        "without params to get its signature. For edits put all arguments including target "
+        "and boolean source in params. Use scene_route only for layout, fallback or explicit "
+        "user request on a background route. Read passed and operation, refresh topology after "
+        "edits, and check the resulting meshes with mrelay_pipeline_gate before acceptance.",
+        dict(tool=dict(type="string", enum=sorted(MODEL_STEPS)), params=dict(type="object"),
+             describe=dict(type="boolean", default=False),
+             scene_route=dict(type="string", enum=sorted(ROUTES))), ["tool"]),
+    "mrelay_pipeline_gate": schema("mrelay_pipeline_gate",
+        "Read-only quality check of explicitly named object-mode meshes at the current frame. "
+        "Use after modeling or repairs. Budget applies to total evaluated triangles, strictly below "
+        "limit_exclusive. Read passed and routing.tasks. A repair verdict is a valid result and "
+        "does not authorize edits. Recheck the same scope and requirements after each repair.",
+        GATE_PARAMS, ["names"]),
     "mrelay_rust": schema("mrelay_rust",
         "Use for live Blender operations. Start with scene, combine edits in batch "
         "{steps:[{op, args}], atomic:true}. Scene is READ ONLY, never pass frame_current. "
@@ -179,7 +265,12 @@ def wait_for_production(plan_id, timeout, snapshot=None):
     return DeferredJob(poll, timeout)
 
 
-def production(args, timeout=120):
+def modeling_active(session):
+    return any(item.get("name") == "mesh-workflow" and item.get("source") == "bundled"
+               for item in getattr(session, "active_skills", ()))
+
+
+def production(args, timeout=120, *, modeling=False):
     ctx = bpy.context
     wm = ctx.window_manager
     st, run = wm.mr_studio, wm.mr_run
@@ -187,7 +278,7 @@ def production(args, timeout=120):
         return MCPToolResult(json.dumps(dict(active=bool(automation.active), pending=bool(st.proposal),
             planning=bool(st.busy), status=st.status or run.status, rust=run.use_rust), ensure_ascii=False))
     plan = plan_from_chat(args)
-    studio.stage_plan(ctx, plan)
+    studio.stage_plan(ctx, plan, modeling=modeling)
     st.section = "PLAN"
     if run.use_rust and NAME not in mcp.servers and mcp.rust.EXE.is_file():
         run.rust_launch = True
@@ -288,13 +379,32 @@ class StudioTools:
         try:
             if not self.handles(name) or not self.get_openai_tools(session) or cancel.is_set():
                 raise ValueError("此会话未启用 Blender 执行工具")
-            args = json.loads(arguments_json)
+            args = json.loads(arguments_json, object_pairs_hook=_unique_fields)
             if not isinstance(args, dict):
                 raise ValueError("工具参数必须是对象")
             limit = 120 if timeout is None else max(0, timeout)
-            if name == "mrelay_production":
+            if name == "mrelay_model_step":
+                tool, params, describe = validate_model_step(args)
+                if not describe:
+                    if tool in MODEL_CREATORS and background_route(session) and args.get("scene_route") not in ROUTES:
+                        raise ValueError("使用当前会话的后台创建方式，或提供 scene_route")
+                    self.approval.approve_mcp_call(session, server_name=NAME,
+                        tool_name="mrelay_model_step." + tool, annotations={"destructiveHint": True},
+                        arguments_json=arguments_json, cancel=cancel, timeout=limit)
+                    if cancel.is_set() or not self.get_openai_tools(session):
+                        raise ValueError("建模操作已取消或不可用")
+
                 def start():
-                    return production(args, limit)
+                    return model_result(tool, params, describe)
+            elif name == "mrelay_pipeline_gate":
+                if "names" not in args or args.keys() - GATE_PARAMS.keys():
+                    raise ValueError("请指定 names，且只使用质量检查参数")
+
+                def start():
+                    return pipeline_result(args)
+            elif name == "mrelay_production":
+                def start():
+                    return production(args, limit, modeling=modeling_active(session))
             else:
                 op, params = args.get("op"), args.get("args", {})
                 describe = args.get("describe") is True

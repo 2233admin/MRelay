@@ -19,15 +19,19 @@ except ImportError:
 
 def check(root):
     expected = set(("scene-health-check uv-and-texture-baking animation-keyframes material-authoring "
-                    "mesh-editing node-graph-editing product-rendering render-troubleshooting "
+                    "mesh-editing mesh-workflow node-graph-editing product-rendering render-troubleshooting "
                     "scene-replication ai-studio-asset-loader blender-scripting-guidelines "
                     "addon-development computer-use create-agent-content create-role "
                     "create-command-set create-workflow create-team").split())
     assert set(skills.names()) == expected
     assert all(skills.get_instructions(key) for key in expected)
     refs = [(k,r) for k in expected for r in skills.references(k)]
-    assert len(refs)==9 and all(skills.get_reference(k,r) for k,r in refs)
+    assert len(refs)==10 and all(skills.get_reference(k,r) for k,r in refs)
     assert skills.expand("/scene-health-check inspect").endswith("inspect")
+    assert {"mrelay_model_step","mrelay_pipeline_gate"} <= set(skills._get().resolve("mesh-workflow").allowed_tools)
+    workflow = skills.expand("/mesh-workflow Body")
+    assert "mrelay_pipeline_gate" in workflow[:1600] and workflow.endswith("Body")
+    assert "mp.step" in skills.get_reference("mesh-workflow", "references/modeling-tools.md")
     assert skills.expand("$unknown") == "$unknown"
     calls=[]
     def on_reload(project, config):
@@ -58,14 +62,14 @@ def check(root):
     assert calls==[(root,cfg)]
     if bpy:
         assert MRelay.mcp.agent==cfg["agent"] and not MRelay.mcp.config
-    assert len(skills.names())==19 and skills.get_instructions("light-audit")=="Review lamps"
+    assert len(skills.names())==20 and skills.get_instructions("light-audit")=="Review lamps"
     file.write_text("{",encoding="utf8")
     try:
         skills.reload(root)
         raise AssertionError("invalid JSON accepted")
     except ValueError:
         pass
-    assert len(skills.names())==19 and not marker.exists()
+    assert len(skills.names())==20 and not marker.exists()
     file.write_text(json.dumps(cfg),encoding="utf8")
     docs=[
         dict(kind="command_set",id="checks",name="检查",commands=[
@@ -101,7 +105,7 @@ def check(root):
     assert not skills.names()
     skills.reload(root, {},notify=False)
     assert set(skills.names())==expected
-    print("MRELAY_SKILLS_PASS 18 bundled, 9 references, reload, composer, content validation")
+    print("MRELAY_SKILLS_PASS 19 bundled, 10 references, reload, composer, content validation")
 
 
 if bpy:

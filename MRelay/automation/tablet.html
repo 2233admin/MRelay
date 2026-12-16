@@ -1,0 +1,206 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MRelay · 画笔</title><style>
+*{box-sizing:border-box}body{margin:0;background:#202324;color:#f3f4eb;font:15px system-ui;display:grid;grid-template-rows:auto 1fr;height:100dvh}
+header{display:flex;align-items:center;gap:8px;padding:10px 14px;flex-wrap:wrap}b{letter-spacing:.05em}small{color:#afcdc5;flex:1;min-width:82px}button,input{padding:8px 10px;border:none;border-radius:7px;background:#35413f;color:inherit;font:inherit}
+button[aria-pressed=true]{background:#a5e5cf;color:#182a24}input[type=color]{padding:3px;width:44px;height:40px}input[type=range]{width:94px;padding:0;accent-color:#a5e5cf}
+main{display:grid;place-items:center;min-height:0;overflow:hidden}canvas{touch-action:none;background:#eee9dc;display:block}
+#tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}#tools[hidden]{display:none}
+</style><header><b>MRelay</b><small id="state">连接中</small><span id="tools" hidden>
+<button data-mode="pen" aria-pressed="true">画笔</button><button data-mode="erase">橡皮</button>
+<button data-mode="text">文字</button><button data-mode="pick">取色</button>
+<button id="undo">撤销</button><button id="redo">重做</button>
+<input aria-label="颜色" id="color" type="color" value="#f25a2d">
+<input aria-label="粗细" id="size" type="range" min="1" max="30" value="5">
+</span><label><input id="palm" type="checkbox">忽略手指</label>
+<label><input id="stabilize" type="checkbox">防抖</label>
+<button id="png">保存 PNG</button><button id="sync">更新底图</button><button id="wipe">清屏</button></header>
+<main><canvas width="1600" height="900"></canvas></main><script>
+const $=s=>document.querySelector(s),c=$('canvas'),g=c.getContext('2d'),state=$('#state');
+const sheet=document.createElement('canvas'),ink=sheet.getContext('2d');
+const headers={Authorization:'Bearer '+location.hash.slice(1)};
+let background=null,points=[],pen=null,serial=Promise.resolve(),last=0,previewing=false;
+let mode='pen',canvas='',epoch='',notes=[],pending=new Map(),active=null,rev=-1,frameId=-1,sequence=0,ready=false;
+function fit(){
+ const panel=$('main'),s=Math.min(panel.clientWidth/c.width,panel.clientHeight/c.height);
+ if(s>0){c.style.width=c.width*s+'px';c.style.height=c.height*s+'px'}
+}
+new ResizeObserver(fit).observe($('main'));
+function draw(ctx,n){
+ const pts=n.points;
+ ctx.save();
+ ctx.globalCompositeOperation=n.kind==='erase'?'destination-out':'source-over';
+ ctx.strokeStyle=ctx.fillStyle=n.color;ctx.lineCap='round';ctx.lineJoin='round';
+ if(n.kind==='text'){
+    ctx.font=Math.max(n.width*c.height,1)+'px system-ui';ctx.textBaseline='alphabetic';
+    ctx.fillText(n.text,pts[0][0]*c.width,(1-pts[0][1])*c.height);
+ }else{
+    for(let i=1;i<pts.length;i++){
+        const a=pts[i-1],b=pts[i];
+        ctx.lineWidth=Math.max(.5,n.width*c.height*(a[2]+b[2])/2);
+        ctx.beginPath();ctx.moveTo(a[0]*c.width,(1-a[1])*c.height);ctx.lineTo(b[0]*c.width,(1-b[1])*c.height);ctx.stroke();
+    }
+ }
+ ctx.restore();
+}
+let dirty=true;
+const temp=document.createElement('canvas'),tmp=temp.getContext('2d');
+function render(){
+ if(dirty){
+    ink.clearRect(0,0,c.width,c.height);
+    for(const note of notes)draw(ink,note);
+    dirty=false;
+ }
+ g.fillStyle='#eee9dc';g.fillRect(0,0,c.width,c.height);
+ if(background)g.drawImage(background,0,0);
+ tmp.clearRect(0,0,c.width,c.height);tmp.drawImage(sheet,0,0);
+ for(const n of pending.values())draw(tmp,n);
+ if(active)draw(tmp,active);
+ g.drawImage(temp,0,0);
+}
+function resize(){
+ c.width=sheet.width=temp.width=background?.width||1600;
+ c.height=sheet.height=temp.height=background?.height||900;
+ dirty=true;fit();render();
+}
+async function sync(){
+ const id=++sequence;
+ try{
+  const r=await fetch('/frame',{headers});if(!r.ok)throw Error();
+  const image=r.status===200?await createImageBitmap(await r.blob()):null;
+  if(id!==sequence){image?.close();return}
+  background?.close();background=image;resize();
+  ready=true;state.textContent='已连接';
+ }catch{state.textContent='连接已失效'}
+}
+function update(msg){
+ if(msg.type==='snapshot'){
+    if(epoch!==msg.epoch){pending.clear();active=null;pen=null;ready=false}
+    canvas=msg.canvas;epoch=msg.epoch;rev=msg.revision;notes=msg.notes;
+    for(const n of notes)pending.delete(n.id);
+    $('#tools').hidden=!canvas;$('#wipe').hidden=!!canvas;
+    dirty=true;
+    if(frameId!==msg.frame||!ready){frameId=msg.frame;sync()}else render();
+    return;
+ }
+ if(epoch!==msg.epoch || msg.revision<=rev)return;
+ rev=msg.revision;
+ if(msg.type==='frame'){frameId=msg.frame;sync();return}
+ if(msg.type==='rejected'){pending.delete(msg.id);state.textContent='笔迹未保存';render();return}
+ if(msg.type==='append'){pending.delete(msg.note.id);notes.push(msg.note);dirty=true;render()}
+}
+async function subscribe(){
+ for(;;){
+    try{
+        const r=await fetch('/events',{headers});
+        if(r.status===403){ready=false;state.textContent='会话已结束';return}
+        if(!r.ok)throw Error();
+        const stream=r.body.getReader(),decoder=new TextDecoder();
+        let buf='';
+        for(;;){
+            const {done,value}=await stream.read();if(done)throw Error();
+            buf+=decoder.decode(value,{stream:true});
+            let i;
+            while((i=buf.indexOf('\n\n'))!==-1){
+                const line=buf.slice(0,i);buf=buf.slice(i+2);
+                if(line.startsWith('data: '))update(JSON.parse(line.slice(6)));
+            }
+        }
+    }catch{state.textContent='正在重连';ready=false;await new Promise(r=>setTimeout(r,1200))}
+ }
+}
+function send(path,data,input){
+ const body=JSON.stringify(data),h={...headers,'X-Canvas-Epoch':epoch};
+ if(input)h['X-MRelay-Input']=input;
+ const next=serial.then(async()=>{
+    const r=await fetch(path,{method:'POST',headers:h,body});if(!r.ok)throw Error();
+ });
+ serial=next.catch(()=>{});return next;
+}
+function preview(){
+ const t=performance.now();
+ if(canvas||previewing||t-last<80||points.length<2)return;
+ last=t;previewing=true;
+ send('/preview',points).catch(()=>{state.textContent='预览未送达'}).finally(()=>{previewing=false});
+}
+function sample(e){
+ const b=c.getBoundingClientRect(),clip=v=>Math.min(1,Math.max(v,0));
+ const pressure=e.pointerType==='pen'?clip(e.pressure):e.pressure||.5;
+ const p=[clip((e.clientX-b.left)/b.width),clip(1-(e.clientY-b.top)/b.height),pressure].map(v=>Math.round(v*1000000)/1000000);
+ const a=points.at(-1);
+ if(a && Math.hypot(a[0]-p[0],a[1]-p[1])<.00015 && Math.abs(a[2]-pressure)<.01)return;
+ points.push(p);
+ if(points.length>=4096){points=points.filter((p,i)=>i%2===0||i===4095);active.points=points}
+}
+function choose(name){
+ mode=name;
+ document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.mode));
+function commit(n,input){
+ if(canvas)pending.set(n.id,n);else {notes.push(n);dirty=true}
+ render();
+ send(canvas?'/note':'/stroke',canvas?n:n.points,input).then(()=>{state.textContent='已送入队列'}).catch(()=>{
+    pending.delete(n.id);state.textContent='未接收，请检查连接';render();
+ });
+}
+c.onpointerdown=e=>{
+ if($('#palm').checked&&e.pointerType==='touch')return;
+ if(!ready||pen!==null||(e.button!==0&&e.button!==5))return;
+ points=[];sample(e);
+ const kind=canvas?(e.button===5?'erase':mode):'pen';
+ if(kind==='pick'){
+    const p=points[0],pixel=g.getImageData(Math.min(c.width-1,p[0]*c.width),Math.min(c.height-1,(1-p[1])*c.height),1,1).data;
+    $('#color').value='#'+[...pixel.slice(0,3)].map(x=>x.toString(16).padStart(2,'0')).join('');choose('pen');return;
+ }
+ const id=[...crypto.getRandomValues(new Uint8Array(12))].map(x=>x.toString(16).padStart(2,'0')).join('');
+ const width=canvas?Number($('#size').value)*(kind==='text'?6:kind==='erase'?4:1)/1000:.007;
+ active={kind,id,width,color:$('#color').value,points,text:''};
+ if(kind==='text'){
+    const n=active;active=null;n.text=prompt('输入标注文字')?.trim().slice(0,256)||'';
+    if(n.text)commit(n,e.pointerType);return;
+ }
+ pen=e.pointerId;c.setPointerCapture(pen);
+};
+c.onpointermove=e=>{
+ if(pen!==e.pointerId)return;
+ const samples=e.getCoalescedEvents?.();
+ if(samples?.length)for(const s of samples)sample(s);else sample(e);
+ render();preview();
+};
+c.onpointercancel=c.onlostpointercapture=e=>{
+ if(pen!==e.pointerId)return;
+ pen=null;active=null;points=[];render();if(!canvas)send('/preview',[]).catch(()=>{});
+};
+c.onpointerup=e=>{
+ if(pen!==e.pointerId)return;
+ sample(e);pen=null;
+ const n=active;active=null;
+ if(points.length<2)return;
+ if($('#stabilize').checked && points.length>2){
+    n.points=points.map((p,i)=>{
+        if(i===0||i===points.length-1)return p;
+        const a=points[i-1],b=points[i+1];
+        const speed=Math.hypot((p[0]-a[0])*c.width,(p[1]-a[1])*c.height);
+        const weight=Math.max(.08,.6/(1+speed/6));
+        return p.map((v,j)=>Number((v+(0.5*(a[j]+b[j])-v)*weight).toFixed(6)));
+    });
+ }
+ commit(n,e.pointerType)
+};
+for(const action of ['undo','redo']){
+ $('#'+action).onclick=()=>{
+  if(ready && canvas && pen===null)send('/history',action).catch(()=>{state.textContent='画布已变更，请重试'});
+ };
+}
+$('#png').onclick=()=>{
+ c.toBlob(blob=>{
+    if(!blob){state.textContent='导出失败';return}
+    const a=document.createElement('a');
+    a.download='MRelay-'+Date.now()+'.png';
+    a.href=URL.createObjectURL(blob);a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+ },'image/png');
+};
+$('#sync').onclick=sync;$('#wipe').onclick=()=>{if(!canvas){notes=[];dirty=true;render()}};
+resize();subscribe()
+</script></html>

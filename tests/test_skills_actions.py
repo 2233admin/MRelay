@@ -39,12 +39,16 @@ try:
         active(cube)
         original=(len(cube.data.uv_layers),len(cube.modifiers),cube.active_material,
                   list(cube.matrix_world.translation),cube.animation_data)
-        assert len([name for name in names() if actions.available(name)])==16
+        assert len([name for name in names() if actions.available(name)])==17
         assert not actions.available("computer-use")
         assert not actions.available("addon-development")
         count=len(scene.objects)
         assert bpy.ops.mrelay.skill_action(key="mesh-editing")=={"CANCELLED"}
         assert len(scene.objects)==count
+        run("mesh-workflow")
+        gate=json.loads(Path(ui.last_file).read_text(encoding="utf8"))
+        assert gate["routing"]["next"]=="accept" and gate["operation"]["names"]==[cube.name]
+        assert gate["triangles"]==12
         cube.scale.x=-1
         run("scene-health-check")
         data=json.loads(Path(ui.last_file).read_text(encoding="utf8"))
@@ -122,6 +126,6 @@ try:
         bpy.ops.ed.undo_push(message="After skill")
         assert bpy.ops.ed.undo()=={"FINISHED"}
         assert len(bpy.context.scene.objects)==count
-        print("MRELAY_SKILL_ACTIONS_PASS 16 native actions, originals preserved")
+        print("MRELAY_SKILL_ACTIONS_PASS 17 native actions, originals preserved")
 finally:
     MRelay.unregister()
