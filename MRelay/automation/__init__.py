@@ -80,6 +80,8 @@ def redraw():
 
 class MRRun(bpy.types.PropertyGroup):
     approvals: StringProperty(options={'SKIP_SAVE'})
+    clean_worker: BoolProperty(name='快速预览（后台跳过用户插件）',default=True)
+    receipt: StringProperty(options={'SKIP_SAVE'})
     rust_launch: BoolProperty(name='批准时启动本机 Rust（允许编辑）',options={'SKIP_SAVE'})
     rust_texture: StringProperty(name='首件 Poly Haven 纹理 ID',options={'SKIP_SAVE'},maxlen=128)
     rust_uv: BoolProperty(name='新模型 · 智能 UV')
@@ -201,6 +203,7 @@ def start(ctx,plan,animate=True):
                 revision=1,awaiting=False,brief=st.brief,usd=cfg.usd,preview=cfg.preview)
     active.update(connection)
     active['scene_id']=ctx.scene.session_uid
+    cfg.receipt=''
     cfg.destination=str(folder)
     cfg.status='等待制作'
     cfg.progress=0
@@ -418,7 +421,7 @@ def step(ctx):
         if any(o.type=='MESH' and not o.data.polygons for o in j['objects']):raise ValueError('空网格')
         checks=handoff.verify(ctx,j)
         msg=f"已核对 {len(j['objects'])} 个对象 · {checks} 项检查通过"
-        if j.get('mesh_summary'):log(j,j['mesh_summary'])
+        if j.get('mesh_summary'):log(j,j.get('mesh_label',j['mesh_summary']))
         if j.get('visual'):msg+=' · '+j['visual']
     elif role=='导出':
         if p.get('team'):handoff.verify(ctx,j)
@@ -458,6 +461,14 @@ def step(ctx):
     log(j,cfg.status)
     if j['index']==len(j['steps']):
         cfg.status='制作完成 · '+str(len(j['steps']))+' 步'
+        elapsed=time.time()-j['events'][0]['time']
+        labels={'png':'PNG','jpg':'JPG','jpeg':'JPG','glb':'GLB','usdc':'USD','usd':'USD','usda':'USD'}
+        formats=[labels.get(Path(x).suffix[1:].lower()) for x in j['files']]
+        lines=[f"{len(j['objects'])} 个对象 · 用时 {elapsed:.1f} 秒",j.get('mesh_label'),j.get('visual')]
+        if any(formats):
+            for group in (('PNG','JPG'),('GLB','USD')):
+                lines.append('   ·   '.join(f'{k} × {formats.count(k)}' for k in group if k in formats))
+        cfg.receipt='\n'.join(filter(None,lines))
         j['outcome']='finished'
         notify('end',ctx,j)
         log(j,cfg.status)
@@ -729,6 +740,7 @@ def controls(ui,ctx):
                         ui.label(text='Rust · '+('只读复核' if '--read-only' in client.args else '批量建模、四视图、后台预览'))
                     elif native.mcp.rust.EXE.is_file():
                         ui.prop(cfg,'rust_launch')
+                        if cfg.rust_launch:ui.prop(cfg,'clean_worker')
                     if (('--read-only' not in client.args) if client else cfg.rust_launch) and raw['model']['source']=='create':
                         for key in ('rust_uv','rust_ao','rust_glb'):ui.prop(cfg,key)
                         ui.label(text='可选 · 填写 ID 将联网下载并应用纹理')

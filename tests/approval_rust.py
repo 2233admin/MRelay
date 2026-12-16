@@ -57,6 +57,13 @@ def run():
         assert all(abs(x-y)<.001 for x,y in zip(ob.dimensions,[1,2,3])),(ob.name,ob.dimensions)
     assert '0 error(s)' in j['mesh_summary']
     assert j['render_entry']['status']=='done'
+    from MRelay.delivery import packages
+    from MRelay import relay
+    assert '--factory-startup' in j['client'].args
+    assert 'GLB' in cfg.receipt and 'USD' in cfg.receipt
+    entries=relay.jobs(root)
+    assert {packages.source(root,e).suffix for e in entries if e['status']=='done'}=={'.jpg','.glb','.png'}
+    assert packages.source(root,j['render_entry']).read_bytes()==(j['folder']/'preview.png').read_bytes()
     assert all(Path(f).is_file() for f in j['files'])
     assert len(list(j['folder'].glob('ao-*.png')))==5
     assert (j['folder']/'model.glb').read_bytes()[:4]==b'glTF'
@@ -88,7 +95,8 @@ def run():
     assert all(ob.data.uv_layers and ob.active_material.diffuse_color[0]==i%2 for i,ob in enumerate(job['objects']))
     print('REPEATED_MESH_PASS',flush=True)
     mcp.disconnect(n)
-    mcp.connect(n,False)
+    mcp.connect(n,False,clean_worker=False)
+    assert "--factory-startup" not in mcp.servers[n].args
     while n in mcp.busy:yield .05
     cfg.preview=False
     j=a.start(ctx,plan)

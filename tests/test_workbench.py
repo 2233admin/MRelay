@@ -48,4 +48,9 @@ if __name__=='__main__':
         with tempfile.TemporaryDirectory() as d:
             bpy.context.window_manager.mrelay.root=d
             main(bpy.context)
-    finally:m.unregister()
+    finally:
+        # Blender retains WindowManager values across re-registration in the same process.
+        st=bpy.context.window_manager.mr_studio
+        for key in ('team','demo','speed','recipient'):
+            st.property_unset(key)
+        m.unregister()

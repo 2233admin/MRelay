@@ -125,6 +125,11 @@ def _production(st, run, job, add):
         current, steps = job["index"], job["steps"]
         label = "等待修订" if job["awaiting"] else "已暂停" if job["paused"] else "正在制作"
         add("title", f"{label}    {automation.stage.progress_text(job)}")
+        entry=job.get('render_entry',{})
+        if entry.get('status')=='running':
+            fraction=(entry.get('progress') or {}).get('fraction',0)
+            phase=f'{fraction:.0%}' if fraction else '准备中'
+            add('body',f"后台渲染 · {phase} · {entry.get('elapsed_s',0):.1f} 秒")
         plan = job.get("plan", {})
         members = {r["agent_name"]: r for key in ("assignments", "object_work") for r in plan.get(key, ())}
         for role in dict.fromkeys([*members, *steps]):
@@ -182,10 +187,15 @@ def _production(st, run, job, add):
         if st.status:
             add("body", st.status)
         if run.status and run.status != st.status:
-            add("muted", run.status)
+            if run.status.startswith('制作完成') and getattr(run,'receipt',''):
+                add('title',run.status)
+                for line in run.receipt.splitlines():
+                    add('done',line)
+            else:
+                add("muted", run.status)
         actions = [("协作内容", "library"), ("制作工具", "toolbox")]
         if run.destination:
-            actions.append(("交付记录", "details"))
+            actions.append(("打开目录", "delivery:open"))
     return actions
 
 

@@ -78,6 +78,8 @@ def _status(wm, *, brief=False):
         return "等待审批"
     if wm.mr_chat.busy:
         return "正在回复"
+    if wm.mr_run.status.startswith('制作完成'):
+        return '制作完成'
     return "就绪"
 
 

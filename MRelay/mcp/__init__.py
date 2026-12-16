@@ -57,14 +57,14 @@ def background(name,fn):
     proc=servers[name]
     threading.Thread(target=run,daemon=True).start()
 
-def connect(name, native_write=None):
+def connect(name, native_write=None, clean_worker=True):
     if name in busy:
         raise ValueError('请等待当前操作完成')
     disconnect(name)
     if name==rust.NAME:
         if native_write is None:
             raise ValueError('请明确选择 Rust 模式')
-        config[name]=rust.start(native_write)
+        config[name]=rust.start(native_write,clean_worker)
     cmd,args=config[name]
     p=servers[name]=MCPServerProcess(name,cmd,args)
     def start():

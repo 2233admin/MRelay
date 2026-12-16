@@ -111,7 +111,7 @@ class MR_OT_mcp(bpy.types.Operator):
                     if mcp.servers:
                         raise ValueError('请重载当前项目')
                     mcp.base=root
-                mcp.connect(rust.NAME,self.action=='write')
+                mcp.connect(rust.NAME,self.action=='write',ctx.window_manager.mr_run.clean_worker)
             elif project(ctx.window_manager.mrelay).resolve()!=mcp.base:
                 raise ValueError('请重载当前项目')
             elif self.action=='copy':
@@ -157,6 +157,7 @@ class MR_PT_mcp(bpy.types.Panel):
             shared=set()
             external=False
         if rust.EXE.is_file() and rust.NAME not in mcp.servers:
+            ui.prop(ctx.window_manager.mr_run,"clean_worker")
             for mode,label in [('read','Rust · 只读检查'),('write','Rust · 允许编辑')]:
                 op=ui.operator('mrelay.mcp',text=label)
                 op.name,op.action=rust.NAME,mode

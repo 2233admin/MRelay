@@ -258,7 +258,10 @@ def press(ctx, state, key):
         rows = skill_menu.page_rows(wm, state.page)[0]
         return any(i == index for i, _ in rows)
 
-    if key.startswith("asset:"):
+    if key=="delivery:open":
+        if wm.mr_run.destination:
+            bpy.ops.wm.path_open(filepath=wm.mr_run.destination)
+    elif key.startswith("asset:"):
         assets.press(ctx, state, key)
     elif key.startswith("log:"):
         transcript.press(ctx, state, key)

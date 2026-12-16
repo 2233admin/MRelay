@@ -43,7 +43,7 @@ def shortcuts(write, selected):
             {'op':'object','args':{'action':'create','kind':kind,'location':[x,0,1]}}
             for kind,x in [('cube',-2),('sphere',2)]]}
 
-def start(write=False):
+def start(write=False, clean_worker=True):
     global bridge
     if os.getenv('BMCP_CONNECT') or os.getenv('BMCP_TCP_LISTEN'):
         raise ValueError('本地模式请移除 BMCP_CONNECT 和 BMCP_TCP_LISTEN')
@@ -59,6 +59,8 @@ def start(write=False):
         bmcp_bridge.start()
         bridge = bmcp_bridge
     args = ('--pid',str(os.getpid()),'--exec','off')
+    if clean_worker:
+        args+=('--factory-startup',)
     return str(EXE), args if write else args+('--read-only',)
 
 def stop():

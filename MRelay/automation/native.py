@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Approved plans only. Yield between calls so the native timer can service Blender."""
-import base64, datetime, json, time, uuid
+import shutil, re, base64, datetime, json, time, uuid
 import bpy
 from mathutils import Matrix
 from .. import mcp, modeling, relay
@@ -16,7 +16,7 @@ def attach(ctx, job):
     if not client:
         if mcp.servers and mcp.base!=job['root']:raise ValueError('请重载项目配置')
         mcp.base=job['root']
-        mcp.connect(NAME,True)
+        mcp.connect(NAME,True,cfg.clean_worker)
         client=mcp.servers[NAME]
         job['connecting']=True
         cfg.rust_launch=False
@@ -46,7 +46,10 @@ def call(j,tool,**args):
     if not r or r.is_error:
         raise ValueError(mcp.results.get(NAME,'Rust 未返回结果'))
     if tool=='render' and args.get('action')=='status' and r.data.get('state')=='running':
-        j['render_entry']['progress']=r.data.get('progress',0)
+        j['render_entry']['progress']=r.data.get('progress',{})
+        j['render_entry']['elapsed_s']=r.data.get('elapsed_s',0)
+        for area in j['window'].screen.areas:
+            if area.type=='VIEW_3D':area.tag_redraw()
         ledger(j,'running')
         return r
     j['audit'].append(dict(tool=tool,action=args.get('action',args.get('view','')),
@@ -149,7 +152,8 @@ def inspect_pixels(j,path):
     stats=r.data['stats'][0]
     if not stats['pixels'] or stats['near_black_pct']>=99.9 or stats['clipped_pct']>=99.9:
         raise ValueError('画面全黑、严重过曝或透明，请检查 '+path.name)
-    j['visual']=f"亮度 {stats['mean_luminance']:.2f} · {stats['verdict']}"
+    verdict={'balanced':'曝光均衡','dark':'偏暗','very dark':'过暗','overexposed':'过曝'}.get(stats['verdict'],stats['verdict'])
+    j['visual']=f"亮度 {stats['mean_luminance']:.2f} · {verdict}"
 
 
 def review(ctx,j):
@@ -173,21 +177,41 @@ def review(ctx,j):
             steps.append(dict(op='nodes',args=dict(action='get',target='material:'+mat.name)))
     report=yield from call(j,'batch',steps=steps)
     j['mesh_summary']=next((line.strip() for line in report.text.splitlines() if 'triangles in total:' in line),'')
+    numbers=re.search(r'([0-9,]+) triangles in total: (\d+) error.*? (\d+) warning',j['mesh_summary'])
+    if numbers:
+        tri,errors,warnings=numbers.groups()
+        j['mesh_label']=f'{tri} 三角面 · {errors} 错误 · {warnings} 警告'
     r=yield from call(j,'look',view='angles',targets=names,isolate=True)
     path=image_file(j,r)
     yield from inspect_pixels(j,path)
     j['files'].append(str(j['folder']/'rust.json'))
+    if j['write']:
+        publish(j,path,'四视图')
     if j['write'] and j['glb'] and j['plan']['model']['source']=='create':
         out=j['folder']/'model.glb'
         yield from call(j,'file',action='export',objects=names,path=str(out))
         if not out.is_file() or out.stat().st_size<12:raise ValueError('GLB 导出失败')
         j['files'].append(str(out))
+        publish(j,out,'模型 · GLB')
+
+
+def publish(j,path,title):
+    # Keep the delivery intact. The browser only trusts regular files in each job directory.
+    item=relay.submit(j['root'],'asset',prompt=title,source=path)
+    from ..workbench import assets
+    assets.invalidate()
+    return item
 
 
 def ledger(j,status,error=''):
     entry=j['render_entry']
     entry.update(status=status,error=error)
+    previous=j.get('last_render_state')
     relay.save(relay.location(j['root'],entry['id']),entry)
+    if previous!=status:
+        from ..workbench import assets
+        assets.invalidate()
+        j['last_render_state']=status
 
 
 def render(ctx,j):
@@ -201,7 +225,7 @@ def render(ctx,j):
     r=yield from call(j,'render',**params)
     ident=uuid.uuid4().hex[:16]
     j['render_entry']=dict(id=ident,kind='rust_render',created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                           remote_id=r.data['job_id'],name=scene.name,source='',result='',prompt='',sha256='')
+                           remote_id=r.data['job_id'],name='相机预览',source='',result='',prompt='',sha256='')
     relay.location(j['root'],ident).mkdir()
     ledger(j,'running')
     deadline=time.monotonic()+1800
@@ -215,7 +239,11 @@ def render(ctx,j):
             break
     if r.data['state']!='succeeded' or not path.is_file() or not path.stat().st_size:
         raise ValueError(r.data.get('error') or '后台渲染未完成')
-    j['render_entry'].update(result=str(path),sha256=relay.digest(path))
+    entry=j['render_entry']
+    result=relay.location(j['root'],entry['id'])/'preview.png'
+    shutil.copyfile(path,result)
+    entry.update(result=str(result),sha256=relay.digest(result),progress=r.data.get('progress',{}),
+                 elapsed_s=r.data.get('elapsed_s',0))
     ledger(j,'done')
     scene.mrelay_shots.last_preview=str(path)
     j['files'].append(str(path))
