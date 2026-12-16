@@ -50,7 +50,7 @@ def _outline(spec):
     return p
 
 
-def _geometry(ctx, objects):
+def _geometry(ctx, objects, *, scan_rows=None):
     if not isinstance(objects, (list, tuple)) or not 1 <= len(objects) <= 512:
         raise ValueError('Specify 1 to 512 mesh objects')
     graph = ctx.evaluated_depsgraph_get()
@@ -75,6 +75,11 @@ def _geometry(ctx, objects):
                                  for t in mesh.loop_triangles], dtype=np.float64)
             if not np.isfinite(coords).all():
                 raise ValueError('Non-finite world geometry')
+            if scan_rows is not None:
+                from mathutils import Vector
+                scan_rows.extend((source.name, t.polygon_index, tuple(t.vertices),
+                                  tuple(Vector(v) for v in points))
+                                 for t, points in zip(mesh.loop_triangles, coords))
             triangles.append(coords)
             owners.append(np.full(len(coords), len(names), dtype=np.int32))
             names.append(source.name)

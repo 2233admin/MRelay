@@ -110,6 +110,7 @@ TOOLS = {
         "user request on a background route. Read passed and operation, refresh topology after "
         "edits. Start from reference_blockout for measured shapes, lofts, paths and view comparison. "
         "Use reference_review with objects and calibrated views or a blockout collection to recheck edited meshes. For garments and hair supply layers instead, each with objects, views and optional depth-tested occluders. "
+        "Use objects with inspect_angles=[[45,15],[-45,-15]] for unscored oblique inspection and mesh crossings without annotations. "
         "reference_character builds a chibi maid draft from a loaded image name, normalized bounds, chin Y, hair swatch and optional guides. Read the Skill reference first. "
         "Check the resulting meshes with mrelay_pipeline_gate before acceptance.",
         dict(tool=dict(type="string", enum=sorted(MODEL_STEPS)), params=dict(type="object"),

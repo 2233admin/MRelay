@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Pixel-center depth tests for opaque garment and character components."""
+import math
 import numpy as np
 import bpy
 
@@ -7,12 +8,20 @@ from .reference_blockout import calibrate
 from .view_fit import _geometry, _AXES, _outline, _at
 
 
-def _depth(tris, side, region, shape):
+def _depth(tris, side, region, shape, elevation=0):
     # Greater depth is closer to the camera. Never assume garment order at a pixel.
     axis, sign = _AXES[side]
     h, w = shape
     l, bottom, r, top = region
     proj = tris[:, :, [axis, 2, 1-axis]].copy()
+    if type(elevation) not in (float, int) or not -90 <= elevation <= 90:
+        raise ValueError('Elevation must be in degrees between -90 and +90')
+    if elevation:
+        angle = math.radians(elevation)
+        z = proj[:, :, 1].copy()
+        near = proj[:, :, 2]*(sign if axis else -sign)
+        proj[:, :, 1] = z*math.cos(angle)-near*math.sin(angle)
+        proj[:, :, 2] = (near*math.cos(angle)+z*math.sin(angle))*(sign if axis else -sign)
     proj[:, :, 0] = (proj[:, :, 0]*sign-l)*w/(r-l)-.5
     proj[:, :, 1] = (top-proj[:, :, 1])*h/(top-bottom)-.5
     proj[:, :, 2] *= sign if axis else -sign
@@ -96,14 +105,15 @@ def review_layers(ctx, layers, preview):
             area = int(want.sum())
             if not area:
                 raise ValueError('Empty layer target. Check annotation and crop')
-            depth = _depth(tris[target], side, region, shape)
+            elevation = view.get('elevation', 0)
+            depth = _depth(tris[target], side, region, shape, elevation)
             full = np.isfinite(depth)
             got = full.copy()
             if blockers:
-                got &= depth >= _depth(tris[~target], side, region, shape)
+                got &= depth >= _depth(tris[~target], side, region, shape, elevation)
             error = (want ^ got).sum(axis=1)
             peak = int(error.argmax())
-            scores[side] = dict(origin=view['origin'], frame=box, resolution=list(shape[::-1]),
+            scores[side] = dict(elevation=elevation, origin=view['origin'], frame=box, resolution=list(shape[::-1]),
                 iou=float((want & got).sum()/(want | got).sum()),
                 underfill=float((want & ~got).sum()/area), overfill=float((~want & got).sum()/area),
                 hidden_fraction=float((full & ~got).sum()/max(1, int(full.sum()))),

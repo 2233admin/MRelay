@@ -74,14 +74,23 @@ def _triptych(image, box, region, p, triangles, masks=None):
     diff[got & ~want] = [0., .67, .91]
     gap = np.ones((height, 4, 3))
     rgb = np.concatenate([ref, gap, model, gap, diff], axis=1)
+    return _png(rgb)
+
+
+def _png(rgb):
     with TemporaryDirectory() as folder:
         path = Path(folder)/'review.png'
         save_png(path, np.dstack((rgb, np.ones(rgb.shape[:2]))))
         return base64.b64encode(path.read_bytes()).decode('ascii')
 
 
-def reference_review(ctx, objects=None, views=None, collection=None, preview=True, layers=None):
+def reference_review(ctx, objects=None, views=None, collection=None, preview=True, layers=None, inspect_angles=None):
     """Supply either annotated views or a blockout collection name to reuse its design."""
+    if inspect_angles is not None:
+        if any(v is not None for v in (layers, views, collection)) or type(preview) is not bool:
+            raise ValueError('Angle inspection expects objects, inspect_angles and optional preview')
+        from .volume_review import inspect_volume
+        return inspect_volume(ctx, objects, inspect_angles, preview)
     if layers is not None:
         if any(v is not None for v in (objects, views, collection)) or type(preview) is not bool:
             raise ValueError('Layer review takes only layers and preview')
@@ -94,6 +103,8 @@ def reference_review(ctx, objects=None, views=None, collection=None, preview=Tru
         if group is None or 'design' not in group:
             raise ValueError('No reference design on collection')
         views = json.loads(group['design'])['views']
+    if isinstance(views, dict) and any(isinstance(v, dict) and 'elevation' in v for v in views.values()):
+        raise ValueError('Use layers for elevated image comparisons')
     contours, measurements = calibrate(views)
     outlines = {key: _outline(spec) for key, spec in contours.items()}
     results, images = {}, {}
