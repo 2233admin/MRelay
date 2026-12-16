@@ -59,3 +59,46 @@ cube.location.y -= 1
 assert review(collection=group.name)['views']['left']['iou'] == 1
 assert before == (set(bpy.data.objects), set(bpy.data.images), ctx.object, ctx.scene.camera)
 print('REFERENCE REVIEW PASS')
+
+# A front panel masks the left half of the garment. Moving it behind must
+# restore visibility even though its 2D projection is unchanged.
+bpy.ops.mesh.primitive_cube_add(size=2, location=(.5, 0, 0))
+panel = ctx.object
+panel.scale.x = .5
+visible = dict(views['front'], outline=[[100,60],[120,60],[120,100],[100,100]])
+layers = dict(skirt=dict(objects=[cube.name], views={'front': views['front']}),
+              exposed=dict(objects=[cube.name], occluders=[panel.name], views={'front': visible}))
+
+
+def layered():
+    result = mp.step(ctx, 'reference_review', layers=layers)
+    json.dumps(result, allow_nan=False)
+    assert result['image_order'] == ['skirt/front', 'exposed/front']
+    assert result['layers']['skirt']['views']['front']['iou'] == 1
+    return result['layers']['exposed']['views']['front']
+
+
+assert layered()['iou'] == 1 and layered()['hidden_fraction'] == .5
+panel.location.y = 5
+assert layered()['iou'] == .5 and layered()['hidden_fraction'] == 0
+mask = bpy.data.images.new('Panel mask', width=160, height=160)
+import numpy as np
+buf = np.zeros((160,160,4), dtype=np.float32)
+buf[60:100,80:120] = 1
+mask.pixels.foreach_set(buf.ravel())
+visible.pop('outline')
+visible['mask'] = mask.name
+assert layered()['iou'] == 1
+print('LAYER DEPTH AND MASK PASS')
+
+# Reversing the camera must swap visibility on both depth axes.
+panel.scale = (1,1,1)
+for side, opposite, axis, offset in [('front','back',1,-3), ('right','left',0,3)]:
+    panel.location = cube.location.copy()
+    panel.location[axis] += offset
+    checks = {'base': dict(objects=[cube.name], occluders=[panel.name],
+                           views={k:views[k] for k in (side, opposite)})}
+    scores = mp.step(ctx, 'reference_review', layers=checks, preview=False)['layers']['base']['views']
+    assert scores[side]['hidden_fraction'] == 1 and scores[side]['iou'] == 0
+    assert scores[opposite]['hidden_fraction'] == 0 and scores[opposite]['iou'] == 1
+print('FOUR DIRECTION OCCLUSION PASS')

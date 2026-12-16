@@ -28,13 +28,21 @@ def _frame(view):
     return image, box, region
 
 
-def _triptych(image, box, region, p, triangles):
+LEGEND = 'Reference with green target | mesh silhouette | gray overlap, red missing, cyan excess'
+
+
+def _shape(box):
+    x, y, r, b = box
+    factor = min(1., 512/max(r-x, b-y))
+    return max(1, round((b-y)*factor)), max(1, round((r-x)*factor))
+
+
+def _triptych(image, box, region, p, triangles, masks=None):
     w, h = image.size
     if w*h > 16777216 or len(image.pixels) != w*h*4:
         raise ValueError('Preview requires an RGBA buffer up to 16 megapixels')
     x, y, r, b = box
-    factor = min(1., 512/max(r-x, b-y))
-    width, height = max(1, round((r-x)*factor)), max(1, round((b-y)*factor))
+    height, width = _shape(box)
     pixels = np.empty(w*h*4, dtype=np.float32)
     image.pixels.foreach_get(pixels)
     ix = x + ((np.arange(width)+.5)*(r-x)/width).astype(int)
@@ -44,17 +52,18 @@ def _triptych(image, box, region, p, triangles):
     rgb = np.where(rgb <= .0031308, rgb*12.92, 1.055*rgb**(1/2.4)-.055)
     ref = rgb*ref[:, :, 3:] + (1-ref[:, :, 3:])
 
-    xmin, zmin, xmax, zmax = region
-    q = np.roll(p, -1, axis=0)
-    lo, mid, hi = triangles.transpose(1, 0, 2)
-    masks = np.zeros((2, height, width), dtype=bool)
-    for j in range(height):
-        z = zmax-(j+.5)*(zmax-zmin)/height
-        expected, actual, _ = _spans(p, q, lo, mid, hi, z)
-        for mask, spans in zip(masks, (expected, actual)):
-            edges = np.ceil((spans-xmin)*width/(xmax-xmin)-.5).clip(0, width).astype(int)
-            for start, end in edges:
-                mask[j, start:end] = True
+    if masks is None:
+        xmin, zmin, xmax, zmax = region
+        q = np.roll(p, -1, axis=0)
+        lo, mid, hi = triangles.transpose(1, 0, 2)
+        masks = np.zeros((2, height, width), dtype=bool)
+        for j in range(height):
+            z = zmax-(j+.5)*(zmax-zmin)/height
+            expected, actual, _ = _spans(p, q, lo, mid, hi, z)
+            for mask, spans in zip(masks, (expected, actual)):
+                edges = np.ceil((spans-xmin)*width/(xmax-xmin)-.5).clip(0, width).astype(int)
+                for start, end in edges:
+                    mask[j, start:end] = True
     want, got = masks
     model = np.full_like(ref, .97)
     model[got] = [.23, .29, .37]
@@ -71,8 +80,13 @@ def _triptych(image, box, region, p, triangles):
         return base64.b64encode(path.read_bytes()).decode('ascii')
 
 
-def reference_review(ctx, objects, views=None, collection=None, preview=True):
+def reference_review(ctx, objects=None, views=None, collection=None, preview=True, layers=None):
     """Supply either annotated views or a blockout collection name to reuse its design."""
+    if layers is not None:
+        if any(v is not None for v in (objects, views, collection)) or type(preview) is not bool:
+            raise ValueError('Layer review takes only layers and preview')
+        from .layer_review import review_layers
+        return review_layers(ctx, layers, preview)
     if type(preview) is not bool or (views is None) == (collection is None):
         raise ValueError('Specify views or collection, and a boolean preview flag')
     if collection is not None:
@@ -97,4 +111,4 @@ def reference_review(ctx, objects, views=None, collection=None, preview=True):
             images[key] = _triptych(image, box, region, p, triangles)
     return dict(operation='reference_review', rows=_ROWS, views=results,
                 measurements=measurements, previews=images, image_order=list(images),
-                legend='Reference with green target | mesh silhouette | gray overlap, red missing, cyan excess')
+                legend=LEGEND)
