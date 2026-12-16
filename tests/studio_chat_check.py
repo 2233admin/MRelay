@@ -23,7 +23,9 @@ def exercise(router, session):
         plan = dict(action="stage", model=dict(source="selection", parts=[]),
                     camera=dict(motion="keep", lens=50, frames=24, direction="forward"),
                     light=dict(lighting="keep"), review=dict(decision="ready", reason=""))
-        call("mrelay_production", plan)
+        call("mrelay_rust", {"op": "scene", "args": {"frame_current": 7}}, error=True)
+        call("mrelay_production", {"action": "stage", "source": "selection", "parts": [{}]}, error=True)
+        call("mrelay_production", {"action": "stage", "source": "selection", "parts": []})
         call("mrelay_production", plan, error=True)
         assert json.loads(call("mrelay_production", {"action": "status"}).text)["pending"]
         print("STUDIO_CHAT_PASS", flush=True)
@@ -33,6 +35,14 @@ def exercise(router, session):
 
 def start():
     from MRelayStudio.src.ui.internal_header import current
+    from MRelayStudio.native.mcp.studio_tools import plan_from_chat
+    from MRelayStudio.native import automation
+    simple = plan_from_chat({"action": "stage", "source": "selection"})
+    automation.validate(simple)
+    assert simple["model"] == {"source": "selection", "parts": []}
+    assert simple["camera"]["motion"] == simple["light"]["lighting"] == "keep"
+    explicit = dict(simple, action="stage", light={"lighting": "rim"})
+    assert plan_from_chat(explicit)["light"]["lighting"] == "rim"
     ctx = bpy.context
     assert not bpy.data.filepath and ctx.selected_objects and not ctx.window_manager.mr_studio.proposal
     with ctx.temp_override(area=next(a for a in ctx.screen.areas if a.type == "VIEW_3D")):

@@ -25,17 +25,20 @@ def schema(name, description, properties, required):
 TOOLS = {
     "mrelay_rust": schema("mrelay_rust",
         "Use for live Blender operations. Start with scene, combine edits in batch "
-        "{steps:[{op, args}], atomic:true}, verify with measure {action:'check'} and "
-        "look {view:'angles'} for visual feedback. Set describe=true for an op's schema. "
+        "{steps:[{op, args}], atomic:true}. Scene is READ ONLY, never pass frame_current. "
+        "To change time and verify in one batch: steps=[{op:'animate',args:{action:'range',frame:N}},"
+        "{op:'scene',args:{}}]. Use measure {action:'check'} and "
+        "look {view:'angles'} for visual feedback. Omit stats unless view='image'. Set describe=true for an op's schema. "
         "When background creation is active, use scene_route only for layout, fallback or explicit user request.",
         dict(op=dict(type="string", enum=sorted(OPS)), args=dict(type="object"),
              describe=dict(type="boolean"), scene_route=dict(type="string", enum=sorted(ROUTES))), ["op"]),
     "mrelay_production": schema("mrelay_production",
-        "Stage a Blender production plan from this chat, or check status. For stage, provide model, camera, "
-        "light and review. Use source=selection and empty parts for selected objects. New parts use XYZ "
+        "Stage a Blender production plan from chat, or check status. For current selection use only "
+        "{action:'stage',source:'selection'}. Camera and light default to keep. For new parts provide "
+        "model:{source:'create',parts:[...]}. New parts use XYZ "
         "degrees, full dimensions and linear RGB. No edits until the user approves in 制作计划. "
         "Tell the user to review there. Do not repeat as direct edits.",
-        dict(action=dict(type="string", enum=["stage", "status"]),
+        dict(action=dict(type="string", enum=["stage", "status"]), source=dict(type="string", enum=["selection"]),
              **{k: v[1] for k, v in crew.ROLES.items()}), ["action"]),
 }
 
@@ -62,6 +65,25 @@ def draw_plan_link(widgets, imgui):
             Timer.put(show_plan)
 
 
+def plan_from_chat(args):
+    """Expand a selection shorthand without discarding custom settings or new parts."""
+    data = dict(args)
+    if data.pop("action", None) != "stage":
+        raise ValueError("Use action=stage or status")
+    if data.get("source") == "selection" and "model" not in data:
+        data["model"] = dict(source=data.pop("source"), parts=data.pop("parts", []))
+    if "model" not in data or set(data) - set(crew.ROLES):
+        raise ValueError("For selected objects use {action:'stage',source:'selection'}; otherwise provide model")
+    if data["model"] == {"source": "selection"}:
+        data["model"] = dict(source="selection", parts=[])
+    if data.get("camera") in ("keep", {"motion": "keep"}) or "camera" not in data:
+        data["camera"] = dict(motion="keep", lens=50, frames=24, direction="forward")
+    if data.get("light") == "keep" or "light" not in data:
+        data["light"] = dict(lighting="keep")
+    data.setdefault("review", dict(decision="ready", reason=""))
+    return data
+
+
 def production(args):
     ctx = bpy.context
     wm = ctx.window_manager
@@ -69,9 +91,7 @@ def production(args):
     if args.get("action") == "status":
         return MCPToolResult(json.dumps(dict(active=bool(automation.active), pending=bool(st.proposal),
             planning=bool(st.busy), status=st.status or run.status, rust=run.use_rust), ensure_ascii=False))
-    if args.get("action") != "stage" or set(args) != {"action", *crew.ROLES}:
-        raise ValueError("需要完整制作计划")
-    plan = {k: args[k] for k in crew.ROLES}
+    plan = plan_from_chat(args)
     studio.stage_plan(ctx, plan)
     st.section = "PLAN"
     if run.use_rust and NAME not in mcp.servers and mcp.rust.EXE.is_file():
@@ -84,6 +104,8 @@ def production(args):
 def validate_op(op, params):
     if op not in OPS or not isinstance(params, dict) or "instance" in params:
         raise ValueError("仅支持当前 Blender 的场景工具")
+    if op == "scene" and {"frame", "frame_current"} & params.keys():
+        raise ValueError("scene is read-only. Use animate {action:'range',frame:N} then scene {} in batch")
     if op != "batch":
         return [op]
     steps = params.get("steps")
