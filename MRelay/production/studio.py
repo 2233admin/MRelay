@@ -11,6 +11,10 @@ from dataclasses import dataclass
 import time,textwrap
 
 running=None
+# The unified Studio add-on owns its own preferences and SlimGUI viewport.
+_STUDIO_HOST = __package__.rsplit('.', 1)[0].endswith('.native')
+_HOST_ID = __package__.rsplit('.', 2 if _STUDIO_HOST else 1)[0]
+
 labels={'selection':'当前选区','create':'新建几何','unsupported':'超出能力范围',
         'rim':'冷暖轮廓','day':'明亮日光','soft':'柔光棚','keep':'保留灯光'}
 
@@ -80,7 +84,7 @@ def _section_changed(st,ctx):
         except Exception as exc:ctx.window_manager.mr_schedule.note=str(exc)
 
 class MRStudio(bpy.types.PropertyGroup):
-    floating:BoolProperty(name='浮动工作台',default=True)
+    floating:BoolProperty(name='浮动工作台',default=not _STUDIO_HOST)
     panel_zoom:IntProperty(name='工作台缩放',min=70,max=160,default=100,subtype='PERCENTAGE')
     section:EnumProperty(name='工作区',items=[('PLAN','规划','制作规划与审批'),('TIMER','定时','定时规划与调度'),('SKILLS','技能','Skills 技能库'),('CHAT','对话','持续对话 · ACP')],default='PLAN',update=_section_changed)
     spacing:IntProperty(name='面板行高',min=85,max=160,default=110,subtype='PERCENTAGE')
@@ -223,7 +227,7 @@ def start(ctx,mode,revision='',*,_chained=False):
     st=wm.mr_studio
     root=project(wm.mrelay)
     folder=root/'sessions'/uuid.uuid4().hex
-    addon=ctx.preferences.addons.get(__package__.rsplit('.',1)[0])
+    addon=ctx.preferences.addons.get(_HOST_ID)
     prefs=addon.preferences if addon else None
     if mode=='mesh':
         src=Path(bpy.path.abspath(st.source))
@@ -412,7 +416,7 @@ class MR_PT_picture_model(bpy.types.Panel):
     bl_category='MRelay'
     bl_label='图片转模型'
     bl_options={'DEFAULT_CLOSED'}
-    bl_parent_id='MR_PT_workspace'
+    bl_parent_id='MRELAY_PT_studio' if _STUDIO_HOST else 'MR_PT_workspace'
 
     def draw(self,ctx):
         from .. import automation
@@ -465,7 +469,31 @@ class MR_OT_import_plan(bpy.types.Operator):
         return {'FINISHED'}
 
 
-classes=(MRPreferences,MRStudio,MR_OT_studio,MR_OT_import_plan,MR_PT_workspace,MR_PT_picture_model)
+if _STUDIO_HOST:
+    classes = (MRStudio, MR_OT_studio, MR_OT_import_plan, MR_PT_picture_model)
+else:
+    classes = (MRPreferences, MRStudio, MR_OT_studio, MR_OT_import_plan, MR_PT_workspace, MR_PT_picture_model)
+
+
+def _open_studio():
+    # Open once on startup. The operator toggles, so leave existing sessions alone.
+    from ...src.ui.internal_header import current
+    for window in bpy.context.window_manager.windows:
+        areas = (a for a in window.screen.areas if a.type == 'VIEW_3D')
+        area = max(areas, key=lambda a: a.width * a.height, default=None)
+        if not area:
+            continue
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+        if region:
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                if not current(bpy.context, True) and bpy.ops.bas.open_ai_studio.poll():
+                    bpy.ops.bas.open_ai_studio('INVOKE_DEFAULT')
+            break
+
+
+def _production_header(self, ctx):
+    if ctx.area.width >= 900:
+        self.layout.popover(panel="MRELAY_PT_production", text="制作计划", icon="PRESET")
 
 
 @bpy.app.handlers.persistent
@@ -486,10 +514,18 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.WindowManager.mr_studio=PointerProperty(type=MRStudio,options={'SKIP_SAVE'})
     bpy.app.handlers.load_pre.append(_reset)
+    if _STUDIO_HOST:
+        bpy.types.VIEW3D_HT_header.append(_production_header)
+        if not bpy.app.background:
+            bpy.app.timers.register(_open_studio, first_interval=0.5)
 
 
 def unregister():
     _reset()
+    if _STUDIO_HOST:
+        if bpy.app.timers.is_registered(_open_studio):
+            bpy.app.timers.unregister(_open_studio)
+        bpy.types.VIEW3D_HT_header.remove(_production_header)
     bpy.app.handlers.load_pre.remove(_reset)
     del bpy.types.WindowManager.mr_studio
     for c in reversed(classes):

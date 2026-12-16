@@ -18,10 +18,17 @@ _live = _worker = _profile = None
 _events = queue.SimpleQueue()
 
 
+_STUDIO_HOST = __package__.rsplit('.', 1)[0].endswith('.native')
+_HOST_ID = __package__.rsplit('.', 2 if _STUDIO_HOST else 1)[0]
+
+
 def _settings(ctx):
     from .. import project
-    addon = ctx.preferences.addons.get(__package__.rsplit('.',1)[0])
+    addon = ctx.preferences.addons.get(_HOST_ID)
     prefs = addon.preferences if addon else None
+    if _STUDIO_HOST and prefs:
+        from ...src.acp_settings import native_command
+        return (project(ctx.window_manager.mrelay), *native_command(prefs))
     return (project(ctx.window_manager.mrelay), bpy.path.abspath(prefs.program) if prefs and prefs.program else '',
             prefs.arguments if prefs and prefs.program else '[]')
 
@@ -338,8 +345,12 @@ if bpy:
             def button(container,mode,text):
                 container.operator('mrelay.chat',text=text).mode=mode
             layout=self.layout
-            addon=ctx.preferences.addons.get(__package__.rsplit('.',1)[0])
-            program=addon.preferences.program if addon else ''
+            addon=ctx.preferences.addons.get(_HOST_ID)
+            program = ''
+            if addon:
+                program = addon.preferences.mr_external if _STUDIO_HOST else addon.preferences.program
+                if _STUDIO_HOST and program == 'builtin':
+                    program = ''
             if program:
                 layout.label(text='外部 Agent · '+Path(program).name)
                 try:

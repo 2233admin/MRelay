@@ -85,6 +85,14 @@ Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质�
 
 ## 浮动工作台
 
-在 Blender 5.3 的插件列表启用 MRelay。若安装过独立的 MRelayStudio，请先停用它，避免同时显示两套界面。打开 3D 视口 Gizmo，浮窗默认显示。关闭后可从侧栏窗口图标重新打开。工作台包含团队分工、资产浏览、技能与对话。团队分件制作沿用每个角色的交接流程，完成后再执行 Rust 复核。
+**已安装统一版 MRelayStudio 的用户**可保留原版 Studio 界面。关闭 Blender 后在仓库根目录用 PowerShell 运行
+
+```powershell
+python tools/update_studio.py "$env:APPDATA/Blender Foundation/Blender/5.3/scripts/addons/MRelayStudio"
+```
+
+脚本只替换 Studio 的 `native` 后端，原目录备份在 Studio 内的 `.native-backup-时间戳`。只启用 MRelayStudio，重启后自动打开原工作台。视口顶栏的「制作计划」和 N 侧栏的「MRelay → 制作规划与调度」共用同一份计划。生成或粘贴计划后，在审批区选择 Rust 执行与复核。原有 Agent 对话和制作计划仍是独立入口。
+
+**未安装 Studio 的用户**可使用独立版。在 Blender 5.3 的插件列表启用 MRelay。若安装过独立的 MRelayStudio，请先停用它，避免同时显示两套界面。打开 3D 视口 Gizmo，浮窗默认显示。关闭后可从侧栏窗口图标重新打开。工作台包含团队分工、资产浏览、技能与对话。团队分件制作沿用每个角色的交接流程，完成后再执行 Rust 复核。
 
 快速预览默认让后台 Blender 跳过用户插件，前台工作台保持不变。依赖第三方插件的工程，请先断开 Rust，在 MCP 面板取消「快速预览」后重新连接。制作完成后可直接打开交付目录。编辑模式还会把四视图、GLB 和相机预览作为独立副本登记到项目资产库。

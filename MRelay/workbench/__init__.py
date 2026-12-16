@@ -507,7 +507,9 @@ class MR_GGT_workspace(bpy.types.GizmoGroup):
         self.gizmos.new(MR_GT_workspace.bl_idname)
 
 
-classes = (MR_OT_dispatch, MR_OT_edit, MR_OT_tools, MR_GT_workspace, MR_GGT_workspace)
+classes = (MR_OT_dispatch, MR_OT_edit, MR_OT_tools)
+if not __package__.rsplit('.', 1)[0].endswith('.native'):
+    classes += (MR_GT_workspace, MR_GGT_workspace)
 
 
 def register():
