@@ -13,7 +13,7 @@ from .reference_blockout import calibrate
 from .view_fit import _measure, _outline, _spans, projections, _ROWS
 
 
-def _frame(view):
+def _box(view):
     image = bpy.data.images[view['image']]
     w, h = image.size
     box = view.get('crop', [0, 0, w, h])
@@ -22,6 +22,12 @@ def _frame(view):
     x, y, r, b = box
     if not (0 <= x < r <= w and 0 <= y < b <= h):
         raise ValueError('Invalid crop inside reference image')
+    return image, box
+
+
+def _frame(view):
+    image, box = _box(view)
+    x, y, r, b = box
     u, v = view['anchor']
     scale = view['pixels_per_unit']
     region = ((x-u)/scale, (v-b)/scale, (r-u)/scale, (v-y)/scale)
@@ -37,7 +43,7 @@ def _shape(box):
     return max(1, round((b-y)*factor)), max(1, round((r-x)*factor))
 
 
-def _triptych(image, box, region, p, triangles, masks=None):
+def _sample_rgb(image, box):
     w, h = image.size
     if w*h > 16777216 or len(image.pixels) != w*h*4:
         raise ValueError('Preview requires an RGBA buffer up to 16 megapixels')
@@ -50,7 +56,31 @@ def _triptych(image, box, region, p, triangles, masks=None):
     ref = pixels.reshape(h, w, 4)[h-1-iy[:, None], ix]
     rgb = np.clip(ref[:, :, :3], 0, 1)
     rgb = np.where(rgb <= .0031308, rgb*12.92, 1.055*rgb**(1/2.4)-.055)
-    ref = rgb*ref[:, :, 3:] + (1-ref[:, :, 3:])
+    return rgb*ref[:, :, 3:] + (1-ref[:, :, 3:])
+
+
+def reference_crop(ctx, views):
+    """Preview loaded images before a mesh exists. Reuse returned frames for landmark input."""
+    if not isinstance(views, dict) or not views or set(views) - {'front', 'left', 'right', 'back'}:
+        raise ValueError('Expected one to four orthographic views')
+    frames, images = {}, {}
+    for name, view in views.items():
+        if not isinstance(view, dict) or view.get('origin') not in ('observed', 'inferred'):
+            raise ValueError('Label the reference origin')
+        image, box = _box(view)
+        rgb = _sample_rgb(image, box)
+        frames[name] = dict(image=image.name, crop=box, sample_size=list(rgb.shape[1::-1]),
+                            point_space='crop', origin=view['origin'])
+        for key in ('anchor', 'pixels_per_unit'):
+            if key in view:
+                frames[name][key] = view[key]
+        images[name] = _png(rgb)
+    return dict(operation='reference_crop', frames=frames, previews=images)
+
+
+def _triptych(image, box, region, p, triangles, masks=None):
+    ref = _sample_rgb(image, box)
+    height, width = ref.shape[:2]
 
     if masks is None:
         xmin, zmin, xmax, zmax = region

@@ -14,8 +14,30 @@ def _point(p, size):
     return isinstance(p, (tuple, list)) and len(p) == size and all(map(_number, p))
 
 
+def _source_points(view):
+    space = view.get('point_space', 'source')
+    if space not in ('source', 'crop'):
+        raise ValueError('Use source or crop for point_space')
+    if space == 'crop':
+        from .reference_review import _box
+        _, (x, y, r, b) = _box(view)
+        size = view.get('sample_size', [r-x, b-y])
+        if not _point(size, 2) or min(size) <= 0:
+            raise ValueError('Invalid crop sample_size')
+        w, h = size
+    for name, pixel in view['points'].items():
+        if not isinstance(name, str) or not name or not _point(pixel, 2):
+            raise ValueError('Expected named pixel pairs')
+        if space == 'crop':
+            u, v = pixel
+            if not (0 <= u <= w and 0 <= v <= h):
+                raise ValueError('Point outside crop: '+name)
+            pixel = [x+u*(r-x)/w, y+v*(b-y)/h]
+        yield name, pixel
+
+
 def reference_landmarks(ctx, views, candidates=None, tolerance_px=3):
-    """Orthographic views contain anchor, pixels_per_unit, origin and points in top-left pixels."""
+    """Anchor and scale always use source pixels, even for resized crop-local points."""
     if not isinstance(views, dict) or not views or set(views)-_AXES.keys():
         raise ValueError('Use front/back/right/left cameras')
     if not _number(tolerance_px) or tolerance_px < 0:
@@ -30,9 +52,7 @@ def reference_landmarks(ctx, views, candidates=None, tolerance_px=3):
         if not isinstance(points, dict) or not 1 <= len(points) <= 256:
             raise ValueError('Expected 1 to 256 landmarks')
         axis, sign = _AXES[camera]
-        for name, pixel in points.items():
-            if not isinstance(name, str) or not name or not _point(pixel, 2):
-                raise ValueError('Expected named pixel pairs')
+        for name, pixel in _source_points(view):
             observations.setdefault(name, []).append((camera, axis,
                 sign*(pixel[0]-anchor[0])/scale, (anchor[1]-pixel[1])/scale))
     solved, conflicts = {}, []

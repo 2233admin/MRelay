@@ -20,9 +20,13 @@ from . import spatial, first_tools, last_tools, trim_ops, canvases, workflows, m
 from .pipeline_gate import pipeline_gate
 from .reference_character import reference_character
 from .reference_blockout import reference_blockout
-from .reference_review import reference_review
+from .reference_review import reference_crop, reference_review
+from .curve_fit import reference_curve_fit
 from .landmark_fit import reference_landmarks
-NAMED={'reference_landmarks': reference_landmarks, 'reference_review': reference_review, 'reference_blockout': reference_blockout, 'pipeline_gate': pipeline_gate, 'reference_character': reference_character}
+NAMED={'reference_landmarks': reference_landmarks, 'reference_crop': reference_crop,
+       'reference_curve_fit': reference_curve_fit, 'reference_review': reference_review,
+       'reference_blockout': reference_blockout, 'pipeline_gate': pipeline_gate,
+       'reference_character': reference_character}
 TOOLS.update(NAMED)
 for provider in (spatial, first_tools, last_tools, trim_ops, canvases, workflows, maintenance, extra_sphere, extra_update, desktop_ops, local_tools, art_extra, workspace_ops, studio_actions, curve_ops, art_ops, extra_mesh):
     if TOOLS.keys() & provider.TOOLS.keys():

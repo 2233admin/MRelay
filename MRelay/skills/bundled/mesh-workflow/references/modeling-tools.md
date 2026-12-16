@@ -95,3 +95,21 @@ ink_layer 创建底图，ink_paint 按左下原点坐标写入，ink_compose 按
 只适用无俯仰正交视图，right 表示相机在 +X。points 使用同名点，来自不同视角的同一轴等权平均。没有依据的轴保留 null。conflicts 表示重投影误差超过 tolerance_px，默认 3 像素。重复使用同一张推断图不会提供独立证据。
 
 可选 candidates 提供每个候选的同名三维点，坐标轴应已对齐。只求全局正等比缩放和位移，按已知坐标的均方根残差排序。候选仍需检查拓扑、变形和授权。布料模拟需先确定真实尺寸、姿势与碰撞素体，再定纸样和缝合关系。只有外观参考时不推定真实尺寸。
+
+### 沿用同一套拓扑换角色
+
+先读完整参考图，分清正侧视角、角色自身左右和遮挡。用 `reference_crop` 看局部，返回的 `frames` 可直接补上同名 `points` 交给 `reference_landmarks`。裁框采用原图左上角为原点的 [左, 上, 右, 下]，右、下界不计入。裁后标点使用返回图像的实际像素，`anchor` 与 `pixels_per_unit` 始终沿用原图。保留 `sample_size` 以便还原缩放。对图复核的 `outline` 仍用原图坐标。
+
+```json
+{"tool":"reference_crop","params":{"views":{"front":{"image":"Front.png","origin":"observed","crop":[60,100,860,500],"anchor":[260,300],"pixels_per_unit":100}}}}
+```
+
+先在场景中定好独立的目标曲线。每条曲线使用一条 Bezier 或 POLY 样条。按解剖位置给极点和边环建立对应，`positions` 的整数部分表示从 0 开始的控制点序号，小数部分是到下一点的段内参数。省略时从第 0 点依次对应。例中 3 个点对应曲线起点、首段中间和首段终点。
+
+```json
+{"tool":"reference_curve_fit","params":{"target":"Head","index_attribute":"ref_index","bindings":[{"curve":"UpperLid","vertices":[1071,1072,1073],"positions":[0,0.5,1]}],"rings":5,"apply":false}}
+```
+
+省略 `index_attribute` 时使用控制笼顶点序号。还可传入标定过的 `views`，以 `{"landmarks":["chin"],"vertices":[571]}` 绑定多视图已解出的三维点。预览返回的 `topology` 要随对应表保存，换角色时传回校验。保持曲线名、方向、控制点顺序与对应表一致。求解限制在控制点外的 `rings` 圈内，固定局部 X 镜像中缝，保持网格连线。
+
+检查预览后以 `apply=true` 写入。翻面或新增自交会阻止写入。`after_world` 只计绑定点的世界坐标误差。用 `reference_review` 再比对实际投影、斜侧与仰视，分层检查眼白、眉睫、头发和衣物间的穿插。
