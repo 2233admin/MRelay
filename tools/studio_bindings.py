@@ -78,6 +78,29 @@ def changes(src):
             "and check results via measure or look. Respect the chosen creation route. "
             "When the user asks for a production plan, use mrelay_production stage, "
             "then wait for user approval. Staging is not execution.",""")
+    router = "studio/agent/tools/router.py"
+    anchor = "        return self._router.get_openai_tools(self._session)"
+    legacy = """        from .....native.mcp.selection_review import turn_tools
+        return turn_tools(self._session, self._router.get_openai_tools(self._session))"""
+    if legacy in (src / router).read_text(encoding="utf-8"):
+        anchor = legacy
+    edit(router, anchor, """        tools = self._router.get_openai_tools(self._session)
+        if is_scoped(self._session) or _tool_scope(self._session):
+            return tools
+        return self._catalog.schemas(tools, self._session, self._router._skills.registry,
+                                     self.has_pending_subagents)""")
+    anchor = "        self._pending_subagent_ids: dict[str, None] = dict.fromkeys(router._subagents.unreported_ids(session))"
+    edit(router, anchor, anchor + """
+        from .....native.mcp.turn_catalog import TurnCatalog
+        self._catalog = TurnCatalog()""")
+    anchor = "            # Approvals file under the root chat's permissions; this names the asking session."
+    edit(router, anchor, """            if tool_name == "mrelay_find_tools" and self._catalog.available:
+                if self.cancelled:
+                    return MCPToolResult("Cancelled.", is_error=True)
+                return MCPToolResult(self._catalog.discover(arguments_json))
+""" + anchor)
+    edit("studio/agent/skills/tools.py", "        if omitted:\n            tools.append(",
+         "        if definitions:\n            tools.append(")
     for path, data in files.items():
         compile(data, str(path), "exec")
     return files

@@ -93,6 +93,8 @@ python tools/update_studio.py "$env:APPDATA/Blender Foundation/Blender/5.3/scrip
 
 脚本更新 Studio 的 `native` 后端以及原版 Agent、面板和偏好设置的连接代码。原文件备份在 Studio 内的 `.native-backup-时间戳` 和 `.studio-backup-时间戳`。只启用 MRelayStudio，重启后自动打开原工作台。首次升级默认使用最高档动效，之后保留手动设置。
 
+原版 Agent 普通聊天按当前任务发送工具说明。缺少工具时，Agent 可以用 `mrelay_find_tools` 按名称、关键词或分组查询，结果只在本轮追加。技能先用 `skill_search` 搜索，再用 `skill_load` 读取选中的内容。加载技能只展示已有权限内的相关工具。选区制作计划仍需审批，完成后可直接复用 Rust 四视图，另用 `verify_scene_contract` 核对场景。
+
 在原版 Agent 的执行模式里直接聊天即可。例如「检查当前场景，把时间轴切到第 7 帧，再发四视图」。`mrelay_rust` 连接当前 Blender，支持场景查询、批量编辑、测量和视觉检查。编辑沿用对话的 MCP 权限，禁用 Blender 工具后这两个入口都会关闭。不会开放任意脚本、文件操作或会话切换。
 
 说「用当前选区做一份制作计划，先给我审核」，Agent 可通过 `mrelay_production` 暂存方案和查询状态。聊天里的「审阅制作计划」、视口顶栏和 N 侧栏共用同一份方案。确认 Rust 选项并批准后执行。只读规划模式仍使用原版的计划流程。

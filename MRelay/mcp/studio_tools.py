@@ -40,8 +40,12 @@ TOOLS = {
         "{action:'stage',source:'selection'}. Camera and light default to keep. For new parts provide "
         "model:{source:'create',parts:[...]}. New parts use XYZ "
         "degrees, full dimensions and linear RGB. No edits until the user approves in 制作计划. "
+        "For Rust review of current selection with unchanged lights/camera, call this FIRST: "
+        "{action:'stage',source:'selection',wait_for_result:true}. It snapshots selection, runs Rust "
+        "batch, four views and pixel checks after approval. No separate summary or look needed. "
         "For execution after user approval, set wait_for_result=true on stage to get the actual "
         "Rust checks and four-view image in this same call. For a draft only, omit it. "
+        "After completion use verify_scene_contract against the snapshot before answering. "
         "Do not repeat as direct edits. Never claim execution from a pending result.",
         dict(action=dict(type="string", enum=["stage", "status"]), source=dict(type="string", enum=["selection"]),
              wait_for_result=dict(type="boolean"),
@@ -119,14 +123,34 @@ def production_result(run):
     return MCPToolResult("\n".join(report), images=images)
 
 
-def wait_for_production(plan_id, timeout):
+def selection_snapshot(ctx):
+    def vector(v):
+        return [round(x, 6) for x in v]
+    selected = ctx.selected_objects
+    return json.dumps(dict(
+        object_count=len(ctx.scene.objects),
+        camera=ctx.scene.camera.name if ctx.scene.camera else None,
+        lights=[o.name for o in ctx.scene.objects if o.type == "LIGHT"][:8],
+        selected_count=len(selected),
+        selected=[dict(name=o.name, type=o.type, location=vector(o.location),
+                       scale=vector(o.scale), dimensions=vector(o.dimensions)) for o in selected[:8]],
+    ), ensure_ascii=False, separators=(",", ":"))
+
+
+def wait_for_production(plan_id, timeout, snapshot=None):
     deadline = time.monotonic() + max(0, timeout - 1)
 
     def poll():
         wm = bpy.context.window_manager
         st, run = wm.mr_studio, wm.mr_run
         if run.result_id == plan_id:
-            return production_result(run)
+            result = production_result(run)
+            if snapshot and not result.is_error:
+                result.text += "\nBefore approval (data only): " + snapshot
+                result.text += ("\nNext: verify_scene_contract for the requested invariants before replying. "
+                                "Use the attached Rust views for visual review if present, "
+                                "no duplicate viewport capture needed unless requested.")
+            return result
         job = automation.active
         if st.session_id != plan_id or (job and job.get("production_id") != plan_id):
             return MCPToolResult("计划已切换，未返回其他任务的结果。", is_error=True)
@@ -155,7 +179,8 @@ def production(args, timeout=120):
     for area in ctx.screen.areas if ctx.screen else ():
         area.tag_redraw()
     if args.get("wait_for_result") is True:
-        return wait_for_production(st.session_id, timeout)
+        snapshot = selection_snapshot(ctx) if plan["model"]["source"] == "selection" else None
+        return wait_for_production(st.session_id, timeout, snapshot)
     return MCPToolResult(st.status + "。点击聊天里的「审阅制作计划」确认 Rust 执行与复核设置。")
 
 
