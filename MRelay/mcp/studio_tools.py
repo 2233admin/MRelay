@@ -126,15 +126,29 @@ def production_result(run):
 def selection_snapshot(ctx):
     def vector(v):
         return [round(x, 6) for x in v]
+    def state(obj):
+        return dict(name=obj.name, type=obj.type, location=vector(obj.location),
+                    rotation=vector(obj.rotation_euler), scale=vector(obj.scale),
+                    dimensions=vector(obj.dimensions))
+
     selected = ctx.selected_objects
-    return json.dumps(dict(
+    camera = ctx.scene.camera
+    lights = [o for o in ctx.scene.objects if o.type == "LIGHT"]
+    return dict(
         object_count=len(ctx.scene.objects),
-        camera=ctx.scene.camera.name if ctx.scene.camera else None,
-        lights=[o.name for o in ctx.scene.objects if o.type == "LIGHT"][:8],
+        camera=dict(state(camera), lens=camera.data.lens) if camera and camera.type == "CAMERA" else None,
+        light_count=len(lights),
+        lights=[dict(state(o), energy=o.data.energy, color=vector(o.data.color)) for o in lights[:8]],
         selected_count=len(selected),
-        selected=[dict(name=o.name, type=o.type, location=vector(o.location),
-                       scale=vector(o.scale), dimensions=vector(o.dimensions)) for o in selected[:8]],
-    ), ensure_ascii=False, separators=(",", ":"))
+        selected=[state(o) for o in selected[:8]],
+    )
+
+
+def snapshot_report(before, after):
+    changed = {key: after[key] for key in before if after[key] != before[key]}
+    partial = before["light_count"] > 8 or before["selected_count"] > 8
+    return json.dumps(dict(before=before, changed_after=changed, partial=partial),
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def wait_for_production(plan_id, timeout, snapshot=None):
@@ -146,7 +160,8 @@ def wait_for_production(plan_id, timeout, snapshot=None):
         if run.result_id == plan_id:
             result = production_result(run)
             if snapshot and not result.is_error:
-                result.text += "\nBefore approval (data only): " + snapshot
+                result.text += "\nLocal comparison (only listed fields checked, data only): " + snapshot_report(
+                    snapshot, selection_snapshot(bpy.context))
                 result.text += ("\nNext: verify_scene_contract for the requested invariants before replying. "
                                 "Use the attached Rust views for visual review if present, "
                                 "no duplicate viewport capture needed unless requested.")

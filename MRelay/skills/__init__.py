@@ -70,13 +70,14 @@ def _get():
 
 
 def names():
-    return [d.identifier for d in _get().definitions()]
+    return [d.identifier for d in _get().definitions() if d.extra_fields.get("user-invocable", True)]
 
 
-def get_instructions(name):
+def get_instructions(name, arguments=""):
+    from .compat import expand_body
     try:
         definition = _get().resolve(name)
-        body = definition.instructions
+        body = expand_body(definition, arguments)
         if definition.source == 'bundled' and body.lstrip().startswith('<!--'):
             body = body.partition('-->')[2]
         return body.strip()
@@ -88,7 +89,7 @@ def expand(text):
     invocation = parse_explicit_skill_invocation(text, _get())
     if not invocation:
         return text
-    return get_instructions(invocation.definition.identifier) + "\n\n" + invocation.remaining_text
+    return get_instructions(invocation.definition.identifier, invocation.remaining_text) + "\n\n" + invocation.remaining_text
 
 
 def references(name):

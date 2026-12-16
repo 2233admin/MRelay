@@ -95,6 +95,17 @@ python tools/update_studio.py "$env:APPDATA/Blender Foundation/Blender/5.3/scrip
 
 原版 Agent 普通聊天按当前任务发送工具说明。缺少工具时，Agent 可以用 `mrelay_find_tools` 按名称、关键词或分组查询，结果只在本轮追加。技能先用 `skill_search` 搜索，再用 `skill_load` 读取选中的内容。加载技能只展示已有权限内的相关工具。选区制作计划仍需审批，完成后可直接复用 Rust 四视图，另用 `verify_scene_contract` 核对场景。
 
+在 Studio 的 Agent 聊天输入 `/rust-production-review 核对选区尺寸、相机和灯光` 即可使用内置只读复核技能。审批前后的本地对比覆盖对象数量、活动相机、前 8 盏灯和前 8 个选中对象的记录字段，超出时标记为部分覆盖。
+
+### 导入 Claude Code 技能
+
+将技能所在的父目录加入 Studio 技能目录，例如 `~/.claude/skills`。每个技能使用独立目录和 `SKILL.md`。支持 [Claude Code Skills](https://code.claude.com/docs/en/skills) 的以下约定。
+
+- 省略 `name` 时使用目录名，省略 `description` 时读取正文首段。显式名称须匹配目录名。
+- `disable-model-invocation: true` 限制为手动调用。`user-invocable: false` 从斜杠菜单隐藏并禁止手动调用。
+- 支持 `$ARGUMENTS`、`$ARGUMENTS[0]`、`$0` 和 `${CLAUDE_SKILL_DIR}`。正文中的命令不会自动执行。
+- `allowed-tools` 和 `disallowed-tools` 可写成空格或逗号分隔的名称、行内列表或分行列表。Studio 以本机工具名匹配，保留已有审批，禁用规则在技能激活期间生效。Claude 专属工具和权限表达式不会自动转换成 Blender 操作。
+
 在原版 Agent 的执行模式里直接聊天即可。例如「检查当前场景，把时间轴切到第 7 帧，再发四视图」。`mrelay_rust` 连接当前 Blender，支持场景查询、批量编辑、测量和视觉检查。编辑沿用对话的 MCP 权限，禁用 Blender 工具后这两个入口都会关闭。不会开放任意脚本、文件操作或会话切换。
 
 说「用当前选区做一份制作计划，先给我审核」，Agent 可通过 `mrelay_production` 暂存方案和查询状态。聊天里的「审阅制作计划」、视口顶栏和 N 侧栏共用同一份方案。确认 Rust 选项并批准后执行。只读规划模式仍使用原版的计划流程。

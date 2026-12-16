@@ -3,7 +3,7 @@
 # MRelay 2026-12-14: Read UTF-8 with optional BOM. Index references only.
 """Restricted, dependency-free parser for the Agent Skills SKILL.md format.
 
-Only plain YAML scalars, block scalars, and the ``metadata`` string mapping are
+Only plain YAML scalars, block scalars, tool lists and the ``metadata`` string mapping are
 accepted. This intentionally avoids YAML tags, constructors, aliases, and other
 features that are unnecessary for Skill discovery.
 """
@@ -265,14 +265,6 @@ def _validate_metadata(value: Any) -> dict[str, str]:
     return result
 
 
-def _parse_allowed_tools(value: Any) -> tuple[str, ...]:
-    if value in (None, ""):
-        return ()
-    if not isinstance(value, str):
-        raise SkillParseError("Frontmatter field 'allowed-tools' must be a string")
-    return tuple(item for item in value.split() if item)
-
-
 def _small_file_hash(path: Path, size: int) -> str:
     """Hash resources that skill_read_resource can return without unbounded IO."""
 
@@ -403,7 +395,8 @@ def parse_skill_file(
         raise SkillParseError(f"Unable to read Skill manifest: {path}") from exc
 
     frontmatter_text, instructions = _split_manifest(text)
-    values = _parse_frontmatter(frontmatter_text)
+    from .compat import prepare
+    values = prepare(frontmatter_text, instructions, path.parent.name, _parse_frontmatter, SkillParseError)
     name = _require_string(
         values,
         "name",
@@ -431,7 +424,8 @@ def parse_skill_file(
         maximum=MAX_COMPATIBILITY_LENGTH,
     )
     metadata = _validate_metadata(values.get("metadata"))
-    allowed_tools = _parse_allowed_tools(values.get("allowed-tools"))
+    from .compat import tool_list
+    allowed_tools = tool_list(values.get("allowed-tools", ""), SkillParseError)
     known_fields = {
         "name",
         "description",

@@ -45,6 +45,8 @@ def parse_explicit_skill_invocation(
         definition = registry.resolve(match.group("name"))
     except SkillResolutionError:
         return None
+    if not definition.extra_fields.get("user-invocable", True):
+        return None
     return ExplicitSkillInvocation(
         definition=definition,
         marker=match.group("marker"),

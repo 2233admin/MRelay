@@ -84,7 +84,8 @@ def changes(src):
         return turn_tools(self._session, self._router.get_openai_tools(self._session))"""
     if legacy in (src / router).read_text(encoding="utf-8"):
         anchor = legacy
-    edit(router, anchor, """        tools = self._router.get_openai_tools(self._session)
+    if "self._catalog.schemas(" not in (src / router).read_text("utf-8"):
+        edit(router, anchor, """        tools = self._router.get_openai_tools(self._session)
         if is_scoped(self._session) or _tool_scope(self._session):
             return tools
         return self._catalog.schemas(tools, self._session, self._router._skills.registry,
@@ -101,6 +102,62 @@ def changes(src):
 """ + anchor)
     edit("studio/agent/skills/tools.py", "        if omitted:\n            tools.append(",
          "        if definitions:\n            tools.append(")
+    skills = "studio/agent/skills/"
+    edit(skills + "parser.py", 'raw_bytes.decode("utf-8")', 'raw_bytes.decode("utf-8-sig")')
+    anchor = "        tools = self._router.get_openai_tools(self._session)"
+    edit(router, anchor, anchor + """
+        denied = self._catalog.denied(self._session, self._router._skills.registry)
+        tools = [t for t in tools if t["function"]["name"] not in denied]""")
+    anchor = '            if tool_name == "mrelay_find_tools" and self._catalog.available:'
+    edit(router, anchor, '''            if tool_name in self._catalog.denied(self._session, self._router._skills.registry):
+                return MCPToolResult("Tool disabled by an active Skill.", is_error=True)
+''' + anchor)
+    anchor = '            _RootSpec(self.bundled_root, SkillSource.BUNDLED.value, "bundled"),'
+    edit(skills + "registry.py", anchor, anchor + '''
+            _RootSpec(Path(__file__).resolve().parents[4] / "native" / "agent_skills",
+                      SkillSource.BUNDLED.value, "mrelay"),''')
+    compat = "from .....native.skills.compat import "
+    edit(skills + "parser.py", "    values = _parse_frontmatter(frontmatter_text)",
+         "    " + compat + "prepare, tool_list\n"
+         "    values = prepare(frontmatter_text, instructions, path.parent.name, _parse_frontmatter, SkillParseError)")
+    edit(skills + "parser.py", '    allowed_tools = _parse_allowed_tools(values.get("allowed-tools"))',
+         '    allowed_tools = tool_list(values.get("allowed-tools", ""), SkillParseError)')
+    edit(skills + "invocation.py", "    return ExplicitSkillInvocation(",
+         '''    if not definition.extra_fields.get("user-invocable", True):
+        return None
+    return ExplicitSkillInvocation(''')
+    edit(skills + "registry.py", '                    "configured_enabled": entry.configured_enabled,',
+         '''                    "user_invocable": definition.extra_fields.get("user-invocable", True) if definition else False,
+                    "configured_enabled": entry.configured_enabled,''')
+    edit("studio/agent/ui/skill_menu.py", '        if not entry.get("enabled") or not entry.get("valid", True):',
+         '        if not entry.get("user_invocable", True) or not entry.get("enabled") or not entry.get("valid", True):')
+    tools = skills + "tools.py"
+    anchor = "    def _catalog(self) -> tuple[str, int]:"
+    edit(tools, anchor, '''    def _model_skills(self):
+        return [d for d in self.registry.definitions()
+                if not d.extra_fields.get("disable-model-invocation", False)]
+
+''' + anchor)
+    for line in ("            self.registry.definitions(),", "        definitions = self.registry.definitions()",
+                 "        for definition in self.registry.definitions():"):
+        edit(tools, line, line.replace("self.registry.definitions()", "self._model_skills()"))
+    edit(tools, "        content = self.render_skill(definition)", '''        if definition.extra_fields.get("disable-model-invocation", False):
+            return MCPToolResult("This Skill requires explicit user invocation.", is_error=True)
+        args = arguments.get("arguments", "")
+        if not isinstance(args, str):
+            raise ValueError("Skill arguments must be text")
+        content = self.render_skill(definition, args)''')
+    edit(tools, '                                    "Exact Skill identifier from the catalog or skill_search."\n                                ),\n                            }',
+         '''                                    "Exact Skill identifier from the catalog or skill_search."
+                                ),
+                            },
+                            "arguments": {"type": "string", "description": "Optional Skill arguments."}''')
+    edit(tools, "    def render_skill(definition: SkillDefinition) -> str:",
+         '    def render_skill(definition: SkillDefinition, arguments: str = "") -> str:\n        ' + compat + 'expand_body')
+    edit(tools, 'f"{definition.instructions}\\n"', 'f"{expand_body(definition, arguments)}\\n"')
+    for prefix in ("parts.append(", "content = "):
+        edit("studio/agent/runtime/service.py", prefix + "SkillTools.render_skill(invocation.definition)",
+             prefix + "SkillTools.render_skill(invocation.definition, invocation.remaining_text)")
     for path, data in files.items():
         compile(data, str(path), "exec")
     return files

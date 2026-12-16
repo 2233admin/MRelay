@@ -80,6 +80,17 @@ class TurnCatalog:
         self.extra = set()
         self.available = {}
 
+    @staticmethod
+    def denied(session, registry):
+        from ..skills.compat import tool_list
+        with session.transcript.lock:
+            active = {item["content_hash"] for item in session.active_skills}
+        if not active:
+            return set()
+        return {name for skill in registry.definitions(include_disabled=True)
+                if skill.content_hash in active
+                for name in tool_list(skill.extra_fields.get("disallowed-tools", ""))}
+
     def discover(self, raw):
         args = json.loads(raw)
         if not isinstance(args, dict) or not isinstance(args.get("query"), str):
@@ -98,7 +109,7 @@ class TurnCatalog:
             if not user:
                 return tools
             text = message_leading_text(user)
-            active = {item.get("identifier") for item in session.active_skills}
+            active = {item.get("content_hash") for item in session.active_skills}
         wanted = select(text)
         if isinstance(user.get("content"), list):
             wanted.update(members({"attachments"}))
@@ -109,7 +120,7 @@ class TurnCatalog:
         if active:
             wanted.update(members({"skills"}))
             for skill in registry.definitions():
-                if skill.identifier in active:
+                if skill.content_hash in active:
                     wanted.update(skill.allowed_tools or ())
         return self.filter(tools, wanted)
 

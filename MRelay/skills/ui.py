@@ -96,6 +96,8 @@ def sync(ui, root=None):
     ui.catalog.clear()
     ui.items.clear()
     for skill in _get().definitions():
+        if not skill.extra_fields.get("user-invocable", True):
+            continue
         row = ui.catalog.add()
         row.name = skill.metadata.get("display_name", skill.name)
         row.detail, row.key = skill.description, skill.identifier
