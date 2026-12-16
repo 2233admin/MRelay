@@ -84,34 +84,59 @@ class TurnCatalog:
     def denied(session, registry):
         from ..skills.compat import tool_list
         with session.transcript.lock:
-            active = {item["content_hash"] for item in session.active_skills}
+            active = {item.get("content_hash") for item in session.active_skills}
         if not active:
             return set()
         return {name for skill in registry.definitions(include_disabled=True)
                 if skill.content_hash in active
                 for name in tool_list(skill.extra_fields.get("disallowed-tools", ""))}
 
-    def discover(self, raw):
+    @classmethod
+    def offered(cls, tools, session, registry, scoped):
+        """Apply the same restrictions to direct, shared and turn-based routes."""
+        denied = cls.denied(session, registry)
+        result = [t for t in tools if t["function"]["name"] not in denied
+                  and t["function"]["name"] != FIND]
+        if result and not scoped and session.interaction_mode == "agent" and FIND not in denied:
+            result.append(DISCOVERY)
+        return result
+
+    @staticmethod
+    def lookup(tools, raw):
+        """Static MCP clients cannot rely on a subsequent schema refresh."""
+        available = {t["function"]["name"]: t["function"] for t in tools}
+        if FIND not in available:
+            raise ValueError("Tool search unavailable in this session")
+        del available[FIND]
+        names = reveal(TurnCatalog.query(raw), available)
+        return json.dumps({"tools": [available[name] for name in names]}, ensure_ascii=False)
+
+    @staticmethod
+    def query(raw):
         args = json.loads(raw)
         if not isinstance(args, dict) or not isinstance(args.get("query"), str):
             raise ValueError("Expected a tool group or search query")
-        names = reveal(args["query"][:160], self.available)
+        return args["query"][:160]
+
+    def discover(self, raw):
+        names = reveal(self.query(raw), self.available)
         self.extra.update(names)
         return json.dumps({"available_next_round": names})
 
     def schemas(self, tools, session, registry, pending):
         from ...src.studio.agent.messages import is_conversation_user_message, message_leading_text
         self.available = {}
-        if session.kind != "chat" or session.interaction_mode != "agent":
+        if session.kind not in {"chat", "subagent"} or session.interaction_mode != "agent":
             return tools
+        if not any(t["function"]["name"] == FIND for t in tools):
+            return tools
+        tools = [t for t in tools if t["function"]["name"] != FIND]
         with session.transcript.lock:
             user = next((m for m in reversed(session.api_messages) if is_conversation_user_message(m)), None)
-            if not user:
-                return tools
-            text = message_leading_text(user)
+            text = message_leading_text(user) if user else ""
             active = {item.get("content_hash") for item in session.active_skills}
         wanted = select(text)
-        if isinstance(user.get("content"), list):
+        if user and isinstance(user.get("content"), list):
             wanted.update(members({"attachments"}))
         if "skill_load" in self.extra:
             wanted.add("skill_read_resource")
@@ -126,9 +151,9 @@ class TurnCatalog:
 
     def filter(self, tools, wanted):
         available = {t["function"]["name"]: t["function"] for t in tools}
-        if FIND in available or len(available) <= 10:
-            return tools
         self.available = available
+        if len(available) <= 10:
+            return tools + [DISCOVERY]
         visible = []
         for tool in tools:
             fn = tool["function"]

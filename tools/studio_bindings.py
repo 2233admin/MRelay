@@ -158,6 +158,55 @@ def changes(src):
     for prefix in ("parts.append(", "content = "):
         edit("studio/agent/runtime/service.py", prefix + "SkillTools.render_skill(invocation.definition)",
              prefix + "SkillTools.render_skill(invocation.definition, invocation.remaining_text)")
+    # Direct router calls and the ACP bridge don't create an AgentToolTurn.
+    # Search only the tools already exposed by the respective provider.
+    anchor = "    def get_openai_tools(self, session: Session) -> list[dict]:\n        if (_tool_scope(session) or {}).get(\"kind\") == theme_scope.KIND:"
+    edit(router, anchor, '''    def get_openai_tools(self, session: Session) -> list[dict]:
+        from .....native.mcp.turn_catalog import TurnCatalog
+        return TurnCatalog.offered(self._session_tools(session), session, self._skills.registry,
+                                   is_scoped(session) or _tool_scope(session))
+
+    def _session_tools(self, session: Session) -> list[dict]:
+        if (_tool_scope(session) or {}).get("kind") == theme_scope.KIND:''')
+    anchor = "development=blender_dev, training=self._training, themes=self._themes)"
+    edit(router, anchor, '''development=blender_dev, training=self._training, themes=self._themes,
+                                        skill_registry=self._skills.registry)''')
+    anchor = "        with approvals_from(session.id):\n            return self.call(session, name, arguments, cancel, timeout=timeout)"
+    edit(router, anchor, '''        if name == "mrelay_find_tools":
+            return self._lookup(self.shared.schemas(session), arguments)
+''' + anchor)
+    anchor = "    def call_shared(self, session: Session, name: str, arguments: str, cancel: threading.Event,"
+    edit(router, anchor, '''    @staticmethod
+    def _lookup(tools, raw):
+        from .....native.mcp.turn_catalog import TurnCatalog
+        try:
+            return MCPToolResult(TurnCatalog.lookup(tools, raw))
+        except (TypeError, ValueError) as exc:
+            return MCPToolResult(str(exc), is_error=True)
+
+''' + anchor)
+    anchor = "        if is_scoped(session):\n            if (scope(session).get(\"kind\") == theme_scope.KIND and tool_name in theme_scope.GENERATORS.values()):"
+    edit(router, anchor, '''        from .....native.mcp.turn_catalog import TurnCatalog
+        if tool_name in TurnCatalog.denied(session, self._skills.registry):
+            return MCPToolResult("Tool disabled by an active Skill.", is_error=True)
+        if tool_name == "mrelay_find_tools":
+            if cancel.is_set():
+                return MCPToolResult("Cancelled.", is_error=True)
+            return self._lookup(self.get_openai_tools(session), arguments_json)
+''' + anchor)
+    shared = "studio/agent/tools/shared.py"
+    anchor = "                 training: SessionToolProvider, themes: SessionToolProvider) -> None:"
+    edit(shared, anchor, '''                 training: SessionToolProvider, themes: SessionToolProvider, skill_registry=None) -> None:
+        self.skill_registry = skill_registry''')
+    anchor = "    def schemas(self, session: Session) -> list[dict]:"
+    edit(shared, anchor, anchor + '''
+        tools = self._session_tools(session)
+        if self.skill_registry is None:
+            return tools
+        from .....native.mcp.turn_catalog import TurnCatalog
+        return TurnCatalog.offered(tools, session, self.skill_registry, scope(session))
+
+    def _session_tools(self, session: Session) -> list[dict]:''')
     for path, data in files.items():
         compile(data, str(path), "exec")
     return files
