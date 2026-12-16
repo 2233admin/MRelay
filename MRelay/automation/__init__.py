@@ -71,7 +71,7 @@ class PlanInteractionState:
 
 reviews=PlanInteractionState()
 
-from . import geometry_gate, hard_surface
+from . import geometry_gate, hard_surface, reference_character
 active=None
 STEPS=('建模','灯光','摄影','复核','导出','预览')
 
@@ -813,6 +813,7 @@ def register():
     recovery.register()
     stage.register()
     hard_surface.register()
+    bpy.utils.register_class(reference_character.MR_OT_reference_character)
     bpy.utils.register_class(MRRun)
     bpy.types.WindowManager.mr_run=PointerProperty(type=MRRun)
     bpy.utils.register_class(MR_OT_run)
@@ -826,6 +827,7 @@ def unregister():
     hooks.clear()
     if bpy.app.timers.is_registered(tick):bpy.app.timers.unregister(tick)
     for session in reviews.session_ids():reviews.clear_session(session)
+    bpy.utils.unregister_class(reference_character.MR_OT_reference_character)
     hard_surface.unregister()
     bpy.utils.unregister_class(MR_OT_run)
     del bpy.types.WindowManager.mr_run
