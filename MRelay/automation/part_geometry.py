@@ -191,7 +191,7 @@ def build_parts(collection, parts, palette):
                 color = tuple(c/12.92 if c<=.04045 else ((c+.055)/1.055)**2.4 for c in rgb)+(1.,)
                 mat.diffuse_color = color
                 mat.use_nodes = True
-                node = mat.node_tree.nodes.get("Principled BSDF")
+                node = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
                 node.inputs["Base Color"].default_value = color
                 node.inputs["Roughness"].default_value = .72
             mesh.materials.append(materials[key])
