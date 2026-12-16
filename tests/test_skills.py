@@ -26,7 +26,7 @@ def check(root):
     assert set(skills.names()) == expected
     assert all(skills.get_instructions(key) for key in expected)
     refs = [(k,r) for k in expected for r in skills.references(k)]
-    assert len(refs)==10 and all(skills.get_reference(k,r) for k,r in refs)
+    assert len(refs)==11 and all(skills.get_reference(k,r) for k,r in refs)
     assert skills.expand("/scene-health-check inspect").endswith("inspect")
     assert {"mrelay_model_step","mrelay_pipeline_gate"} <= set(skills._get().resolve("mesh-workflow").allowed_tools)
     workflow = skills.expand("/mesh-workflow Body")
@@ -105,7 +105,7 @@ def check(root):
     assert not skills.names()
     skills.reload(root, {},notify=False)
     assert set(skills.names())==expected
-    print("MRELAY_SKILLS_PASS 19 bundled, 10 references, reload, composer, content validation")
+    print("MRELAY_SKILLS_PASS 19 bundled, 11 references, reload, composer, content validation")
 
 
 if bpy:

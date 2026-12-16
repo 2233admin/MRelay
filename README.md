@@ -2,6 +2,12 @@
 
 MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件交付放在 Blender 的 3D 视口侧栏。常用建模、渲染、局部替换和文件交换可断网使用，无需账号或模型权重。
 
+## 从参考图搭建角色
+
+已加载正面图时，用 F3 搜索「MRelay · 参考图生成 Q 版女仆」。也可以在 Studio 调用 reference_character 或直接运行 tools/build_character.py。使用同一份网格渲染五个角度，保存可编辑工程，回读 GLB 核对面数与绑定。[输入格式、推断边界与命令行](MRelay/skills/bundled/mesh-workflow/references/character.md)。
+
+统一版沿用 Studio 组件。重新打开 Blender 时重新应用已保存的动效偏好。需要恢复组件布局时，使用工作台菜单里的「恢复工作台组件与动效」。
+
 ## LLM 建模管线
 
 在 Studio 中选择 `mesh-workflow`，或输入 `/mesh-workflow 为 Body 建模，三角面少于 12000，要求封闭、UV 和材质`。先核对交付网格清单，用 `mrelay_model_step` 查询参数并按授权逐步建模，使用只读工具 `mrelay_pipeline_gate` 检查当前帧。失败时按对象、阶段和问题位置修复，保留相同条件复检。动画、渲染与引擎验收需要另做。

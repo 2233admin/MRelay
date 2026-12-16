@@ -17,6 +17,7 @@ with TemporaryDirectory() as folder:
     skill = stage / 'agent_skills/mesh-workflow'
     assert (skill / 'SKILL.md').read_bytes() == (source / 'mesh-workflow/SKILL.md').read_bytes()
     assert (skill / 'references/modeling-tools.md').exists()
+    assert (skill / 'references/character.md').exists()
     for key in ('mesh-editing', 'scene-health-check'):
         assert (skill / 'references' / (key + '.md')).is_file()
 print('STUDIO_SKILL_PASS')

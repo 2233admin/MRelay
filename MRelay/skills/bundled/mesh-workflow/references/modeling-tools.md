@@ -1,6 +1,6 @@
 # 按建模任务选择操作
 
-Studio 的 mrelay_model_step 仅开放 quad_sphere、cleanup、boolean、fuse、rebuild、profile_band、center_mesh、curve_batch、decal_match、ink_compose 和 punch_contours。用 describe=true 查看签名，把对象名与参数放入 params，不传 ctx。后台建模策略生效时，只有真实符合布局、回退或用户明确要求的情形才能分别指定 scene_route 为 layout、fallback 或 user_asked。拒绝授权时停止该操作。禁止用脚本绕过限制。
+Studio 的 mrelay_model_step 仅开放 reference_character、quad_sphere、cleanup、boolean、fuse、rebuild、profile_band、center_mesh、curve_batch、decal_match、ink_compose 和 punch_contours。用 describe=true 查看签名，把对象名与参数放入 params，不传 ctx。后台建模策略生效时，只有真实符合布局、回退或用户明确要求的情形才能分别指定 scene_route 为 layout、fallback 或 user_asked。拒绝授权时停止该操作。禁止用脚本绕过限制。
 
 下列完整工具集用于已获授权的本地 mp.step。先查 mp.catalog() 获取本机签名。每段末尾列出要读取的实际结果。只在用户指定的可信本地资源上操作。
 
@@ -34,3 +34,23 @@ punch_faces 用面选区，punch_contours 用世界坐标下的共面轮廓，pu
 ## 图层与绘制
 
 ink_layer 创建底图，ink_paint 按左下原点坐标写入，ink_compose 按从下到上的顺序合成。组可含 images、opacity、modes 和 mask。使用同尺寸、直通透明度的 8 位 RGBA 输入，核对透明边缘、遮罩和代表像素。
+## 多视角对图
+
+在 Studio 用 mrelay_model_step 复查当前网格。沿用白模集合保存的参考标注时提交
+
+```json
+{"tool":"reference_review","params":{"objects":["Head","Ear.L"],"collection":"Reference volumes"}}
+```
+
+任意现有网格也可以直接指定 views。下例只检查侧面局部，像素值需要按实际图像重标。
+
+```json
+{"tool":"reference_review","params":{"objects":["Head"],"views":{"left":{"image":"Side.png","origin":"observed","anchor":[256,500],"pixels_per_unit":100,"outline":[[170,50],[320,50],[340,200],[215,225]],"crop":[150,40,360,250]}}}}
+```
+
+- objects 只填当前视图层里要比较的网格名。按修改器求值后总量最多 48000 三角面。用分件选择隔离遮挡物，检查可见面时须保持遮挡口径一致。
+- front / left / right / back 分别投影到 X / -Y / Y / -X，竖轴均为 Z。正面相机位于 -Y，right 相机位于 +X。先核对侧向和非对称细节。每个角度独立标定，不能用镜像伪造缺失侧。
+- image 为已载入的 Blender 图像名。以左上为像素原点，anchor 为世界原点的像素位置，pixels_per_unit 为每 Blender 单位的像素数。outline 是一个无自交闭合区域的轮廓点序列。原画用 observed，推断图用 inferred。
+- 可选 crop 为左上右下四条像素边界，仅统计框内误差。不填时比较整个几何投影，超出画幅的部分仍计入误差。preview=false 只返回数据。图像预览限制 16 百万像素输入。
+- 按 image_order 查收三联图。左栏绿色标出目标，中栏为网格投影，右栏灰色重合、红色缺失、青色多出。worst_row 给出偏差最大行的像素高度和总错位宽度。parts 是该高度的候选网格，不能据此自动认定责任。
+- 修形后原样重放参数，逐视图比较 iou、underfill、overfill。轮廓重合无法判断内部五官、拓扑或材质。另用 look 观察斜角，并按交付要求运行生产检查。

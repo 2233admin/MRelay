@@ -18,8 +18,8 @@ READ = {"scene", "inspect", "look", "measure"}
 OPS = READ | {"batch", "object", "set", "modifier", "material",
               "mesh_edit", "nodes", "uv", "animate", "stage"}
 ROUTES = {"layout", "fallback", "user_asked"}
-MODEL_CREATORS = frozenset({"quad_sphere", "decal_match", "ink_compose", "punch_contours"})
-MODEL_STEPS = MODEL_CREATORS | {"cleanup", "boolean", "fuse", "rebuild", "profile_band",
+MODEL_CREATORS = frozenset({"reference_character", "reference_blockout", "quad_sphere", "decal_match", "ink_compose", "punch_contours"})
+MODEL_STEPS = MODEL_CREATORS | {"reference_review", "cleanup", "boolean", "fuse", "rebuild", "profile_band",
                                 "center_mesh", "curve_batch"}
 
 
@@ -57,6 +57,9 @@ def _unique_fields(pairs):
     return obj
 
 
+NO_TARGET = {"quad_sphere", "ink_compose", "reference_character", "reference_blockout", "reference_review"}
+
+
 def validate_model_step(args):
     tool = args.get("tool")
     params = args.get("params", {})
@@ -75,11 +78,11 @@ def validate_model_step(args):
         for key in ("target", "source", "reference"):
             if key in params and (not isinstance(params[key], str) or not params[key]):
                 raise ValueError("请使用非空对象名称")
-        if tool not in {"quad_sphere", "ink_compose"} and "target" not in params:
+        if tool not in NO_TARGET and "target" not in params:
             raise ValueError("请指定 target")
         if (tool == "boolean") != ("source" in params):
             raise ValueError("仅 boolean 要求指定 source")
-        if tool in {"quad_sphere", "ink_compose"} and "target" in params:
+        if tool in NO_TARGET and "target" in params:
             raise ValueError("该操作不接收 target")
     return tool, params, describe
 
@@ -93,6 +96,9 @@ def model_result(tool, params, describe):
                       usage="Omit ctx. Pass object names as strings inside params.")
     else:
         result = mp.step(bpy.context, tool, **params)
+    if tool == "reference_review" and not describe:
+        images = [MCPImage(data, "image/png") for data in result.pop("previews").values()]
+        return MCPToolResult(json.dumps(result, ensure_ascii=False, allow_nan=False), images=images)
     return MCPToolResult(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 
@@ -102,7 +108,10 @@ TOOLS = {
         "without params to get its signature. For edits put all arguments including target "
         "and boolean source in params. Use scene_route only for layout, fallback or explicit "
         "user request on a background route. Read passed and operation, refresh topology after "
-        "edits, and check the resulting meshes with mrelay_pipeline_gate before acceptance.",
+        "edits. Start from reference_blockout for measured shapes, lofts, paths and view comparison. "
+        "Use reference_review with objects and calibrated views or a blockout collection to recheck edited meshes. "
+        "reference_character builds a chibi maid draft from a loaded image name, normalized bounds, chin Y, hair swatch and optional guides. Read the Skill reference first. "
+        "Check the resulting meshes with mrelay_pipeline_gate before acceptance.",
         dict(tool=dict(type="string", enum=sorted(MODEL_STEPS)), params=dict(type="object"),
              describe=dict(type="boolean", default=False),
              scene_route=dict(type="string", enum=sorted(ROUTES))), ["tool"]),
