@@ -35,11 +35,14 @@ def changes(src):
          "(self.build_placeholders, self.background_builds, self.scene_build, studio_tools)")
     header = "ui/internal_header.py"
     anchor = '            control(layout, "focus", "FULLSCREEN_ENTER", "场景专注", app.scene_mode)'
-    edit(header, anchor, '''            pref = context.preferences.addons["MRelayStudio"].preferences
+    if b'mr_show_chat' not in (src / header).read_bytes():
+        edit(header, anchor, '''            pref = context.preferences.addons["MRelayStudio"].preferences
             for key in ("mr_show_chat", "mr_show_input", "mr_show_hint", "mr_assets_first"):
                 layout.prop(pref, key)
             layout.separator()
 ''' + anchor)
+    settings = '                layout.prop(pref, key)'
+    edit(header, settings, settings + '\n            layout.operator("mrelay.restore_studio", icon="FILE_REFRESH")')
     anchor = '        control(row, "focus", "FULLSCREEN_ENTER", selected=app.scene_mode)'
     edit(header, anchor, '''        pref = context.preferences.addons["MRelayStudio"].preferences
         row.prop(pref, "mr_show_chat", text="", icon="WINDOW", toggle=True)

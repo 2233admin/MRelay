@@ -478,13 +478,40 @@ class MR_OT_import_plan(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MR_OT_restore_studio(bpy.types.Operator):
+    bl_idname = 'mrelay.restore_studio'
+    bl_label = '恢复工作台组件与动效'
+    bl_description = '恢复对话、输入栏、资源面板、角色栏、操作卡和完整动效，保留网络、声音与模型设置'
+
+    def execute(self, ctx):
+        from ...src.ui.internal_header import current
+        from . import studio_motion
+        app = current(ctx, True)
+        if not app:
+            self.report({'WARNING'}, '请先打开工作台')
+            return {'CANCELLED'}
+        try:
+            studio_motion.initialize(ctx.preferences.addons[_HOST_ID].preferences, restore=True)
+            studio_motion.reveal(app)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        ctx.area.tag_redraw()
+        return {'FINISHED'}
+
+
 if _STUDIO_HOST:
-    classes = (MRStudio, MR_OT_studio, MR_OT_import_plan, MR_PT_picture_model)
+    classes = (MRStudio, MR_OT_studio, MR_OT_import_plan, MR_PT_picture_model, MR_OT_restore_studio)
 else:
     classes = (MRPreferences, MRStudio, MR_OT_studio, MR_OT_import_plan, MR_PT_workspace, MR_PT_picture_model)
 
 
+_startup_attempts = 0
+
+
 def _open_studio():
+    global _startup_attempts
+    _startup_attempts += 1
     # Open once on startup. The operator toggles, so leave existing sessions alone.
     from ...src.ui.internal_header import current
     from . import studio_motion
@@ -503,9 +530,14 @@ def _open_studio():
         region = next((r for r in area.regions if r.type == 'WINDOW'), None)
         if region:
             with bpy.context.temp_override(window=window, area=area, region=region):
-                if not current(bpy.context, True) and bpy.ops.bas.open_ai_studio.poll():
-                    bpy.ops.bas.open_ai_studio('INVOKE_DEFAULT')
-            break
+                if current(bpy.context, True):
+                    return None
+                if bpy.ops.bas.open_ai_studio.poll():
+                    result = bpy.ops.bas.open_ai_studio('INVOKE_DEFAULT')
+                    if 'CANCELLED' not in result:
+                        return None
+    # Preferences and workspace windows can finish registering after the timer.
+    return 0.5 if _startup_attempts < 10 else None
 
 
 def _production_header(self, ctx):
@@ -534,6 +566,8 @@ def register():
     if _STUDIO_HOST:
         bpy.types.VIEW3D_HT_header.append(_production_header)
         if not bpy.app.background:
+            global _startup_attempts
+            _startup_attempts = 0
             bpy.app.timers.register(_open_studio, first_interval=0.5)
 
 
