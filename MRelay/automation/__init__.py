@@ -4,7 +4,7 @@ import bpy,json,time,uuid,traceback
 from pathlib import Path
 from bpy.props import IntProperty, StringProperty, BoolProperty, PointerProperty, FloatProperty
 from .. import crew,studio,modeling,shots,usd_io,project
-from . import stage
+from . import stage,native
 
 hooks={}
 
@@ -79,6 +79,12 @@ def redraw():
             if a.type=='VIEW_3D': a.tag_redraw()
 
 class MRRun(bpy.types.PropertyGroup):
+    rust_launch: BoolProperty(name='批准时启动本机 Rust（允许编辑）',options={'SKIP_SAVE'})
+    rust_texture: StringProperty(name='首件 Poly Haven 纹理 ID',options={'SKIP_SAVE'},maxlen=128)
+    rust_uv: BoolProperty(name='新模型 · 智能 UV')
+    rust_ao: BoolProperty(name='逐件烘焙 AO（含 UV）')
+    rust_glb: BoolProperty(name='额外交付 GLB')
+    use_rust: BoolProperty(name='使用已连接的 Rust 执行与复核',default=True)
     gap: FloatProperty(name='间隔（秒）',default=1.8,min=.4,max=20)
     usd: BoolProperty(name='导出 USD',default=True)
     preview: BoolProperty(name='渲染 PNG',default=False)
@@ -97,6 +103,8 @@ class MRRun(bpy.types.PropertyGroup):
 def log(job,msg):
     job['events'].append({'time':time.time(),'message':msg})
     data={k:job[k] for k in ('plan','steps','index','events','scene','files','revision','brief')}
+    if 'client' in job:
+        data['rust']={key:job[key] for key in ('write','uv','ao','glb','texture')}
     tmp=job['folder']/'state.tmp'
     tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf8')
     tmp.replace(job['folder']/'run.json')
@@ -149,6 +157,10 @@ def start(ctx,plan,animate=True):
     if cfg.preview and plan['camera']['motion']=='keep' and not current.camera:
         raise ValueError('当前场景无相机，请关闭预览或先规划镜头')
     root=project(ctx.window_manager.mrelay)
+    connection={'root':root}
+    native.attach(ctx,connection)
+    if 'client' in connection:
+        native.check(ctx,connection)
     folder=root/'runs'/uuid.uuid4().hex
     folder.mkdir(parents=True)
     steps=schedule(plan,cfg.usd,cfg.preview)
@@ -174,6 +186,8 @@ def start(ctx,plan,animate=True):
     active=dict(plan=plan,scene=ctx.scene.name,window=ctx.window,folder=folder,steps=steps,index=0,
                 events=[],files=[],paused=False,objects=selected,frame=ctx.scene.frame_current,root=root,
                 revision=1,awaiting=False,brief=st.brief,usd=cfg.usd,preview=cfg.preview)
+    active.update(connection)
+    active['scene_id']=ctx.scene.session_uid
     cfg.destination=str(folder)
     cfg.status='等待制作'
     cfg.progress=0
@@ -237,22 +251,37 @@ def step(ctx):
     j=active
     cfg=ctx.window_manager.mr_run
     if j is None:return
+    if j.get('connecting'):
+        if native.NAME in native.mcp.busy:
+            cfg.status='正在连接本机 Rust'
+            return
+        if j['client'].status!='ready':
+            raise ValueError(native.mcp.results.get(native.NAME) or 'Rust 启动失败')
+        j['connecting']=False
     role=j['steps'][j['index']]
     seq=j.get('stage')
     manual=False
-    if seq:
+    if seq and 'pending' not in j:
         seq.configure(ctx.window_manager.mr_studio.speed)
         seq.update(j['paused'] or j['awaiting'])
         if not seq.ready(role):return
         manual=seq.user_finished
-    if j['paused'] or j['awaiting']:return
+    if j['paused'] or j['awaiting']:
+        if 'pending' in j and role=='预览' and j.get('render_entry',{}).get('status')=='running':
+            guard(ctx,j)
+            native.advance(ctx,j,role)
+            cfg.status='已暂停 · 跟踪已提交的后台预览'
+        return
     if manual:
         if ctx.scene.name!=j['scene'] or project(ctx.window_manager.mrelay)!=j['root'] or ctx.mode!='OBJECT':
             raise ValueError('请回到制作场景')
     else:guard(ctx,j)
     p=j['plan']
     scene=ctx.scene
-    notify('before',ctx,j,role)
+    if 'pending' not in j:
+        notify('before',ctx,j,role)
+    if not manual and not native.advance(ctx,j,role):
+        return
     if manual:
         if role=='建模':
             j['objects']=list(ctx.selected_objects)
@@ -269,7 +298,7 @@ def step(ctx):
         msg='已由用户完成'
     elif role=='建模':
         m=p['model']
-        if m['source']=='create':
+        if m['source']=='create' and not j['objects']:
             j['objects']=modeling.generate(ctx,m['parts'])
         ctx.view_layer.update()
         center,radius=shots._bounds(ctx)
@@ -282,7 +311,7 @@ def step(ctx):
                 v.region_3d.view_perspective='PERSP'
                 v.region_3d.view_location=center
                 v.region_3d.view_distance=radius*3.3
-        msg='主体 · '+obj.name
+        msg='主体 · '+obj.name+' '+j.get('fallback','')
     elif role=='灯光':
         studio.lights(scene,j['center'],j['radius'],p['light']['lighting'])
         msg=LIGHTS[p['light']['lighting']]
@@ -309,12 +338,17 @@ def step(ctx):
             raise ValueError('复核发现相机或主体已变')
         if any(o.type=='MESH' and not o.data.polygons for o in j['objects']):raise ValueError('空网格')
         msg=f"已核对 {len(j['objects'])} 个对象" + ("与活动相机" if "camera" in j else "")
+        if j.get('mesh_summary'):log(j,j['mesh_summary'])
+        if j.get('visual'):msg+=' · '+j['visual']
     elif role=='导出':
         path=usd_io.export_usd(ctx,directory=j['folder']/'USD',fmt='usdc',animation=True)
         j['files'].append(str(path))
         ctx.window_manager.mrelay_usd.source=str(path)
         obj=j['objects'][0]
         msg='已写入 '+path.name
+    elif 'render_entry' in j:
+        obj=j['objects'][0]
+        msg='后台预览已保存 · '+j['visual']
     else:
         path=shots.preview(ctx)
         obj=j['objects'][0]
@@ -342,6 +376,8 @@ def stop(ctx,reason):
     j,active=active,None
     ctx.window_manager.mr_run.status=reason
     if j:
+        try:native.cancel(j,reason)
+        except Exception:traceback.print_exc()
         j['outcome']='stopped'
         notify('end',ctx,j)
         ctx.window_manager.mr_run.queued=''
@@ -351,7 +387,7 @@ def stop(ctx,reason):
 
 def tick():
     if not active:return None
-    if not active.get('stage') and (active['paused'] or active['awaiting']):return .4
+    if not active.get('stage') and (active['paused'] or active['awaiting']) and 'pending' not in active:return .4
     ctx=bpy.context
     try:
         w=active['window']
@@ -359,6 +395,7 @@ def tick():
         region=next(r for r in a.regions if r.type=='WINDOW')
         with ctx.temp_override(window=w,area=a,region=region):step(ctx)
         if active:
+            if 'pending' in active or active.get('connecting'):return .04
             if active.get('stage'):
                 redraw()
                 return 1/30
@@ -387,6 +424,7 @@ def save_draft(ctx):
 
 
 def request_revision(ctx):
+    if active and 'pending' in active:raise ValueError('请等当前 Rust 步骤结束再修订')
     wm=ctx.window_manager
     cfg,st=wm.mr_run,wm.mr_studio
     key=review_key(ctx)
@@ -579,6 +617,17 @@ def controls(ui,ctx):
                 row.prop(cfg,'usd')
                 row.prop(cfg,'preview')
                 ui.prop(cfg,'isolated')
+                ui.prop(cfg,'use_rust')
+                client=native.mcp.servers.get(native.NAME)
+                if cfg.use_rust:
+                    if client:
+                        ui.label(text='Rust · '+('只读复核' if '--read-only' in client.args else '批量建模、四视图、后台预览'))
+                    elif native.mcp.rust.EXE.is_file():
+                        ui.prop(cfg,'rust_launch')
+                    if (('--read-only' not in client.args) if client else cfg.rust_launch) and raw['model']['source']=='create':
+                        for key in ('rust_uv','rust_ao','rust_glb'):ui.prop(cfg,key)
+                        ui.label(text='可选 · 填写 ID 将联网下载并应用纹理')
+                        ui.prop(cfg,'rust_texture')
             if raw['model']['source']!='unsupported':
                 button(ui,'start','批准修订并继续' if active else '批准并开始制作')
             if not active:button(ui,'discard','放弃计划')

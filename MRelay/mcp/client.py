@@ -157,6 +157,7 @@ class MCPToolResult:
     text: str
     is_error: bool = False
     images: list[MCPImage] = field(default_factory=list)
+    data: dict = field(default_factory=dict)
 
 
 def _parse_tool_result(result: dict) -> MCPToolResult:
@@ -185,7 +186,7 @@ def _parse_tool_result(result: dict) -> MCPToolResult:
         else:
             parts.append(json.dumps(item, ensure_ascii=False))
     text = "\n".join(p for p in parts if p) or ("(image result)" if images else "(empty result)")
-    return MCPToolResult(text=text, is_error=bool(result.get("isError", False)), images=images)
+    return MCPToolResult(text=text, is_error=bool(result.get("isError", False)), images=images, data=result.get("structuredContent") or {})
 
 
 # 单个资源文本的上限; 超出部分截断并注明, 由模型按需再读。

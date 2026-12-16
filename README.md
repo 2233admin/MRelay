@@ -74,3 +74,11 @@ MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件�
 Windows、Blender 5.3 后台已验证主要文件交换、相机图片与短片、蒙版替换及指针回放逻辑。目标软件内导入、完整视口交互、不同模型的实际推理和云端付费流程需按部署环境验收。详见 [功能对照](功能对照.md)。
 
 MRelay 以 GPL-3.0-only 分发。许可见 [LICENSE](MRelay/LICENSE)
+
+## Rust 制作计划（Windows x64）
+
+在 Blender 5.3 单窗口中选择项目，审批计划时勾选「批准时启动本机 Rust（允许编辑）」。可选智能 UV、逐件 AO 与 GLB。填写 Poly Haven 纹理 ID 会联网下载纹理。只读检查可从 MCP 面板启动，使用结束后在该面板断开。
+
+Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质，超过 200 步时使用原生建模。四视图、曝光检查、后台预览与工具记录位于项目 runs 目录。停止任务会保留已完成的修改和文件。
+
+原生组件来自 [rust-blender-mcp 0.5.7](https://github.com/EL4CTEO/rust-blender-mcp/releases/tag/v0.5.7)，许可见 MRelay/mcp/native/LICENSE。用独立进程运行 blender --factory-startup --python tests/approval_rust.py 验证，成功输出 DONE 并退出。

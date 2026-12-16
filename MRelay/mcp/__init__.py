@@ -6,6 +6,8 @@ import atexit
 from pathlib import Path
 from .client import MCPServerProcess
 
+from . import rust
+responses={}
 servers={}
 config={}
 base=None
@@ -20,6 +22,10 @@ def disconnect(name):
         if item:
             item.stop()
         results.pop(name,None)
+        responses.pop(name,None)
+        if name==rust.NAME:
+            rust.stop()
+            config.pop(name,None)
 
 def shutdown():
     for name in list(servers):
@@ -37,16 +43,25 @@ def background(name,fn):
         finally:
             with lock:
                 if servers.get(name) is proc:
-                    results[name]=value
+                    responses.pop(name,None)
+                    if hasattr(value,'images'):
+                        responses[name]=value
+                        results[name]=value.text
+                    else:
+                        results[name]=value
                 busy.discard(name)
     proc=servers[name]
     threading.Thread(target=run,daemon=True).start()
 
-def connect(name):
-    cmd,args=config[name]
+def connect(name, native_write=None):
     if name in busy:
         raise ValueError('请等待当前操作完成')
     disconnect(name)
+    if name==rust.NAME:
+        if native_write is None:
+            raise ValueError('请明确选择 Rust 模式')
+        config[name]=rust.start(native_write)
+    cmd,args=config[name]
     p=servers[name]=MCPServerProcess(name,cmd,args)
     def start():
         p.start(12)
@@ -63,7 +78,7 @@ def reload_config(root,data):
         raise ValueError('请检查 agent 和 mcpServers')
     new={}
     for k,v in raw.items():
-        if not isinstance(v,dict) or v.get('disabled') or not v.get('command'):
+        if k==rust.NAME or not isinstance(v,dict) or v.get('disabled') or not v.get('command'):
             continue
         cmd,args=v['command'],v.get('args',[])
         if not isinstance(cmd,str) or not isinstance(args,list) or not all(isinstance(a,str) for a in args):
@@ -76,11 +91,17 @@ def reload_config(root,data):
     for name in restart:
         connect(name)
 
-def invoke(name,tool,params):
+def invoke(name,tool,params,internal=False):
+    if name==rust.NAME and not internal:
+        from .. import automation
+        if automation.active and 'client' in automation.active:
+            raise ValueError('制作期间 Rust 由计划独占')
     p=servers[name]
     if not isinstance(params,dict) or tool not in [t['name'] for t in p.tools]:
         raise ValueError('请检查工具与 JSON 对象参数')
-    background(name,lambda:p.call_tool(tool,params,30).text[:8000])
+    if name==rust.NAME and tool in ('exec','session'):
+        raise ValueError('本地连接不提供脚本和会话切换')
+    background(name,lambda:p.call_tool(tool,params,300 if name==rust.NAME else 30))
 
 def register():
     from .. import skills

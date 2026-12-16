@@ -110,7 +110,7 @@ def jobs(root):
             continue
         data = read(path)
         state, kind = data.get("status"), data.get("kind")
-        rows.append({"id":folder.name, "kind":kind if kind in ("asset","text3d","image3d") else "other",
+        rows.append({"id":folder.name, "kind":kind if kind in ("asset","text3d","image3d","rust_render") else "other",
                      "status":state if state in ("queued","done","running","failed","submitted",
                      "pending","submitting","cancelled","unknown") else "other",
                      "created":datetime.fromisoformat(data["created"]).astimezone(timezone.utc).isoformat()})
