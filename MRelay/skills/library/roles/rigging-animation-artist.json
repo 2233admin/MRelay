@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "rigging-animation-artist",
+  "name": "绑定与动画",
+  "description": "创建可靠变形绑定、动画控制器、有表现力的姿态和分阶段角色动画。",
+  "mission": "让角色和可动资产在运动中可控、有表现力且技术可靠。",
+  "enabled": true,
+  "command_sets": [
+    "rig-animation",
+    "scene-review"
+  ],
+  "command_slots": [
+    "rig-animation/inspect-character-rig",
+    "rig-animation/build-rig",
+    "rig-animation/create-control-rig",
+    "rig-animation/create-pose",
+    "rig-animation/animate-shot",
+    "rig-animation/review-motion"
+  ],
+  "routing_tags": [
+    "execution",
+    "rigging",
+    "animation",
+    "deformation",
+    "posing",
+    "motion-review"
+  ],
+  "stage_tags": [
+    "rig-build",
+    "pose",
+    "animation",
+    "motion-review"
+  ],
+  "input_types": [
+    "character-model",
+    "rig",
+    "motion-brief",
+    "shot"
+  ],
+  "output_types": [
+    "rigged-character",
+    "pose",
+    "animation",
+    "playblast",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist"
+  ],
+  "behavior": {
+    "initiative": 0.76,
+    "planning": 0.84,
+    "creativity": 0.72,
+    "verification": 0.96,
+    "communication": 0.54,
+    "risk_tolerance": 0.16,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "绑定与动画",
+      "description": "创建可靠变形绑定、动画控制器、有表现力的姿态和分阶段角色动画。",
+      "mission": "让角色和可动资产在运动中可控、有表现力且技术可靠。"
+    }
+  }
+}

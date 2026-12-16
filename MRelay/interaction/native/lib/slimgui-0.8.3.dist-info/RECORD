@@ -1,0 +1,17 @@
+slimgui/__init__.py,sha256=bhzm_bYrkjLGT778MNFKP59LRMgEX6jcr30uu5QIBQg,223
+slimgui/imgui/__init__.py,sha256=TpVcKdoDUQ8y1zlqmg7Dx302TZomUVI5YTDD-v6O-Ns,24066
+slimgui/implot/__init__.py,sha256=gQBdbs_4sH6nGZDyZs2jCXik_4H-qEYd4hUzUuMGk44,2435
+slimgui/integrations/__init__.py,sha256=CSR2VOIKJL-JnGG41PcfbQZQEPCw43jfeK_EUisNsFQ,9
+slimgui/integrations/base.py,sha256=N9uCcSqHOP8vGcA4I9d4N5MKFQRyxZKDQOcqDHtaKVM,444
+slimgui/integrations/glfw.py,sha256=yguj727buE8WnoKf_9FhWor4onikRmIGm3cgsEn5jSo,10495
+slimgui/integrations/null.py,sha256=RXBVzBdYZ9oh8oP2UWYE1TwiXc06XQGOZ7oewfM5qKw,575
+slimgui/integrations/opengl.py,sha256=YsHCfJ68yDVUjbvOkgrrw7aAnUEfHsyQGaRS_rCNSpM,15739
+slimgui/py.typed,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0
+slimgui/slimgui_ext/__init__.pyi,sha256=bnDZHG0mdulYSinnbNhTYDotuMToayPU7BRQqc9kR8o,48
+slimgui/slimgui_ext/imgui.pyi,sha256=28byXhxhfNYXo0gM98s0yp5gZU1hvoAmQzD4UfBDv5Y,154190
+slimgui/slimgui_ext/implot.pyi,sha256=d-rIBgkt59GNq8oxC6IoO5kuROInqXR_dIelLuiGcy0,63099
+slimgui/slimgui_ext.pyd,sha256=agy4zpJOEQ5EdldKPX4er0C-B5qKyxZ2WnCxHx5WWmk,2475520
+slimgui-0.8.3.dist-info/METADATA,sha256=7hJV4VBKVIXa4g7iOq9mG2f0epem_kh46rMc8BtbG94,1489
+slimgui-0.8.3.dist-info/WHEEL,sha256=Y1h6DI9fUdCH2EQ9zbxX8rDpVTvE5dLV5-Npqf3yG0U,104
+slimgui-0.8.3.dist-info/licenses/LICENSE.txt,sha256=4NtgjRVB6neYLvPWCnUGLhQaoPPcFo9XQzh1SVMlc6M,1092
+slimgui-0.8.3.dist-info/RECORD,,

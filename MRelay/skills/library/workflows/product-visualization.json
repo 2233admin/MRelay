@@ -1,0 +1,198 @@
+{
+  "schema": 1,
+  "kind": "workflow",
+  "id": "product-visualization",
+  "name": "产品视觉制作",
+  "description": "规划、准备、着色、打光、取景、预览并独立评审精致产品图像。",
+  "goal": "根据当前模型和需求创建清晰、有说服力、技术受控且经过验证的产品视觉。",
+  "default_team_id": "product-visualization-crew",
+  "stages": [
+    {
+      "name": "定义产品镜头",
+      "goal": "检查模型、场景、需求和参考；定义图像用途、受众、所需视角、构图、背景、氛围、输出约束和验收标准。",
+      "confirmation_required": true,
+      "id": "shot-brief",
+      "required_tags": [
+        "analysis"
+      ],
+      "preferred_tags": [
+        "product-planning"
+      ],
+      "input_types": [
+        "brief",
+        "reference",
+        "model"
+      ],
+      "output_types": [
+        "product-shot-brief",
+        "acceptance-checks"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "lead"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "定义产品镜头",
+          "goal": "检查模型、场景、需求和参考；定义图像用途、受众、所需视角、构图、背景、氛围、输出约束和验收标准。"
+        }
+      }
+    },
+    {
+      "name": "准备产品",
+      "goal": "非破坏性检查并准备产品：验证尺度、变换、法线、可见几何、材质槽、命名、轴心、接触和专用布景集合，同时保留源数据。",
+      "confirmation_required": true,
+      "id": "product-prep",
+      "required_tags": [
+        "product-prep"
+      ],
+      "preferred_tags": [
+        "product-rendering"
+      ],
+      "input_types": [
+        "product-shot-brief",
+        "model"
+      ],
+      "output_types": [
+        "prepared-product"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "准备产品",
+          "goal": "非破坏性检查并准备产品：验证尺度、变换、法线、可见几何、材质槽、命名、轴心、接触和专用布景集合，同时保留源数据。"
+        }
+      }
+    },
+    {
+      "name": "开发产品材质",
+      "goal": "在艺术灯光前，先于中性灯光下构建或修正物理连贯的产品材质、纹理色彩空间、真实尺度映射、粗糙度、反射、法线和材质区分。",
+      "confirmation_required": true,
+      "id": "product-lookdev",
+      "required_tags": [
+        "product-lookdev"
+      ],
+      "preferred_tags": [
+        "materials"
+      ],
+      "input_types": [
+        "prepared-product",
+        "reference"
+      ],
+      "output_types": [
+        "lookdev"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "specialist"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "开发产品材质",
+          "goal": "在艺术灯光前，先于中性灯光下构建或修正物理连贯的产品材质、纹理色彩空间、真实尺度映射、粗糙度、反射、法线和材质区分。"
+        }
+      }
+    },
+    {
+      "name": "产品打光与取景",
+      "goal": "建立克制影棚灯光和已批准相机构图。先建立主光与高光形状，保护产品比例，再仅添加必要补光、分离、背景和焦点控制。",
+      "confirmation_required": true,
+      "id": "light-and-frame",
+      "required_tags": [
+        "product-rendering"
+      ],
+      "preferred_tags": [
+        "camera",
+        "rendering"
+      ],
+      "input_types": [
+        "product-shot-brief",
+        "lookdev"
+      ],
+      "output_types": [
+        "lit-product-shot"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "产品打光与取景",
+          "goal": "建立克制影棚灯光和已批准相机构图。先建立主光与高光形状，保护产品比例，再仅添加必要补光、分离、背景和焦点控制。"
+        }
+      }
+    },
+    {
+      "name": "渲染产品预览",
+      "goal": "按交付宽高比渲染低成本预览，评估轮廓、比例、接触阴影、高光流向、材质区分、曝光、背景和噪点，再只做针对性修正。未经批准不启动高成本最终渲染。",
+      "confirmation_required": true,
+      "id": "product-render",
+      "required_tags": [
+        "product-rendering"
+      ],
+      "preferred_tags": [
+        "rendering"
+      ],
+      "input_types": [
+        "lit-product-shot"
+      ],
+      "output_types": [
+        "product-render",
+        "render-preview"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "渲染产品预览",
+          "goal": "按交付宽高比渲染低成本预览，评估轮廓、比例、接触阴影、高光流向、材质区分、曝光、背景和噪点，再只做针对性修正。未经批准不启动高成本最终渲染。"
+        }
+      }
+    },
+    {
+      "name": "评审产品视觉",
+      "goal": "将产品预览与需求和参考独立对比；验证可读性、比例、取景、材质、高光、接触、曝光、背景、技术设置和交付阻塞。",
+      "confirmation_required": true,
+      "id": "render-review",
+      "required_tags": [
+        "render-quality"
+      ],
+      "preferred_tags": [
+        "review",
+        "quality"
+      ],
+      "input_types": [
+        "product-render",
+        "render-preview"
+      ],
+      "output_types": [
+        "report",
+        "acceptance-decision"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "reviewer"
+      ],
+      "review_required": true,
+      "translations": {
+        "zh_HANS": {
+          "name": "评审产品视觉",
+          "goal": "将产品预览与需求和参考独立对比；验证可读性、比例、取景、材质、高光、接触、曝光、背景、技术设置和交付阻塞。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "产品视觉制作",
+      "description": "规划、准备、着色、打光、取景、预览并独立评审精致产品图像。",
+      "goal": "根据当前模型和需求创建清晰、有说服力、技术受控且经过验证的产品视觉。"
+    }
+  }
+}

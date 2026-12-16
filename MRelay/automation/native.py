@@ -81,6 +81,13 @@ def compile_parts(ctx,parts):
 
 def build(ctx,j):
     parts=j['plan']['model']['parts']
+    # Repeated meshes are cheaper to clone locally than to recreate via bpy operators.
+    distinct={(p['shape'],tuple(p['size'])) for p in parts}
+    if len(parts)>=8 and len(distinct)*2<=len(parts):
+        j['fallback']='复用几何模板，独立网格'
+        j['objects']=modeling.generate(ctx,parts)
+        yield from finish_parts(j)
+        return
     names,steps=compile_parts(ctx,parts)
     if len(steps)>200 or ctx.space_data.local_view or ctx.scene.library:
         j['fallback']='超出单批限制或局部视图，使用原生建模'

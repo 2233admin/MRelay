@@ -10,6 +10,7 @@ from mathutils import Vector
 
 from .motion import demo_pace
 from .overlay import COLORS, draw
+from . import demo_bar
 
 MAX_STEPS = 1024
 _handler = None
@@ -370,7 +371,8 @@ class MR_PT_demo(bpy.types.Panel):
             _button(row,key,label)
 
 
-classes = (MR_PG_cue,MR_PG_demo,MR_OT_mouse,MR_OT_demo,MR_UL_steps,MR_PT_demo)
+classes = (MR_PG_cue,MR_PG_demo,MR_OT_mouse,MR_OT_demo,MR_UL_steps,MR_PT_demo,
+           demo_bar.MR_OT_bar_click,demo_bar.MR_GT_demo_bar,demo_bar.MR_GGT_demo_bar)
 
 
 def register():

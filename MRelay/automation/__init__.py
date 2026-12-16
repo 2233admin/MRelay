@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Approved, interruptible production sequence. bpy calls only occur on the UI thread."""
-import bpy,json,time,uuid,traceback
+import bpy,json,time,uuid,traceback,hashlib
 from pathlib import Path
 from bpy.props import IntProperty, StringProperty, BoolProperty, PointerProperty, FloatProperty
 from .. import crew,studio,modeling,shots,usd_io,project
-from . import stage,native
+from . import stage, handoff, native
 
 hooks={}
 
@@ -79,6 +79,7 @@ def redraw():
             if a.type=='VIEW_3D': a.tag_redraw()
 
 class MRRun(bpy.types.PropertyGroup):
+    approvals: StringProperty(options={'SKIP_SAVE'})
     rust_launch: BoolProperty(name='批准时启动本机 Rust（允许编辑）',options={'SKIP_SAVE'})
     rust_texture: StringProperty(name='首件 Poly Haven 纹理 ID',options={'SKIP_SAVE'},maxlen=128)
     rust_uv: BoolProperty(name='新模型 · 智能 UV')
@@ -103,6 +104,11 @@ class MRRun(bpy.types.PropertyGroup):
 def log(job,msg):
     job['events'].append({'time':time.time(),'message':msg})
     data={k:job[k] for k in ('plan','steps','index','events','scene','files','revision','brief')}
+    if 'verification' in job:data['verification']=job['verification']
+    if job.get('recording') and job['plan'].get('assignments'):
+        data['checkpoint'] = dict(objects=[o.name for o in job['objects']], partial=job.get('partial',{}),
+            origin=job.get('assembly_origin'), frames=len(job['snapshots']), manual=job.get('manual_roles',[]),
+            outcome=job.get('outcome',''), speed=job['stage'].speed if job.get('stage') else '1')
     if 'client' in job:
         data['rust']={key:job[key] for key in ('write','uv','ao','glb','texture')}
     tmp=job['folder']/'state.tmp'
@@ -119,16 +125,18 @@ def signal(ctx,role,msg,obj=None):
 
 def validate(plan):
     if (not isinstance(plan,dict) or not set(crew.ROLES).issubset(plan)
-            or set(plan)-set(crew.ROLES)-{'opinions','team','demo','speed','recipient','skill'}):
+            or set(plan)-set(crew.ROLES)-{'opinions','team','demo','speed','recipient','skill','assignments','object_work'}):
         raise ValueError('计划结构不完整')
     for role in crew.ROLES:
         crew.validate(role,plan[role])
+    crew.validate_assignments(plan)
+    crew.validate_work(plan)
     if plan['model']['source']=='unsupported':
         raise ValueError('当前工具无法完成此请求，请修改计划')
 
 
 def schedule(plan,usd,preview,done=()):
-    pending=['建模']
+    pending=[r['agent_name'] for r in plan.get('assignments') or plan.get('object_work',[])] or ['建模']
     if plan['light']['lighting']!='keep':pending.append('灯光')
     if plan['camera']['motion']!='keep':pending.append('摄影')
     pending.append('复核')
@@ -144,11 +152,16 @@ def current_names(ctx):
 def start(ctx,plan,animate=True):
     global active
     if active:raise ValueError('已有制作任务')
+    from .transport import player
+    if player.preview:raise ValueError('请先返回制作场景')
     validate(plan)
+    crew.validate_work(plan,current_names(ctx))
     if ctx.mode!='OBJECT':raise ValueError('请先回到物体模式')
     cfg=ctx.window_manager.mr_run
     st=ctx.window_manager.mr_studio
     current=ctx.scene
+    if plan.get('object_work') and cfg.isolated:
+        raise ValueError('选区修改需要当前场景，请取消在新场景制作')
     selected=list(ctx.selected_objects) if plan['model']['source']=='selection' else []
     if plan['model']['source']=='selection':
         shots._bounds(ctx)
@@ -210,9 +223,38 @@ def effective(plan):
     if not active:return plan
     merged=dict(plan)
     done=active['steps'][:active['index']]
+    if active['plan'].get('object_work')!=plan.get('object_work'):
+        raise ValueError('执行期间不能更换已分配的对象')
+    if active['plan'].get('assignments') and (done or active.get('partial')):
+        old=active['plan']
+        if plan.get('assignments') is None or len(plan['assignments'])!=len(old['assignments']):
+            raise ValueError('制作中不能更改分工数量')
+        merged['assignments']=[]
+        parts=[]
+        for i,entry in enumerate(old['assignments']):
+            src=old if entry['agent_name'] in done else plan
+            row=src['assignments'][i]
+            start=len(parts)
+            batch=src['model']['parts'][row['start']:row['end']]
+            n=active.get("partial",{}).get(row["agent_name"],0)
+            if n and (len(batch)<=n or batch[:n]!=old['model']['parts'][entry["start"]:entry["start"]+n]):
+                raise ValueError("修订会改动已制作的部件，请保留已完成部分")
+            parts.extend(batch)
+            merged['assignments'].append(dict(row,start=start,end=len(parts)))
+        merged['model']=dict(source='create',parts=parts)
+        crew.validate('model',merged['model'])
     for role,key in [('建模','model'),('灯光','light'),('摄影','camera')]:
         if role in done or '复核' in done:merged[key]=active['plan'][key]
     return merged
+
+
+def _checks(st,plan):
+    digest=hashlib.sha256((st.session_id+'|'+st.proposal).encode()).hexdigest()
+    done=active['steps'][:active['index']] if active else []
+    rows={r['agent_name']:r['task_name'] for r in plan.get('assignments') or plan.get('object_work',[]) if r['agent_name'] not in done}
+    if plan['review']['decision']=='check':
+        rows['复核提醒']='已阅读并接受复核提醒'
+    return {digest+':'+role:label for role,label in rows.items()}
 
 
 def approve(ctx):
@@ -223,6 +265,8 @@ def approve(ctx):
     proposal=json.loads(st.proposal)
     validate(proposal)
     plan=effective(proposal)
+    if set(_checks(st,plan))-set(cfg.approvals.split('|')):
+        raise ValueError('请在详情中确认分工及复核提醒')
     if plan['model']['source']=='selection' and json.loads(st.selected)!=current_names(ctx):
         raise ValueError('请核对原选区')
     if active:
@@ -231,7 +275,7 @@ def approve(ctx):
         if active['preview'] and plan['camera']['motion']=='keep' and not ctx.scene.camera:
             raise ValueError('预览需要活动相机')
         done=active['steps'][:active['index']]
-        if '建模' not in done:
+        if not any(name.startswith('建模') for name in done):
             active['objects']=list(ctx.selected_objects) if plan['model']['source']=='selection' else []
             if plan['model']['source']=='selection':shots._bounds(ctx)
         active.update(plan=plan,steps=schedule(plan,active['usd'],active['preview'],done),
@@ -242,6 +286,7 @@ def approve(ctx):
     else:
         start(ctx,plan)
     cfg.last=json.dumps(plan,ensure_ascii=False)
+    cfg.approvals=''
     st.proposal=st.status=''
     cfg.change=''
 
@@ -250,7 +295,9 @@ def step(ctx):
     global active
     j=active
     cfg=ctx.window_manager.mr_run
-    if j is None:return
+    if j is None or j.get('reviewing'):return
+    seq=j.get('stage')
+    if seq and 'pending' not in j and not (j['paused'] or j['awaiting']):seq.rotate(j)
     if j.get('connecting'):
         if native.NAME in native.mcp.busy:
             cfg.status='正在连接本机 Rust'
@@ -259,7 +306,6 @@ def step(ctx):
             raise ValueError(native.mcp.results.get(native.NAME) or 'Rust 启动失败')
         j['connecting']=False
     role=j['steps'][j['index']]
-    seq=j.get('stage')
     manual=False
     if seq and 'pending' not in j:
         seq.configure(ctx.window_manager.mr_studio.speed)
@@ -282,28 +328,61 @@ def step(ctx):
         notify('before',ctx,j,role)
     if not manual and not native.advance(ctx,j,role):
         return
+    share=next((r for r in p.get('object_work',[]) if r['agent_name']==role),None)
     if manual:
-        if role=='建模':
-            j['objects']=list(ctx.selected_objects)
+        j.setdefault('manual_roles',[]).append(role)
+        if role.startswith('建模'):
+            if share:
+                for ob in list(ctx.selected_objects):ob.select_set(False)
+                for ob in j['objects']:ob.select_set(True)
+            elif p.get('assignments'):
+                added=[o for o in ctx.selected_objects if o not in j['objects']]
+                if not added:raise ValueError('请选中本次完成的新主体')
+                j['objects'].extend(added)
+                for ob in j['objects']:ob.select_set(True)
+            else:j['objects']=list(ctx.selected_objects)
             ctx.view_layer.update()
             center,radius=shots._bounds(ctx)
             j.update(center=center,radius=radius)
         elif role=='摄影':
             j['camera']=scene.camera
-        if role!='建模':
+        if not role.startswith('建模'):
             for item in list(ctx.selected_objects):item.select_set(False)
             for item in j['objects']:item.select_set(True)
             ctx.view_layer.objects.active=j['objects'][0]
         obj=scene.camera if role=='摄影' else j['objects'][0]
         msg='已由用户完成'
-    elif role=='建模':
+    elif share:
+        obj,msg=handoff.apply_share(ctx,j,share)
+        j['center'],j['radius']=shots._bounds(ctx)
+    elif role.startswith('建模'):
         m=p['model']
-        if m['source']=='create' and not j['objects']:
+        assignment=next((r for r in p.get('assignments',[]) if r['agent_name']==role),None)
+        if assignment:
+            origin=j.setdefault('assembly_origin',tuple(ctx.scene.cursor.location))
+            count=j.get('partial',{}).get(role,0)
+            batch=m['parts'][assignment['start']+count:assignment['end']]
+            created=modeling.generate(ctx,batch[:1] if seq else batch,origin=origin)
+            for i,ob in enumerate(created,count+1):
+                ob.name=f"{role} · {assignment['task_name'][:12]} · {i:02d}"
+                ob['mrelay_agent']=assignment['agent_id']
+            j['objects'].extend(created)
+            for ob in j['objects']:ob.select_set(True)
+        elif m['source']=='create' and not j['objects']:
             j['objects']=modeling.generate(ctx,m['parts'])
         ctx.view_layer.update()
         center,radius=shots._bounds(ctx)
         j.update(center=center,radius=radius)
-        obj=j['objects'][0]
+        obj=created[0] if assignment else j['objects'][0]
+        # Keep pending teammates' targets on screen as each batch arrives.
+        if assignment:
+            from mathutils import Vector
+            from math import hypot
+            bounds=[(Vector(b["position"]),hypot(*b["size"])/2) for b in m["parts"]]
+            lo=Vector([min(pt[k]-r for pt,r in bounds) for k in range(3)])
+            hi=Vector([max(pt[k]+r for pt,r in bounds) for k in range(3)])
+            center=Vector(origin)+(lo+hi)/2
+            radius=(hi-lo).length/2
         for a in ctx.screen.areas:
             if a.type=='VIEW_3D':
                 v=a.spaces.active
@@ -311,7 +390,7 @@ def step(ctx):
                 v.region_3d.view_perspective='PERSP'
                 v.region_3d.view_location=center
                 v.region_3d.view_distance=radius*3.3
-        msg='主体 · '+obj.name+' '+j.get('fallback','')
+        msg=(f'已交接 {len(created)} 件 · ' if assignment else '主体 · ')+obj.name
     elif role=='灯光':
         studio.lights(scene,j['center'],j['radius'],p['light']['lighting'])
         msg=LIGHTS[p['light']['lighting']]
@@ -337,10 +416,12 @@ def step(ctx):
         if ('camera' in j and scene.camera!=j['camera']) or any(o.name not in scene.objects for o in j['objects']):
             raise ValueError('复核发现相机或主体已变')
         if any(o.type=='MESH' and not o.data.polygons for o in j['objects']):raise ValueError('空网格')
-        msg=f"已核对 {len(j['objects'])} 个对象" + ("与活动相机" if "camera" in j else "")
+        checks=handoff.verify(ctx,j)
+        msg=f"已核对 {len(j['objects'])} 个对象 · {checks} 项检查通过"
         if j.get('mesh_summary'):log(j,j['mesh_summary'])
         if j.get('visual'):msg+=' · '+j['visual']
     elif role=='导出':
+        if p.get('team'):handoff.verify(ctx,j)
         path=usd_io.export_usd(ctx,directory=j['folder']/'USD',fmt='usdc',animation=True)
         j['files'].append(str(path))
         ctx.window_manager.mrelay_usd.source=str(path)
@@ -354,9 +435,21 @@ def step(ctx):
         obj=j['objects'][0]
         j['files'].append(str(path))
         msg='预览已保存'
-    if seq:seq.finish(role,msg,obj)
+    if seq:
+        track=seq.get(role)
+        seq.finish(role,msg,obj)
+        if track.index+1<len(track.steps):
+            j.setdefault('partial',{})[role]=j.get('partial',{}).get(role,0)+1
+            cfg.progress=seq.progress(j)
+            seq.rotate(j,after_write=True)
+            cfg.status=f"{role} · {j['partial'][role]} 个部件已完成"
+            notify('after',ctx,j,role)
+            log(j,cfg.status)
+            redraw()
+            return
+    j.get('partial',{}).pop(role,None)
     j['index']+=1
-    cfg.progress=j['index']/len(j['steps'])
+    cfg.progress=seq.progress(j) if seq else j['index']/len(j['steps'])
     cfg.status=role+' · '+msg
     if seq:
         signal(ctx,role,msg,obj)
@@ -503,6 +596,7 @@ def restore(ctx,key):
     st.selected=json.dumps(current_names(ctx))
     st.proposal=json.dumps(plan,ensure_ascii=False)
     st.status='已恢复计划 · 将使用当前场景和选区'
+    cfg.approvals=''
     cfg.change=reviews.feedback_for(review_key(ctx))
     cfg.show_history=False
     cfg.queued=cfg.status=''
@@ -520,6 +614,12 @@ class MR_OT_run(bpy.types.Operator):
         try:
             a=self.action
             if a=='start':approve(ctx)
+            elif a=='confirm':
+                if not st.proposal or self.key not in _checks(st,effective(json.loads(st.proposal))):
+                    raise ValueError('计划已变，请重新查看')
+                selected=set(filter(None,cfg.approvals.split('|')))
+                selected.symmetric_difference_update({self.key})
+                cfg.approvals='|'.join(sorted(selected & set(_checks(st,effective(json.loads(st.proposal))))))
             elif a=='pause' and active and not active['awaiting']:
                 active['paused']=not active['paused']
                 cfg.status='已暂停' if active['paused'] else '继续制作'
@@ -545,6 +645,7 @@ class MR_OT_run(bpy.types.Operator):
                 cfg.change=''
                 cfg.status='已发至对话 · 计划保持不变'
             elif a=='discard' and not active and not st.busy:
+                cfg.approvals=''
                 reviews.clear_session(review_key(ctx)[0])
                 st.proposal=st.status=cfg.change=cfg.queued=''
             else:raise ValueError('无可用任务')
@@ -570,6 +671,10 @@ def details(ui,ctx,p):
         box.label(text='当前工具无法直接制作，请修订',icon='ERROR')
     elif model['source']=='selection':
         box.label(text='使用当前选区')
+        for task in p.get('object_work',[]):
+            box.label(text=task['agent_name']+' · '+'、'.join(handoff.LABELS[t] for t in task['tools']))
+            box.label(text='、'.join(task['objects']))
+        if p.get('object_work'):box.label(text='倒角默认 0.01 m / 3 段，细分默认 1 级')
         for name in current_names(ctx):box.label(text=name)
     else:
         box.prop(cfg,'details',text=f"部件明细 · {len(model['parts'])} 件")
@@ -629,7 +734,16 @@ def controls(ui,ctx):
                         ui.label(text='可选 · 填写 ID 将联网下载并应用纹理')
                         ui.prop(cfg,'rust_texture')
             if raw['model']['source']!='unsupported':
-                button(ui,'start','批准修订并继续' if active else '批准并开始制作')
+                checks=_checks(st,plan)
+                confirmed=set(cfg.approvals.split('|'))
+                for token,label in checks.items():
+                    op=ui.operator('mrelay.production',text=token.split(':')[-1]+' · '+label[:22],
+                                   icon='CHECKBOX_HLT' if token in confirmed else 'CHECKBOX_DEHLT')
+                    op.action='confirm'
+                    op.key=token
+                row=ui.row()
+                row.enabled=not set(checks)-confirmed
+                button(row,'start','批准修订并继续' if active else '批准并开始制作')
             if not active:button(ui,'discard','放弃计划')
         except (KeyError,ValueError,TypeError):
             ui.label(text='计划格式错误，请重新规划',icon='ERROR')
@@ -663,6 +777,8 @@ def controls(ui,ctx):
 
 
 def register():
+    from . import recovery
+    recovery.register()
     stage.register()
     bpy.utils.register_class(MRRun)
     bpy.types.WindowManager.mr_run=PointerProperty(type=MRRun)
@@ -671,6 +787,8 @@ def register():
 def unregister():
     global active
     active=None
+    from . import recovery
+    recovery.unregister()
     stage.unregister()
     hooks.clear()
     if bpy.app.timers.is_registered(tick):bpy.app.timers.unregister(tick)

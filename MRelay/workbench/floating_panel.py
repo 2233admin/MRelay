@@ -2,6 +2,9 @@
 # Tripo InfHeartOS src/studio/gui/components/floating_panel.py, MRelay, 2026-12-14. Native Blender adapter uses layout primitives.
 from __future__ import annotations
 from dataclasses import dataclass
+
+Point = tuple[float, float]
+Bounds = tuple[float, float, float, float]
 PANEL_WIDTH = 420.0
 # Narrowest a panel gets to stay beside the rail; below it the panel moves instead.
 PANEL_MIN_WIDTH = 340.0
@@ -13,9 +16,12 @@ HEADER_HEIGHT = 54.0
 SNAP_DISTANCE = 24.0
 # Moving the pointer this far on the title bar starts a drag rather than a click.
 _DRAG_START = 3.0
+
+
 @dataclass
 class FloatingPanelState:
     """Per-panel title-bar state the owner keeps between frames: where it was pressed and whether that is a drag."""
+
     drag_press: Point | None = None
     dragging: bool = False
 
@@ -27,6 +33,7 @@ class FloatingHeaderResult:
     While the title bar is dragged, ``drag_delta`` is the pointer's travel
     since the press; ``drag_released`` marks the frame the drag ends.
     """
+
     action: str = ""
     key: str = ""
     lead_hovered: bool = False
@@ -46,5 +53,3 @@ def panel_clamp(position: Point, size: tuple[float, float], safe: Bounds, *, mar
     x = min(max(position[0], x_min + margin), max(x_min + margin, x_max - margin - width))
     y = min(max(position[1], y_min + margin), max(y_min + margin, y_max - margin - height))
     return x, y
-
-

@@ -181,6 +181,7 @@ def tick():
                 _rewrite(file,state)
             for role in crew.ROLES:
                 crew.validate(role,plan[role])
+            st.team=bool(plan.get('team',st.team))
             st.proposal=json.dumps(plan,ensure_ascii=False)
             st.brief=request['brief']
             cfg=wm.mr_run
@@ -259,7 +260,8 @@ def start(ctx,mode,revision='',*,_chained=False):
         observation=dict(objects=len(ctx.scene.objects),frame=ctx.scene.frame_current,
             camera=ctx.scene.camera.name if ctx.scene.camera else '',
             selected_count=len(selected),selection=[dict(name=ob.name,type=ob.type,
-                size=[round(v,4) for v in ob.dimensions]) for ob in ctx.selected_objects[:12]])
+                faces=len(ob.data.polygons) if ob.type=='MESH' else 0,
+                size=[round(v,4) for v in ob.dimensions]) for ob in ctx.selected_objects[:160]])
         args=dict(mode=mode,brief=st.brief,revision=revision,previous=previous,
                   team=st.team,demo=st.demo,speed=st.speed,recipient=recipient,
                   skill=skill,guidance=guidance,observation=observation,
@@ -328,7 +330,10 @@ class MR_PT_workspace(bpy.types.Panel):
         from .. import icons
         top=ui.row(align=True)
         top.label(text='MRelay 0.1',icon_value=icons['M'].icon_id)
-        top.prop(st,'floating',text='',icon='WINDOW',toggle=True)
+        if 'MRelayStudio' in ctx.preferences.addons:
+            top.operator('mrelay_studio.workspace',text='',icon='WINDOW').action='window'
+        else:
+            top.prop(st,'floating',text='',icon='WINDOW',toggle=True)
         top.prop(st,'display',text='',icon='PREFERENCES',toggle=True)
         tabs=ui.row(align=True)
         tabs.scale_y=1.35
@@ -373,6 +378,8 @@ class MR_PT_workspace(bpy.types.Panel):
         modes=row.row(align=True)
         modes.enabled=not st.busy and not automation.active and not st.proposal
         modes.prop(st,'team',toggle=True)
+        if not st.busy and not st.proposal and not automation.active:
+            modes.operator('mrelay.dispatch',text='并排分工')
         modes.prop(st,'demo',toggle=True)
         if st.demo:row.prop(st,'speed',text='')
         ui.prop(st,'recipient',text='发送给')

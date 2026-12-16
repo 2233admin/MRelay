@@ -24,7 +24,7 @@ metadata:
 
 
 
-- Tripo generation is the default for visible 3D assets; primitive modeling is the exception and must be justified.
+- 优先复用项目资产、可编辑的 Blender 几何和可用的本地生成服务。只有用户明确选择外部服务并批准上传时，才可提交指定素材。外部服务不可用时保留本地制作结果。
 - Never bypass image or model generation permission gates, upload approval, budget limits, or file overwrite confirmation.
 - Do not use a preview image as a substitute for a successful 3D model output.
 - Do not delete or overwrite the user's scene. Build in an isolated root collection and keep source assets editable.

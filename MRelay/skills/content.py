@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Reviewed role, team, workflow and command documents. They never execute code."""
 import json
+from functools import lru_cache
+from copy import deepcopy
 from pathlib import Path
 import re
 
@@ -27,7 +29,39 @@ def _required(doc, *fields):
             raise ValueError("缺少字段 " + field)
 
 
+_BUNDLED = Path(__file__).resolve().parent / "library"
+_PREFIX = "builtin/"
+_SLOTS = {"lead":"统筹","worker":"制作","reviewer":"复核","specialist":"专项"}
+
+
+def _installed():
+    """Read installed declarative definitions, never user scripts or tool grants."""
+    for kind in ("roles","command_sets","teams","workflows"):
+        for file in sorted((_BUNDLED/kind).glob("*.json")):
+            if file.resolve()==file and file.stat().st_size<=65536:
+                doc=json.loads(file.read_text(encoding="utf-8-sig"))
+                if doc.get("id")!=file.stem or doc.get("schema")!=1 or doc.get("kind") not in KINDS:
+                    raise ValueError("无效的内置定义 "+file.name)
+                yield doc
+
+
+@lru_cache(maxsize=1)
+def _index():
+    return {doc["id"]:doc for doc in _installed()}
+
+
+def library():
+    for doc in _index().values():
+        yield deepcopy(doc)
+
+
 def read(root, key):
+    if isinstance(key,str) and key.startswith(_PREFIX):
+        identifier=key[len(_PREFIX):]
+        found=_index().get(identifier)
+        if found is None:
+            raise ValueError("未找到内置内容 "+identifier)
+        return deepcopy(found)
     file = _path(root, key)
     if not file.is_file() or file.stat().st_size>65536:
         raise ValueError("找不到有效内容 " + key)
@@ -47,9 +81,11 @@ def catalog(root):
             continue
 
 
-def validate(root, document):
+def validate(root, document, *, builtin=False):
     from . import names
     _required(document, "kind", "id", "name")
+    if document.get("schema",1)!=1:
+        raise ValueError("仅支持 schema 1")
     kind = document["kind"]
     _path(root, document["id"])
     if kind not in KINDS:
@@ -58,7 +94,9 @@ def validate(root, document):
         raise ValueError("内容超过 64 KiB")
 
     def require(key, expected):
-        if read(root, key)["kind"] != expected:
+        if not isinstance(key,str):
+            raise ValueError("引用必须是内容 ID")
+        if read(root, _PREFIX+key if builtin else key)["kind"] != expected:
             raise ValueError("引用类型不匹配 " + key)
 
     if kind == "role":
@@ -104,33 +142,63 @@ def save(root, document):
     return file
 
 
-def instructions(root, key, index=0):
-    """Build bounded, readable context for a specific reviewed command or stage."""
+def choices(doc):
+    field={"workflow":"stages","command_set":"commands"}.get(doc["kind"])
+    return [entry["name"] for entry in doc.get(field,[])] if field else []
+
+
+def _assignments(root, team, prefix, stage=None):
+    rows=[]
+    for member in team["members"]:
+        if stage is not None:
+            ids=member.get("stage_ids",[])
+            slots=stage.get("required_slots",[])
+            if (ids and stage["id"] not in ids) or (not ids and slots and member["slot"] not in slots):
+                continue
+        role=read(root,prefix+member["role_id"])
+        if role["kind"]!="role":
+            raise ValueError("成员未引用角色")
+        rows.append(" · ".join((_SLOTS[member["slot"]],role["name"],role["mission"])))
+    return rows
+
+
+def instructions(root, key, index=0, *, compact=False):
+    """Expand one definition into an editable request, never execute its content."""
     from . import get_instructions
-    doc = read(root, key)
-    validate(root, doc)
-    kind = doc["kind"]
-    parts = [doc["name"]]
-    if kind == "command_set":
-        entry = doc["commands"][index]
-        if entry.get("skill_ref"):
+    doc=read(root,key)
+    prefix=_PREFIX if key.startswith(_PREFIX) else ""
+    validate(root,doc,builtin=bool(prefix))
+    kind=doc["kind"]
+    parts=[doc["name"]]
+    if kind in {"workflow","command_set"} and not 0<=index<len(choices(doc)):
+        raise ValueError("请选择有效的指令或阶段")
+    if kind=="command_set":
+        entry=doc["commands"][index]
+        parts.extend((entry["name"],entry["prompt"]))
+        if entry.get("skill_ref") and not compact:
             parts.append(get_instructions(entry["skill_ref"]))
-        parts.append(entry["prompt"])
-    elif kind == "role":
+    elif kind=="role":
         parts.append(doc["mission"])
-    elif kind == "team":
-        parts.append(doc["goal"])
-        for member in doc["members"]:
-            role = read(root, member["role_id"])
-            parts.append(" · ".join((member["slot"], role["name"], role["mission"])))
+        if doc.get("description"):
+            parts.append(doc["description"])
+    elif kind=="team":
+        parts.extend((doc["goal"],*_assignments(root,doc,prefix)))
     else:
-        stage = doc["stages"][index]
-        parts.extend((doc["goal"], stage["name"], stage["goal"]))
+        stage=doc["stages"][index]
+        parts.extend((doc["goal"],f"阶段 {index+1}/{len(doc['stages'])} · {stage['name']}",stage["goal"]))
         if stage.get("role_id"):
-            parts.append(instructions(root, stage["role_id"]))
-        if doc.get("default_team_id"):
-            parts.append(instructions(root, doc["default_team_id"]))
-        for field in ("input_types","output_types","review_required","confirmation_required"):
-            if field in stage:
-                parts.append(field + " = " + json.dumps(stage[field],ensure_ascii=False))
+            parts.append(instructions(root,prefix+stage["role_id"],compact=compact))
+        elif doc.get("default_team_id"):
+            team=read(root,prefix+doc["default_team_id"])
+            validate(root,team,builtin=bool(prefix))
+            parts.extend(_assignments(root,team,prefix,stage))
+        for field,title in (("input_types","输入"),("output_types","交付")):
+            if stage.get(field):
+                parts.append(title+" · "+"、".join(map(str,stage[field])))
+        if stage.get("review_required"):
+            parts.append("列出核验结果和未解决问题。")
+        if stage.get("confirmation_required"):
+            parts.append("执行前先交由用户确认。")
+    if prefix:
+        parts.append("仅拟定方案。不得自行执行脚本、外发文件、扣费或覆盖已有数据。")
     return "\n".join(parts)

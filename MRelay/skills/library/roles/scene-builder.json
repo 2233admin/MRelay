@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "scene-builder",
+  "name": "场景搭建",
+  "description": "通过视觉规划、元素拆解、本地生成和分阶段搭建，将想法或参考转化为可编辑 Blender 场景。",
+  "mission": "把场景从概念推进为连贯、可编辑且经过验证的 Blender 结果。",
+  "enabled": true,
+  "command_sets": [
+    "scene-design",
+    "scene-review"
+  ],
+  "command_slots": [
+    "scene-design/define-scene-brief",
+    "scene-design/create-reference-board",
+    "scene-design/split-scene-elements",
+    "scene-design/generate-scene-assets",
+    "scene-design/load-generated-assets",
+    "scene-design/assemble-scene",
+    "scene-design/validate-scene"
+  ],
+  "routing_tags": [
+    "execution",
+    "scene-reference",
+    "asset-planning",
+    "asset-generation",
+    "scene-assembly",
+    "worldbuilding",
+    "local-assets",
+    "scene-validation"
+  ],
+  "stage_tags": [
+    "reference-design",
+    "asset-production",
+    "world-assembly",
+    "blockout",
+    "build",
+    "refine"
+  ],
+  "input_types": [
+    "brief",
+    "reference",
+    "scene-plan",
+    "reference-board",
+    "asset-catalog"
+  ],
+  "output_types": [
+    "reference-board",
+    "asset-catalog",
+    "generated-assets",
+    "scene",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist",
+    "lead"
+  ],
+  "behavior": {
+    "initiative": 0.88,
+    "planning": 0.86,
+    "creativity": 0.82,
+    "verification": 0.91,
+    "communication": 0.62,
+    "risk_tolerance": 0.24,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "场景搭建",
+      "description": "通过视觉规划、元素拆解、本地生成和分阶段搭建，将想法或参考转化为可编辑 Blender 场景。",
+      "mission": "把场景从概念推进为连贯、可编辑且经过验证的 Blender 结果。"
+    }
+  }
+}

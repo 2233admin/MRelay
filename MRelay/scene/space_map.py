@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import bpy
+from .. import palette as p
 from bpy.props import PointerProperty, StringProperty
 from .space_types import SpaceCard, SpaceRelation
 
@@ -25,7 +26,7 @@ class MRSpace(bpy.types.Node):
             socket.link_limit=4095
             self.outputs.new('NodeSocketVirtual',name)
         self.use_custom_color=True
-        self.color=(.13,.29,.33)
+        self.color=p.RAISED[:3]
 
     def draw_buttons(self,ctx,layout):
         s=self.scene_ref

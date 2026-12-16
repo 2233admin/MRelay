@@ -288,7 +288,10 @@ class DemoBus:
               single: bool = False, actor: str = "", speaker: dict | None = None,
               speed: float | None = None) -> Demo | None:
         """Show a new demo from its first step on the hero's track; the hero's demo still playing stops."""
-        steps = tuple(steps)[:MAX_STEPS]
+        # Approved geometry already passed the planner's part limit. Never truncate its write queue.
+        steps = tuple(steps)
+        if source != "approved-assembly":
+            steps = steps[:MAX_STEPS]
         if not steps:
             return None
         session_id, actor = str(session_id or ""), str(actor or "")
@@ -727,15 +730,43 @@ __all__ = ["ACT", "CUE", "DEMO", "DRAG", "Demo", "DemoBus", "DemoStep", "END", "
 
 # MRelay integration below. The Blender main thread is the only scene writer.
 import json
-import math
 from pathlib import Path
 import bpy
 import gpu
-from ..interaction.overlay import COLORS, project, _shape, _rect, _text
-from ..interaction.motion import drag_point, pointer
+from .. import palette as p
+from ..interaction.overlay import project, viewport_bounds
+from ..interaction.guide_motion import path_point
+from ..interaction.hand_motion import hand_feel, plan_move
+from ..interaction import native
+from ..interaction.cues import cue_side, cue_corner
 
 ROLES = {'建模':'model','摄影':'camera','灯光':'light','复核':'review','导出':'review','预览':'review'}
 HANDLER = None
+
+
+def progress_text(job):
+    rows=job.get("plan",{}).get("assignments",())
+    index=job["index"]
+    if job.get("stage") and index<len(rows):
+        done=sum(r["end"]-r["start"] for r in rows if r["agent_name"] in job["steps"][:index])
+        return f"部件 {done+sum(job.get('partial',{}).values())} / {rows[-1]['end']}"
+    return f"已完成 {index} / {len(job['steps'])}"
+
+
+def _actions(job,role):
+    plan=job.get("plan",{})
+    for row in plan.get("assignments",()):
+        if row["agent_name"]==role:
+            labels={"box":"立方体","cylinder":"圆柱","sphere":"球体","cone":"圆锥","torus":"圆环"}
+            return tuple(DemoStep("add","添加"+labels.get(part["shape"],"网格"),params=part,
+                                  keys=("Shift","A"),path=("添加","网格",labels.get(part["shape"],"物体")),
+                                  value=" × ".join(f"{n:g}" for n in part["size"])+" m")
+                         for part in plan["model"]["parts"][row["start"]:row["end"]])
+    for row in plan.get("object_work",()):
+        if row["agent_name"]==role:
+            from .handoff import LABELS
+            return (DemoStep("tool","、".join(LABELS[t] for t in row["tools"])),)
+    return (DemoStep("tool",role),)
 
 
 class Sequence:
@@ -750,12 +781,16 @@ class Sequence:
         self.next_at=0.
         self.user_finished=False
         self.areas={}
+        self.expanded=False
+        self.mouse_pos={}
+        self.fast=False
         self.aim={}
         self.changed=clock()
         self.menu=''
         for role in job['steps'][job['index']:]:
-            # One action per track. Solo mode shows only the current actor.
-            demo=self.bus.start(self.session,role,(DemoStep('tool',role),),actor=role)
+
+            offset=job.get('partial',{}).get(role,0)
+            demo=self.bus.start(self.session,role,_actions(job,role)[offset:],actor=role,source="approved-assembly")
             self.bus.set_beats(demo.id,0,1.1,1.1)
             self.tracks[role]=demo.id
         self.configure(speed)
@@ -783,10 +818,34 @@ class Sequence:
             self.changed=self.bus.now()
         self.bus.hold_all(bool(self.down or self.resume or paused))
 
+    def progress(self,job):
+        partial=job.get("partial",{})
+        roles=job["plan"].get("assignments",())
+        return (job["index"]+sum(partial.get(row["agent_name"],0)/(row["end"]-row["start"]) for row in roles))/len(job["steps"])
+
+    def rotate(self,job,after_write=False):
+        """Pass the write turn to an available member without moving review before creation."""
+        if not self.team or self.user_finished or self.down or self.resume:
+            return
+        steps=job["steps"]
+        i=job["index"]
+        names={r["agent_name"] for r in job["plan"].get("assignments",())}
+        if steps[i] not in names:return
+        current=self.get(steps[i])
+        if current.user_run==current.run or (not after_write and not current.paused):return
+        end=i+1
+        while end<len(steps) and steps[end] in names:end+=1
+        for k in range(i+1,end):
+            if not self.get(steps[k]).paused:
+                steps[i:end]=steps[k:end]+steps[i:k]
+                return
+
     def ready(self,role):
         t=self.get(role)
         if t.held or t.paused or self.bus.now()<self.next_at:return False
         if self.user_finished:return True
+        if self.fast and self.speed!='STEP' and t.elapsed(self.bus.now())>.01:
+            self.bus.set_beats(t.id,t.run,.01,.01)
         return self.bus.claim_action(t.id,t.run) is not None
 
     def finish(self,role,message,obj):
@@ -797,9 +856,12 @@ class Sequence:
         else:
             self.bus.report(t.id,t.run,result)
         self.bus.advance(t.id,t.run)
+        advanced=self.bus.get(t.id)
+        if advanced.status=="playing" and advanced.run!=t.run:
+            self.bus.set_beats(t.id,advanced.run,1.1,1.1)
         self.user_finished=False
-        self.next_at=self.bus.now()+.8/t.speed
-        self.changed=self.bus.now()
+        self.next_at=self.bus.now()+(0. if self.fast else .8/t.speed)
+
 
     def key(self,role,action):
         t=self.get(role)
@@ -874,15 +936,17 @@ class MR_OT_stage_action(bpy.types.Operator):
         role=self.role
         if self.action=='talk':
             from . import reviews,review_key
-            context.window_manager.mr_studio.recipient=ROLES[role]
+            context.window_manager.mr_studio.recipient='model' if role.startswith('建模') else ROLES[role]
             job['paused']=True
             key=review_key(context)
             reviews.open_feedback(key)
             context.window_manager.mr_run.change=reviews.feedback_for(key)
+            if role.startswith('建模') and role!='建模':
+                context.window_manager.mr_run.change='@'+role+' '
             context.window_manager.mr_run.status='已暂停 · 请在侧栏补充给'+role+'的意见'
         elif self.action=='done':
             if role!=current_role or context.mode!='OBJECT':return {'CANCELLED'}
-            if role=='建模' and not context.selected_objects:
+            if role.startswith('建模') and not context.selected_objects:
                 self.report({'WARNING'},'请先选中已完成的主体')
                 return {'CANCELLED'}
             if role=='摄影' and not context.scene.camera:
@@ -921,6 +985,12 @@ class MR_OT_stage_input(bpy.types.Operator):
         state=current()
         if not state or state[0]['folder'].name!=self.token:return {'FINISHED'}
         job,seq,role=state
+        if job.get('reviewing'):
+            if event.type=='ESC' and event.value=='PRESS':
+                from .transport import player
+                player.action('back')
+                return {'RUNNING_MODAL'}
+            return {'PASS_THROUGH'}
         if event.type=='ESC' and event.value=='PRESS':
             from . import stop
             stop(ctx,'演示已停止，保留已完成步骤')
@@ -931,6 +1001,13 @@ class MR_OT_stage_input(bpy.types.Operator):
                 return {'RUNNING_MODAL'}
         if event.type=='WINDOW_DEACTIVATE':
             for key in tuple(seq.down):seq.mouse(key,False)
+        if event.type=='MOUSEMOVE':
+            for area in ctx.window.screen.areas:
+                if area.type=='VIEW_3D':
+                    for region in area.regions:
+                        if region.type=='WINDOW':
+                            seq.mouse_pos[region.as_pointer()]=(event.mouse_x-region.x,region.height-event.mouse_y+region.y)
+            return {'PASS_THROUGH'}
         if event.type not in {'LEFTMOUSE','RIGHTMOUSE','MIDDLEMOUSE'}:
             return {'PASS_THROUGH'}
         if event.value=='RELEASE' and event.type in seq.down:
@@ -943,18 +1020,41 @@ class MR_OT_stage_input(bpy.types.Operator):
                 x,y=event.mouse_x-region.x,event.mouse_y-region.y
                 if not (0<=x<region.width and 0<=y<region.height):continue
                 if event.type=='LEFTMOUSE':
-                    for name,ax,ay,r in seq.areas.get(region.as_pointer(),[]):
-                        if (x-ax)**2+(y-ay)**2<=r*r:
-                            _menu(ctx,seq,name)
+                    for name,ax,ay,w,h in seq.areas.get(region.as_pointer(),[]):
+                        if ax<=x<ax+w and ay<=y<ay+h:
+                            if name==':toggle':seq.expanded=not seq.expanded
+                            elif name==':finish':
+                                if not job['awaiting'] and seq.speed!='STEP':
+                                    seq.fast=True
+                                    job['paused']=False
+                            elif name.startswith(':'):
+                                from ..interaction import demo_bar
+                                seq.fast=False
+                                demo_bar.dispatch(ctx,demo_bar.snapshot(ctx),name[1:])
+                            else:_menu(ctx,seq,name)
                             return {'RUNNING_MODAL'}
                 seq.mouse(event.type,True)
                 return {'PASS_THROUGH'}
         return {'PASS_THROUGH'}
 
 
-def _disc(shader,x,y,r,color):
-    ring=[(x+r*math.cos(i*math.tau/24),y+r*math.sin(i*math.tau/24)) for i in range(25)]
-    _shape(shader,'TRIS',[p for i in range(24) for p in ((x,y),ring[i],ring[i+1])],color)
+def _member_target(ctx,job,name):
+    """Aim at this member's selection or pending geometry, even before the first write."""
+    from mathutils import Vector
+    from ..interaction import _center
+    plan=job["plan"]
+    for row in plan.get("object_work",()):
+        if row["agent_name"]==name:
+            items=[ctx.scene.objects.get(key) for key in row["objects"]]
+            return next((_center(ob) for ob in items if ob is not None),None)
+    for row in plan.get("assignments",()):
+        if row["agent_name"]==name:
+            parts=plan["model"]["parts"][row["start"]:row["end"]]
+            origin=Vector(job.get("assembly_origin",ctx.scene.cursor.location))
+            if job.get("stage"):
+                return origin+Vector(job["stage"].get(name).step.params["position"])
+            return origin+sum((Vector(p["position"]) for p in parts),Vector((0,0,0)))/len(parts)
+    return None
 
 
 def draw():
@@ -962,63 +1062,94 @@ def draw():
     ctx=bpy.context
     if not state or not ctx.region_data:return
     job,seq,role=state
-    if ctx.window!=job['window'] or ctx.scene.name!=job['scene']:return
+    if job.get('reviewing') or ctx.window!=job['window'] or ctx.scene.name!=job['scene']:return
     from ..production.display_scale import resolve_display_scale
-    scale=min(2.,max(.8,2*resolve_display_scale(ctx.preferences,None)))
-    height=ctx.region.height
-    left=14+max([r.width for r in ctx.area.regions if r.type=='TOOLS'] or [0])
-    right=ctx.region.width-14-max([r.width for r in ctx.area.regions if r.type=='UI'] or [0])
+    scale=min(1.45,max(.8,resolve_display_scale(ctx.preferences,None)))
+    seq.areas.pop(ctx.region.as_pointer(),None)
+    left,bottom,right,height=viewport_bounds(ctx)
+    scale=min(scale,max(.7,(right-left)/660),max(.7,(height-bottom)/390))
+    left+=14
+    right-=14
     width=right-left
-    if width<140 or height<120:return
-    shader=gpu.shader.from_builtin('UNIFORM_COLOR')
+    if width<140 or height-bottom<120*scale:return
+    from ..interaction.demo_bar import geometry,snapshot
+    bar=geometry(ctx,snapshot(ctx)) if ctx.space_data.show_gizmo else None
+    floor=bar[0][1]+bar[0][3]+10 if bar else bottom+10
+    if height-floor<110*scale:return
+    seq.bar_height_limit=max(30,(height-floor)*.38)
     old=gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
     try:
-        top=height-54*scale
-        _rect(shader,left,top-59*scale,width,59*scale,(.017,.025,.042,.91))
-        _rect(shader,left,top-59*scale,width*job['index']/len(job['steps']),3,(.216,.471,.898,1))
+        top=height-12*scale
+
+
         playing=[name for name in seq.tracks if name in job['steps'][job['index']:]] if seq.team else [role]
-        playing=[name for name in playing if name!='复核' and
-                 not (name=='建模' and job['plan']['model']['source']=='selection')]
-        gap=width/max(1,len(playing))
+        playing=[name for name in playing if name==role or (name not in {'复核','导出','预览'} and
+                 not (name=='建模' and job['plan']['model']['source']=='selection'))]
         now=seq.bus.now()
         hits=[]
         current_track=seq.get(role)
         state='暂停' if job['paused'] or current_track.paused else '等待鼠标' if current_track.held else '等待 Enter' if current_track.waiting=='approve' else '你来操作' if current_track.user_run==current_track.run else '演示中'
-        _text(left+8,top-17*scale,f"{job['index']+1}/{len(job['steps'])}   {role} · {state}     Esc 停止",(.94,.95,1,1),round(13*scale),width-12)
-        for i,name in enumerate(playing):
+        occupied,cards,marks=[],[],[]
+        tones=(p.ACCENT,p.rgba("#72d8c4"),p.rgba("#efbc79"),p.rgba("#b6b4e9"),p.rgba("#acd4fa"),p.rgba("#c8d9a0"),p.rgba("#ebb2b7"),p.rgba("#d2c2ae"))
+        for i,name in sorted(enumerate(playing),key=lambda pair:pair[1]!=role):
             t=seq.get(name)
-            color=COLORS.get(name if seq.team else '建模',(.90,.66,.98,1))
-            x=left+gap*i+min(20,gap/2)
-            y=top-37*scale
-            radius=min(14*scale,gap*.43)
             targets=job['objects']
             obj=job.get('camera') if name in {'摄影','预览'} else None
             if not obj and targets:obj=targets[i%len(targets)]
             try:
-                if obj:
+                target=_member_target(ctx,job,name)
+                if target is not None:
+                    dest=project(ctx,target)
+                elif obj:
                     from ..interaction import _center
                     dest=project(ctx,_center(obj))
                 else:dest=project(ctx,ctx.scene.cursor.location)
             except ReferenceError:
                 dest=None
-            if not dest:dest=(left+width*.5,height*.45)
-            lane=i-(len(playing)-1)*.5
-            dest=(min(right-8,max(left+8,dest[0]+lane*18)),min(top-79*scale,max(12,dest[1]-abs(lane)*9)))
+            if not dest:dest=(left+width*.5,floor+(top-floor)*.45)
+            dest=(min(right-34*scale,max(left+8,dest[0])),min(top-70*scale,max(floor+44*scale,dest[1])))
             key=(ctx.region.as_pointer(),name)
             saved=seq.aim.get(key)
-            if not saved or saved[0]!=seq.changed:
-                origin=saved[2] if saved else (x,y-20)
-                saved=(seq.changed,origin,origin,t.elapsed(now))
+            stamp=(t.run,seq.changed,left,top,right,floor)
+            if not saved or saved[0]!=stamp or abs(saved[4][0]-dest[0])+abs(saved[4][1]-dest[1])>3:
+                origin=saved[2] if saved and saved[0][2:]==stamp[2:] else (left+12,max(floor+44*scale,top-(100+42*i)*scale))
+                move=plan_move(origin,dest,hand_feel("",name),(name,t.run),start=0,size=24,unit=scale,avoid=tuple(occupied))
+                saved=(stamp,move,origin,t.elapsed(now),dest)
+            move=saved[1]
             elapsed=t.elapsed(now)-saved[3]
-            tip=saved[2] if t.frozen else drag_point(saved[1],dest,elapsed/.72)
-            seq.aim[key]=(seq.changed,saved[1],tip,saved[3])
-            _shape(shader,'LINES',[(x,y),tip],(*color[:3],.54))
-            _shape(shader,'TRIS',pointer(tip,(x,y)),color)
-            _disc(shader,x,y,radius,color)
-            if gap>=30:_text(x-6*scale,y-5*scale,name[0] if seq.team else 'M',(.02,.04,.07,1),round(12*scale),15*scale)
-            if gap>74*scale:_text(x+18*scale,y-5*scale,'暂停' if t.paused else name,color,round(12*scale),gap-39*scale)
-            hits.append((name,x,y,radius+3))
+            tip=saved[2] if t.frozen else path_point(move.legs,elapsed) or dest
+            seq.aim[key]=(stamp,move,tip,saved[3],dest)
+            if name not in {'复核','预览','导出'}:
+                tint=tones[list(seq.tracks).index(name)%len(tones)]
+                u=scale
+                px,py=tip[0]+22*u,tip[1]-28*u
+                hits.append((name,px-14*u,py-14*u,28*u,28*u))
+                hits.append((name,tip[0]-6*u,tip[1]-20*u,20*u,26*u))
+                occupied.append(tip)
+                active=name==role
+                status=state if active else "等待"
+                if t.paused:status="暂停"
+                title=f"{name}  {t.index+1}/{len(t.steps)}  {status}"
+                w,h=138*u,(100 if active and t.step.keys else 29)*u
+                safe=(left,-top+66*u,width,top-66*u-floor)
+                point=(tip[0],-tip[1])
+                side=cue_side(point,(w,h),safe,u,seed=(name,t.index))
+                cx,cy=cue_corner(point,(w,h),side,u)
+                cx=min(right-w,max(left,cx))
+                cy=min(top-67*u,max(floor+h,-cy))
+                for _ in range(len(cards)+1):
+                    overlap=next((v for v in cards if cx<v[0]+v[2]+3 and cx+w>v[0]-3 and cy>v[1]-v[3]-3 and cy-h<v[1]+3),None)
+                    if not overlap:break
+                    cy=overlap[1]-overlap[3]-4
+                    if cy-h<floor:cy=max(v[1] for v in cards)+h+4
+                card=None
+                if cy<=top-64*u and cy-h>=floor:
+                    cards.append((cx,cy,w,h))
+                    card=(cx,cy,title,t.step if active else None)
+                marks.append((name,tip,tint,name[-1],card))
+        rows=[(name,tones[list(seq.tracks).index(name)%len(tones)]) for name in playing]
+        native.render(ctx,marks,scale,hits,(left,top,width,seq,job,rows,state,role))
         seq.areas[ctx.region.as_pointer()]=hits
     finally:gpu.state.blend_set(old)
 
@@ -1033,6 +1164,7 @@ def register():
 
 def unregister():
     global HANDLER
+    native.shutdown()
     if HANDLER is not None:
         bpy.types.SpaceView3D.draw_handler_remove(HANDLER,'WINDOW')
         HANDLER=None

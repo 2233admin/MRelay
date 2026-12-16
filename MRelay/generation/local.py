@@ -109,3 +109,55 @@ def paint(source, output, color, mask=None, replacement=None, x=.5, y=.5, radius
     rgba[..., :3] += alpha[..., None] * (target - rgba[..., :3])
     save_png(output, rgba)
     return output
+
+
+def _pixels(source):
+    rgba = read(source)
+    if rgba.shape[0]*rgba.shape[1] > 4096*2048:
+        raise ValueError("选区或模糊处理最多支持 838 万像素")
+    return np.ascontiguousarray(np.rint(rgba.clip(0,1)*255), dtype=np.uint8)
+
+
+def cutout(source, directory, x, y, tolerance, contiguous, invert, sample_size=1):
+    """Write a straight-alpha cutout and a reusable full-resolution mask."""
+    from .wand import WandSettings, select_color_region
+    rgba = _pixels(source)
+    settings = WandSettings(tolerance, sample_size, contiguous, True)
+    selection = select_color_region(rgba, (x,y), settings)
+    if not selection.any():
+        raise ValueError("没有选中颜色，请更换采样点或提高容差")
+    if invert:
+        selection = 255-selection
+    alpha = rgba[...,3].astype(np.float32)/255
+    weight = selection.astype(np.float32)/255
+    if not (weight*alpha).any():
+        raise ValueError("选区内没有可见内容，请检查反选和采样点")
+    mask = np.ones(rgba.shape,dtype=np.float32)
+    mask[...,:3] = weight[...,None]
+    save_png(directory/'selection.png',mask)
+    del mask
+    result = rgba.astype(np.float32)/255
+    result[...,3] *= weight
+    save_png(directory/'cutout.png',result)
+    return directory/'cutout.png',directory/'selection.png'
+
+
+def blur_image(source, output, kind, amount, angle, mask=None):
+    from .blur import blur_rgba
+    rgba = _pixels(source)
+    blurred = blur_rgba(rgba,kind,amount,angle).astype(np.float32)/255
+    if mask:
+        weight=read(mask)[...,0:1]
+        if weight.shape[:2]!=rgba.shape[:2]:
+            raise ValueError('黑白蒙版必须与原图同尺寸')
+        # Blend in premultiplied space to preserve transparency on soft edges.
+        src=rgba.astype(np.float32)/255
+        a=src[...,3:]*(1-weight)
+        b=blurred[...,3:]*weight
+        alpha=a+b
+        rgb=src[...,:3]*a+blurred[...,:3]*b
+        np.divide(rgb,alpha,out=blurred[...,:3],where=alpha>0)
+        blurred[...,3:]=alpha
+        blurred[weight[...,0]==0]=src[weight[...,0]==0]
+    save_png(output,blurred)
+    return output

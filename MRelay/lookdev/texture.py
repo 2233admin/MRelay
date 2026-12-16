@@ -136,6 +136,60 @@ class MR_OT_texture(bpy.types.Operator):
             return {"CANCELLED"}
 
 
+class MR_OT_apply_pbr(bpy.types.Operator):
+    bl_idname="mrelay.apply_pbr"
+    bl_label="将上次 PBR 应用到活动材质槽"
+    bl_description="自动选择 UV 或盒式投射。保留原始材质节点，不改动共享网格上的其他对象"
+    bl_options={"REGISTER","UNDO"}
+
+    @classmethod
+    def poll(cls,ctx):
+        ob=ctx.active_object
+        return bool(ctx.mode=="OBJECT" and ob and ob.type=="MESH" and ob.is_editable and ob.select_get())
+
+    def execute(self,ctx):
+        from . import material
+        ob=ctx.active_object
+        folder=ctx.window_manager.mrelay_texture_output
+        if not folder:
+            self.report({"WARNING"},"请先导出 PBR 贴图")
+            return {"CANCELLED"}
+        before=set(bpy.data.materials)
+        images=set(bpy.data.images)
+        old_data=ob.data
+        slot=ob.material_slots[ob.active_material_index] if ob.material_slots else None
+        old_link,old_mat=(slot.link,slot.material) if slot else (None,None)
+        try:
+            use_uv=bool(ob.data.uv_layers.active)
+            mat=material.build_material(str(Path(folder)/"BaseColor.png"),"MRelay · 无缝",use_uv=use_uv)
+            if slot:
+                slot.link="OBJECT"
+                slot.material=mat
+            else:
+                if ob.data.users>1 or not ob.data.is_editable:
+                    ob.data=ob.data.copy()
+                ob.data.materials.append(mat)
+            self.report({"INFO"},"已使用 UV 法线" if use_uv else "无 UV，已使用盒式投射和高度凹凸")
+            return {"FINISHED"}
+        except Exception as exc:
+            if ob.data!=old_data:
+                duplicate=ob.data
+                ob.data=old_data
+                bpy.data.meshes.remove(duplicate)
+            elif slot and slot.link!=old_link:
+                slot.link=old_link
+            elif slot and old_link=="OBJECT" and slot.material!=old_mat:
+                slot.material=old_mat
+            for mat in set(bpy.data.materials)-before:
+                if mat.users==0:
+                    bpy.data.materials.remove(mat)
+            for img in set(bpy.data.images)-images:
+                if img.users==0:
+                    bpy.data.images.remove(img)
+            self.report({"WARNING"},str(exc))
+            return {"CANCELLED"}
+
+
 class MR_PT_texture(bpy.types.Panel):
     bl_label = "贴图与环境"
     bl_space_type = "VIEW_3D"
@@ -154,6 +208,8 @@ class MR_PT_texture(bpy.types.Panel):
         col.operator("mrelay.texture", text="导出无缝 PBR 五张图（估算）").mode = "PBR"
         col.operator("mrelay.texture", text="修复接缝并设为环境（2∶1）").mode = "WORLD"
         if wm.mrelay_texture_output:
+            if (Path(wm.mrelay_texture_output)/"Roughness.png").is_file():
+                ui.operator("mrelay.apply_pbr",icon="MATERIAL")
             ui.operator("wm.path_open", text="打开上次输出目录", icon="FILE_FOLDER").filepath = wm.mrelay_texture_output
 
 
@@ -161,11 +217,13 @@ def register():
     bpy.types.WindowManager.mrelay_texture_input = bpy.props.StringProperty(subtype="FILE_PATH")
     bpy.types.WindowManager.mrelay_texture_output = bpy.props.StringProperty(options={"SKIP_SAVE"})
     bpy.utils.register_class(MR_OT_texture)
+    bpy.utils.register_class(MR_OT_apply_pbr)
     bpy.utils.register_class(MR_PT_texture)
 
 
 def unregister():
     bpy.utils.unregister_class(MR_PT_texture)
+    bpy.utils.unregister_class(MR_OT_apply_pbr)
     bpy.utils.unregister_class(MR_OT_texture)
     del bpy.types.WindowManager.mrelay_texture_output
     del bpy.types.WindowManager.mrelay_texture_input

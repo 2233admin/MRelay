@@ -62,7 +62,7 @@ def _build(mesh,shape,size):
         bm.free()
 
 
-def generate(ctx,parts):
+def generate(ctx,parts,*,origin=None):
     """Validate the complete request before editing; return objects in input order."""
     if ctx.mode!='OBJECT' or ctx.scene.library:
         raise ValueError('请使用可编辑场景的物体模式')
@@ -72,12 +72,19 @@ def generate(ctx,parts):
         _validate(part)
     selection, active = list(ctx.selected_objects),ctx.view_layer.objects.active
     meshes, objects, materials = [],[],{}
+    templates = {}
     try:
         for part in parts:
             name = _NAMES[part['shape']]
-            mesh = bpy.data.meshes.new(name)
+            key = part['shape'], tuple(part['size'])
+            template = templates.get(key)
+            mesh = template.copy() if template else bpy.data.meshes.new(name)
             meshes.append(mesh)
-            _build(mesh,part['shape'],part['size'])
+            if template:
+                mesh.materials.clear()
+            else:
+                _build(mesh,part['shape'],part['size'])
+                templates[key] = mesh
             rgb = tuple(part['color'])
             if rgb not in materials:
                 mat = materials[rgb] = bpy.data.materials.new("MRelay · RGB")
@@ -88,7 +95,7 @@ def generate(ctx,parts):
             mesh.materials.append(materials[rgb])
             ob = bpy.data.objects.new(name,mesh)
             objects.append(ob)
-            ob.location = ctx.scene.cursor.location + Vector(part['position'])
+            ob.location = (ctx.scene.cursor.location if origin is None else Vector(origin)) + Vector(part['position'])
             ob.rotation_euler = tuple(math.radians(v) for v in part['rotation'])
             ctx.scene.collection.objects.link(ob)
             if ctx.area and ctx.area.type=='VIEW_3D' and ctx.space_data.local_view:

@@ -45,6 +45,8 @@ def refresh(settings):
         row.result = record.get("result") or ""
         if previous == row.key:
             settings.index = i
+    if bpy is not None:
+        workbench.assets.invalidate()
 
 
 def snapshot(context, root, render):
@@ -122,9 +124,7 @@ if bpy is not None:
     def make_mark():
         global icons
         icons = previews.new()
-        logo=Path(__file__).parent/'workbench'/'mihoyo.png'
-        if logo.is_file() and not bpy.app.background:
-            icons.load("brand",str(logo),'IMAGE')
+        from . import palette
         mark = icons.new("M")
         for size, prop in [(32,'icon'),(96,'image')]:
             rgba=[]
@@ -132,13 +132,13 @@ if bpy is not None:
                 for x in range(size):
                     a,b=(x+.5)/size,(y+.5)/size
                     ink=0.17<a<0.83 and 0.22<b<0.78 and (a<0.29 or a>0.71 or abs(b-0.46-abs(a-.5)*1.18)<.095)
-                    rgba.extend((.97,.98,1,1) if ink else ((.216,.471,.898,1) if .03<a<.97 and .03<b<.97 else (0,0,0,0)))
+                    rgba.extend(palette.INK if ink else (palette.TEXT if .03<a<.97 and .03<b<.97 else (0,0,0,0)))
             setattr(mark,prop+'_size',(size,size))
             setattr(mark,prop+'_pixels_float',rgba)
 
     from . import relay
     from .scene import space_map, board
-    from .geometry import modeling,layout_tools
+    from .geometry import modeling,layout_tools,align,scatter
     from .lookdev import texture,imaging
     from .delivery import exchange,passes,usd_io,composition
     from .production import shots,crew,assistant_tools
@@ -146,7 +146,7 @@ if bpy is not None:
     from . import automation,interaction,scheduling,conversation,generation
     from . import skills,mcp,workbench
     from .automation import replay
-    modules=(studio,skills,mcp,conversation,automation,replay,scheduling,interaction,usd_io,composition,modeling,shots,passes,generation,space_map,board,layout_tools,texture,imaging,assistant_tools,exchange,workbench)
+    modules=(studio,skills,mcp,conversation,automation,replay,scheduling,interaction,usd_io,composition,modeling,shots,passes,generation,space_map,board,layout_tools,align,scatter,texture,imaging,assistant_tools,exchange,workbench)
     from bpy.props import CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
 
     class MR_PG_entry(bpy.types.PropertyGroup):

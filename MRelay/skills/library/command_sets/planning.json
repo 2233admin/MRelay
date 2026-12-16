@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "planning",
+  "name": "规划",
+  "description": "将开放式需求转化为可验证制作计划的指令。",
+  "commands": [
+    {
+      "id": "inspect-brief",
+      "name": "检查需求",
+      "prompt": "检查当前需求、Blender 场景、附件和生成历史。在提出工作方案前，区分已确认要求、假设、约束和缺失决策。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "检查需求",
+          "prompt": "检查当前需求、Blender 场景、附件和生成历史。在提出工作方案前，区分已确认要求、假设、约束和缺失决策。"
+        }
+      }
+    },
+    {
+      "id": "define-goal",
+      "name": "定义目标",
+      "prompt": "将用户意图整理为一个具体制作目标，明确范围、交付物、视觉目标、技术约束和排除项。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "定义目标",
+          "prompt": "将用户意图整理为一个具体制作目标，明确范围、交付物、视觉目标、技术约束和排除项。"
+        }
+      }
+    },
+    {
+      "id": "write-acceptance",
+      "name": "编写验收标准",
+      "prompt": "为构图、可编辑性、资产完整性、视觉质量、性能和交付编写简洁且可观察的验收标准。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "编写验收标准",
+          "prompt": "为构图、可编辑性、资产完整性、视觉质量、性能和交付编写简洁且可观察的验收标准。"
+        }
+      }
+    },
+    {
+      "id": "plan-stages",
+      "name": "规划阶段",
+      "prompt": "创建有序制作计划，列出阶段目标、角色负责人、所需输入、预期输出、评审门槛、资源需求和恢复点。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "规划阶段",
+          "prompt": "创建有序制作计划，列出阶段目标、角色负责人、所需输入、预期输出、评审门槛、资源需求和恢复点。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "规划",
+      "description": "将开放式需求转化为可验证制作计划的指令。"
+    }
+  }
+}

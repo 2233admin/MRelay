@@ -76,6 +76,17 @@ def run():
     while n in mcp.busy:yield .1
     log('Cancel',j['render_entry']['status'],mcp.results[n][:110])
     assert j['render_entry']['status']=='cancelled'
+    cfg.preview=cfg.rust_glb=cfg.rust_ao=False
+    cfg.rust_uv=True
+    repeated=[dict(parts[1],position=[i*3,0,0],color=[i%2,0,0]) for i in range(10)]
+    job=a.start(ctx,dict(plan,model=dict(source='create',parts=repeated)))
+    while a.active:
+        if time.monotonic()-started>200:raise TimeoutError()
+        yield .1
+    assert job['outcome']=='finished',cfg.status
+    assert 'fallback' in job and len({ob.data for ob in job['objects']})==10
+    assert all(ob.data.uv_layers and ob.active_material.diffuse_color[0]==i%2 for i,ob in enumerate(job['objects']))
+    print('REPEATED_MESH_PASS',flush=True)
     mcp.disconnect(n)
     mcp.connect(n,False)
     while n in mcp.busy:yield .05

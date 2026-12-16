@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
+from . import packages
 
 
 FORMATS = ("usd", "usda", "usdc", "usdz")
@@ -103,6 +104,33 @@ def export_usd(context, directory=None, fmt="usdc", selected=False, animation=Fa
     return final / path.name
 
 
+def verify_batch(path):
+    """Check the stage and every file listed in an MRelay export receipt."""
+    source=Path(bpy.path.abspath(str(path))).expanduser().resolve()
+    manifest=source.parent/"manifest.json"
+    if not manifest.is_file() or manifest.resolve()!=manifest or manifest.stat().st_size>8*1024*1024:
+        raise ValueError("未找到有效的 MRelay 交付清单")
+    info=json.loads(manifest.read_text(encoding="utf8"))
+    if info.get("version")!=1 or info.get("file")!=source.name:
+        raise ValueError("清单与所选主文件不匹配")
+    rows=info.get("files")
+    if not isinstance(rows,list) or not 1<=len(rows)<=20000:
+        raise ValueError("交付清单的文件数量无效")
+    seen=set()
+    for entry in rows:
+        relative=Path(entry["path"])
+        if relative.anchor or ".." in relative.parts or ":" in str(relative):
+            raise ValueError("清单路径超出交付目录")
+        asset=source.parent/relative
+        if asset in seen or asset.resolve()!=asset or not asset.is_file():
+            raise ValueError("文件缺失、指向链接或重复 · "+str(relative))
+        if asset.stat().st_size!=entry["bytes"] or _digest(asset)!=entry["sha256"]:
+            raise ValueError("文件内容变更 · "+str(relative))
+        seen.add(asset)
+    if source not in seen:raise ValueError("交付清单缺少主文件")
+    return len(seen)
+
+
 def import_usd(context, path):
     """Switch to a fresh scene. Restore the old scene if import fails."""
     source = Path(bpy.path.abspath(str(path))).expanduser().resolve()
@@ -152,12 +180,16 @@ class MR_PG_usd(bpy.types.PropertyGroup):
 class MR_OT_usd(bpy.types.Operator):
     bl_idname = "mrelay.usd"
     bl_label = "USD 场景交换"
-    action: EnumProperty(items=[("SELECTION", "选择", ""), ("ALL", "全部", ""), ("IMPORT", "导入", "")])
+    action: EnumProperty(items=[("SELECTION", "选择", ""), ("ALL", "全部", ""), ("IMPORT", "导入", ""),
+                                ("VERIFY","校验清单","检查 MRelay 导出批次中的主文件及附件")])
 
     def execute(self, context):
         settings = context.window_manager.mrelay_usd
         try:
-            if self.action == "IMPORT":
+            if self.action == "VERIFY":
+                count=verify_batch(settings.source)
+                self.report({"INFO"},f"交付清单校验通过 · {count} 个文件")
+            elif self.action == "IMPORT":
                 scene = import_usd(context, settings.source)
                 self.report({"INFO"}, f"新场景 {scene.name} · {len(scene.objects)} 个对象")
             else:
@@ -205,6 +237,7 @@ class MR_PT_usd(bpy.types.Panel):
         ui.prop(settings, "source", text="")
         row = ui.row()
         row.enabled = bool(settings.source)
+        row.operator("mrelay.usd",text="校验交付清单").action="VERIFY"
         row.operator("mrelay.usd", text="导入到新场景").action = "IMPORT"
 
 
@@ -212,6 +245,7 @@ _CLASSES = (MR_PG_usd, MR_OT_usd, MR_PT_usd)
 
 
 def register():
+    packages.register()
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.mrelay_usd = PointerProperty(type=MR_PG_usd)
@@ -221,3 +255,4 @@ def unregister():
     del bpy.types.WindowManager.mrelay_usd
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
+    packages.unregister()

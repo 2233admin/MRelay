@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Schema-constrained local planning. Geometry comes from the request, never a catalog."""
-import json,concurrent.futures,math,re
+import json,math,re,sys
+from functools import partial
 if __package__:
+    from .coordinator import Coordinator
+    from .team import team_enabled, divide, object_plan, validate_work
+    from .delegation import addressed, split, build, review, validate as validate_assignments
     from .local_worker import req
 else:
+    from coordinator import Coordinator
+    from team import team_enabled, divide, object_plan, validate_work
+    from delegation import addressed, split, build, review, validate as validate_assignments
     from local_worker import req
 
 def obj(**fields):
@@ -161,6 +168,49 @@ def _compact(model):
     return dict(source=model['source'],counts=shapes,examples=model['parts'][:3]+model['parts'][-1:])
 
 
+def _panel_assembly(model, description):
+    """Resolve a dimensioned square slab, supports and optional rear panel."""
+    parts = model["parts"]
+    if not parts or not re.search("方形|正方", description) or not re.search("座面|坐面|台面|桌面|顶板", description):
+        return False
+    if re.search("不要|无背|不带|扶手|抽屉|横梁|倾斜|旋转|坐标|偏移|间距|位置|厚|直径|弧|圆|斜|镂空", description):
+        return False
+    if any(p["shape"] != "box" or any(p["rotation"]) for p in parts):
+        return False
+    quantity = re.search(r"([三四五六七八3-8])\s*(?:根|条|个)[^，,。]{0,25}(?:腿|支柱)", description)
+    measures = re.findall(r"(高|宽|边长)(?:度|为)?\s*(\d+(?:\.\d+)?)\s*(毫米|厘米|米|mm|cm|m)", description)
+    if not quantity or len(measures) != 2 or not re.search(r"高[^，,。]{0,20}(?:腿|支柱)|(?:腿|支柱)高",description):
+        return False
+    dims = {field:float(num)*_unit(unit) for field,num,unit in measures}
+    width, height = dims.get("宽",dims.get("边长")), dims.get("高")
+    if not width or not height or not 0.25 < height / width < 4:
+        return False
+    digit = quantity[1]
+    n = int(digit) if digit.isdigit() else "三四五六七八".index(digit)+3
+    rear = bool(re.search("靠背|背板|挡板", description))
+    legs = [p for p in parts if max(p["size"][:2]) < width/4 and p["size"][2] > height/2]
+    plates = [p for p in parts if min(p["size"][:2]) >= width/2]
+    if not legs or len(plates)!=1 or len(legs)>n:
+        return False
+    remaining = [p for p in parts if p not in legs and p not in plates]
+    if len(remaining)>2 or (remaining and not rear):
+        return False
+    thickness = min(plates[0]["size"][2], width/12)
+    plate = dict(plates[0], size=[width,width,thickness])
+    assembly = [plate]
+    for i in range(n):
+        leg = legs[i%len(legs)]
+        assembly.append(dict(leg,size=[*leg["size"][:2],height]))
+    if not _fit_supports(dict(parts=assembly),description):
+        return False
+    if rear:
+        panel = remaining[0] if remaining else plate
+        assembly.append(dict(panel,size=[width,thickness,height],
+                             position=[0,(width-thickness)/2,height*1.5+thickness]))
+    model["parts"]=assembly
+    return True
+
+
 def _fit_supports(model,description):
     """Solve one horizontal slab on multiple equal vertical supports.
 
@@ -305,20 +355,42 @@ def plan(brief,progress=print,previous=None,revision='',selection=None,*,team=Fa
         raise ValueError('目标长度应为 1 至 1200 字')
     if len(revision)>600 or speed not in SPEEDS:
         raise ValueError('请检查修改意见长度与演示速度')
-    recipient,message=directed(revision or brief,recipient)
+    team=team_enabled(brief,team) if not revision else team
+    prior=previous.get('assignments',[]) if previous and revision else []
+    target,edit=addressed(revision,prior)
+    recipient,message=directed(edit or brief,'model' if target is not None else recipient)
+    items=[r['task_name'] for r in prior] if prior else split(brief.splitlines()[0]) if team and not revision else []
+    if prior:validate_assignments(previous)
+    if items and not team:raise ValueError('分工计划请保持组队开启')
     if not message:
         raise ValueError('请在角色名后填写内容')
+    scene=dict(observation or {})
+    if "selection" in scene:scene["selection"]=scene["selection"][:12]
     info=dict(goal=brief if revision else message,selected=(selection or [])[:40],
-              target=NAMES[recipient],scene=observation or {})
+              target=NAMES[recipient],scene=scene)
     if guidance:
         info['reference']=str(guidance)[:1600]
     result={}
     opinions={}
+    if team and recipient in ('all','model') and not revision and not items:
+        work=object_plan(message,observation or {},selection or [])
+        if work:
+            progress(f'按选区分配 · {len(work)} 位成员')
+            result.update(object_work=work,model=dict(source='selection',parts=[]))
+            opinions['model']='按对象分配修改范围，保留原始网格。'
+            if not re.search('灯光|布光|相机|摄影|镜头',message):
+                result.update(camera=dict(motion='keep',lens=50,frames=2,direction='forward'),light=dict(lighting='keep'))
+        else:
+            items=divide(sys.modules[__name__],message,observation or {})
     if revision:
         for role in ROLES:
             validate(role,previous[role])
         info.update(current={r:_compact(previous[r]) if r=='model' else previous[r] for r in DEPARTMENTS},change=message)
         changed=(ask('edit',message) if recipient=='all' else {r:r==recipient for r in DEPARTMENTS})
+        if previous.get('object_work'):
+            if changed['model']:
+                raise ValueError('修改选区分工需要重新规划，以免覆盖已完成的工具操作')
+            result['object_work']=previous['object_work']
         for role in DEPARTMENTS:
             if not changed[role]:
                 result[role]=previous[role]
@@ -332,6 +404,21 @@ def plan(brief,progress=print,previous=None,revision='',selection=None,*,team=Fa
         if recipient!='light':
             result['light']=dict(lighting='keep')
     roles=[r for r in DEPARTMENTS if r not in result]
+    if items:
+        if 'model' in roles:
+            progress(f'分派 {len(items)} 个建模任务')
+            result['model'],result['assignments']=build(
+                sys.modules[__name__],items,info,progress,previous if prior else None,target,message)
+            roles.remove('model')
+        elif prior:
+            result['assignments']=prior
+        else:
+            raise ValueError('分工需要发送给全部或建模')
+        opinions['model']='按 X 轴从左至右排列，整体以游标为中心。'
+        info['geometry']=_compact(result['model'])
+        if not revision and len(brief.splitlines())==1 and not re.search('灯光|布光|相机|摄影|镜头|lighting|camera',brief,re.I):
+            result.update(camera=dict(motion='keep',lens=50,frames=2,direction='forward'),light=dict(lighting='keep'))
+            roles=[]
     source_policy=bool(selection)
     # A selected object may be a leftover from the preceding operation. When
     # the user explicitly requests new primitive geometry, do not pass its
@@ -365,21 +452,24 @@ def plan(brief,progress=print,previous=None,revision='',selection=None,*,team=Fa
     if team:
         if roles:
             progress('并行观察 · '+' / '.join(NAMES[r] for r in roles))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(roles)) as pool:
-                pending={pool.submit(_observe,r,prompt,source_policy):r for r in roles}
-                for task in concurrent.futures.as_completed(pending):
-                    role=pending[task]
-                    result[role],opinions[role]=task.result()
+            with Coordinator(max_workers=len(roles)) as pool:
+                for r in roles:
+                    pool.spawn(r,message,partial(_observe,r,prompt,source_policy),agent_name=NAMES[r])
+                for role,value in pool.wait():
+                    result[role],opinions[role]=value
                     progress(NAMES[role]+' · 已提交意见')
         progress('汇总意见 · 复核中')
         notes=[feedback_message(dict(name=NAMES[r],id=r,text=opinions[r])) for r in DEPARTMENTS if r in opinions]
         summary=dict(result,model=_compact(result['model']))
+        if 'object_work' in summary:
+            summary['object_work']=[dict(count=len(r['objects']),tools=r['tools']) for r in summary['object_work']]
         result['review']=ask('review',json.dumps(dict(info,plan=summary,observations=notes),ensure_ascii=False))
+        if items:review(result)
         opinions['review']=result['review']['reason']
     else:
         progress('单人规划与复核')
         result.update(_solo(prompt,roles,source_policy))
-    if not revision and not literal and _fit_supports(result['model'],message):
+    if not revision and not literal and not items and _fit_supports(result['model'],message):
         result['review']=dict(decision='check',reason='按单层承托结构近似，已将支撑件底部对齐游标高度，顶端贴合上板。批准前请检查分布与比例。')
         if team:
             opinions['review']=result['review']['reason']

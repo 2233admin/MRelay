@@ -298,6 +298,19 @@ class MRELAY_PT_layout(bpy.types.Panel):
         for axis in "XYZ":
             row.operator("mrelay.layout", text=axis).mode = axis
         layout.operator("mrelay.layout", text="底面落地 · Z = 0", icon="TRIA_DOWN").mode = "GROUND"
+        layout.separator()
+        layout.label(text="表面散布")
+        row=layout.row(align=True)
+        row.operator("wm.tool_set_by_id",text="散布笔刷",icon="BRUSH_DATA").name="mrelay.scatter_tool"
+        row.operator("wm.tool_set_by_id",text="退出").name="builtin.select_box"
+        prop=context.scene.mrelay_scatter_tool
+        layout.prop(prop,"radius")
+        layout.prop(prop,"density")
+        layout.popover(panel="MRELAY_PT_ScatterTool",text="笔刷、随机与遮罩")
+        row=layout.row(align=True)
+        row.operator_context='INVOKE_DEFAULT'
+        row.operator("mrelay.scatter_apply",text="应用散布")
+        row.operator("mrelay.scatter_clear",text="清空散布")
 
 
 _CLASSES = (MRELAY_PG_layout, MRELAY_OT_layout, MRELAY_PT_layout)

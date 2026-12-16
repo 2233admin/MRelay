@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Tripo InfHeartOS src/studio/agent/ui/composer_layout.py, MRelay, 2026-12-14. Native Blender adapter uses layout primitives.
 """Deterministic composer geometry shared by reservation and drawing."""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -31,25 +32,50 @@ class ComposerLayout:
     def header_height(self):
         if not self.show_header:
             return 0.0
-        return self.control_height * (2 if self.header_wrap else 1) + (self.gap if self.header_wrap else 0)
+        return self.control_height * (2 if self.header_wrap else 1) + (
+            self.gap if self.header_wrap else 0
+        )
 
     @property
     def footer_height(self):
-        return self.control_height * (2 if self.footer_wrap else 1) + (self.gap if self.footer_wrap else 0)
+        return self.control_height * (2 if self.footer_wrap else 1) + (
+            self.gap if self.footer_wrap else 0
+        )
 
     @property
     def fixed_height(self):
         # Header -> optional assets -> input -> divider -> footer.
-        return 2 * self.padding + self.header_height + self.footer_height + (2 + self.show_header) * self.gap + 1
+        return (
+            2 * self.padding
+            + self.header_height
+            + self.footer_height
+            + (2 + self.show_header) * self.gap
+            + 1
+        )
 
 
 def _widths(value: float | Sequence[float]) -> tuple[float, ...]:
-    return (float(value),) if isinstance(value, (int, float)) else tuple(float(item) for item in value) or (0.0,)
+    return (
+        (float(value),)
+        if isinstance(value, (int, float))
+        else tuple(float(item) for item in value) or (0.0,)
+    )
 
 
-def composer_layout(width, control_height, mode_widths, permission_widths, send_width,
-                    *, running=False, padding=12.0, gap=8.0, model_min_width=96.0, side_buttons=1,
-                    show_header: bool = True):
+def composer_layout(
+    width,
+    control_height,
+    mode_widths,
+    permission_widths,
+    send_width,
+    *,
+    running=False,
+    padding=12.0,
+    gap=8.0,
+    model_min_width=96.0,
+    side_buttons=1,
+    show_header: bool = True,
+):
     """Place the header's mode and permission triggers and the footer's model and send controls.
 
     ``mode_widths`` and ``permission_widths`` list a trigger's widths from its fullest label to
@@ -65,7 +91,8 @@ def composer_layout(width, control_height, mode_widths, permission_widths, send_
     order = [(0, index) for index in range(len(permissions))]
     order += [(index, len(permissions) - 1) for index in range(1, len(modes))]
     mode_variant, permission_variant = next(
-        ((m, p) for m, p in order if modes[m] + permissions[p] + gap <= inner), order[-1])
+        ((m, p) for m, p in order if modes[m] + permissions[p] + gap <= inner), order[-1]
+    )
     mode = min(inner, modes[mode_variant])
     permission = min(inner, permissions[permission_variant])
     header_wrap = mode + permission + gap > inner
@@ -79,5 +106,19 @@ def composer_layout(width, control_height, mode_widths, permission_widths, send_
     footer_wrap = model < model_min_width
     if footer_wrap:
         model = max(1.0, inner - (height + gap) * sides)
-    return ComposerLayout(width, padding, gap, height, mode, permission, header_wrap,
-                          model, send, stop, footer_wrap, mode_variant, permission_variant, show_header)
+    return ComposerLayout(
+        width,
+        padding,
+        gap,
+        height,
+        mode,
+        permission,
+        header_wrap,
+        model,
+        send,
+        stop,
+        footer_wrap,
+        mode_variant,
+        permission_variant,
+        show_header,
+    )

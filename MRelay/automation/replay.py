@@ -22,6 +22,8 @@ def capture(ctx,job,role):
 def begin(ctx,job,role):
     job.update(recording=ctx.window_manager.mr_studio.demo,snapshots=[])
     capture(ctx,job,'')
+    from .transport import player
+    player.bind(job if job['recording'] else None)
 
 def finish(ctx,job,role):
     if job.get('replay_error'):
@@ -55,12 +57,16 @@ class MR_PT_replay(bpy.types.Panel):
         self.layout.operator('mrelay.replay',icon='PLAY')
 
 def register():
+    from . import transport
+    transport.register()
     from .. import automation
     if not hasattr(automation,'hooks'):automation.hooks={}
     automation.hooks.update(start=begin,after=capture,end=finish)
     for c in (MR_OT_replay,MR_PT_replay):bpy.utils.register_class(c)
 
 def unregister():
+    from . import transport
+    transport.unregister()
     from .. import automation
     for k in ('start','after','end'):automation.hooks.pop(k,None)
     for c in (MR_PT_replay,MR_OT_replay):bpy.utils.unregister_class(c)

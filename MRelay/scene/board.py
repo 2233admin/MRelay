@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import bpy
+from . import layers
 from bpy.props import CollectionProperty, IntProperty, PointerProperty, StringProperty
 
 
@@ -47,12 +48,27 @@ def add_picture(scene, image):
     texture.location.x = -280
     emission = nodes.new("ShaderNodeEmission")
     output = nodes.new("ShaderNodeOutputMaterial")
-    output.location.x = 240
+    output.location.x = 700
     links.new(texture.outputs["Color"], emission.inputs["Color"])
-    links.new(emission.outputs[0], output.inputs["Surface"])
+    transparent = nodes.new("ShaderNodeBsdfTransparent")
+    transparent.location.y = -170
+    alpha = nodes.new("ShaderNodeMixShader")
+    alpha.location.x = 220
+    links.new(texture.outputs["Alpha"],alpha.inputs[0])
+    links.new(transparent.outputs[0],alpha.inputs[1])
+    links.new(emission.outputs[0],alpha.inputs[2])
+    opacity = nodes.new("ShaderNodeMixShader")
+    opacity.name = "MR_Opacity"
+    opacity.label = "画板图层 · 不透明度"
+    opacity.location.x = 450
+    opacity.inputs[0].default_value=1
+    links.new(transparent.outputs[0],opacity.inputs[1])
+    links.new(alpha.outputs[0],opacity.inputs[2])
+    links.new(opacity.outputs[0],output.inputs["Surface"])
     mesh.materials.append(material)
     obj = bpy.data.objects.new(image.name, mesh)
     obj["mrelay_picture"] = True
+    obj.location.z = max((o.location.z+.001 for o in layers.pictures(scene)),default=0)
     scene.collection.objects.link(obj)
     return obj
 
@@ -65,7 +81,8 @@ def arrange(scene):
     rows = math.ceil(len(items) / columns)
     for i, obj in enumerate(items):
         row, column = divmod(i, columns)
-        obj.location = ((column - (columns - 1) / 2) * 4.3, ((rows - 1) / 2 - row) * 4.3, 0)
+        if obj.hide_select or any(obj.lock_location):continue
+        obj.location = ((column - (columns - 1) / 2) * 4.3, ((rows - 1) / 2 - row) * 4.3, obj.location.z)
     camera = next((o for o in scene.objects if o.get("mrelay_sheet_camera")), None)
     if camera is None:
         camera = bpy.data.objects.new("画板全景", bpy.data.cameras.new("画板全景"))
@@ -223,6 +240,7 @@ class MR_PT_sheet(Sidebar, bpy.types.Panel):
         button(row, "add", "添加到当前")
         ui.prop(board, "columns")
         button(ui, "arrange", "排列图片并切换到全景相机")
+        layers.draw(ui,context)
         ui.label(text="素材使用外部文件")
         ui.label(text="视频随时间轴循环播放")
 
@@ -284,6 +302,7 @@ classes = (MR_PG_note, MR_PG_board, MR_OT_board, MR_PT_sheet, MR_PT_spaces, MR_P
 
 
 def register():
+    layers.register()
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.mrelay_board = PointerProperty(type=MR_PG_board)
@@ -293,3 +312,4 @@ def unregister():
     del bpy.types.Scene.mrelay_board
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
+    layers.unregister()

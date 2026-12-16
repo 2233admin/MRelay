@@ -17,6 +17,8 @@ busy=set()
 lock=threading.RLock()
 
 def disconnect(name):
+    from . import bridge
+    bridge.revoke(name)
     with lock:
         item=servers.pop(name,None)
         if item:
@@ -28,6 +30,8 @@ def disconnect(name):
             config.pop(name,None)
 
 def shutdown():
+    from . import bridge
+    bridge.revoke()
     for name in list(servers):
         disconnect(name)
 

@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "scene-review",
+  "name": "场景审查",
+  "description": "以证据为先的场景、渲染和交付检查指令。",
+  "commands": [
+    {
+      "id": "health-check",
+      "name": "场景健康检查",
+      "prompt": "检查当前场景中的结构、变换、命名、依赖、几何、着色和性能阻塞。先报告证据，再提出修复。",
+      "mode": "insert",
+      "skill_ref": "scene-health-check",
+      "translations": {
+        "zh_HANS": {
+          "name": "场景健康检查",
+          "prompt": "检查当前场景中的结构、变换、命名、依赖、几何、着色和性能阻塞。先报告证据，再提出修复。"
+        }
+      }
+    },
+    {
+      "id": "blocker-scan",
+      "name": "扫描阻塞项",
+      "prompt": "仅查找会阻塞下一制作阶段或交付的问题。按严重度排序，标明受影响对象，并建议最小且可验证的修正。",
+      "mode": "insert",
+      "skill_ref": "scene-health-check",
+      "translations": {
+        "zh_HANS": {
+          "name": "扫描阻塞项",
+          "prompt": "仅查找会阻塞下一制作阶段或交付的问题。按严重度排序，标明受影响对象，并建议最小且可验证的修正。"
+        }
+      }
+    },
+    {
+      "id": "delivery-report",
+      "name": "交付报告",
+      "prompt": "总结已修改对象、生成与复用资产、执行过的检查、渲染或导出设置、已知限制和仍需用户决定的事项。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "交付报告",
+          "prompt": "总结已修改对象、生成与复用资产、执行过的检查、渲染或导出设置、已知限制和仍需用户决定的事项。"
+        }
+      }
+    },
+    {
+      "id": "render-diagnosis",
+      "name": "诊断渲染",
+      "prompt": "诊断最新预览或渲染中的取景、曝光、噪点、资产缺失、着色错误、色彩管理和性能问题。不要自动启动高成本渲染。",
+      "mode": "insert",
+      "skill_ref": "render-troubleshooting",
+      "translations": {
+        "zh_HANS": {
+          "name": "诊断渲染",
+          "prompt": "诊断最新预览或渲染中的取景、曝光、噪点、资产缺失、着色错误、色彩管理和性能问题。不要自动启动高成本渲染。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "场景审查",
+      "description": "以证据为先的场景、渲染和交付检查指令。"
+    }
+  }
+}

@@ -13,7 +13,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time
-from typing import Literal, Mapping, TypeAlias
+from typing import Literal, TypeAlias
+from collections.abc import Mapping
 
 from .timezone import validate_timezone
 

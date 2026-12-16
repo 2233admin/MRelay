@@ -6,15 +6,13 @@
 Blender 的 ``pgettext`` 系列只在主线程生效(``BLT_translate()`` 检查
 ``BLI_thread_is_main()``), 而安装器 / 诊断都跑在工作线程。所以这里的数据层
 一律只携带 msgid + 格式化参数(``UIMessage``), 由 UI 在绘制(主线程)时用
-``_T`` 翻译并格式化; 服务层异常沿用 ``TranslatableExceptionMixin``, 在
-``push_error_message`` 边界翻译。
+翻译并格式化。标准异常保留自身的文本。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Mapping
-
+from collections.abc import Callable, Mapping
 
 
 TranslationFunction = Callable[[str], str]
@@ -71,7 +69,7 @@ def format_value(value: object, translate: TranslationFunction) -> object:
 
 
 def format_message(
-    message: "UIMessage | UIMessageLines | TranslatableExceptionMixin | str | None",
+    message: UIMessage | UIMessageLines | Exception | str | None,
     translate: TranslationFunction,
 ) -> str:
     """UI 边界的统一入口: 消息对象 / 可翻译异常 / 普通字符串都能得到显示文本。"""
@@ -79,8 +77,4 @@ def format_message(
         return ""
     if isinstance(message, (UIMessage, UIMessageLines)):
         return message.format(translate)
-    if isinstance(message, TranslatableExceptionMixin):
-        return message_from_exception(message).format(translate)
     return str(message)
-
-

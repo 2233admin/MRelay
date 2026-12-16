@@ -79,6 +79,10 @@ MRelay 以 GPL-3.0-only 分发。许可见 [LICENSE](MRelay/LICENSE)
 
 在 Blender 5.3 单窗口中选择项目，审批计划时勾选「批准时启动本机 Rust（允许编辑）」。可选智能 UV、逐件 AO 与 GLB。填写 Poly Haven 纹理 ID 会联网下载纹理。只读检查可从 MCP 面板启动，使用结束后在该面板断开。
 
-Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质，超过 200 步时使用原生建模。四视图、曝光检查、后台预览与工具记录位于项目 runs 目录。停止任务会保留已完成的修改和文件。
+Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质。超过 200 步、局部视图或至少 8 件且形状尺寸组合数不超过总件数一半时，改用 Blender 本地建模，同形同尺寸部件复用模板并保留独立网格。四视图、曝光检查、后台预览与工具记录位于项目 runs 目录。停止任务会保留已完成的修改和文件。
 
 原生组件来自 [rust-blender-mcp 0.5.7](https://github.com/EL4CTEO/rust-blender-mcp/releases/tag/v0.5.7)，许可见 MRelay/mcp/native/LICENSE。用独立进程运行 blender --factory-startup --python tests/approval_rust.py 验证，成功输出 DONE 并退出。
+
+## 浮动工作台
+
+在 Blender 5.3 的插件列表启用 MRelay。若安装过独立的 MRelayStudio，请先停用它，避免同时显示两套界面。打开 3D 视口 Gizmo，浮窗默认显示。关闭后可从侧栏窗口图标重新打开。工作台包含团队分工、资产浏览、技能与对话。团队分件制作沿用每个角色的交接流程，完成后再执行 Rust 复核。

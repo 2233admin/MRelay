@@ -1,5 +1,7 @@
 # Third-party notices
 
+The upstream notices below preserve the original attribution. Font and asset paths refer to the original distribution. The MRelay demo uses InfHeart Sans SC Medium under the SIL Open Font License. See interaction/native/app/fonts for provenance, notice and license. Other upstream fonts are omitted.
+
 InfHeartOS's own license is provided in the root `LICENSE` file. The following
 bundled components retain their own licenses. This file is included in source
 distributions and must be copied into release archives.
@@ -138,7 +140,22 @@ MRelay incorporates and adapts the following Tripo InfHeartOS modules under GPL-
 - studio/seamless/tiling.py and studio/environment/panorama.py for textures and environments
 - studio/agent/visibility/demo.py and replay_timeline.py for DemoBus and Timeline
 - studio/agent/teammate_observations.py for parallel planning
+- interaction/native/ adapts the Studio stage bar, guide marks, demo marks, themes, paint, text, controls and renderer from studio/gui. Audio, VFX, account and clipboard integration are omitted.
+- The Blender and Source archives include the public slimgui 0.8.3 Windows x64 wheel contents, MIT, copyright 2025 Janne Hellsten. License in interaction/native/lib/slimgui-0.8.3.dist-info/licenses/LICENSE.txt. Wheel SHA-256 4098feee8af27914dbb9e93c790ef36238eafa905bea87d3535c1421d671b5c1.
+- studio/gui/guide_motion.py and studio/gui/hand_motion.py in interaction/ for independent pointer trajectories
+- studio/gui/agent_marks.py (cursor_shape) and studio/gui/components/demo_marks.py (cue_corner, cue_side) in interaction/cues.py
+- studio/agent/runtime/subagent_coordinator.py, subagent_tools.py and delegation_log.py adapted in production/coordinator.py and production/delegation.py
+- studio/agent/runtime/squad_plan.py (planning helpers), dispatch_plan.py and squad_state.py adapted in production/ and automation/
 - studio/agent/skills/{invocation,parser,registry,models}.py and selected bundled SKILL.md files and references
 - studio/agent/mcp/{client,windows_job,errors,runtime_env}.py for the stdio client
 - studio/gui/display_scale.py for Blender display scaling
+- studio/gui/window_bounds.py and studio/gui/os_header_layout.py for joint viewport sizing and header placement
+- studio/component/agent_editor_marks.py for region-space control outlines
+- studio/panels/history_panel.py for revision-based refresh of the asset grid
 - studio/agent/ui/composer_layout.py and studio/gui/components/floating_panel.py for the in-viewport workbench layout and placement
+- studio/agent/ui/skill_menu.py, studio/gui/line_break.py, studio/gui/components/{mode_menu,demo_bar,stage_bar}.py for a translated native Blender picker, mode and demo controls
+- studio/agent/bundled_{roles,command_sets,teams,workflows}/ for the adapted content definitions in skills/library/ (see NOTICE.md)
+- studio/agent/acp/scene.py and studio/agent/mcp/builtin_server.py for the optional tool bridge
+- align_object/, scatter_tool/, place_tool/utils/raycast.py, transform_tool/{board_snap,object_group}.py and related utils/ for arrangement, snapping, grouping and brush operations
+- studio/assets/{models,collections,browser_model,export}.py and studio/core/media_colors.py for asset browsing and export
+- studio/image_edit/{magic_wand,blur}.py and studio/seamless/material.py for selection, filters and material nodes

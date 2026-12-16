@@ -26,6 +26,12 @@ def _settings(ctx):
             prefs.arguments if prefs and prefs.program else '[]')
 
 
+def _connection_profile(ctx):
+    from ..mcp import bridge
+    settings=_settings(ctx)
+    return (*settings,bridge.selected(settings))
+
+
 def _context(ctx, ui):
     parts = []
     if ui.scene_info:
@@ -62,14 +68,14 @@ def _queue_view(ui, record):
 
 def _prepare(ctx, ui):
     global _live, _profile
-    profile=_settings(ctx)
+    profile=_connection_profile(ctx)
     if ui.root and ui.root!=str(profile[0]):
         raise ValueError('项目已切换，请搜索当前项目或新建会话')
     if _profile!=profile or not _live or _live.record['id']!=ui.ident:
         if _worker:
             raise ValueError('当前 Agent 设置已变更，请等待当前轮结束')
         _stop()
-        _live=Conversation(*profile,ident=ui.ident)
+        _live=Conversation(*profile[:3],ident=ui.ident,grants=profile[3])
         _profile=profile
         if not ui.ident:
             _live.record.update(owner=file_key(bpy.data.filepath),filename=Path(bpy.data.filepath).name)
@@ -144,6 +150,12 @@ def tick():
     if not _worker:
         return None
     ui=bpy.context.window_manager.mr_chat
+    if _live and _live.grants:
+        try:
+            if _connection_profile(bpy.context)!=_profile:
+                _live.cancel.set()
+        except Exception:
+            _live.cancel.set()
     while not _events.empty():
         event,value=_events.get()
         if event=='status':
@@ -163,7 +175,7 @@ def tick():
         ui.pending=ui.active_entry=''
         if event=='done' and ui.waiting and not _live.cancel.is_set():
             try:
-                if _settings(bpy.context)!=_profile:
+                if _connection_profile(bpy.context)!=_profile:
                     raise ValueError('项目或 Agent 已切换，后续消息已暂停')
                 _next(bpy.context,ui)
             except Exception as exc:
@@ -328,7 +340,14 @@ if bpy:
             layout=self.layout
             addon=ctx.preferences.addons.get(__package__.rsplit('.',1)[0])
             program=addon.preferences.program if addon else ''
-            if program:layout.label(text='外部 Agent · '+Path(program).name)
+            if program:
+                layout.label(text='外部 Agent · '+Path(program).name)
+                try:
+                    grants=_connection_profile(ctx)[3]
+                    for grant in grants:
+                        layout.label(text=f'MCP · {grant.name} / {grant.tool}',icon='LINKED')
+                except ValueError:
+                    pass
             if ui.busy:
                 layout.label(text=ui.pending[:48])
                 layout.label(text=ui.status[:56])

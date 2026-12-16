@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "kind": "team",
+  "id": "atelier-core",
+  "name": "工作室核心团队",
+  "description": "面向无人值守 Blender 任务的精简规划、执行和审查团队。",
+  "goal": "将开放式简报转化为已验证的 Blender 结果。",
+  "coordination_mode": "sequential",
+  "members": [
+    {
+      "role_id": "brief-analyst",
+      "slot": "lead",
+      "stage_ids": [
+        "understand"
+      ]
+    },
+    {
+      "role_id": "scene-builder",
+      "slot": "worker",
+      "stage_ids": [
+        "execute"
+      ]
+    },
+    {
+      "role_id": "quality-reviewer",
+      "slot": "reviewer",
+      "stage_ids": [
+        "review"
+      ]
+    }
+  ],
+  "enabled": true,
+  "translations": {
+    "zh_HANS": {
+      "name": "工作室核心团队",
+      "description": "面向无人值守 Blender 任务的精简规划、执行和审查团队。",
+      "goal": "将开放式简报转化为已验证的 Blender 结果。"
+    }
+  }
+}

@@ -7,7 +7,7 @@ from threading import Thread
 
 import bpy
 from bpy.props import (StringProperty, FloatProperty, FloatVectorProperty, EnumProperty,
-                       PointerProperty, CollectionProperty, IntProperty)
+                       PointerProperty, CollectionProperty, IntProperty, BoolProperty)
 from .. import project, relay, refresh
 from . import local, comfy
 
@@ -25,7 +25,8 @@ class MR_PG_checkpoint(bpy.types.PropertyGroup):
 class MR_PG_generation(bpy.types.PropertyGroup):
     mode: EnumProperty(name="模式", items=[
         ("STILL", "相机出图 · 无需模型", ""), ("CLIP", "时间线短片 · 无需模型", ""),
-        ("PAINT", "局部替换 · 无需模型", ""), ("TEXT", "文生图 · ComfyUI", ""),
+        ("PAINT", "局部替换 · 无需模型", ""), ("WAND", "魔棒抠图与蒙版 · 本地", ""),
+        ("BLUR", "局部模糊 · 本地", ""), ("TEXT", "文生图 · ComfyUI", ""),
         ("IMAGE", "图生图 · ComfyUI", ""), ("MASK", "蒙版重绘 · ComfyUI", ""),
         ("VIDEO", "图生视频 · ComfyUI / SVD", "")])
     source: StringProperty(name="原图", subtype="FILE_PATH")
@@ -36,6 +37,14 @@ class MR_PG_generation(bpy.types.PropertyGroup):
     y: FloatProperty(name="纵向", min=0, max=1, default=.5, subtype="FACTOR")
     radius: FloatProperty(name="半径", min=.001, max=1, default=.2, subtype="FACTOR")
     feather: FloatProperty(name="羽化", min=0, max=1, default=.25, subtype="FACTOR")
+    tolerance: IntProperty(name="色彩容差",default=32,min=0,max=255)
+    contiguous: BoolProperty(name="只选相连区域",default=True)
+    invert: BoolProperty(name="去掉选中颜色",default=False)
+    sample: EnumProperty(name="采样范围",items=[(str(i), f"{i} × {i}", "") for i in (1,3,5)])
+    wand_mask: StringProperty(options={"SKIP_SAVE"})
+    blur_kind: EnumProperty(name="方式",items=[("gaussian","高斯",""),("motion","运动","")])
+    amount: FloatProperty(name="像素",min=1,max=100,default=6)
+    angle: FloatProperty(name="方向（度）",min=-180,max=180,default=0)
     frames: IntProperty(name="短片帧数", min=2, max=240, default=24)
     svd_frames: IntProperty(name="生成帧数", min=2, max=25, default=14)
     fps: IntProperty(name="帧率", min=1, max=30, default=6)
@@ -71,13 +80,22 @@ def record(cfg, root, file, label):
 
 def offline(context, cfg, root):
     directory = local.folder(root)
-    if cfg.mode == "PAINT":
+    if cfg.mode == "WAND":
+        file,mask=local.cutout(path(cfg.source),directory,cfg.x,cfg.y,cfg.tolerance,
+                               cfg.contiguous,cfg.invert,int(cfg.sample))
+        relay.submit(root,"asset",prompt="魔棒选区蒙版",source=str(mask))
+        cfg.wand_mask=str(mask)
+    elif cfg.mode == "BLUR":
+        file=local.blur_image(path(cfg.source),directory/"blur.png",cfg.blur_kind,cfg.amount,
+                              cfg.angle,path(cfg.mask) if cfg.mask else None)
+    elif cfg.mode == "PAINT":
         file = local.paint(path(cfg.source), directory / "paint.png", tuple(cfg.color),
                            path(cfg.mask) if cfg.mask else None, path(cfg.replace) if cfg.replace else None,
                            cfg.x, cfg.y, cfg.radius, cfg.feather)
     else:
         file = local.render(context.scene, directory, cfg.mode == "CLIP", cfg.frames)
-    record(cfg, root, file, {"CLIP": "时间线短片", "STILL": "相机出图", "PAINT": "局部替换"}[cfg.mode])
+    record(cfg, root, file, {"CLIP": "时间线短片", "STILL": "相机出图", "PAINT": "局部替换",
+                             "WAND":"魔棒抠图","BLUR":"局部模糊"}[cfg.mode])
     return file
 
 
@@ -163,7 +181,7 @@ def _tick():
 class MR_OT_generation(bpy.types.Operator):
     bl_idname = "mrelay.generation"
     bl_label = "本地生成"
-    action: EnumProperty(items=[(a, a, "") for a in ("RUN", "LIST", "POLL", "REUSE")])
+    action: EnumProperty(items=[(a, a, "") for a in ("RUN", "LIST", "POLL", "REUSE","USE_MASK")])
 
     def execute(self, context):
         global _pending
@@ -176,7 +194,13 @@ class MR_OT_generation(bpy.types.Operator):
             if self.action == "REUSE":
                 cfg.source = cfg.result
                 return {"FINISHED"}
-            if self.action == "RUN" and cfg.mode in {"STILL", "CLIP", "PAINT"}:
+            if self.action=="USE_MASK":
+                mask=path(cfg.wand_mask)
+                if not mask.is_file() or root not in mask.resolve().parents:
+                    raise ValueError("请先在本项目生成选区蒙版")
+                cfg.mask=str(mask)
+                return {"FINISHED"}
+            if self.action == "RUN" and cfg.mode in {"STILL", "CLIP", "PAINT","WAND","BLUR"}:
                 self.report({"INFO"}, str(offline(context, cfg, root)))
                 return {"FINISHED"}
             args = settings(cfg) if self.action == "RUN" else {"task": cfg.task.strip()}
@@ -204,18 +228,37 @@ class MR_PT_generation(bpy.types.Panel):
         ui = self.layout
         ui.prop(cfg, "mode", text="")
         mode = cfg.mode
-        offline_mode = mode in {"STILL", "CLIP", "PAINT"}
+        offline_mode = mode in {"STILL", "CLIP", "PAINT","WAND","BLUR"}
         if mode in {"STILL", "CLIP"}:
             sc = context.scene
             ui.label(text=f"{sc.camera.name if sc.camera else '缺少相机'} · 第 {sc.frame_current} 帧")
             if mode == "CLIP":
                 ui.prop(cfg, "frames")
                 ui.label(text="从当前帧起 · MP4 无声 · 渲染期间请等待")
-        if mode in {"PAINT", "IMAGE", "MASK", "VIDEO"}:
+        if mode in {"PAINT", "IMAGE", "MASK", "VIDEO","WAND","BLUR"}:
             ui.prop(cfg, "source")
-        if mode in {"PAINT", "MASK"}:
+        if mode in {"PAINT", "MASK","BLUR"}:
             ui.prop(cfg, "mask")
-            ui.label(text="同尺寸黑白蒙版 · 白色区域替换")
+            if cfg.wand_mask:
+                ui.operator("mrelay.generation",text="使用上次魔棒蒙版").action="USE_MASK"
+            ui.label(text="同尺寸黑白蒙版 · 处理白色区域")
+        if mode=="WAND":
+            ui.label(text="采样点从左上角计，默认中心")
+            row=ui.row(align=True)
+            row.prop(cfg,"x")
+            row.prop(cfg,"y")
+            ui.prop(cfg,"sample")
+            ui.prop(cfg,"tolerance")
+            ui.prop(cfg,"contiguous")
+            ui.prop(cfg,"invert")
+            ui.label(text="分别入库透明图和黑白蒙版")
+        if mode=="BLUR":
+            if not cfg.mask:
+                ui.label(text="未指定蒙版 · 处理整图")
+            ui.prop(cfg,"blur_kind")
+            ui.prop(cfg,"amount")
+            if cfg.blur_kind=="motion":
+                ui.prop(cfg,"angle")
         if mode == "PAINT":
             if not cfg.mask:
                 ui.label(text="未选蒙版 · 圆形笔刷，左上为原点")
