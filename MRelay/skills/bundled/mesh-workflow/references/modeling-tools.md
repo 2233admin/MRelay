@@ -83,3 +83,15 @@ ink_layer 创建底图，ink_paint 按左下原点坐标写入，ink_compose 按
 先看 scan_complete，再查 findings 中的 coincident、self_crossing 和 part_crossing。count 是检测到的三角面对数，examples 是求值后网格面索引样例。贴面、布料厚度与动作中的穿插仍须另外复查。不要拿高轮廓重合度抵消穿插。
 
 分层对图的每个 views 条目可选 elevation，按相同角度约定围绕世界原点俯仰，默认 0。只按参考图的相机证据设定，同组修形前后保持不变。更改视角后重新建立基线。
+
+### 预制件选型与标志点
+
+用 reference_landmarks 先对齐原画和资产。站姿必须一致，不能把衣服外缘当成肩关节，也不能把发顶当成裸头顶。
+
+```json
+{"tool":"reference_landmarks","params":{"views":{"front":{"anchor":[50,100],"pixels_per_unit":10,"origin":"observed","points":{"chin":[50,80],"eye":[70,60],"ear":[90,60]}},"right":{"anchor":[90,200],"pixels_per_unit":20,"origin":"inferred","points":{"chin":[70,160],"eye":[90,120],"ear":[110,120]}}},"candidates":{"headA":{"chin":[1,0,0],"eye":[2,0.5,1],"ear":[3,1,1]}}}}
+```
+
+只适用无俯仰正交视图，right 表示相机在 +X。points 使用同名点，来自不同视角的同一轴等权平均。没有依据的轴保留 null。conflicts 表示重投影误差超过 tolerance_px，默认 3 像素。重复使用同一张推断图不会提供独立证据。
+
+可选 candidates 提供每个候选的同名三维点，坐标轴应已对齐。只求全局正等比缩放和位移，按已知坐标的均方根残差排序。候选仍需检查拓扑、变形和授权。布料模拟需先确定真实尺寸、姿势与碰撞素体，再定纸样和缝合关系。只有外观参考时不推定真实尺寸。

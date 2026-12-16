@@ -19,7 +19,7 @@ OPS = READ | {"batch", "object", "set", "modifier", "material",
               "mesh_edit", "nodes", "uv", "animate", "stage"}
 ROUTES = {"layout", "fallback", "user_asked"}
 MODEL_CREATORS = frozenset({"reference_character", "reference_blockout", "quad_sphere", "decal_match", "ink_compose", "punch_contours"})
-MODEL_STEPS = MODEL_CREATORS | {"reference_review", "cleanup", "boolean", "fuse", "rebuild", "profile_band",
+MODEL_STEPS = MODEL_CREATORS | {"reference_landmarks", "reference_review", "cleanup", "boolean", "fuse", "rebuild", "profile_band",
                                 "center_mesh", "curve_batch"}
 
 
@@ -57,7 +57,7 @@ def _unique_fields(pairs):
     return obj
 
 
-NO_TARGET = {"quad_sphere", "ink_compose", "reference_character", "reference_blockout", "reference_review"}
+NO_TARGET = {"quad_sphere", "ink_compose", "reference_character", "reference_blockout", "reference_review", "reference_landmarks"}
 
 
 def validate_model_step(args):
@@ -109,6 +109,7 @@ TOOLS = {
         "and boolean source in params. Use scene_route only for layout, fallback or explicit "
         "user request on a background route. Read passed and operation, refresh topology after "
         "edits. Start from reference_blockout for measured shapes, lofts, paths and view comparison. "
+        "Use reference_landmarks for calibrated orthographic points and batched uniform prefab fits before building. "
         "Use reference_review with objects and calibrated views or a blockout collection to recheck edited meshes. For garments and hair supply layers instead, each with objects, views and optional depth-tested occluders. "
         "Use objects with inspect_angles=[[45,15],[-45,-15]] for unscored oblique inspection and mesh crossings without annotations. "
         "reference_character builds a chibi maid draft from a loaded image name, normalized bounds, chin Y, hair swatch and optional guides. Read the Skill reference first. "
