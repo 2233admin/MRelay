@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""One-time visual defaults for the unified Studio host."""
+
+MARKER = "mrelay_full_motion_v1"
+DEFAULTS = {
+    "ui_effects_profile": "ULTRA",
+    "ui_reduce_motion": False,
+    "ui_header_pattern": True,
+    "activity_island_reduce_motion": False,
+    "assistant_presence": "EXPRESSIVE",
+    "activity_narration_mode": "DIALOG",
+    "activity_narration_frequency": "DETAILED",
+    "activity_celebration": "MILESTONE",
+    "card_presentation": "CARDS",
+    "generation_placeholder": True,
+}
+
+
+def apply_defaults(prefs, config, migrate_draft):
+    # Keep sound, speech and network preferences independent of visual effects.
+    if getattr(prefs, MARKER):
+        return False
+    prefs.customization_draft = migrate_draft(prefs.customization_draft, DEFAULTS)
+    for key, value in DEFAULTS.items():
+        setattr(prefs, key, value)
+    config.set_role_bar_floating(visible=True)
+    config.set_action_card_settings(enabled=True, reduced_motion=False,
+                                    tray_tab="deck", tray_collapsed=False)
+    prefs.presence_surfaces_pending = False
+    setattr(prefs, MARKER, True)
+    return True
+
+
+def initialize(prefs):
+    if getattr(prefs, MARKER):
+        return
+    from ...src.studio.customization.presence import migrate_draft_values
+    from ...src.studio.model_services.config import get_shared_config
+    apply_defaults(prefs, get_shared_config(), migrate_draft_values)

@@ -478,6 +478,14 @@ else:
 def _open_studio():
     # Open once on startup. The operator toggles, so leave existing sessions alone.
     from ...src.ui.internal_header import current
+    from . import studio_motion
+    addon = bpy.context.preferences.addons.get(_HOST_ID)
+    if addon and addon.preferences:
+        try:
+            studio_motion.initialize(addon.preferences)
+        except (AttributeError, OSError, TypeError, ValueError):
+            import traceback
+            traceback.print_exc()
     for window in bpy.context.window_manager.windows:
         areas = (a for a in window.screen.areas if a.type == 'VIEW_3D')
         area = max(areas, key=lambda a: a.width * a.height, default=None)

@@ -17,14 +17,28 @@ def install(studio):
     source = Path(__file__).resolve().parents[1] / "MRelay"
     if not (source / "mcp/native/bmcp_bridge.pyd").is_file():
         raise FileNotFoundError("缺少 Rust 桥接组件")
+    # AddonPreferences fields must be declared before Blender registers the class.
+    prefs = studio / "src/preferences/__init__.py"
+    original = prefs.read_bytes()
+    anchor = b"    ui_effects_profile: bpy.props.EnumProperty("
+    field = b'    mrelay_full_motion_v1: bpy.props.BoolProperty(default=False, options={"HIDDEN"})'
+    if original.count(anchor) != 1:
+        raise ValueError("Unsupported Studio preferences layout")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stage = studio / (".stage-" + stamp)
     backup = studio / (".native-backup-" + stamp)
     shutil.copytree(source, stage, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     native.rename(backup)
     try:
+        if field not in original:
+            shutil.copy2(prefs, studio / (".preferences-backup-" + stamp))
+            updated = original.replace(anchor, field + b"\n" + anchor)
+            compile(updated, str(prefs), "exec")
+            temp = stage / ".preferences-new"
+            temp.write_bytes(updated)
+            temp.replace(prefs)
         stage.rename(native)
-    except OSError:
+    except (OSError, SyntaxError):
         backup.rename(native)
         raise
     print("Studio backend:", native)
