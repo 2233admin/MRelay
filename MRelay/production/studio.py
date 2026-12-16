@@ -395,6 +395,7 @@ class MR_PT_workspace(bpy.types.Panel):
         if not automation.active and not st.proposal:
             row=col.row()
             row.scale_y=1.22
+            col.operator('mrelay.import_plan',icon='PASTEDOWN')
             row.enabled=bool(st.brief.strip())
             row.operator('mrelay.studio',text='规划中…' if st.busy else '生成计划',icon='PLAY').action='plan'
         if st.status:
@@ -431,7 +432,40 @@ class MR_PT_picture_model(bpy.types.Panel):
             row.operator('mrelay.action',text='新场景打开').action='separate'
 
 
-classes=(MRPreferences,MRStudio,MR_OT_studio,MR_PT_workspace,MR_PT_picture_model)
+
+def import_plan(ctx,text):
+    """Stage data only. Approval and execution use the same path as local plans."""
+    from .. import automation
+    from .compact import decode
+    wm=ctx.window_manager
+    st=wm.mr_studio
+    if automation.active or st.busy or st.proposal or wm.mr_run.queued:
+        raise ValueError('请先处理当前计划')
+    plan=decode(text)
+    plan.update(team=False,demo=False,speed=st.speed,recipient='all',skill='',opinions={})
+    automation.validate(plan)
+    st.origin=ctx.scene.name
+    st.selected='[]'
+    st.session_id=uuid.uuid4().hex
+    wm.mr_run.approvals=''
+    st.proposal=json.dumps(plan,ensure_ascii=False)
+    st.status=f"已导入 {len(plan['model']['parts'])} 件 · 审阅后批准"
+
+
+class MR_OT_import_plan(bpy.types.Operator):
+    bl_idname='mrelay.import_plan'
+    bl_label='粘贴模型计划'
+    bl_description='读取剪贴板的色板与几何阵列 JSON，校验后进入待审批状态'
+    def execute(self,ctx):
+        try:
+            import_plan(ctx,ctx.window_manager.clipboard)
+        except (ValueError,TypeError,OverflowError,RecursionError) as exc:
+            self.report({'ERROR'},str(exc)[:160])
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+classes=(MRPreferences,MRStudio,MR_OT_studio,MR_OT_import_plan,MR_PT_workspace,MR_PT_picture_model)
 
 
 @bpy.app.handlers.persistent
@@ -460,4 +494,3 @@ def unregister():
     del bpy.types.WindowManager.mr_studio
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
-

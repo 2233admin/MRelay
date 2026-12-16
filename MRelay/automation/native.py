@@ -156,6 +156,17 @@ def inspect_pixels(j,path):
     j['visual']=f"亮度 {stats['mean_luminance']:.2f} · {verdict}"
 
 
+def overlap_groups(names):
+    """Bridge limit 120. Each pair, including cross-block pairs, occurs in a request."""
+    if len(names)<=120:
+        if len(names)>1:yield names
+        return
+    from itertools import combinations
+    blocks=[names[i:i+60] for i in range(0,len(names),60)]
+    for first,second in combinations(blocks,2):
+        yield first+second
+
+
 def review(ctx,j):
     names=[o.name for o in j['objects']]
     meshes=[o.name for o in j['objects'] if o.type=='MESH']
@@ -164,8 +175,8 @@ def review(ctx,j):
     steps=[dict(op='measure',args=dict(action='bounds',objects=names))]
     if meshes:
         steps.append(dict(op='measure',args=dict(action='check',objects=meshes)))
-        if len(meshes)>1:
-            steps.append(dict(op='measure',args=dict(action='overlaps',objects=meshes)))
+        for group in overlap_groups(meshes):
+            steps.append(dict(op='measure',args=dict(action='overlaps',objects=group)))
     if j.get('camera'):
         camera=j['camera']
         target=camera.parent if j['plan']['camera']['motion']=='orbit' else camera

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Editable camera rigs, camera cuts and local still previews for Blender."""
 
-from math import atan, pi, radians, sin
+from math import atan, pi, radians, sin, cos, hypot
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -24,6 +24,8 @@ class MR_PG_shots(bpy.types.PropertyGroup):
     margin: FloatProperty(name="留白", subtype='PERCENTAGE', default=12, min=0, max=80)
     travel: FloatProperty(name="推拉 / 横移幅度", subtype='PERCENTAGE', default=40, min=1, max=200)
     reverse: BoolProperty(name="拉远 / 向左", default=False)
+    fit_mesh: BoolProperty(name="按网格紧凑构图",default=False,
+                          description="环绕时按静态网格顶点计算整圈留白，动态变形请关闭")
     focus: BoolProperty(name="对焦主体中心", default=True)
     fstop: FloatProperty(name="光圈 f/", min=0.1, max=128, default=5.6)
     last_preview: StringProperty(name="最近预览", subtype='FILE_PATH', options={'SKIP_SAVE'})
@@ -56,6 +58,30 @@ def _animate(obj, prop, axis, start, end, a, b):
     value[axis] = a
 
 
+def orbit_clearance(ctx,center,frame,opts,limit=250000):
+    """Bound the entire orbit analytically. Skip dense or non-mesh selections."""
+    graph=ctx.evaluated_depsgraph_get()
+    slope_x,slope_y=[abs(v/frame.z)*(1-opts.margin/100) for v in (frame.x,frame.y)]
+    c,s=cos(opts.elevation),sin(opts.elevation)
+    horizontal=hypot(c,1/slope_x)
+    top,bottom=abs(c-s/slope_y),abs(c+s/slope_y)
+    distance=0.
+    for obj in ctx.selected_objects:
+        if obj.type!='MESH' or obj.is_instancer:return None
+        evaluated=obj.evaluated_get(graph)
+        vertices=evaluated.data.vertices
+        limit-=len(vertices)
+        if limit<0 or not vertices:return None
+        matrix=evaluated.matrix_world
+        for v in vertices:
+            x,y,z=matrix@v.co-center
+            r=hypot(x,y)
+            # Maximize camera depth plus signed screen extent over all azimuths.
+            distance=max(distance,r*horizontal+z*s,
+                         r*top+z*(s+c/slope_y),r*bottom+z*(s-c/slope_y))
+    return distance*1.002
+
+
 def create_shot(ctx, mode):
     """Frame the evaluated selection and return an editable camera. No render or cut."""
     if mode not in MODES:
@@ -75,6 +101,8 @@ def create_shot(ctx, mode):
     frame = data.view_frame(scene=scene)[0]
     half_slope = min(abs(frame.x), abs(frame.y)) / abs(frame.z)
     clearance = radius / sin(atan(half_slope * (1 - opts.margin / 100)))
+    if mode=='orbit' and opts.fit_mesh:
+        clearance=orbit_clearance(ctx,center,frame,opts) or clearance
     travel = opts.travel / 100
     distance = clearance * (1 + travel if mode == 'truck' else 1)
     data.clip_start = max(0.00001, min(radius * 0.01, (distance - radius) / 2))
@@ -231,6 +259,7 @@ class MR_PT_shots(bpy.types.Panel):
         box.prop(cfg, "reverse")
         row = box.row(align=True)
         row.prop(cfg, "focus")
+        box.prop(cfg,"fit_mesh")
         (box if narrow else row).prop(cfg, "fstop")
         row = box.row(align=True)
         for mode, label in MODES.items():
@@ -275,4 +304,3 @@ def unregister():
     del bpy.types.Scene.mrelay_shots
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
