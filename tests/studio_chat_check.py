@@ -43,6 +43,13 @@ def start():
     assert simple["camera"]["motion"] == simple["light"]["lighting"] == "keep"
     explicit = dict(simple, action="stage", light={"lighting": "rim"})
     assert plan_from_chat(explicit)["light"]["lighting"] == "rim"
+    assert plan_from_chat(dict(explicit, source="selection", wait_for_result=True)) == plan_from_chat(explicit)
+    try:
+        plan_from_chat(dict(explicit, source="selection", model={"source": "create", "parts": []}))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Conflicting model sources were accepted")
     ctx = bpy.context
     assert not bpy.data.filepath and ctx.selected_objects and not ctx.window_manager.mr_studio.proposal
     with ctx.temp_override(area=next(a for a in ctx.screen.areas if a.type == "VIEW_3D")):

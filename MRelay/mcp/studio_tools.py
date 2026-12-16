@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Studio chat provider. Agent workers never touch Blender or block its timer."""
+import base64
 import json
+import time
+from pathlib import Path
 
 import bpy
 
@@ -33,12 +36,15 @@ TOOLS = {
         dict(op=dict(type="string", enum=sorted(OPS)), args=dict(type="object"),
              describe=dict(type="boolean"), scene_route=dict(type="string", enum=sorted(ROUTES))), ["op"]),
     "mrelay_production": schema("mrelay_production",
-        "Stage a Blender production plan from chat, or check status. For current selection use only "
+        "Stage a Blender production plan from chat, or check status. For current selection use "
         "{action:'stage',source:'selection'}. Camera and light default to keep. For new parts provide "
         "model:{source:'create',parts:[...]}. New parts use XYZ "
         "degrees, full dimensions and linear RGB. No edits until the user approves in 制作计划. "
-        "Tell the user to review there. Do not repeat as direct edits.",
+        "For execution after user approval, set wait_for_result=true on stage to get the actual "
+        "Rust checks and four-view image in this same call. For a draft only, omit it. "
+        "Do not repeat as direct edits. Never claim execution from a pending result.",
         dict(action=dict(type="string", enum=["stage", "status"]), source=dict(type="string", enum=["selection"]),
+             wait_for_result=dict(type="boolean"),
              **{k: v[1] for k, v in crew.ROLES.items()}), ["action"]),
 }
 
@@ -68,10 +74,16 @@ def draw_plan_link(widgets, imgui):
 def plan_from_chat(args):
     """Expand a selection shorthand without discarding custom settings or new parts."""
     data = dict(args)
+    data.pop("wait_for_result", None)
     if data.pop("action", None) != "stage":
         raise ValueError("Use action=stage or status")
-    if data.get("source") == "selection" and "model" not in data:
-        data["model"] = dict(source=data.pop("source"), parts=data.pop("parts", []))
+    if data.get("source") == "selection":
+        if "model" in data:
+            if not isinstance(data["model"], dict) or data["model"].get("source") != "selection":
+                raise ValueError("Conflicting model sources")
+            data.pop("source")
+        else:
+            data["model"] = dict(source=data.pop("source"), parts=data.pop("parts", []))
     if "model" not in data or set(data) - set(crew.ROLES):
         raise ValueError("For selected objects use {action:'stage',source:'selection'}; otherwise provide model")
     if data["model"] == {"source": "selection"}:
@@ -84,7 +96,51 @@ def plan_from_chat(args):
     return data
 
 
-def production(args):
+def production_result(run):
+    if run.result_outcome != "finished":
+        return MCPToolResult(run.status or "制作已停止", is_error=True)
+    folder = Path(run.destination)
+    report = [run.status, run.receipt]
+    images = []
+    audit = folder / "rust.json"
+    if audit.is_file():
+        calls = json.loads(audit.read_text(encoding="utf-8"))
+        report.append("Rust: " + ", ".join(c["tool"] + "/" + c["action"] for c in calls))
+        for entry in calls:
+            if entry["tool"] == "batch":
+                report.append(entry["text"][:1200])
+        for suffix, mime in (("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp")):
+            path = folder / ("angles." + suffix)
+            if path.is_file() and path.stat().st_size <= 8 * 1024 * 1024:
+                images.append(MCPImage(base64.b64encode(path.read_bytes()).decode("ascii"), mime))
+                break
+    if not images:
+        report.append("本次未附四视图，请勿声称已看图。")
+    return MCPToolResult("\n".join(report), images=images)
+
+
+def wait_for_production(plan_id, timeout):
+    deadline = time.monotonic() + max(0, timeout - 1)
+
+    def poll():
+        wm = bpy.context.window_manager
+        st, run = wm.mr_studio, wm.mr_run
+        if run.result_id == plan_id:
+            return production_result(run)
+        job = automation.active
+        if st.session_id != plan_id or (job and job.get("production_id") != plan_id):
+            return MCPToolResult("计划已切换，未返回其他任务的结果。", is_error=True)
+        if not job and not st.proposal:
+            return MCPToolResult("计划已放弃，未执行。", is_error=True)
+        if time.monotonic() >= deadline:
+            state = run.status if job else "待用户审批"
+            return MCPToolResult(f"尚未完成：{state}。请查询进度，不要重复提交。")
+        return None
+
+    return DeferredJob(poll, timeout)
+
+
+def production(args, timeout=120):
     ctx = bpy.context
     wm = ctx.window_manager
     st, run = wm.mr_studio, wm.mr_run
@@ -98,6 +154,8 @@ def production(args):
         run.rust_launch = True
     for area in ctx.screen.areas if ctx.screen else ():
         area.tag_redraw()
+    if args.get("wait_for_result") is True:
+        return wait_for_production(st.session_id, timeout)
     return MCPToolResult(st.status + "。点击聊天里的「审阅制作计划」确认 Rust 执行与复核设置。")
 
 
@@ -196,7 +254,7 @@ class StudioTools:
             limit = 120 if timeout is None else max(0, timeout)
             if name == "mrelay_production":
                 def start():
-                    return production(args)
+                    return production(args, limit)
             else:
                 op, params = args.get("op"), args.get("args", {})
                 describe = args.get("describe") is True

@@ -82,6 +82,8 @@ class MRRun(bpy.types.PropertyGroup):
     approvals: StringProperty(options={'SKIP_SAVE'})
     clean_worker: BoolProperty(name='快速预览（后台跳过用户插件）',default=True)
     receipt: StringProperty(options={'SKIP_SAVE'})
+    result_id: StringProperty(options={'SKIP_SAVE'})
+    result_outcome: StringProperty(options={'SKIP_SAVE'})
     rust_launch: BoolProperty(name='批准时启动本机 Rust（允许编辑）',options={'SKIP_SAVE'})
     rust_texture: StringProperty(name='首件 Poly Haven 纹理 ID',options={'SKIP_SAVE'},maxlen=128)
     rust_uv: BoolProperty(name='新模型 · 智能 UV')
@@ -198,12 +200,13 @@ def start(ctx,plan,animate=True):
         ctx.window.scene=scene
         for ob in linked:ob.select_set(ob in selected)
         if selected:ctx.view_layer.objects.active=selected[0]
-    active=dict(plan=plan,scene=ctx.scene.name,window=ctx.window,folder=folder,steps=steps,index=0,
+    active=dict(production_id=st.session_id,plan=plan,scene=ctx.scene.name,window=ctx.window,folder=folder,steps=steps,index=0,
                 events=[],files=[],paused=False,objects=selected,frame=ctx.scene.frame_current,root=root,
                 revision=1,awaiting=False,brief=st.brief,usd=cfg.usd,preview=cfg.preview)
     active.update(connection)
     active['scene_id']=ctx.scene.session_uid
     cfg.receipt=''
+    cfg.result_id = cfg.result_outcome = ''
     cfg.destination=str(folder)
     cfg.status='等待制作'
     cfg.progress=0
@@ -470,6 +473,8 @@ def step(ctx):
                 lines.append('   ·   '.join(f'{k} × {formats.count(k)}' for k in group if k in formats))
         cfg.receipt='\n'.join(filter(None,lines))
         j['outcome']='finished'
+        cfg.result_id = j['production_id']
+        cfg.result_outcome = j['outcome']
         notify('end',ctx,j)
         log(j,cfg.status)
         active=None
@@ -483,6 +488,8 @@ def stop(ctx,reason):
         try:native.cancel(j,reason)
         except Exception:traceback.print_exc()
         j['outcome']='stopped'
+        ctx.window_manager.mr_run.result_id = j['production_id']
+        ctx.window_manager.mr_run.result_outcome = j['outcome']
         notify('end',ctx,j)
         ctx.window_manager.mr_run.queued=''
         ctx.window_manager.mr_studio.proposal=''
