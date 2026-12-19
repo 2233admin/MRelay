@@ -81,13 +81,15 @@ Windows、Blender 5.3 后台已验证主要文件交换、相机图片与短片�
 
 MRelay 以 GPL-3.0-only 分发。许可见 [LICENSE](MRelay/LICENSE)
 
-## Rust 制作计划（Windows x64）
+## Rust 制作计划（Windows x64 和 Apple 芯片 Mac）
+
+Windows x64 使用随包组件。Apple 芯片 Mac 复用已启用的 [Blender MCP (Rust) 0.5.7](https://github.com/EL4CTEO/rust-blender-mcp/releases/tag/v0.5.7) 扩展。将 `rust-blender-mcp-aarch64-apple-darwin.tar.gz` 解压到 `~/Library/Application Support/rust-blender-mcp/bin/`，保留 `rust-blender-mcp` 和 `libbmcp_bridge.dylib` 在同一目录。也可在启动 Blender 前用 `MRELAY_RUST_BIN` 指定可执行文件的绝对路径。请直接指向二进制文件，连接时会校验它和扩展中的桥接文件。断开 MRelay 后独立扩展继续运行。
 
 在 Blender 5.3 单窗口中选择项目，审批计划时勾选「批准时启动本机 Rust（允许编辑）」。可选智能 UV、逐件 AO 与 GLB。填写 Poly Haven 纹理 ID 会联网下载纹理。只读检查可从 MCP 面板启动，使用结束后在该面板断开。
 
 Python 负责审批、灯光、运镜和 USD。Rust 批量创建几何与材质。超过 200 步、局部视图或至少 8 件且形状尺寸组合数不超过总件数一半时，改用 Blender 本地建模，同形同尺寸部件复用模板并保留独立网格。四视图、曝光检查、后台预览与工具记录位于项目 runs 目录。停止任务会保留已完成的修改和文件。
 
-原生组件来自 [rust-blender-mcp 0.5.7](https://github.com/EL4CTEO/rust-blender-mcp/releases/tag/v0.5.7)，许可见 MRelay/mcp/native/LICENSE。用独立进程运行 blender --factory-startup --python tests/approval_rust.py 验证，成功输出 DONE 并退出。
+原生组件来自 [rust-blender-mcp 0.5.7](https://github.com/EL4CTEO/rust-blender-mcp/releases/tag/v0.5.7)，许可见 MRelay/mcp/native/LICENSE。用独立进程运行 `blender --factory-startup --python tests/approval_rust.py` 验证制作计划，成功输出 `DONE` 并退出。Mac 上请在 `--python` 前加 `--addons bl_ext.user_default.rust_blender_mcp`，让测试窗口加载该扩展。单独测试 Mac 连接可运行 `python3 tests/mac_rust.py /path/to/Blender.app/Contents/MacOS/Blender`。
 
 ## 浮动工作台
 

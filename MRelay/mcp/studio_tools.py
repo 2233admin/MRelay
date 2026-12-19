@@ -280,13 +280,15 @@ def production(args, timeout=120, *, modeling=False):
     plan = plan_from_chat(args)
     studio.stage_plan(ctx, plan, modeling=modeling)
     st.section = "PLAN"
-    if run.use_rust and NAME not in mcp.servers and mcp.rust.EXE.is_file():
-        run.rust_launch = True
+    if NAME not in mcp.servers:
+        run.rust_launch = run.use_rust and not mcp.rust.unavailable()
     for area in ctx.screen.areas if ctx.screen else ():
         area.tag_redraw()
     if args.get("wait_for_result") is True:
         snapshot = selection_snapshot(ctx) if plan["model"]["source"] == "selection" else None
         return wait_for_production(st.session_id, timeout, snapshot)
+    if not run.use_rust or (NAME not in mcp.servers and not run.rust_launch):
+        return MCPToolResult(st.status + "。点击聊天里的「审阅制作计划」确认 Blender 本地制作设置。")
     return MCPToolResult(st.status + "。点击聊天里的「审阅制作计划」确认 Rust 执行与复核设置。")
 
 

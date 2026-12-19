@@ -70,9 +70,9 @@ class MR_OT_mcp(bpy.types.Operator):
             self.layout.label(text='请确认工具不会产生未授权的费用、写操作或敏感信息泄露。')
             self.layout.label(text='仅本次使用，断开、重载项目或手动撤销后失效。请新建对话。')
         elif self.action in ('read','write'):
-            self.layout.label(text='启动本机 Rust 桥接及服务，绑定当前 Blender')
+            self.layout.label(text='使用当前 Blender 的 Rust 扩展' if rust.MAC_ARM else '启动本机 Rust 桥接及服务，绑定当前 Blender')
             self.layout.label(text='只读检查' if self.action=='read' else '允许修改场景、文件和外部资源操作，请先保存副本',icon='ERROR')
-            self.layout.label(text='仅在可信电脑启用，断开时关闭桥接')
+            self.layout.label(text='断开后独立扩展继续运行' if rust.MAC_ARM else '仅在可信电脑启用，断开时关闭桥接')
         elif self.action=='connect':
             self.layout.label(text='确认启动此程序及参数',icon='QUESTION')
             for line in textwrap.wrap(repr(mcp.config.get(self.name)),56):
@@ -156,7 +156,10 @@ class MR_PT_mcp(bpy.types.Panel):
         except ValueError:
             shared=set()
             external=False
-        if rust.EXE.is_file() and rust.NAME not in mcp.servers:
+        reason = rust.unavailable() if rust.NAME not in mcp.servers else ''
+        if reason:
+            ui.label(text=reason, icon='INFO')
+        elif rust.NAME not in mcp.servers:
             ui.prop(ctx.window_manager.mr_run,"clean_worker")
             for mode,label in [('read','Rust · 只读检查'),('write','Rust · 允许编辑')]:
                 op=ui.operator('mrelay.mcp',text=label)
