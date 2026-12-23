@@ -7,6 +7,7 @@ from . import surface_scan
 
 FIX = {
     'coincident': '检查完全重合的三角形，移除重复几何',
+    'z_fighting_risk': '同向表面相距约 1 毫米以内且局部重叠，导出后可能闪烁。检查接缝或将饰面合并到基底',
     'self_crossing': '检查同一对象穿插的面，调整布线或拆分部件',
     'part_crossing': '复核部件间穿插是否为有意装配',
     'islands': '复核独立面片是否应连成连续表面',
@@ -96,7 +97,7 @@ def inspect(ctx, objects, closed=False):
         issue('*', 'budget', 'scene', ['total'])
     report['surface_scan'] = 'skipped_budget' if report['triangles'] >= report['limit_exclusive'] else 'checked'
     if report['surface_scan']=='checked':
-        surface_scan.analyze(rows, issue)
+        surface_scan.analyze(rows, issue, gap=.001 / ctx.scene.unit_settings.scale_length)
         if any(i['code']=='pair_limit' for i in report['issues']):
             report['surface_scan']='incomplete'
     report['passed'] = not any(i['blocking'] for i in report['issues'])
@@ -107,6 +108,8 @@ def summary(r):
     result = '通过' if r['passed'] else '拦截'
     first = next((i for i in r['issues'] if i['blocking']), None)
     detail = first['object'] + ' · ' + first['fix'] if first else f"{len(r['issues'])} 项提醒"
+    if any(i['code']=='z_fighting_risk' for i in r['issues']):
+        detail += ' · 表面可能闪烁'
     return f"几何{result} · {r['triangles']} 三角形 · {detail}"
 
 

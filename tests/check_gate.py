@@ -1,5 +1,6 @@
 import bpy, sys, json, tempfile
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import MRelay
 MRelay.register()
@@ -22,6 +23,47 @@ bpy.ops.mesh.primitive_plane_add()
 plane=ctx.object
 assert check([plane],False)['passed']
 assert not check([plane])['passed']
+
+# A finish may share only part of a floor. Report its two polygon IDs once,
+# without changing the gate or duplicating a coincident-triangle error.
+finish = plane.copy()
+ctx.collection.objects.link(finish)
+
+
+def depth_warnings(x, z, flip=False, reverse=False):
+    finish.location = (x, 0, z)
+    finish.scale.x = -1 if flip else 1
+    report = check([finish, plane] if reverse else [plane, finish], False)
+    risks = [i for i in report['issues'] if i['code'] == 'z_fighting_risk']
+    assert not risks or report['passed']
+    return risks
+
+
+for gap in (0, .001):
+    risk, = depth_warnings(.8, gap)
+    assert risk['count'] == 1 and not risk['blocking']
+    assert risk['samples'] == [[(plane.name, 0), (finish.name, 0)]]
+assert not depth_warnings(2, 0)
+assert not depth_warnings(.8, .01)
+assert not depth_warnings(.8, 0, flip=True)
+assert not depth_warnings(0, 0)
+ctx.scene.unit_settings.scale_length = .01
+assert depth_warnings(.8, .05)  # half a millimetre
+ctx.scene.unit_settings.scale_length = 1
+
+# A large base must not inflate the gap tolerance for a tiny panel.
+plane.scale = (500, 500, 1)
+for reverse in (True, False):
+    assert not depth_warnings(.8, .0015, reverse=reverse)
+    assert depth_warnings(.8, .0005, reverse=reverse)
+plane.scale = (1, 1, 1)
+finish.location = (.8, 0, 0)
+with patch.object(g.surface_scan, '_MAX_NEIGHBOURS', 1):
+    limited = check([plane, finish], False)
+    assert limited['passed'] and limited['surface_scan'] == 'incomplete'
+    assert any(i['code'] == 'pair_limit' and not i['blocking'] for i in limited['issues'])
+bpy.data.objects.remove(finish, do_unlink=True)
+
 with tempfile.TemporaryDirectory() as folder:
     j=dict(mesh_gate=True,mesh_closed=True,folder=Path(folder),objects=[plane])
     try:g.enforce(ctx,j)
@@ -41,7 +83,6 @@ ob=bpy.data.objects.new('bad',mesh)
 ctx.collection.objects.link(ob)
 assert 'multi_face' in {i['code'] for i in check([ob],False)['issues']}
 from MRelay import automation as run
-from unittest.mock import patch
 with tempfile.TemporaryDirectory() as folder:
     bpy.ops.object.select_all(action='DESELECT')
     plane.select_set(True)
