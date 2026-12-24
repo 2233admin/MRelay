@@ -393,14 +393,15 @@ def parse_skill_file(
         raise SkillParseError("SKILL.md exceeds the size limit")
     try:
         raw_bytes = path.read_bytes()
-        text = raw_bytes.decode("utf-8")
+        text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise SkillParseError("SKILL.md must be valid UTF-8") from exc
     except OSError as exc:
         raise SkillParseError(f"Unable to read Skill manifest: {path}") from exc
 
     frontmatter_text, instructions = _split_manifest(text)
-    values = _parse_frontmatter(frontmatter_text)
+    from .....native.skills.compat import prepare, tool_list
+    values = prepare(frontmatter_text, instructions, path.parent.name, _parse_frontmatter, SkillParseError)
     name = _require_string(
         values,
         "name",
@@ -428,7 +429,7 @@ def parse_skill_file(
         maximum=MAX_COMPATIBILITY_LENGTH,
     )
     metadata = _validate_metadata(values.get("metadata"))
-    allowed_tools = _parse_allowed_tools(values.get("allowed-tools"))
+    allowed_tools = tool_list(values.get("allowed-tools", ""), SkillParseError)
     known_fields = {
         "name",
         "description",

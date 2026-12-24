@@ -186,7 +186,7 @@ class StudioShell:
         # Theme production is temporarily hidden; leave an old selection usable.
         if self.app.active_panel == AIStudioPanelType.THEME_GENERATION:
             self.app.select_active_panel(AIStudioPanelType.AI_AGENT)
-        if self.app.scene_mode and not self.app._local_reference_composer_only:
+        if (self.app.scene_mode or not get_pref().mr_show_chat) and not self.app._local_reference_composer_only:
             self.win_rect = (0.0, 0.0, 0.0, 0.0)
             return
         margins = self.app.panel_margins

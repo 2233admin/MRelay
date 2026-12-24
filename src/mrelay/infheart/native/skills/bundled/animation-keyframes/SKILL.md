@@ -1,0 +1,36 @@
+---
+name: animation-keyframes
+description: "检查动作、插值、帧区间与关键帧。可使用镜头面板和 Blender 动画编辑器。"
+license: GPL-3.0-only
+metadata:
+  display_name: "动画与关键帧"
+---
+
+<!-- Tripo InfHeartOS src/studio/agent/bundled_skills/animation-keyframes/SKILL.md | MRelay 2026-12-14: localized interface and adapted workflow -->
+
+# 动画与关键帧
+
+检查动作、插值、帧区间与关键帧。可使用镜头面板和 Blender 动画编辑器。
+
+只使用当前会话真实可用且获授权的工具。下文的上游工具名描述操作意图，缺少接口时给出 Blender 手工步骤。不要声称已执行未经核验的操作。
+
+# Animation Keyframes
+
+Inspect the existing animation, edit keyframes through the F-Curve API in one bounded batch, then scrub to verify.
+
+
+## Workflow
+
+1. `get_animation_summary` to learn fps, frame range and which objects already animate; `get_object_detail_summary` for the current transform of the target.
+2. `get_keyframes` for the object you will edit; note existing frames, data paths and interpolation so new keys blend with them.
+3. Convert the request into frames and native units: seconds x fps = frame; degrees x pi / 180 = radians for `rotation_euler`; scale and location are plain floats in Blender units.
+4. `edit_keyframes` once with the whole plan. Use `index: -1` with a 3-value list to key a full vector, or one `index` with a number for a single axis.
+5. Verify: `get_keyframes` for structure, then `jump_to_frame` to two or three key frames and `get_clean_view3d_as_image` (or `verify_scene_contract` transform criteria) to confirm poses. Restore the frame the user was on when done.
+
+## Rules
+
+- Values are always native units; never send degrees into `rotation_euler`. Say the conversion you applied in your report.
+- Keying a value at a frame does not move the object now; a subsequent `jump_to_frame` shows the result. Do not "fix" the current transform with scene edits unless the user asked for a static change.
+- Prefer editing existing F-Curves over deleting and recreating them; keep the user's easing unless asked to change it.
+- Object data animation (shape keys, camera focal length, light energy) and NLA / drivers are reported but not edited by these tools; use `run_python` for those and say so.
+- Every batch is one undo step; a single Ctrl+Z reverts the whole batch.

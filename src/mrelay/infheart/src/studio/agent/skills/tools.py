@@ -32,9 +32,13 @@ class SkillTools:
     def handles(tool_name: str) -> bool:
         return tool_name in SKILL_TOOL_NAMES
 
+    def _model_skills(self):
+        return [d for d in self.registry.definitions()
+                if not d.extra_fields.get("disable-model-invocation", False)]
+
     def _catalog(self) -> tuple[str, int]:
         definitions = sorted(
-            self.registry.definitions(),
+            self._model_skills(),
             key=lambda skill: skill.identifier,
         )
         budget = self.registry.catalog_max_chars
@@ -68,7 +72,7 @@ class SkillTools:
         return prefix + "".join(lines).rstrip(), omitted
 
     def get_openai_tools(self, _session=None) -> list[dict]:
-        definitions = self.registry.definitions()
+        definitions = self._model_skills()
         has_active_skills = bool(getattr(_session, "active_skills", ()))
         if not definitions and not has_active_skills:
             return []
@@ -93,7 +97,8 @@ class SkillTools:
                                 "description": (
                                     "Exact Skill identifier from the catalog or skill_search."
                                 ),
-                            }
+                            },
+                            "arguments": {"type": "string", "description": "Optional Skill arguments."}
                         },
                         "required": ["name"],
                         "additionalProperties": False,
@@ -131,7 +136,7 @@ class SkillTools:
         ]
         if not definitions:
             tools.pop(0)
-        if omitted:
+        if definitions:
             tools.append(
                 {
                     "type": "function",
@@ -203,7 +208,8 @@ class SkillTools:
         return value
 
     @staticmethod
-    def render_skill(definition: SkillDefinition) -> str:
+    def render_skill(definition: SkillDefinition, arguments: str = "") -> str:
+        from .....native.skills.compat import expand_body
         resources = "\n".join(
             f"- {item.path} ({item.category}, {item.size} bytes)"
             for item in definition.resources
@@ -221,7 +227,7 @@ class SkillTools:
         return (
             f'<skill name="{definition.identifier}" source="{definition.source}" '
             f'hash="{definition.content_hash}">\n'
-            f"{definition.instructions}\n"
+            f"{expand_body(definition, arguments)}\n"
             "</skill>\n\n"
             "Bundled resources (read only when needed with skill_read_resource):\n"
             f"{resources}\n\n"
@@ -233,7 +239,12 @@ class SkillTools:
     def _load(self, session, arguments: dict) -> MCPToolResult:
         name = self._require_text(arguments, "name")
         definition = self.registry.resolve(name)
-        content = self.render_skill(definition)
+        if definition.extra_fields.get("disable-model-invocation", False):
+            return MCPToolResult("This Skill requires explicit user invocation.", is_error=True)
+        args = arguments.get("arguments", "")
+        if not isinstance(args, str):
+            raise ValueError("Skill arguments must be text")
+        content = self.render_skill(definition, args)
         if session is not None and hasattr(session, "activate_skill"):
             existing = (
                 session.active_skill_for(definition)
@@ -336,7 +347,7 @@ class SkillTools:
         )
         tokens = tuple(item for item in query.casefold().split() if item)
         matches: list[tuple[int, SkillDefinition]] = []
-        for definition in self.registry.definitions():
+        for definition in self._model_skills():
             haystack = (
                 f"{definition.identifier} {definition.name} {definition.description}"
             ).casefold()

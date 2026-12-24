@@ -832,7 +832,7 @@ class HistoryPanel:
         self._active_tab: BenchFilter = None
         self._view_mode: int = 0
         self._view_mode_wheel = 0.0
-        self._content_view = "history"
+        self._content_view = "assets" if get_pref().mr_assets_first else "history"
         self._asset_tab_hover_started = 0.0
         self._asset_drag_previous_view = None
         self._asset_snapshot_token = None

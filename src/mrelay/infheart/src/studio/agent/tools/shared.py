@@ -40,7 +40,8 @@ class SessionToolProvider(Protocol):
 class SharedToolCatalog:
     def __init__(self, scene: BlenderSceneTools | None, generation: GenerationTools | None,
                  providers: tuple[SessionToolProvider | None, ...], development: SessionToolProvider | None,
-                 training: SessionToolProvider, themes: SessionToolProvider) -> None:
+                 training: SessionToolProvider, themes: SessionToolProvider, skill_registry=None) -> None:
+        self.skill_registry = skill_registry
         self.scene = scene
         self.providers = tuple(provider for provider in providers if provider is not None)
         self.generation = generation
@@ -49,6 +50,13 @@ class SharedToolCatalog:
         self.themes = themes
 
     def schemas(self, session: Session) -> list[dict]:
+        tools = self._session_tools(session)
+        if self.skill_registry is None:
+            return tools
+        from .....native.mcp.turn_catalog import TurnCatalog
+        return TurnCatalog.offered(tools, session, self.skill_registry, scope(session))
+
+    def _session_tools(self, session: Session) -> list[dict]:
         bound = scope(session)
         if bound and bound["kind"] == training_scope.TRAINING_SCOPE:
             if training_scope.model_submission_error(session):

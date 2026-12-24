@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "lookdev-lighting",
+  "name": "材质与灯光",
+  "description": "用于材质响应、灯光、曝光、高光和对比评审的指令。",
+  "commands": [
+    {
+      "id": "inspect-lookdev",
+      "name": "检查材质灯光",
+      "prompt": "检查选定资产、材质、纹理路径、UV、色彩空间、渲染引擎、世界、灯光、相机、曝光和色彩管理。编辑前区分材质缺陷、灯光缺陷和几何缺陷。",
+      "mode": "insert",
+      "skill_ref": "material-authoring",
+      "translations": {
+        "zh_HANS": {
+          "name": "检查材质灯光",
+          "prompt": "检查选定资产、材质、纹理路径、UV、色彩空间、渲染引擎、世界、灯光、相机、曝光和色彩管理。编辑前区分材质缺陷、灯光缺陷和几何缺陷。"
+        }
+      }
+    },
+    {
+      "id": "create-pbr-material",
+      "name": "创建 PBR 材质",
+      "prompt": "使用最简单且物理连贯的 Principled 节点图创建或优化所需 PBR 材质。匹配真实尺度、纹理色彩空间、粗糙度与反射、法线或置换处理和导出要求；未经确认不替换共享材质。",
+      "mode": "insert",
+      "skill_ref": "material-authoring",
+      "translations": {
+        "zh_HANS": {
+          "name": "创建 PBR 材质",
+          "prompt": "使用最简单且物理连贯的 Principled 节点图创建或优化所需 PBR 材质。匹配真实尺度、纹理色彩空间、粗糙度与反射、法线或置换处理和导出要求；未经确认不替换共享材质。"
+        }
+      }
+    },
+    {
+      "id": "setup-key-light",
+      "name": "设置主光",
+      "prompt": "为已批准氛围建立主要光照方向和主光源。使用最少必要灯光，保护形体可读性和材质响应，分组并命名新灯光，在添加补光或强调光前先渲染低成本预览。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "设置主光",
+          "prompt": "为已批准氛围建立主要光照方向和主光源。使用最少必要灯光，保护形体可读性和材质响应，分组并命名新灯光，在添加补光或强调光前先渲染低成本预览。"
+        }
+      }
+    },
+    {
+      "id": "balance-exposure",
+      "name": "平衡曝光",
+      "prompt": "依次通过灯光能量、世界强度、相机曝光和色彩管理平衡曝光与反差。检查高光溢出、黑位压死、中间调分离、雾深和显示变换；不要用曝光掩盖材质错误。",
+      "mode": "insert",
+      "skill_ref": "render-troubleshooting",
+      "translations": {
+        "zh_HANS": {
+          "name": "平衡曝光",
+          "prompt": "依次通过灯光能量、世界强度、相机曝光和色彩管理平衡曝光与反差。检查高光溢出、黑位压死、中间调分离、雾深和显示变换；不要用曝光掩盖材质错误。"
+        }
+      }
+    },
+    {
+      "id": "shape-highlights",
+      "name": "塑造高光",
+      "prompt": "塑造反射和高光以描述形体。有意调整发光体尺寸、角度、距离、遮光板、反光板、粗糙度和相机关系；移除随机亮斑，并验证关键边缘与背景分离。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "塑造高光",
+          "prompt": "塑造反射和高光以描述形体。有意调整发光体尺寸、角度、距离、遮光板、反光板、粗糙度和相机关系；移除随机亮斑，并验证关键边缘与背景分离。"
+        }
+      }
+    },
+    {
+      "id": "compare-lookdev",
+      "name": "对比材质灯光",
+      "prompt": "渲染条件一致的低成本对比预览，并依据已批准参考评估明度分组、色彩关系、材质识别、光照方向、空间深度、焦点层级和剩余不确定性。只修改证据支持的最大差异。",
+      "mode": "insert",
+      "skill_ref": "material-authoring",
+      "translations": {
+        "zh_HANS": {
+          "name": "对比材质灯光",
+          "prompt": "渲染条件一致的低成本对比预览，并依据已批准参考评估明度分组、色彩关系、材质识别、光照方向、空间深度、焦点层级和剩余不确定性。只修改证据支持的最大差异。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "材质与灯光",
+      "description": "用于材质响应、灯光、曝光、高光和对比评审的指令。"
+    }
+  }
+}

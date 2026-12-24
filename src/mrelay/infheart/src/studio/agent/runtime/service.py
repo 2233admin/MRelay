@@ -474,6 +474,8 @@ class AgentService(SquadRuntime):
             workspace_root_for=self._workspace_root_for,
             project_writer=write_project_memory,
         )
+        from .....native.mcp.studio_tools import StudioTools
+        studio_tools = StudioTools(self.config.blender_tools_enabled, coding_approval)
         self.tools = AgentToolRouter(
             self.mcp,
             SkillTools(self.skills),
@@ -493,7 +495,7 @@ class AgentService(SquadRuntime):
                 else None
             ),
             forma=self.forma,
-            builds=tuple(provider for provider in (self.build_placeholders, self.background_builds, self.scene_build)
+            builds=tuple(provider for provider in (self.build_placeholders, self.background_builds, self.scene_build, studio_tools)
                          if provider is not None),
             computer=None,  # MRelay: no desktop control
             coding_approval=coding_approval,
@@ -2862,7 +2864,7 @@ class AgentService(SquadRuntime):
         skills = self.__dict__.get("skills")
         invocation = parse_explicit_skill_invocation(text, skills) if skills is not None and text else None
         if invocation is not None:
-            parts.append(SkillTools.render_skill(invocation.definition))
+            parts.append(SkillTools.render_skill(invocation.definition, invocation.remaining_text))
         return "\n\n".join(parts), digest
 
     def start_external_hero(self, session: Session, message: Message, cancel: threading.Event) -> None:
@@ -2963,7 +2965,7 @@ class AgentService(SquadRuntime):
         invocation = parse_explicit_skill_invocation(text, self.skills)
         if invocation is None:
             return text
-        content = SkillTools.render_skill(invocation.definition)
+        content = SkillTools.render_skill(invocation.definition, invocation.remaining_text)
         try:
             activated = session.activate_skill(
                 invocation.definition,

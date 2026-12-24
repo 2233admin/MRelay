@@ -182,9 +182,17 @@ class AgentToolTurn:
         self._cancel = cancel
         # Subagents an earlier run left running or unread (it paused for a question) are waited for too.
         self._pending_subagent_ids: dict[str, None] = dict.fromkeys(router._subagents.unreported_ids(session))
+        from .....native.mcp.turn_catalog import TurnCatalog
+        self._catalog = TurnCatalog()
 
     def get_openai_tools(self) -> list[dict]:
-        return self._router.get_openai_tools(self._session)
+        tools = self._router.get_openai_tools(self._session)
+        denied = self._catalog.denied(self._session, self._router._skills.registry)
+        tools = [t for t in tools if t["function"]["name"] not in denied]
+        if is_scoped(self._session) or _tool_scope(self._session):
+            return tools
+        return self._catalog.schemas(tools, self._session, self._router._skills.registry,
+                                     self.has_pending_subagents)
 
     def is_concurrent_safe(self, tool_name: str) -> bool:
         return self._router.is_concurrent_safe(self._session, tool_name)
@@ -205,6 +213,12 @@ class AgentToolTurn:
         timeout: float | None = 120.0,
     ) -> MCPToolResult:
         try:
+            if tool_name in self._catalog.denied(self._session, self._router._skills.registry):
+                return MCPToolResult("Tool disabled by an active Skill.", is_error=True)
+            if tool_name == "mrelay_find_tools" and self._catalog.available:
+                if self.cancelled:
+                    return MCPToolResult("Cancelled.", is_error=True)
+                return MCPToolResult(self._catalog.discover(arguments_json))
             # Approvals file under the root chat's permissions; this names the asking session.
             with approvals_from(self._session.id):
                 result = self._router.call(
@@ -330,7 +344,8 @@ class AgentToolRouter:
         # memories with the same tools (and the same approval cards) as the built-in Agent.
         self.shared = SharedToolCatalog(blender_scene, generation,
                                         (attachments, forma, *self._builds, skills, memory, notifications, guide, demo),
-                                        development=blender_dev, training=self._training, themes=self._themes)
+                                        development=blender_dev, training=self._training, themes=self._themes,
+                                        skill_registry=self._skills.registry)
 
     def _generation_routing_mode(self, generation_type: str) -> str:
         if self._generation is None:
@@ -352,6 +367,11 @@ class AgentToolRouter:
         return self._attachment_approval
 
     def get_openai_tools(self, session: Session) -> list[dict]:
+        from .....native.mcp.turn_catalog import TurnCatalog
+        return TurnCatalog.offered(self._session_tools(session), session, self._skills.registry,
+                                   is_scoped(session) or _tool_scope(session))
+
+    def _session_tools(self, session: Session) -> list[dict]:
         if (_tool_scope(session) or {}).get("kind") == theme_scope.KIND:
             allowed = theme_scope.names(session.tool_scope)
             providers = (self._themes, self._generation)
@@ -473,12 +493,22 @@ class AgentToolRouter:
             ]
         return tools
 
+    @staticmethod
+    def _lookup(tools, raw):
+        from .....native.mcp.turn_catalog import TurnCatalog
+        try:
+            return MCPToolResult(TurnCatalog.lookup(tools, raw))
+        except (TypeError, ValueError) as exc:
+            return MCPToolResult(str(exc), is_error=True)
+
     def call_shared(self, session: Session, name: str, arguments: str, cancel: threading.Event,
                     *, timeout: float | None) -> MCPToolResult:
         if cancel.is_set() or not self.shared.offers(session, name):
             return MCPToolResult("This Blender tool is unavailable in the current conversation.", is_error=True)
         if not self.shared.owns_generation(session, name, arguments):
             return MCPToolResult("Choose a generation task submitted by this conversation.", is_error=True)
+        if name == "mrelay_find_tools":
+            return self._lookup(self.shared.schemas(session), arguments)
         with approvals_from(session.id):
             return self.call(session, name, arguments, cancel, timeout=timeout)
 
@@ -552,6 +582,13 @@ class AgentToolRouter:
         *,
         timeout: float | None = 120.0,
     ) -> MCPToolResult:
+        from .....native.mcp.turn_catalog import TurnCatalog
+        if tool_name in TurnCatalog.denied(session, self._skills.registry):
+            return MCPToolResult("Tool disabled by an active Skill.", is_error=True)
+        if tool_name == "mrelay_find_tools":
+            if cancel.is_set():
+                return MCPToolResult("Cancelled.", is_error=True)
+            return self._lookup(self.get_openai_tools(session), arguments_json)
         if is_scoped(session):
             if (scope(session).get("kind") == theme_scope.KIND and tool_name in theme_scope.GENERATORS.values()):
                 # External executors may issue parallel MCP requests. Never hold

@@ -1,0 +1,203 @@
+{
+  "schema": 1,
+  "kind": "workflow",
+  "id": "scene-pipeline",
+  "name": "场景制作",
+  "description": "规划场景、准备参考、生成选定本地资产、搭建世界、建立材质灯光并执行独立评审。",
+  "goal": "根据用户想法或参考创建连贯、可编辑且经过验证的 Blender 场景。",
+  "default_team_id": "scene-production-crew",
+  "stages": [
+    {
+      "name": "定义场景目标",
+      "goal": "检查当前场景、用户需求、附件和生成历史；产出边界明确的场景计划、假设、验收标准和资源需求。",
+      "confirmation_required": true,
+      "id": "scene-brief",
+      "required_tags": [
+        "analysis"
+      ],
+      "preferred_tags": [
+        "scene-planning"
+      ],
+      "input_types": [
+        "brief",
+        "reference",
+        "scene"
+      ],
+      "output_types": [
+        "scene-plan",
+        "acceptance-checks"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "lead"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "定义场景目标",
+          "goal": "检查当前场景、用户需求、附件和生成历史；产出边界明确的场景计划、假设、验收标准和资源需求。"
+        }
+      }
+    },
+    {
+      "name": "准备视觉参考",
+      "goal": "评估已有参考，并准备能明确布局、尺度、区域、主要资产、光照方向和视觉语言的可用场景参考；需要新图像时遵循正常生成授权。",
+      "confirmation_required": true,
+      "id": "reference-design",
+      "required_tags": [
+        "scene-reference"
+      ],
+      "preferred_tags": [
+        "worldbuilding"
+      ],
+      "input_types": [
+        "scene-plan",
+        "reference"
+      ],
+      "output_types": [
+        "reference-board"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "specialist"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "准备视觉参考",
+          "goal": "评估已有参考，并准备能明确布局、尺度、区域、主要资产、光照方向和视觉语言的可用场景参考；需要新图像时遵循正常生成授权。"
+        }
+      }
+    },
+    {
+      "name": "拆分并生成资产",
+      "goal": "将参考拆成优先级清单，分清复用、程序构建和待制作资产，记录来源与验收条件。",
+      "confirmation_required": true,
+      "id": "asset-production",
+      "required_tags": [
+        "asset-generation"
+      ],
+      "preferred_tags": [
+        "asset-planning",
+        "local-assets"
+      ],
+      "input_types": [
+        "scene-plan",
+        "reference-board"
+      ],
+      "output_types": [
+        "asset-catalog",
+        "generated-assets"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "拆分并生成资产",
+          "goal": "将参考拆成优先级清单，分清复用、程序构建和待制作资产，记录来源与验收条件。"
+        }
+      }
+    },
+    {
+      "name": "搭建场景",
+      "goal": "载入已批准且成功的资产，并从白盒推进到可编辑装配。先建立地形、区域、路线、尺度、地标、源资产—实例关系和地形感知放置，再处理局部细节。",
+      "confirmation_required": true,
+      "id": "world-assembly",
+      "required_tags": [
+        "scene-assembly"
+      ],
+      "preferred_tags": [
+        "environment-design",
+        "worldbuilding"
+      ],
+      "input_types": [
+        "scene-plan",
+        "asset-catalog",
+        "generated-assets"
+      ],
+      "output_types": [
+        "scene"
+      ],
+      "role_count": 2,
+      "required_slots": [
+        "worker",
+        "specialist"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "搭建场景",
+          "goal": "载入已批准且成功的资产，并从白盒推进到可编辑装配。先建立地形、区域、路线、尺度、地标、源资产—实例关系和地形感知放置，再处理局部细节。"
+        }
+      }
+    },
+    {
+      "name": "建立场景视觉",
+      "goal": "创建连贯基础材质、世界灯光、主光方向、镜头可读的明暗层级和低成本总览预览，同时保持资产可编辑性和视觉一致性。",
+      "confirmation_required": true,
+      "id": "scene-lookdev",
+      "required_tags": [
+        "lookdev-lighting"
+      ],
+      "preferred_tags": [
+        "materials",
+        "lighting"
+      ],
+      "input_types": [
+        "scene"
+      ],
+      "output_types": [
+        "render-preview",
+        "lit-scene"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "specialist"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "建立场景视觉",
+          "goal": "创建连贯基础材质、世界灯光、主光方向、镜头可读的明暗层级和低成本总览预览，同时保持资产可编辑性和视觉一致性。"
+        }
+      }
+    },
+    {
+      "name": "评审场景",
+      "goal": "依据验收标准独立验证构图、尺度、地形接触、路线连通、资产完整与来源、材质灯光可读性、可编辑性、性能和交付阻塞。",
+      "confirmation_required": true,
+      "id": "scene-review",
+      "required_tags": [
+        "review"
+      ],
+      "preferred_tags": [
+        "scene-validation",
+        "quality"
+      ],
+      "input_types": [
+        "scene",
+        "render-preview"
+      ],
+      "output_types": [
+        "report",
+        "acceptance-decision"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "reviewer"
+      ],
+      "review_required": true,
+      "translations": {
+        "zh_HANS": {
+          "name": "评审场景",
+          "goal": "依据验收标准独立验证构图、尺度、地形接触、路线连通、资产完整与来源、材质灯光可读性、可编辑性、性能和交付阻塞。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "场景制作",
+      "description": "规划场景、准备参考、生成选定本地资产、搭建世界、建立材质灯光并执行独立评审。",
+      "goal": "根据用户想法或参考创建连贯、可编辑且经过验证的 Blender 场景。"
+    }
+  }
+}

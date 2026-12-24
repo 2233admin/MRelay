@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "kind": "workflow",
+  "id": "production-review",
+  "name": "规划与交付复核",
+  "description": "依照需求、制作、复核三个阶段组织任务。",
+  "goal": "由匹配的角色团队完成用户指定的 Blender 任务。",
+  "default_team_id": "atelier-core",
+  "stages": [
+    {
+      "name": "理解目标",
+      "goal": "将简报转化为具体计划和验收检查项。",
+      "confirmation_required": true,
+      "id": "understand",
+      "required_tags": [
+        "analysis"
+      ],
+      "input_types": [
+        "brief"
+      ],
+      "output_types": [
+        "plan"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "lead"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "理解目标",
+          "goal": "将简报转化为具体计划和验收检查项。"
+        }
+      }
+    },
+    {
+      "name": "执行工作",
+      "goal": "通过可逆的 Blender 修改执行已批准计划。",
+      "confirmation_required": true,
+      "id": "execute",
+      "required_tags": [
+        "execution"
+      ],
+      "input_types": [
+        "plan"
+      ],
+      "output_types": [
+        "result"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "执行工作",
+          "goal": "通过可逆的 Blender 修改执行已批准计划。"
+        }
+      }
+    },
+    {
+      "name": "审查结果",
+      "goal": "根据简报验证结果并报告任何阻塞项。",
+      "confirmation_required": true,
+      "id": "review",
+      "required_tags": [
+        "review"
+      ],
+      "input_types": [
+        "result"
+      ],
+      "output_types": [
+        "report"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "reviewer"
+      ],
+      "review_required": true,
+      "translations": {
+        "zh_HANS": {
+          "name": "审查结果",
+          "goal": "根据简报验证结果并报告任何阻塞项。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "规划与交付复核",
+      "description": "依照需求、制作、复核三个阶段组织任务。",
+      "goal": "由匹配的角色团队完成用户指定的 Blender 任务。"
+    }
+  }
+}

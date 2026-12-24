@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "team",
+  "id": "scene-production-crew",
+  "name": "场景创作团队",
+  "description": "负责规划、参考、本地资产、环境搭建、材质灯光和独立评审的分阶段三维场景团队。",
+  "goal": "将想法或参考转化为连贯、可编辑且经过验证的 Blender 场景。",
+  "coordination_mode": "sequential",
+  "members": [
+    {
+      "role_id": "brief-analyst",
+      "slot": "lead",
+      "stage_ids": [
+        "scene-brief"
+      ]
+    },
+    {
+      "role_id": "scene-builder",
+      "slot": "worker",
+      "stage_ids": [
+        "reference-design",
+        "asset-production",
+        "world-assembly"
+      ]
+    },
+    {
+      "role_id": "environment-designer",
+      "slot": "specialist",
+      "stage_ids": [
+        "world-assembly"
+      ]
+    },
+    {
+      "role_id": "lookdev-lighting-artist",
+      "slot": "specialist",
+      "stage_ids": [
+        "scene-lookdev"
+      ]
+    },
+    {
+      "role_id": "quality-reviewer",
+      "slot": "reviewer",
+      "stage_ids": [
+        "scene-review"
+      ]
+    }
+  ],
+  "enabled": true,
+  "translations": {
+    "zh_HANS": {
+      "name": "场景创作团队",
+      "description": "负责规划、参考、本地资产、环境搭建、材质灯光和独立评审的分阶段三维场景团队。",
+      "goal": "将想法或参考转化为连贯、可编辑且经过验证的 Blender 场景。"
+    }
+  }
+}

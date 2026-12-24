@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "product-render",
+  "name": "产品渲染",
+  "description": "用于产品准备、灯光、取景和渲染评审的受控指令。",
+  "commands": [
+    {
+      "id": "define-product-shot",
+      "name": "定义产品镜头",
+      "prompt": "根据当前模型和参考定义目标产品镜头：受众、图像用途、氛围、所需视角、宽高比、背景、视觉层级和验收标准。暂不修改场景。",
+      "mode": "insert",
+      "skill_ref": "product-rendering",
+      "translations": {
+        "zh_HANS": {
+          "name": "定义产品镜头",
+          "prompt": "根据当前模型和参考定义目标产品镜头：受众、图像用途、氛围、所需视角、宽高比、背景、视觉层级和验收标准。暂不修改场景。"
+        }
+      }
+    },
+    {
+      "id": "prepare-product",
+      "name": "准备产品模型",
+      "prompt": "非破坏性检查并准备产品。验证尺度、变换、法线、可见几何、材质槽、命名、轴心和接触面；将布景修改放入专用集合并保留源模型。",
+      "mode": "insert",
+      "skill_ref": "product-rendering",
+      "translations": {
+        "zh_HANS": {
+          "name": "准备产品模型",
+          "prompt": "非破坏性检查并准备产品。验证尺度、变换、法线、可见几何、材质槽、命名、轴心和接触面；将布景修改放入专用集合并保留源模型。"
+        }
+      }
+    },
+    {
+      "id": "build-product-material",
+      "name": "制作产品材质",
+      "prompt": "根据参考制作或修正选定产品材质。保留已批准材质，使用物理连贯的 Principled 参数，检查纹理色彩空间和真实尺度，并在艺术灯光前先用中性灯光预览。",
+      "mode": "insert",
+      "skill_ref": "material-authoring",
+      "translations": {
+        "zh_HANS": {
+          "name": "制作产品材质",
+          "prompt": "根据参考制作或修正选定产品材质。保留已批准材质，使用物理连贯的 Principled 参数，检查纹理色彩空间和真实尺度，并在艺术灯光前先用中性灯光预览。"
+        }
+      }
+    },
+    {
+      "id": "setup-studio-light",
+      "name": "搭建影棚灯光",
+      "prompt": "创建克制的影棚灯光。先建立主光和高光形状，仅在控制反差时添加补光，再按需加入轮廓光或背景分离。保持灯光命名、分组且易于调节。",
+      "mode": "insert",
+      "skill_ref": "product-rendering",
+      "translations": {
+        "zh_HANS": {
+          "name": "搭建影棚灯光",
+          "prompt": "创建克制的影棚灯光。先建立主光和高光形状，仅在控制反差时添加补光，再按需加入轮廓光或背景分离。保持灯光命名、分组且易于调节。"
+        }
+      }
+    },
+    {
+      "id": "frame-product-camera",
+      "name": "构图产品镜头",
+      "prompt": "为已批准视角构图当前产品相机。联合选择焦距和距离，保护产品比例和有意保留的垂直线，明确设置裁剪与焦点，并验证缩略图尺寸下的可读性。",
+      "mode": "insert",
+      "skill_ref": "product-rendering",
+      "translations": {
+        "zh_HANS": {
+          "name": "构图产品镜头",
+          "prompt": "为已批准视角构图当前产品相机。联合选择焦距和距离，保护产品比例和有意保留的垂直线，明确设置裁剪与焦点，并验证缩略图尺寸下的可读性。"
+        }
+      }
+    },
+    {
+      "id": "render-review",
+      "name": "渲染并评审",
+      "prompt": "按交付宽高比渲染低成本预览，并检查轮廓、比例、接触阴影、高光流向、材质区分、曝光、背景和噪点。只做少量针对性修正；未经批准不要启动高成本最终渲染。",
+      "mode": "insert",
+      "skill_ref": "product-rendering",
+      "translations": {
+        "zh_HANS": {
+          "name": "渲染并评审",
+          "prompt": "按交付宽高比渲染低成本预览，并检查轮廓、比例、接触阴影、高光流向、材质区分、曝光、背景和噪点。只做少量针对性修正；未经批准不要启动高成本最终渲染。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "产品渲染",
+      "description": "用于产品准备、灯光、取景和渲染评审的受控指令。"
+    }
+  }
+}

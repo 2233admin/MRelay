@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "scene-replication",
+  "name": "参考场景重建",
+  "description": "以参考为核心生成场景图、拆分元素、创建本地资产并匹配最终构图的指令。",
+  "commands": [
+    {
+      "id": "interpret-recreation-brief",
+      "name": "解读重建需求",
+      "prompt": "解读用户的参考场景重建需求。明确场面时刻、必须匹配的主体与关系、现有参考、相机与镜头感觉、深度层、灯光、色板、尺度假设、目标输出和验收标准。暂不修改 Blender。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "解读重建需求",
+          "prompt": "解读用户的参考场景重建需求。明确场面时刻、必须匹配的主体与关系、现有参考、相机与镜头感觉、深度层、灯光、色板、尺度假设、目标输出和验收标准。暂不修改 Blender。"
+        }
+      }
+    },
+    {
+      "id": "generate-scene-image",
+      "name": "生成场景图",
+      "prompt": "检查参考图是否足以确定机位、主体、前后层次和光照，给出缺失画面的制作要求。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "生成场景图",
+          "prompt": "检查参考图是否足以确定机位、主体、前后层次和光照，给出缺失画面的制作要求。"
+        }
+      }
+    },
+    {
+      "id": "split-scene-elements",
+      "name": "拆分可见元素",
+      "prompt": "按已确认的参考拆分可见资产，记录尺寸、数量、优先级、来源、可复用项与缺失项。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "拆分可见元素",
+          "prompt": "按已确认的参考拆分可见资产，记录尺寸、数量、优先级、来源、可复用项与缺失项。"
+        }
+      }
+    },
+    {
+      "id": "prepare-element-images",
+      "name": "准备元素图像",
+      "prompt": "为每个已批准元素创建或优化一张可用参考图。尽可能保留完整物体，使用一致视角和尺度参照，移除无关干扰，并保留裁切到场景的映射。不要把多个独立资产合并在一张裁切图中。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "准备元素图像",
+          "prompt": "为每个已批准元素创建或优化一张可用参考图。尽可能保留完整物体，使用一致视角和尺度参照，移除无关干扰，并保留裁切到场景的映射。不要把多个独立资产合并在一张裁切图中。"
+        }
+      }
+    },
+    {
+      "id": "prepare-model-assets",
+      "name": "生成本地资产",
+      "prompt": "整理每个可见物体的参考、尺寸和来源，按优先级给出建模建议及首件验收条件。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "生成本地资产",
+          "prompt": "整理每个可见物体的参考、尺寸和来源，按优先级给出建模建议及首件验收条件。"
+        }
+      }
+    },
+    {
+      "id": "load-model-assets",
+      "name": "载入本地资产",
+      "prompt": "核对已批准的三维输出文件及任务编号，检查对象类型、已有引用和模型尺度，标记需导入的资产。",
+      "mode": "insert",
+      "skill_ref": "ai-studio-asset-loader",
+      "translations": {
+        "zh_HANS": {
+          "name": "载入本地资产",
+          "prompt": "核对已批准的三维输出文件及任务编号，检查对象类型、已有引用和模型尺度，标记需导入的资产。"
+        }
+      }
+    },
+    {
+      "id": "place-assets-to-reference",
+      "name": "按参考摆放资产",
+      "prompt": "在独立集合中规划参考相机、资产朝向、尺度、接触面及遮挡关系。分清原始资产与实例。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "按参考摆放资产",
+          "prompt": "在独立集合中规划参考相机、资产朝向、尺度、接触面及遮挡关系。分清原始资产与实例。"
+        }
+      }
+    },
+    {
+      "id": "compare-and-validate",
+      "name": "对比并验收",
+      "prompt": "比较当前画面与授权参考，核对构图、遮挡、比例、接触、光照和编辑性。列出偏差及证据。",
+      "mode": "insert",
+      "skill_ref": "scene-replication",
+      "translations": {
+        "zh_HANS": {
+          "name": "对比并验收",
+          "prompt": "比较当前画面与授权参考，核对构图、遮挡、比例、接触、光照和编辑性。列出偏差及证据。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "参考场景重建",
+      "description": "以参考为核心生成场景图、拆分元素、创建本地资产并匹配最终构图的指令。"
+    }
+  }
+}

@@ -649,6 +649,11 @@ class AgentConfig:
         """
         lines = [
             "InfHeartOS capability registry (authoritative):",
+            "When offered, prefer mrelay_rust for direct Blender scene work. Query scene, "
+            "use describe for unfamiliar arguments, group related changes in one atomic batch, "
+            "and check results via measure or look. Respect the chosen creation route. "
+            "When the user asks for a production plan, use mrelay_production stage, "
+            "then wait for user approval. Staging is not execution.",
             "The following are built-in InfHeartOS modules. Do not claim that a "
             "module is missing. If a call cannot proceed, report its concrete "
             "state (not logged in, model not configured, credits unavailable, "

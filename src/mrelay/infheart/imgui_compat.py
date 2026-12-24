@@ -21,7 +21,7 @@ def _is_any_mouse_down():
 
 _fill("is_any_mouse_down", _is_any_mouse_down)
 _fill("consume_io_mouse_clicked", lambda *a, **k: None)
-_fill("error_recovery_store_state", lambda *a, **k: None)
+_fill("error_recovery_store_state", lambda *a, **k: 0)
 _fill("error_recovery_try_to_recover_state", lambda *a, **k: None)
 _fill("error_recovery_free_state", lambda *a, **k: None)
 _fill("focus_item", lambda *a, **k: imgui.set_item_default_focus())
@@ -45,20 +45,6 @@ if "slimgui.anim" not in sys.modules:
 
 
 if not hasattr(imgui, "InputTextCallbackData"):
-    # Official slimgui (Linux test runs only): names the original fork added resolve to inert stand-ins.
-    class _Placeholder:
-        def __init__(self, *_a, **_k):
-            pass
+    from . import imgui_preview
 
-        def __getattr__(self, _name):
-            return 0
-
-        def __call__(self, *_a, **_k):
-            return None
-
-    def _missing(name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return type(name, (_Placeholder,), {}) if name[:1].isupper() else (lambda *a, **k: None)
-
-    imgui.__getattr__ = _missing
+    imgui_preview.install(imgui)

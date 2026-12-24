@@ -1,0 +1,230 @@
+{
+  "schema": 1,
+  "kind": "workflow",
+  "id": "scene-replication-production",
+  "name": "参考场景重建",
+  "description": "生成或选定场景图，为每个可见元素准备独立参考图，建立本地模型、匹配构图并评审结果。",
+  "goal": "依据授权参考调整机位、可见资产和构图，逐项验证。",
+  "default_team_id": "scene-replication-crew",
+  "stages": [
+    {
+      "name": "解读重建需求",
+      "goal": "将用户想法、记忆或提供的参考整理为边界明确的视觉契约，写明必须匹配的关系、相机假设、目标输出和资源需求。",
+      "confirmation_required": true,
+      "id": "recreation-brief",
+      "required_tags": [
+        "analysis"
+      ],
+      "preferred_tags": [
+        "scene-planning",
+        "reference-matching"
+      ],
+      "input_types": [
+        "brief",
+        "reference",
+        "attachment"
+      ],
+      "output_types": [
+        "scene-plan",
+        "acceptance-checks"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "lead"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "解读重建需求",
+          "goal": "将用户想法、记忆或提供的参考整理为边界明确的视觉契约，写明必须匹配的关系、相机假设、目标输出和资源需求。"
+        }
+      }
+    },
+    {
+      "name": "创建场景图",
+      "goal": "使用已有参考明确构图目标；材料不足时先说明缺口和补充要求。",
+      "confirmation_required": true,
+      "id": "scene-image",
+      "required_tags": [
+        "image-generation"
+      ],
+      "preferred_tags": [
+        "scene-image",
+        "reference-matching"
+      ],
+      "input_types": [
+        "scene-plan",
+        "reference"
+      ],
+      "output_types": [
+        "scene-reference"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "创建场景图",
+          "goal": "使用已有参考明确构图目标；材料不足时先说明缺口和补充要求。"
+        }
+      }
+    },
+    {
+      "name": "准备元素图",
+      "goal": "将场景图拆分为有优先级的资产目录，为每个可见元素生成一张聚焦图像参考，并保留裁切范围、深度层、尺度参照和来源映射。",
+      "confirmation_required": true,
+      "id": "element-images",
+      "required_tags": [
+        "element-decomposition"
+      ],
+      "preferred_tags": [
+        "reference-matching"
+      ],
+      "input_types": [
+        "scene-reference"
+      ],
+      "output_types": [
+        "element-images",
+        "asset-catalog"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "准备元素图",
+          "goal": "将场景图拆分为有优先级的资产目录，为每个可见元素生成一张聚焦图像参考，并保留裁切范围、深度层、尺度参照和来源映射。"
+        }
+      }
+    },
+    {
+      "name": "生成本地模型",
+      "goal": "按参考和尺寸规划本地资产制作，先复核关键物体的比例，记录来源和待解决问题。",
+      "confirmation_required": true,
+      "id": "model-assets",
+      "required_tags": [
+        "asset-generation"
+      ],
+      "preferred_tags": [
+        "local-assets",
+        "scene-replication"
+      ],
+      "input_types": [
+        "element-images",
+        "asset-catalog"
+      ],
+      "output_types": [
+        "generated-assets"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "生成本地模型",
+          "goal": "按参考和尺寸规划本地资产制作，先复核关键物体的比例，记录来源和待解决问题。"
+        }
+      }
+    },
+    {
+      "name": "导入本地资产",
+      "goal": "检查已有三维文件、对象类型、重复引用和资产来源，在确认后再安排导入。",
+      "confirmation_required": true,
+      "id": "asset-import",
+      "required_tags": [
+        "asset-import"
+      ],
+      "preferred_tags": [
+        "local-assets",
+        "scene-assembly"
+      ],
+      "input_types": [
+        "generated-assets"
+      ],
+      "output_types": [
+        "imported-assets"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "导入本地资产",
+          "goal": "检查已有三维文件、对象类型、重复引用和资产来源，在确认后再安排导入。"
+        }
+      }
+    },
+    {
+      "name": "匹配场景构图",
+      "goal": "创建隔离重建集合，匹配参考相机，并依据屏幕位置、深度、尺度、朝向、接触、遮挡和轮廓摆放每个导入的本地资产。基本体只可用于不可见引导或临时代理。",
+      "confirmation_required": true,
+      "id": "reference-placement",
+      "required_tags": [
+        "reference-matching"
+      ],
+      "preferred_tags": [
+        "camera-matching",
+        "scene-assembly"
+      ],
+      "input_types": [
+        "scene-reference",
+        "imported-assets"
+      ],
+      "output_types": [
+        "scene"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "worker"
+      ],
+      "translations": {
+        "zh_HANS": {
+          "name": "匹配场景构图",
+          "goal": "创建隔离重建集合，匹配参考相机，并依据屏幕位置、深度、尺度、朝向、接触、遮挡和轮廓摆放每个导入的本地资产。基本体只可用于不可见引导或临时代理。"
+        }
+      }
+    },
+    {
+      "name": "评审重建结果",
+      "goal": "渲染低成本对比图，独立验证屏幕构图、主体层级、接触、灯光、材质可读性、资产覆盖率、来源、可编辑性和剩余偏差。",
+      "confirmation_required": true,
+      "id": "replica-review",
+      "required_tags": [
+        "review"
+      ],
+      "preferred_tags": [
+        "visual-validation",
+        "quality"
+      ],
+      "input_types": [
+        "scene",
+        "scene-reference"
+      ],
+      "output_types": [
+        "report",
+        "acceptance-decision"
+      ],
+      "role_count": 1,
+      "required_slots": [
+        "reviewer"
+      ],
+      "review_required": true,
+      "translations": {
+        "zh_HANS": {
+          "name": "评审重建结果",
+          "goal": "渲染低成本对比图，独立验证屏幕构图、主体层级、接触、灯光、材质可读性、资产覆盖率、来源、可编辑性和剩余偏差。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "参考场景重建",
+      "description": "生成或选定场景图，为每个可见元素准备独立参考图，建立本地模型、匹配构图并评审结果。",
+      "goal": "依据授权参考调整机位、可见资产和构图，逐项验证。"
+    }
+  }
+}

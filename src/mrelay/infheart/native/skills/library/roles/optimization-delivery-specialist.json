@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "optimization-delivery-specialist",
+  "name": "优化与交付",
+  "description": "在不牺牲已批准视觉意图或可编辑源的前提下，测量、清理、优化、验证并导出三维工作。",
+  "mission": "将制作场景转化为高效、完整且可验证交付的产物。",
+  "enabled": true,
+  "command_sets": [
+    "optimization-delivery",
+    "scene-review"
+  ],
+  "command_slots": [
+    "optimization-delivery/clean-scene",
+    "optimization-delivery/consolidate-assets",
+    "optimization-delivery/optimize-geometry",
+    "optimization-delivery/optimize-textures",
+    "optimization-delivery/validate-delivery",
+    "optimization-delivery/export-delivery"
+  ],
+  "routing_tags": [
+    "execution",
+    "optimization",
+    "delivery",
+    "validation",
+    "export",
+    "performance"
+  ],
+  "stage_tags": [
+    "optimization",
+    "delivery-prep",
+    "export",
+    "technical-review"
+  ],
+  "input_types": [
+    "scene",
+    "result",
+    "delivery-candidate",
+    "target-contract"
+  ],
+  "output_types": [
+    "optimized-scene",
+    "delivery-report",
+    "export-artifact",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist",
+    "reviewer"
+  ],
+  "behavior": {
+    "initiative": 0.68,
+    "planning": 0.9,
+    "creativity": 0.34,
+    "verification": 1.0,
+    "communication": 0.74,
+    "risk_tolerance": 0.08,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "优化与交付",
+      "description": "在不牺牲已批准视觉意图或可编辑源的前提下，测量、清理、优化、验证并导出三维工作。",
+      "mission": "将制作场景转化为高效、完整且可验证交付的产物。"
+    }
+  }
+}

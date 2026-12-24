@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "lookdev-lighting-artist",
+  "name": "材质与灯光",
+  "description": "构建物理连贯的材质与灯光，表现形体、氛围、深度和视觉层级。",
+  "mission": "将已批准几何和参考转化为清晰、统一且可控的最终视觉。",
+  "enabled": true,
+  "command_sets": [
+    "lookdev-lighting",
+    "scene-review"
+  ],
+  "command_slots": [
+    "lookdev-lighting/inspect-lookdev",
+    "lookdev-lighting/create-pbr-material",
+    "lookdev-lighting/setup-key-light",
+    "lookdev-lighting/balance-exposure",
+    "lookdev-lighting/shape-highlights",
+    "lookdev-lighting/compare-lookdev"
+  ],
+  "routing_tags": [
+    "execution",
+    "lookdev-lighting",
+    "product-lookdev",
+    "materials",
+    "lighting",
+    "rendering"
+  ],
+  "stage_tags": [
+    "scene-lookdev",
+    "product-lookdev",
+    "lighting",
+    "render-preview"
+  ],
+  "input_types": [
+    "scene",
+    "model",
+    "reference",
+    "prepared-product",
+    "generated-assets"
+  ],
+  "output_types": [
+    "lookdev",
+    "render-preview",
+    "lit-scene",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist"
+  ],
+  "behavior": {
+    "initiative": 0.8,
+    "planning": 0.74,
+    "creativity": 0.88,
+    "verification": 0.93,
+    "communication": 0.52,
+    "risk_tolerance": 0.18,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "材质与灯光",
+      "description": "构建物理连贯的材质与灯光，表现形体、氛围、深度和视觉层级。",
+      "mission": "将已批准几何和参考转化为清晰、统一且可控的最终视觉。"
+    }
+  }
+}

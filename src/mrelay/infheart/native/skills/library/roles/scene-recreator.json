@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "scene-recreator",
+  "name": "参考场景重建",
+  "description": "按授权参考校准机位和可见资产的构图关系。",
+  "mission": "重建授权参考中的空间结构，保留资产来源和可编辑性。",
+  "enabled": true,
+  "command_sets": [
+    "scene-replication",
+    "scene-review"
+  ],
+  "command_slots": [
+    "scene-replication/interpret-recreation-brief",
+    "scene-replication/generate-scene-image",
+    "scene-replication/split-scene-elements",
+    "scene-replication/prepare-element-images",
+    "scene-replication/prepare-model-assets",
+    "scene-replication/load-model-assets",
+    "scene-replication/place-assets-to-reference",
+    "scene-replication/compare-and-validate"
+  ],
+  "routing_tags": [
+    "execution",
+    "scene-replication",
+    "reference-matching",
+    "image-generation",
+    "element-decomposition",
+    "asset-generation",
+    "asset-import",
+    "local-assets",
+    "camera-matching",
+    "scene-assembly",
+    "visual-validation"
+  ],
+  "stage_tags": [
+    "recreation-brief",
+    "scene-image",
+    "element-images",
+    "model-assets",
+    "asset-import",
+    "reference-placement",
+    "replica-review"
+  ],
+  "input_types": [
+    "brief",
+    "reference",
+    "attachment",
+    "scene-plan",
+    "scene-reference"
+  ],
+  "output_types": [
+    "scene-reference",
+    "element-images",
+    "asset-catalog",
+    "generated-assets",
+    "scene",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist"
+  ],
+  "behavior": {
+    "initiative": 0.92,
+    "planning": 0.93,
+    "creativity": 0.86,
+    "verification": 0.94,
+    "communication": 0.66,
+    "risk_tolerance": 0.18,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "参考场景重建",
+      "description": "按授权参考校准机位和可见资产的构图关系。",
+      "mission": "重建授权参考中的空间结构，保留资产来源和可编辑性。"
+    }
+  }
+}

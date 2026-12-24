@@ -44,6 +44,23 @@ def register():
     prepare_legacy_upgrade(__package__)
     reg()
     finish_legacy_upgrade()
+    _native_backend().register()
+
+
+def _native_backend():
+    """MRelay's production backend. Its sidebar panels fold under one parent in this host."""
+    from . import native
+    from .native.mcp import ui  # noqa: F401  otherwise loaded only when it registers
+
+    for name, module in list(sys.modules.items()):
+        if not name.startswith(native.__name__):
+            continue
+        for cls in vars(module).values():
+            if (isinstance(cls, type) and issubclass(cls, bpy.types.Panel) and cls.__module__ == name
+                    and getattr(cls, "bl_category", "") == "MRelay" and not getattr(cls, "bl_parent_id", "")):
+                cls.bl_parent_id = "MRELAY_PT_studio"
+                cls.bl_options = set(getattr(cls, "bl_options", ())) | {"DEFAULT_CLOSED"}
+    return native
 
 
 def _purge_src_modules() -> None:
@@ -60,6 +77,9 @@ def unregister():
     # Imported here: the src tree is purged below and rebuilt on the next enable.
     from .src.utils.blender_dialogs import keep_open_dialog_classes
 
+    from . import native
+
+    native.unregister()
     try:
         with keep_open_dialog_classes():
             unreg()

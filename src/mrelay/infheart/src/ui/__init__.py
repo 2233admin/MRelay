@@ -1,5 +1,6 @@
 import bpy
 
+from . import internal_header
 from .menu import SelectMaskMenu, RenderButtonMenu
 from .menu import SelectMaskMenu, RenderButtonMenu, VideoFrameSendMenu, WhiteboardMenu
 from .panel import AIStudioImagePanel, AIStudioHistoryPanel, AIStudioScenePanel, AIStudioEditMaskPanel, \
@@ -195,6 +196,7 @@ register_classes, unregister_classes = bpy.utils.register_classes_factory(clss)
 
 def register():
     register_classes()
+    internal_header.register()
     bpy.types.VIEW3D_HT_header.append(draw_ai_studio_button)
     bpy.types.IMAGE_HT_header.append(draw_ai_studio_edit_button)
     bpy.types.VIEW3D_MT_object_context_menu.prepend(draw_ai_studio_object_context_menu)
@@ -208,4 +210,5 @@ def unregister():
     bpy.types.VIEW3D_MT_object_context_menu.remove(draw_ai_studio_object_context_menu)
     bpy.types.VIEW3D_MT_editor_menus.remove(draw_whiteboard_editor_menus)
     bpy.types.SEQUENCER_MT_editor_menus.remove(draw_sequencer_tools)
+    internal_header.unregister()
     unregister_classes()

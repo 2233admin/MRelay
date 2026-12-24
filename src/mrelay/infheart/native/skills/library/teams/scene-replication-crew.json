@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "team",
+  "id": "scene-replication-crew",
+  "name": "参考重建团队",
+  "description": "专注于场景图生成、逐元素参考、本地资产创建、参考匹配和独立评审的团队。",
+  "goal": "依据授权参考组织资产、匹配构图并复核关键差异。",
+  "coordination_mode": "sequential",
+  "members": [
+    {
+      "role_id": "brief-analyst",
+      "slot": "lead",
+      "stage_ids": [
+        "recreation-brief"
+      ]
+    },
+    {
+      "role_id": "scene-recreator",
+      "slot": "worker",
+      "stage_ids": [
+        "scene-image",
+        "element-images",
+        "model-assets",
+        "asset-import",
+        "reference-placement"
+      ]
+    },
+    {
+      "role_id": "quality-reviewer",
+      "slot": "reviewer",
+      "stage_ids": [
+        "replica-review"
+      ]
+    }
+  ],
+  "enabled": true,
+  "translations": {
+    "zh_HANS": {
+      "name": "参考重建团队",
+      "description": "专注于场景图生成、逐元素参考、本地资产创建、参考匹配和独立评审的团队。",
+      "goal": "依据授权参考组织资产、匹配构图并复核关键差异。"
+    }
+  }
+}

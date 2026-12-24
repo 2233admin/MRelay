@@ -593,7 +593,8 @@ class MessageListView:
                 self._msg_heights.pop(request_index, None)
                 self._suggestion_request_index = request_index
             if not messages:
-                self._draw_empty_hint(app, external=bool(vars(session).get("acp_agent")))
+                if get_pref().mr_show_hint:
+                    self._draw_empty_hint(app, external=bool(vars(session).get("acp_agent")))
             else:
                 theme = get_theme()
                 next_anchor = None

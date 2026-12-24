@@ -34,6 +34,7 @@ from ..i18n.locales import (
     interface_language,
     set_interface_language,
 )
+from ..acp_settings import agent_items
 from ..addon_identity import legacy_preferences_restoring
 from ..studio.agent.mcp.errors import format_message
 from ..logger import logger
@@ -568,6 +569,12 @@ class BlenderAIStudioPref(
             ("LEARNING", "Learning / exploration", "")),
         default="NONE", **translation_context,
     )
+    mrelay_full_motion_v1: bpy.props.BoolProperty(default=False, options={"HIDDEN"})
+    mr_show_chat: bpy.props.BoolProperty(name="左侧工作台", default=True)
+    mr_show_input: bpy.props.BoolProperty(name="底部输入栏", default=True)
+    mr_show_hint: bpy.props.BoolProperty(name="空白对话提示", default=False)
+    mr_assets_first: bpy.props.BoolProperty(name="启动时优先显示资源", default=True)
+    mr_external: bpy.props.EnumProperty(name="制作规划使用的 Agent", items=agent_items)
     ui_effects_profile: bpy.props.EnumProperty(
         name="Interface effects and resource use",
         description="Decoration budget only; does not change generation quality or task timing",

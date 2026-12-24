@@ -59,7 +59,7 @@ def options_from_snapshots(snapshots) -> tuple[SkillOption, ...]:
     """Enabled, valid skills as the menu shows them, in the user's language."""
     rows = []
     for entry in snapshots:
-        if not entry.get("enabled") or not entry.get("valid", True):
+        if not entry.get("user_invocable", True) or not entry.get("enabled") or not entry.get("valid", True):
             continue
         identifier = _identifier(entry)
         if not identifier:

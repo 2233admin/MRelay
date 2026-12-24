@@ -87,6 +87,8 @@ class SkillRegistry:
     def _root_specs(self, settings: dict) -> tuple[_RootSpec, ...]:
         specs = [
             _RootSpec(self.bundled_root, SkillSource.BUNDLED.value, "bundled"),
+            _RootSpec(Path(__file__).resolve().parents[4] / "native" / "agent_skills",
+                      SkillSource.BUNDLED.value, "mrelay"),
             _RootSpec(
                 Path(self.config.data_dir) / "skills",
                 SkillSource.USER.value,
@@ -316,6 +318,7 @@ class SkillRegistry:
                     "path": str(entry.root),
                     "manifest_path": str(entry.manifest_path),
                     "enabled": overall_enabled and entry.configured_enabled,
+                    "user_invocable": definition.extra_fields.get("user-invocable", True) if definition else False,
                     "configured_enabled": entry.configured_enabled,
                     "valid": entry.valid,
                     "error": "\n".join(

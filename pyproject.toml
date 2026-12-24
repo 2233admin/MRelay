@@ -12,7 +12,14 @@ timeout = 60
 target-version = "py313"
 line-length = 110
 src = ["src", "tests/unit"]
-extend-exclude = ["src/mrelay/infheart"]
+extend-exclude = [
+  "src/mrelay/infheart",
+  "tests/native",
+  "research",
+  "tools/build_character.py",
+  "tools/check_model.py",
+  "tools/study_reference.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

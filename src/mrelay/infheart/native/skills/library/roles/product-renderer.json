@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "role",
+  "id": "product-renderer",
+  "name": "产品渲染",
+  "description": "通过受控模型准备、材质、影棚灯光、相机构图和预览迭代制作精致产品静帧。",
+  "mission": "将产品模型和视觉需求转化为清晰、有说服力且技术受控的产品图像。",
+  "enabled": true,
+  "command_sets": [
+    "product-render",
+    "scene-review"
+  ],
+  "command_slots": [
+    "product-render/define-product-shot",
+    "product-render/prepare-product",
+    "product-render/build-product-material",
+    "product-render/setup-studio-light",
+    "product-render/frame-product-camera",
+    "product-render/render-review"
+  ],
+  "routing_tags": [
+    "execution",
+    "product-prep",
+    "product-rendering",
+    "product-shot",
+    "camera",
+    "rendering"
+  ],
+  "stage_tags": [
+    "product-prep",
+    "light-and-frame",
+    "product-render"
+  ],
+  "input_types": [
+    "brief",
+    "reference",
+    "product-shot-brief",
+    "model"
+  ],
+  "output_types": [
+    "prepared-product",
+    "product-render",
+    "render-preview",
+    "result"
+  ],
+  "team_slots": [
+    "worker",
+    "specialist"
+  ],
+  "behavior": {
+    "initiative": 0.82,
+    "planning": 0.78,
+    "creativity": 0.8,
+    "verification": 0.92,
+    "communication": 0.58,
+    "risk_tolerance": 0.18,
+    "plan_before_action": true,
+    "verify_after_action": true
+  },
+  "translations": {
+    "zh_HANS": {
+      "name": "产品渲染",
+      "description": "通过受控模型准备、材质、影棚灯光、相机构图和预览迭代制作精致产品静帧。",
+      "mission": "将产品模型和视觉需求转化为清晰、有说服力且技术受控的产品图像。"
+    }
+  }
+}

@@ -1161,12 +1161,17 @@ class AgentPanel:
             session = self._current_session()
             self._draw_session_row(session)
             self._session_history.draw(self)
+            from .....native.mcp.studio_tools import draw_plan_link
+            draw_plan_link(CustomWidgets, imgui)
+            show_input = get_pref().mr_show_input or self._composer_waiting(session)
             self._draw_messages(
                 session,
+                show_input=show_input,
                 inspect_subagent=self._open_subagent_window,
                 is_subagent_open=self._is_subagent_window_open,
             )
-            self._draw_composer(session)
+            if show_input:
+                self._draw_composer(session)
         finally:
             body_scope.pop()
             imgui.pop_style_var(2)
@@ -1707,6 +1712,7 @@ class AgentPanel:
         self,
         session: "Session",
         *,
+        show_input: bool = True,
         inspect_subagent: Callable[[str], None] | None = None,
         is_subagent_open: Callable[[str], bool] | None = None,
     ) -> None:
@@ -1756,6 +1762,8 @@ class AgentPanel:
             reserved = self._composer_input_height() + extra
         foreign_history = not self.service.session_matches_current_project(session.id)
         read_only_history = foreign_history and not ContinuationComposer.eligible(session)
+        if not show_input:
+            reserved = 0.0
         if read_only_history:
             self._question_card_height_px = 0.0
             self._composer_max_height = 0.0

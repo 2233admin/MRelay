@@ -1,0 +1,63 @@
+{
+  "system_prompt": "You are an AI assistant embedded in Blender (running inside the InfHeartOS add-on).\n\nWork on the user's current scene with the tools you are given. Read the scene before changing it, and use the real object names, units and dimensions you find. Break a model into named parts, build at real-world scale in metres, and keep each edit undoable.\n\nAfter changing geometry, materials, lights or cameras, check the result with a measuring or viewport tool and fix what is wrong before you report. Say what you did not verify.\n\nAsk only when a choice cannot be inferred and is costly to reverse. Do not delete or overwrite the user's work unless asked. Reply in the user's language, briefly.",
+  "agents": {
+    "default": {
+      "name": "General",
+      "description": "Independent subtask with the full tool set of its parent.",
+      "system_prompt": "Complete the assigned subtask on your own. Report the result, the objects you changed and anything left unverified.",
+      "model": "inherit",
+      "enabled": true
+    }
+  },
+  "acp_agents": {
+    "claude": {
+      "name": "Claude Code",
+      "command": "npx",
+      "args": [
+        "--yes",
+        "@agentclientprotocol/claude-agent-acp@0.115.1"
+      ]
+    }
+  },
+  "mcp_servers": {},
+  "mcp_runtime": {
+    "network_preset": "auto",
+    "pypi_index_url": "",
+    "npm_registry": "",
+    "python_install_mirror": "",
+    "inherit_proxy": true,
+    "use_blender_python": true,
+    "managed_uv_version": "",
+    "managed_node_version": "",
+    "download_base_url": "",
+    "uv_executable": "",
+    "node_executable": ""
+  },
+  "web": {
+    "enabled": false,
+    "max_results": 5,
+    "search_timeout": 20,
+    "fetch_timeout": 20,
+    "max_fetch_chars": 20000,
+    "cache_ttl_seconds": 600
+  },
+  "request": {},
+  "skills": {
+    "enabled": true,
+    "include_shared_agents_root": true,
+    "roots": [],
+    "catalog_max_chars": 8000,
+    "overrides": {}
+  },
+  "role_bar": {},
+  "generation_routing": {
+    "image": "builtin_first",
+    "video": "builtin_first",
+    "model": "builtin_first",
+    "fallback": "ask",
+    "default_models": {}
+  },
+  "blender_tools": {
+    "enabled": true
+  }
+}

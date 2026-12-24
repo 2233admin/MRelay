@@ -1,0 +1,79 @@
+{
+  "quadsphere.1": {
+    "V": 26,
+    "F": 24,
+    "T": 48,
+    "smooth": 24,
+    "uv": 0,
+    "vertices_sha256": "01bad81cbe75f6ea22dc0265700bfb19cc7795d09acd572dfb456344bd5cce1f"
+  },
+  "quadsphere.2": {
+    "V": 98,
+    "F": 96,
+    "T": 192,
+    "smooth": 96,
+    "uv": 0,
+    "vertices_sha256": "3fb065550fbe576ccce30c19bd668f6c208b463215412cfb83f049a86ec627c7"
+  },
+  "quadsphere.3": {
+    "V": 386,
+    "F": 384,
+    "T": 768,
+    "smooth": 384,
+    "uv": 0,
+    "vertices_sha256": "7653038b40a5ea00016e39016c67e2542938402e2d38c62436bd516ebdccef49"
+  },
+  "quadsphere.4": {
+    "V": 1538,
+    "F": 1536,
+    "T": 3072,
+    "smooth": 1536,
+    "uv": 0,
+    "vertices_sha256": "026cdd2b95119426f0cec930cd62142e5cbebde6a8dec4d51e2e6e6b01fac1c1"
+  },
+  "group": {
+    "parented": true,
+    "center": [
+      1.5,
+      0.5,
+      1.0
+    ],
+    "child": [
+      3.0,
+      1.0,
+      2.0
+    ]
+  },
+  "unbevel": {
+    "V": 8,
+    "F": 6,
+    "T": 12,
+    "smooth": 0,
+    "uv": 1,
+    "vertices_sha256": "899206f4312cc11403bc68cb26e8425168301e463899db43debe5c1e2033b36d"
+  },
+  "unchamfer": {
+    "V": 8,
+    "F": 6,
+    "T": 12,
+    "smooth": 0,
+    "uv": 1,
+    "vertices_sha256": "899206f4312cc11403bc68cb26e8425168301e463899db43debe5c1e2033b36d"
+  },
+  "unfuse": {
+    "V": 10,
+    "F": 7,
+    "T": 16,
+    "smooth": 0,
+    "uv": 1,
+    "vertices_sha256": "dd69bed1899c125a1eab2199b3e25f14ff5864d500b81c778f09a85a38b1f0df"
+  },
+  "fuse": {
+    "V": 18,
+    "F": 11,
+    "T": 32,
+    "smooth": 0,
+    "uv": 1,
+    "vertices_sha256": "64c1bb8c19d66bd2a3d9e30136d83ad0b161f97f08b5aa1a1aba0c36b75d77a8"
+  }
+}

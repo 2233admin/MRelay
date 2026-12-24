@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "kind": "command_set",
+  "id": "scene-assembly",
+  "name": "场景组装",
+  "description": "安全、可逆的场景构建指令。",
+  "commands": [
+    {
+      "id": "blockout",
+      "name": "创建白盒",
+      "prompt": "为描述的场景创建可逆白盒，并验证比例和位置。",
+      "mode": "insert",
+      "skill_ref": "mesh-editing",
+      "translations": {
+        "zh_HANS": {
+          "name": "创建白盒",
+          "prompt": "为描述的场景创建可逆白盒，并验证比例和位置。"
+        }
+      }
+    },
+    {
+      "id": "arrange-assets",
+      "name": "整理资产",
+      "prompt": "整理所需资产，同时保留无关的场景内容。",
+      "mode": "insert",
+      "translations": {
+        "zh_HANS": {
+          "name": "整理资产",
+          "prompt": "整理所需资产，同时保留无关的场景内容。"
+        }
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "name": "场景组装",
+      "description": "安全、可逆的场景构建指令。"
+    }
+  }
+}

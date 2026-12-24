@@ -1,6 +1,12 @@
 # MRelay
 
-Blender 5.3 的 AI 创作工作台。功能与界面来自 InfHeartOS（GPL-3.0-only，整体移植），外加 MRelay 的安全底座和给外部 Agent 用的操作层：默认离线，每次外发先确认并留记录。
+让 Agent 在 Blender 5.3 里建模、布光、出图和交付资产的管线。
+
+- **工作台**：原版 InfHeartOS 界面（GPL-3.0-only，整体移植），人在里面对话、审批和看结果。
+- **制作后端**：建模管线、网格验收、参考图比对、制作计划与 Rust 批量建模，在工作台的 Agent 对话里调用。
+- **操作层**：通过 MCP 供 Claude Code 等外部 Agent 调用，可在无界面的 Blender 里运行。
+
+默认离线，每次外发先确认并留记录。
 
 ## 安装
 
@@ -9,7 +15,25 @@ Blender 5.3 的 AI 创作工作台。功能与界面来自 InfHeartOS（GPL-3.0-
 3. 在 3D 视图用 InfHeartOS 面板或 **Alt+`** 打开工作台。
 4. 偏好设置的 **MRelay** 页：项目目录、本机服务端口、外网白名单、Agent 权限、MCP 接入。
 
-平台：Windows x64、macOS 11+ Apple Silicon。Linux 只加载 MRelay 操作层，没有原版工作台界面。
+平台：Windows x64、macOS 11+ Apple Silicon。Linux 可以打开工作台查看和截图，文字输入回调、多选与着色器特效不可用。
+
+装过旧版 `MRelay` 或 `MRelayStudio` 插件的，请先停用，两边的操作名相同。
+
+## 缺失的素材
+
+`git` 里还缺 3 个原版 `.blend`（环境球预设、Colorista 调色节点），曾被 `.gitignore` 误排除。从装有原版的目录或旧扩展包恢复，按 SHA256 核验后写入：
+
+```
+python tools/restore_assets.py <MRelayStudio 目录或 MRelay-0.2.0.zip>
+```
+
+没有它们时，环境球预设和 Colorista 调色会报错，其余功能不受影响。
+
+## 建模管线
+
+在工作台对话里输入 `/mesh-workflow 为 Body 建模，三角面少于 12000，要求封闭、UV 和材质`。Agent 用 `mrelay_model_step` 逐步建模，用只读的 `mrelay_pipeline_gate` 检查，失败时按对象和位置修复。细节见 [mesh-workflow](src/mrelay/infheart/native/skills/bundled/mesh-workflow/SKILL.md)。
+
+Rust 批量建模支持 Windows x64；Apple 芯片 Mac 需自行安装 Blender MCP (Rust) 0.5.7 扩展。
 
 ## 联网与数据
 
@@ -34,7 +58,8 @@ MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好�
 
 ```
 uv run --python 3.13 --with numpy --with pytest --with pytest-timeout pytest          # 单元测试与边界门
-python -m pytest tests/blender                                                          # 需要 bpy 5.3
+python -m pytest tests/blender                                                          # 需要 bpy 5.3 和 OpenImageIO
+python tests/native/test_pipeline_tool.py                                               # 制作后端，每个脚本单独运行
 uvx ruff check . && uvx ruff format --check .
 ```
 
