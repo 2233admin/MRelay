@@ -124,6 +124,9 @@ def check(step, objects, bodies):
         keys = obj.data.shape_keys
         if keys and any(abs(k.value) > 1e-6 for k in keys.key_blocks[1:]):
             wrong.append(f"{obj.name}：形态键没有归零")
+        have = {k.name for k in keys.key_blocks} if keys else set()
+        if lost := [k for name, need in step.moves if name == obj.name for k in need if k not in have]:
+            wrong.append(f"{obj.name}：缺形态键 {'、'.join(lost)}，做不了动画")
         ends = any(fnmatchcase(obj.name, p) for p in step.open_ends)
         report = character.inspect(obj, 1, not ends)
         for issue in report["issues"]:

@@ -24,13 +24,15 @@ class Step:
     open_ends: tuple[str, ...] = ()  # meshes that may have a boundary
     clear_of: str = ""  # step whose surface these parts must not sink into
     objects: bool = True
+    moves: tuple[tuple[str, tuple[str, ...]], ...] = ()  # object, the shape keys it must have to be animated
 
 
 KINDS: dict[str, tuple[Step, ...]] = {
     "character": (
         Step("plan", "拆件与描线", (), "列部件表；character.trace 描正视图", objects=False),
-        Step("base", "素体", ("plan",), "character.base；只移动点，不改布线；手脚大概即可",
-             ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head")),
+        Step("base", "素体", ("plan",), "character.base；只移动点，不改布线；手脚大概即可；眼洞、眼皮、口腔要能动",
+             ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head"),
+             moves=(("Doll.Head", ("eyeBlink", "jawOpen")),)),
         Step("face", "眼睛和嘴", ("base",), "睫毛和眉用 character.plate，一件成形", ("Doll.*",),
              ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Accent*", "Doll.Lip")),
         Step("hair", "头发", ("base", "face"), "character.hair，几大片，先画边线", ("Hair.*",), clear_of="base"),
