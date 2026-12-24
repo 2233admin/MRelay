@@ -46,7 +46,10 @@ DYNAMIC_CALLS = {"eval", "exec", "compile", "__import__"}
 FILES = sorted(PACKAGE.rglob("*.py"))
 # Places allowed to mint egress consent. Adding one is a reviewed change.
 # Feature names that can ride a standing permission, and the only files allowed to use them.
-STANDING_FEATURES = {"llm.chat": {"generation/llm.py", "blender/prefs.py"}}
+STANDING_FEATURES = {
+    "llm.chat": {"generation/llm.py", "blender/prefs.py"},
+    "notify.webhook": {"notify/ops.py", "blender/prefs.py"},
+}
 CONSENT_SITES = {"core/egress.py", "generation/cloud.py", "generation/ops.py"}
 # The only file allowed to listen on a socket. It may import server modules, never client ones.
 INGRESS = "core/ingress.py"

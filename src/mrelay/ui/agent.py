@@ -7,6 +7,7 @@ from ..blender.operators import redraw_sidebars
 from ..conversation import logic as conv_logic
 from ..conversation import ops as conv_ops
 from ..memory import logic as memory_logic
+from ..notify import logic as notify_logic
 from . import logic
 from .common import Sidebar, log_dir, op, op_label, pending, result_line, runs, runs_in_order
 
@@ -227,6 +228,24 @@ class MRELAY_PT_agent_schedule(Child, bpy.types.Panel):
         result_line(layout, "schedule")
 
 
+class MRELAY_PT_agent_notify(Child, bpy.types.Panel):
+    bl_label = "通知"
+
+    ICONS = {"info": "INFO", "success": "CHECKMARK", "warning": "ERROR", "error": "CANCEL"}
+
+    def draw(self, context):
+        layout = self.layout
+        rows = notify_logic.latest(log_dir() / "notifications.jsonl", 8)
+        if not rows:
+            hint = layout.row()
+            hint.active = False
+            hint.label(text="暂无通知；定时错过与 Agent 通知会显示在这里")
+        for row in rows:
+            line = layout.row()
+            line.label(text=str(row.get("title", "")), icon=self.ICONS.get(row.get("severity"), "INFO"))
+        op(layout, "notify.clear")
+
+
 class MRELAY_PT_agent_mcp(Child, bpy.types.Panel):
     bl_label = "MCP"
 
@@ -399,6 +418,7 @@ classes = (
     MRELAY_PT_agent_chat,
     MRELAY_PT_agent_skills,
     MRELAY_PT_agent_schedule,
+    MRELAY_PT_agent_notify,
     MRELAY_PT_agent_mcp,
     MRELAY_PT_agent_sandbox,
     MRELAY_PT_agent_demo,

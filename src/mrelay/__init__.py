@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from . import ui
+from .agent import acp_ops as _acp_ops  # noqa: F401  registers operations
 from .agent import effects, mcp_ops
 from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations
@@ -25,6 +26,7 @@ from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
+from .notify import ops as _notify_ops  # noqa: F401  registers operations
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
 from .scene import space_map as _space_map

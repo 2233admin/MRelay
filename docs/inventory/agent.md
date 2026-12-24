@@ -183,13 +183,13 @@
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 自定义 OpenAI 兼容供应商 | 用户填写 base_url、密钥、接口模式 (chat 或 responses) | config.py:1400-1439; config.py:232; provider_discovery.py:41; request_headers.py:1 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:59 chat 只连本机回环服务; generation/llm.py:91 remote_chat 仅限允许清单 (generation/llm.py:148) |
-| 模型列表发现 | 调用 GET /models 获取模型 ID | provider_discovery.py:41; provider_discovery.py:28 | 云端: 用户所配置的供应商 | 🟡 | generation/llm.py:49 models (仅回环) |
+| 自定义 OpenAI 兼容供应商 | 用户填写 base_url、密钥、接口模式 (chat 或 responses) | config.py:1400-1439; config.py:232; provider_discovery.py:41; request_headers.py:1 | 云端: 用户所配置的供应商 | 🟡 | 单一远程地址 (prefs llm_remote_url, 密钥来自环境变量 llm_remote_key_env, 生成与对话都经 core.egress 长期许可); 仅 chat_completions，无 responses 模式、无多供应商、无自定义请求头 (generation/llm.py remote_chat) |
+| 模型列表发现 | 调用 GET /models 获取模型 ID | provider_discovery.py:41; provider_discovery.py:28 | 云端: 用户所配置的供应商 | ✅ | generation/llm.py remote_models (GET /models 经 core.egress, 需长期许可); generation.test_connection 人工测试 (ui/services.py); 解析上下文与输出上限 (generation/capabilities.py parse_catalog) |
 | 官方积分 LLM 服务 | 插件账号的积分计费模型并入模型列表 | official_provider.py:1; official_provider.py:67-68; official_account.py:23-24 | 云端: 插件账号的官方服务 | ❌ | 无对应 |
-| 推理强度控制 | 按模型设置推理强度 | model_capabilities.py:1; ui/model_reasoning_control.py:1; config.py:237 | 无 | ❌ | 无对应 |
+| 推理强度控制 | 按模型设置推理强度 | model_capabilities.py:1; ui/model_reasoning_control.py:1; config.py:237 | 无 | 🟡 | generation/capabilities.py 移植了档位表与按编号匹配 (generation.model_info 只读输出); 请求中不下发推理参数，无逐模型控件 |
 | 请求超时与重试 | 读超时 300 秒, 最多重试 5 次, 退避 | agent_config.json:116-118 | 无 | ❌ | 无对应 |
 | 并行工具调用 | 同一回合最多 4 个工具并行 | agent_config.json:121; runtime/agent_loop.py:609 | 无 | ❌ | 无对应 |
-| HTTP 追踪记录 | 请求与响应追踪写入本机 | agent_config.json:114; llm/openai_client.py:133 | 本机 | ❌ | 无对应 |
+| HTTP 追踪记录 | 请求与响应追踪写入本机 | agent_config.json:114; llm/openai_client.py:133 | 本机 | 🟡 | core/egress.py 把每次请求的方法、主机、路径、字节数与结果写入 .mrelay/egress.jsonl; 不记录正文与密钥，响应内容不入日志 |
 | 用量统计与提供方计费 | 请求用量、每任务 token 上限、上下文占用 | usage.py:1; token_budget.py:1; ui/token_usage.py:1 | 无 | ❌ | 无对应 |
 | 创建方式选择 | 自动、生成、实时、Blender、Forma 五种建造方式 | creation_strategy.py:23-24; runtime/service.py:4140 | 无 | ❌ | 无对应 |
 
@@ -199,23 +199,23 @@
 |---|---|---|---|---|---|
 | MCP 服务器配置 | 在 mcp_servers 中配置多个服务器并启停 | agent_config.json:43; mcp/manager.py:71; runtime/service.py:4679 | 无 | ✅ | mcp.start / mcp.stop (ui/catalog.py:160-161); agent/mcp_client.py:47 parse_servers |
 | MCP stdio 客户端 | 启动本地子进程并通过标准输入输出通信 | mcp/client.py:553; mcp/client.py:474 | 本机 | ✅ | agent/mcp_client.py:67 StdioClient; agent/mcp_client.py:108 call_tool |
-| MCP HTTP 客户端 | 直连 Streamable HTTP 服务器 | mcp/client.py:1119 | 云端或局域网: 用户配置的服务器地址 | ❌ | 无对应 (仅 stdio) |
+| MCP HTTP 客户端 | 直连 Streamable HTTP 服务器 | mcp/client.py:1119 | 云端或局域网: 用户配置的服务器地址 | 🟡 | agent/mcp_http.py HttpClient: 仅回环服务器 (非回环地址直接拒绝), 每次请求经 core.egress 且端口须已登记; 远程服务器未做 (需另行设计的同意路径); 响应支持 JSON 与 SSE |
 | MCP 工具暴露给模型 | 外部 MCP 工具按 server 前缀并入工具表 | mcp/manager.py:222; mcp/manager.py:261; mcp/manager.py:269 | 云端: 模型供应商 (工具结果); 工具输入发给对应 MCP 服务器 | 🟡 | agent/mcp_client.py:108 调用; 无模型侧工具表 |
-| MCP 资源与提示词 | 模型可列出和读取资源与提示词 | tools/mcp_resource_tools.py:21-24; tools/mcp_resource_tools.py:53; tools/mcp_resource_tools.py:68; tools/mcp_resource_tools.py:88; tools/mcp_resource_tools.py:100; mcp/client.py:542; mcp/client.py:547 | 云端: 模型供应商 (内容) | ❌ | 无对应 (core/ingress.py:205 仅服务端 resources/list) |
+| MCP 资源与提示词 | 模型可列出和读取资源与提示词 | tools/mcp_resource_tools.py:21-24; tools/mcp_resource_tools.py:53; tools/mcp_resource_tools.py:68; tools/mcp_resource_tools.py:88; tools/mcp_resource_tools.py:100; mcp/client.py:542; mcp/client.py:547 | 云端: 模型供应商 (内容) | 🟡 | agent/mcp_client.py ProtocolMethods: list_resources, read_resource, list_prompts, get_prompt (上限 200 条、URI 2048 字符、正文 8000 字符, 二进制不内联); 同时适用于 stdio 与回环 HTTP 客户端; 未暴露为模型工具 (无模型工具循环) |
 | 内置 MCP 服务端 | 本机回环 Streamable HTTP 服务, 把生成与 Blender 工具暴露给外部客户端 | mcp/builtin_server.py:1; mcp/builtin_server.py:394; mcp/builtin_server.py:465; mcp/builtin_server.py:562 | 本机 (回环地址, 端口 55452, 需令牌) | ✅ | core/ingress.py:1 回环 MCP HTTP; core/ops.py:1 同一操作表供 UI、Agent、MCP 共用; agent/mcp_proxy.py:1 |
-| MCP 运行环境托管 | 下载并私有安装 uv 与 Node (PyPI、npm、GitHub、nodejs.org 镜像) | mcp/runtime_install.py:75; mcp/runtime_install.py:196; mcp/runtime_install.py:224; mcp/runtime_install.py:228; runtime/service.py:4566 | 云端: PyPI/npm/GitHub/nodejs 镜像 (用户点击安装时) | ❌ | 无对应 |
-| MCP 诊断与网络探测 | 检查每个服务器所需运行时并探测网络 | mcp/doctor.py:359; mcp/doctor.py:395-411; runtime/service.py:4583 | 云端: PyPI、npm、GitHub、nodejs 探测请求 (仅 include_network 时) | ❌ | 无对应 |
+| MCP 运行环境托管 | 下载并私有安装 uv 与 Node (PyPI、npm、GitHub、nodejs.org 镜像) | mcp/runtime_install.py:75; mcp/runtime_install.py:196; mcp/runtime_install.py:224; mcp/runtime_install.py:228; runtime/service.py:4566 | 云端: PyPI/npm/GitHub/nodejs 镜像 (用户点击安装时) | ❌ | 不做：下载运行时属于网络安装，移植规则 3 要求由人在系统中自行安装；服务器只能使用已登记的程序 (core/procenv.py) |
+| MCP 诊断与网络探测 | 检查每个服务器所需运行时并探测网络 | mcp/doctor.py:359; mcp/doctor.py:395-411; runtime/service.py:4583 | 云端: PyPI、npm、GitHub、nodejs 探测请求 (仅 include_network 时) | ❌ | 不做：网络探测依赖运行时托管 (见上一行)；程序登记检查已在 core/procenv.py resolve 中 |
 | 附件发送至远程 MCP | 本地附件发给远程服务器前需逐次确认 | attachment_approval.py:1 | 云端: 远程 MCP 服务器 (确认后) | ❌ | 无对应 |
 
 ## 十三、外部 ACP 代理
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 外部代理预设 | Codex、Claude Agent、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 六个预设 | agent_config.json:3-10; acp/profiles.py:1; acp/detect.py:27-28 | 云端: 所选代理的服务商 (对话内容) | 🟡 | conversation/logic.py:167 _connect 按用户给出的程序启动; 无预设 |
+| 外部代理预设 | Codex、Claude Agent、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 六个预设 | agent_config.json:3-10; acp/profiles.py:1; acp/detect.py:27-28 | 云端: 所选代理的服务商 (对话内容) | 🟡 | agent/acp_profiles.py PRESETS 六个预设，from_config 可替换或新增；acp.presets 只读列出安装与登记状态；对话连接仍由 conversation 的 _connect 按已登记程序启动，预设未参与启动 |
 | 外部代理连接 | 通过 ACP v1 stdio 与外部代理长连接 | acp/client.py:1; acp/host.py:1; runtime/service.py:2463 | 本机进程 + 代理服务商 | ✅ | agent/acp_client.py:1; agent/acp_client.py:105 spawn; agent/acp_client.py:120 request |
-| 外部代理模型选择 | 读取代理宣告的模型与推理选项 | acp/options.py:1; runtime/service.py:1029; runtime/service.py:2579 | 无 | ❌ | 无对应 |
+| 外部代理模型选择 | 读取代理宣告的模型与推理选项 | acp/options.py:1; runtime/service.py:1029; runtime/service.py:2579 | 无 | 🟡 | agent/acp_options.py select_options (移植); acp.probe 人工启动已登记的代理，读取模型与选项后关闭 (agent/acp_ops.py probe_agent)；对话中尚不切换模型 |
 | 外部代理自动安装 | npx 缓存、Claude 独立适配器、Antigravity、DeepSeek 运行时下载 | acp/npm_runtime.py:1; acp/claude_runtime.py:131; acp/antigravity_runtime.py:119; acp/dsh_runtime.py:92 | 云端: npm、GitHub Releases、PyPI (首次使用或安装时) | ❌ | 无对应 |
-| 外部代理可用性检查 | 检测本机是否安装代理与是否已登录 | acp/detect.py:1; runtime/service.py:2730 | 无 | ❌ | 无对应 |
+| 外部代理可用性检查 | 检测本机是否安装代理与是否已登录 | acp/detect.py:1; runtime/service.py:2730 | 无 | 🟡 | agent/acp_profiles.py status: 本机是否安装 (PATH 查找，不启动) 与是否已登记；登录状态未检查 |
 | 外部代理的 Blender 场景端点 | 为外部代理提供会话专属的场景 MCP 端点 | acp/scene.py:1; acp/scene_stdio.py:1 | 本机 (回环) | 🟡 | core/ingress.py:1 回环服务, 非按会话 |
 
 ## 十四、技能 (Skills)
@@ -235,18 +235,18 @@
 |---|---|---|---|---|---|
 | 定时消息规则 | 一次性、间隔、每日、每周四种规则, 无 cron | scheduled/models.py:78; scheduled/models.py:91; scheduled/models.py:111; scheduled/models.py:120; scheduled/calculator.py:51 | 无 | ✅ | scheduling/calculator.py:1 (同样的四种规则) |
 | 定时调度器 | 插件内计时器在到点时投递消息 | scheduled/service.py:121; scheduled/service.py:128-135; scheduled/service.py:148 | 无 | ✅ | scheduling/runner.py:1 Blender 计时器 |
-| 定时投递目标 | 投递到当前会话或新会话 | scheduled/models.py:28; scheduled/models.py:224; runtime/service.py:1093 | 云端: 模型供应商 (运行时) | 🟡 | scheduling/logic.py:1 只生成计划草稿, 不投递消息 |
+| 定时投递目标 | 投递到当前会话或新会话 | scheduled/models.py:28; scheduled/models.py:224; runtime/service.py:1093 | 云端: 模型供应商 (运行时) | 🟡 | scheduling/logic.py 只生成计划草稿，不投递消息；每条规划保存时区 zone（创建后固定，与原版 timezone 字段一致）；错过的时刻在打开项目时跳过并记录，不补跑 (原版 skip_past_occurrences 同策略) |
 | 定时任务的启停、立即运行、删除 | 管理定时任务 | ui/scheduled_tasks.py:1; scheduled/service.py:156 | 无 | ✅ | scheduling.toggle (ui/catalog.py:150); scheduling.run_now (ui/catalog.py:151); scheduling.remove (ui/catalog.py:152) |
-| 投递状态记录 | 记录已投递、排队、错过、失败 | scheduled/models.py:224-226; scheduled/models.py:28 | 无 | ❌ | 无对应 |
+| 投递状态记录 | 记录已投递、排队、错过、失败 | scheduled/models.py:224-226; scheduled/models.py:28 | 无 | ✅ | scheduling/logic.py: 每条规划记录 last_status (never、claimed、drafted、missed、failed) 与 missed_count；claim 先于起草写入，重启不会重复；列表行带 status、zone、missed (scheduling/logic.py list_schedules) |
 | 定时添加 | 新建定时任务 | ui/scheduled_tasks.py:1 | 无 | ✅ | scheduling.add (ui/catalog.py:149) |
 
 ## 十六、通知
 
 | 能力 | 说明（一句话） | 原版位置（file:line） | 外发（无/本机/云端，说明发给谁） | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 模型发送通知 | send_notification: 重要结果、警告、错误发到活动岛 | tools/notification_tools.py:21; tools/notification_tools.py:31; tools/notification_tools.py:104 | 本机 (活动岛) | ❌ | 无对应 |
-| 通知转发 Webhook | 默认把通知转发到用户配置的外部 Webhook | tools/notification_tools.py:37 | 云端: 用户配置的 Webhook 地址 (模型触发, 默认开启) | ❌ | 无对应 (MRelay 源码中无 webhook) |
-| 活动岛 | 对话之外的运行状态与结果提示 | ui/conversation_activity.py:1; runtime/activity_records.py:1 | 无 | ❌ | 无对应 |
+| 模型发送通知 | send_notification: 重要结果、警告、错误发到活动岛 | tools/notification_tools.py:21; tools/notification_tools.py:31; tools/notification_tools.py:104 | 本机 (活动岛) | 🟡 | notify.send (notify/ops.py)：标题、正文、四档严重程度 (移植)、同 key 取代旧条目；写入 .mrelay/notifications.jsonl 并在 Agent 面板显示。写文件档位：默认“需确认”档位下拒绝，需自动执行或沙盒 |
+| 通知转发 Webhook | 默认把通知转发到用户配置的外部 Webhook | tools/notification_tools.py:37 | 云端: 用户配置的 Webhook 地址 (模型触发, 默认开启) | 🟡 | 默认关闭：需偏好设置中填写 https 地址、主机在外网白名单中、开启 Webhook 长期许可 (notify.webhook)，且 notify.send 的 forward 参数为真；只发送标题、正文、严重程度、来源与时间 (notify/logic.py webhook_body) |
+| 活动岛 | 对话之外的运行状态与结果提示 | ui/conversation_activity.py:1; runtime/activity_records.py:1 | 无 | 🟡 | ui/agent.py MRELAY_PT_agent_notify: 面板列出最近 8 条本机通知并可清空 (notify.clear)；Blender 状态栏报告与运行状态记录未做 |
 
 ## 十七、自动动作
 
@@ -256,9 +256,9 @@
 | 自动标题 | 运行标题取自启动该运行的请求 | runtime/run_title.py:1; runtime/run_title.py:38 | 无 | 🟡 | conversation/logic.py:87 title_of 取首问前 64 字 |
 | 自动压缩上下文 | 超过阈值自动压缩历史 | context_budget.py:1; agent_config.json:123 | 云端: 模型供应商 | ❌ | 无对应 |
 | 任务令牌上限自动停止 | 为无单价的模型设置单任务上限 | token_budget.py:1 | 无 | ❌ | 无对应 |
-| 项目文件事件 | Blender 文件打开、保存、切换的事件处理, 可暂停运行 | project_lifecycle.py:1; runtime/service.py:3658 | 无 | ❌ | 无对应 |
+| 项目文件事件 | Blender 文件打开、保存、切换的事件处理, 可暂停运行 | project_lifecycle.py:1; runtime/service.py:3658 | 无 | 🟡 | 打开项目时 (load_post 与注册) 对定时规划做错过处理并记录本机通知 (scheduling/runner.py reconcile_on_open, automation/actions.py)；保存与切换事件不暂停运行 |
 | 检查点自动暂停 | 忙碌、停滞或无进展时自动在检查点暂停 | tools/todo_tools.py:48; tools/todo_tools.py:179-183 | 无 | ❌ | 无对应 |
-| 连接 ACP 自动检查 | 后台检查外部代理的安装与登录状态 | runtime/service.py:2730 | 无 | ❌ | 无对应 |
+| 连接 ACP 自动检查 | 后台检查外部代理的安装与登录状态 | runtime/service.py:2730 | 无 | 🟡 | 偏好设置开关 auto_acp_check (默认关)：打开项目时只检查 PATH 与登记，写一条本机通知；不检查登录，不在连接时触发 (automation/actions.py) |
 
 ## 十八、汇总: 向机器外发送数据的能力
 

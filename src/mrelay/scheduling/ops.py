@@ -34,7 +34,7 @@ def _changed() -> None:
 def _add(ctx, v):
     rt = runtime_mod.current()
     rule = logic.rule_from(v["kind"], v["at"], v["minutes"], v["date"], v["day"], time.time())
-    ident = logic.add(rt.project_root, v["brief"], rule)
+    ident = logic.add(rt.project_root, v["brief"], rule, v["zone"])
     _changed()
     return Result(True, "已添加定时规划", {"id": ident})
 
@@ -56,9 +56,9 @@ def _remove(ctx, v):
 def _run_now(ctx, v):
     rt = runtime_mod.current()
     brief = logic.brief_of(rt.project_root, v["schedule"])
+    logic.claim(rt.project_root, v["schedule"], time.time())
     result = plan_ops.draft_plan(ctx, rt, brief)
-    if result.ok:
-        logic.mark_fired(rt.project_root, v["schedule"], time.time())
+    logic.record(rt.project_root, v["schedule"], result.ok)
     _changed()
     return result
 
@@ -75,6 +75,7 @@ _OPS = [
             Param("minutes", "int", "间隔分钟（interval）", default=60, min=1, max=10080),
             Param("date", "str", "日期 YYYY-MM-DD（once）", default=""),
             Param("day", "int", "星期 0 到 6，0 为周一（weekly）", default=0, min=0, max=6),
+            Param("zone", "str", "时区 IANA 名称，留空取本机时区；创建后固定", default=""),
         ),
         run=_add,
         undo=False,

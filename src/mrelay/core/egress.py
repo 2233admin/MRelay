@@ -6,7 +6,8 @@ import hashlib
 import http.client
 import ipaddress
 import ssl
-from collections.abc import Callable, Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +21,12 @@ BODYLESS = frozenset({"GET", "HEAD"})
 
 class EgressDenied(PermissionError):
     pass
+
+
+class StreamFailed(RuntimeError):
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -163,3 +170,81 @@ def request(
         {**record, "decision": "allowed", "status": response.status, "bytes_in": len(response.body)},
     )
     return response
+
+
+STREAM_READ = 1 << 14
+
+
+def stream(
+    policy: Policy,
+    method: str,
+    url: str,
+    *,
+    feature: str,
+    body: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    consent: Consent | None = None,
+    timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+    cancel: threading.Event | None = None,
+    connect: Callable[[Target, float], http.client.HTTPConnection] = _connect,
+) -> Iterator[bytes]:
+    """Streamed response chunks, with the same checks as `request`.
+
+    The checks run here, before this returns, so a denied request never connects. The connection opens
+    on the first `next()`. Setting `cancel` stops reading between chunks; closing the generator closes
+    the connection. The audit record is written once, with the total bytes read and whether it was cut off.
+    """
+    method = method.upper()
+    record = {"feature": feature, "method": method, "bytes_out": len(body or b"")}
+    try:
+        target = parse(url)
+        record.update(host=target.host, port=target.port, path=target.path.split("?", 1)[0])
+        check(policy, method, target, body, consent, feature)
+    except EgressDenied as error:
+        audit.append(policy.log_path, {**record, "decision": "denied", "reason": str(error)})
+        raise
+    return _pump(policy, method, target, body, headers, record, timeout, max_bytes, cancel, connect)
+
+
+def _pump(
+    policy: Policy,
+    method: str,
+    target: Target,
+    body: bytes | None,
+    headers: Mapping[str, str] | None,
+    record: dict,
+    timeout: float,
+    max_bytes: int,
+    cancel: threading.Event | None,
+    connect: Callable[[Target, float], http.client.HTTPConnection],
+) -> Iterator[bytes]:
+    total, cut = 0, False
+    conn = connect(target, timeout)
+    try:
+        conn.request(method, target.path, body=body, headers=dict(headers or {}))
+        raw = conn.getresponse()
+        record["status"] = raw.status
+        if raw.status != 200:
+            raise StreamFailed(raw.status)
+        reader = raw.read1 if hasattr(raw, "read1") else raw.read
+        while True:
+            if cancel is not None and cancel.is_set():
+                cut = True
+                break
+            chunk = reader(STREAM_READ)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise EgressDenied(f"stream exceeds {max_bytes} bytes")
+            yield chunk
+    except Exception as error:
+        record.update(decision="allowed", error=type(error).__name__)
+        raise
+    finally:
+        conn.close()
+        audit.append(
+            policy.log_path,
+            {**record, "decision": "allowed", "bytes_in": total, "cancelled": cut},
+        )

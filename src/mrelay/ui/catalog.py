@@ -139,7 +139,10 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.make_texture#pbr", "导出 PBR 贴图", "MATERIAL", kind="pbr"),
         _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
     ),
-    "services": (_e("generation.check_services", "检查本机服务", "FILE_REFRESH"),),
+    "services": (
+        _e("generation.check_services", "检查本机服务", "FILE_REFRESH"),
+        _e("generation.test_connection", "测试远程连接", "LINKED"),
+    ),
     "delivery": (
         _e("delivery.usd_export#selection", "导出所选", "EXPORT", selection=True),
         _e("delivery.usd_export#all", "导出全场景", "EXPORT", selection=False),
@@ -229,6 +232,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("mcp.read_proposal", "读取待审提案", "IMPORT"),
         _e("mcp.apply_proposal", "审核并应用提案", "CHECKMARK"),
     ),
+    "notify": (_e("notify.clear", "清空通知", "TRASH"),),
     "access": (
         _e("mcp.start", "启动 MCP 服务", "PLAY"),
         _e("mcp.stop", "停止 MCP 服务", "PAUSE"),
@@ -321,6 +325,8 @@ MODULE_OF_PREFIX = {
     "cards": "agent",
     "sandbox": "agent",
     "checkpoint": "agent",
+    "acp": "agent",
+    "notify": "notify",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
@@ -368,6 +374,10 @@ NOT_DRAWN = frozenset(
         "question.ask",
         "memory.propose",
         "agent.instructions_save",
+        "generation.model_info",
+        "acp.presets",
+        "acp.probe",
+        "notify.send",
     }
 )
 

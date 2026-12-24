@@ -47,6 +47,26 @@ class MRelaySettings:
         default=False,
         description="仅人工开启：允许向上面的远程 LLM 主机发送对话请求，无需逐次确认",
     )
+    auto_notify_missed: bpy.props.BoolProperty(
+        name="打开项目时记录错过的定时规划",
+        default=True,
+        description="只写本机通知，不起草计划，不联网",
+    )
+    auto_acp_check: bpy.props.BoolProperty(
+        name="打开项目时检查外部代理是否安装",
+        default=False,
+        description="只查找 PATH 与登记状态，不启动代理，不检查登录",
+    )
+    webhook_url: bpy.props.StringProperty(
+        name="通知 Webhook 地址",
+        default="",
+        description="可选：https 地址，主机须在外网白名单中；留空则通知只记录在本机",
+    )
+    webhook_standing: bpy.props.BoolProperty(
+        name="Webhook 长期许可",
+        default=False,
+        description="仅人工开启：允许向上面的 Webhook 主机转发通知，无需逐次确认",
+    )
     programs: bpy.props.StringProperty(
         name="可启动程序", default="", subtype="NONE", description="分号分隔的绝对路径"
     )
@@ -86,6 +106,11 @@ class MRelaySettings:
         col.prop(self, "llm_remote_url")
         col.prop(self, "llm_remote_key_env")
         col.prop(self, "llm_remote_standing")
+        col.label(text="自动动作（打开项目时）")
+        col.prop(self, "auto_notify_missed")
+        col.prop(self, "auto_acp_check")
+        col.prop(self, "webhook_url")
+        col.prop(self, "webhook_standing")
         col.prop(self, "programs")
         col.prop(self, "mcp_enabled")
         col.prop(self, "auto_tidy")
@@ -151,6 +176,20 @@ def llm_remote_key_env() -> str:
     return get().llm_remote_key_env.strip()
 
 
+def webhook_url() -> str:
+    return get().webhook_url.strip()
+
+
+def automation_enabled(key: str) -> bool:
+    """The on/off switch of one automatic action; with the add-on not registered, its default."""
+    from ..automation import actions
+
+    try:
+        return bool(getattr(get(), key))
+    except KeyError:
+        return next(action.default for action in actions.ACTIONS if action.key == key)
+
+
 def egress_policy() -> egress.Policy:
     p = get()
     listed = {int(x) for x in _items(p.loopback_ports) if x.isdigit()}
@@ -163,6 +202,10 @@ def egress_policy() -> egress.Policy:
     for host in _items(p.infheart_standing_hosts):
         if host.lower() in remote:
             standing.add((host.lower(), "infheart.http"))
+    if p.webhook_standing and p.webhook_url:
+        hook = (urlsplit(p.webhook_url).hostname or "").lower()
+        if hook in remote:
+            standing.add((hook, "notify.webhook"))
     return egress.Policy(
         loopback_ports=frozenset(listed | {p.comfy_port, p.llm_port}),
         remote_hosts=remote,
