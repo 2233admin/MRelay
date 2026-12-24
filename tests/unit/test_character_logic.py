@@ -13,16 +13,30 @@ import hair as guides
 
 def _sheets():
     for name, spec in guides.pieces().items():
-        shape = {k: v for k, v in spec.items() if k not in ("sheets", "lines", "clumps", "weld")}
-        for i, sheet in enumerate(spec.get("sheets") or [spec]):
-            yield pytest.param(sheet, shape, id=f"{name}.{i}")
+        for i, panel in enumerate(spec.get("panels", [])):
+            yield pytest.param(panel, id=f"{name}.{i}")
 
 
-@pytest.mark.parametrize(("sheet", "shape"), list(_sheets()))
-def test_piece_is_one_closed_quad_mesh(sheet, shape):
-    verts, faces, creases, measured, _ = hair.piece(
-        sheet["lines"], sheet["clumps"], center=guides.CENTER, **shape
-    )
+def _sheet(panel):
+    if "groups" in panel:
+        how = {k: panel[k] for k in ("deep", "shallow", "uneven", "flick", "lean", "seed") if k in panel}
+        tips, splits = hair.rhythm(panel["groups"], **how)
+    else:
+        tips, splits = panel["tips"], panel["splits"]
+    return hair.panel(panel["guides"], tips, splits)
+
+
+@pytest.mark.parametrize("panel", list(_sheets()))
+def test_piece_is_one_closed_quad_mesh(panel):
+    if panel.get("whole"):
+        clumps = 1
+        verts, faces, creases, measured, _ = hair.plate(panel["guides"], center=guides.CENTER)
+    else:
+        sheet = _sheet(panel)
+        clumps = len(sheet["clumps"])
+        verts, faces, creases, measured, _ = hair.piece(
+            sheet["lines"], sheet["clumps"], center=guides.CENTER, seams=sheet["seams"]
+        )
     assert all(len(set(f)) == 4 for f in faces)
     directed = Counter((f[k], f[(k + 1) % 4]) for f in faces for k in range(4))
     assert set(directed.values()) == {1}
@@ -39,12 +53,12 @@ def test_piece_is_one_closed_quad_mesh(sheet, shape):
             seen.add(i)
             todo.extend(link[i] - seen)
     assert len(seen) == len(verts)
-    assert measured["clumps"] == len(sheet["clumps"])
+    assert measured["clumps"] == clumps
     assert np.isfinite(verts).all()
 
 
 def test_neighbours_share_the_line_down_to_the_notch():
-    sheet = guides.pieces()["Hair.Front"]["sheets"][0]
+    sheet = _sheet(guides.pieces()["Hair.Front"]["panels"][2])
     edges, split = hair.outlines(sheet["lines"], sheet["clumps"], 16)
     for i in range(len(edges) - 1):
         r = split[i + 1]

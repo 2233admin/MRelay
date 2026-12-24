@@ -1003,22 +1003,62 @@ def _put(ctx, collection, name, obj_data):
     return obj
 
 
+def _panel(p):
+    """Flow lines and group sizes to edge lines; hand-written `tips` and `splits` win over the groups."""
+    p = dict(p)
+    p.pop("id", None)
+    how = {k: p.pop(k) for k in ("deep", "shallow", "uneven", "flick", "lean", "seed") if k in p}
+    if "groups" in p:
+        tips, splits = hair.rhythm(p.pop("groups"), **how)
+        p = {"tips": tips, "splits": splits} | p
+    if "seams" in p:
+        p["seams"] = {int(k): x for k, x in p["seams"].items()}
+    own = {k: p.pop(k) for k in ("ridge", "crest", "thickness", "rows") if k in p}
+    return hair.panel(**p) | {"shape": own}
+
+
 def _hair(ctx, v):
     try:
         spec = json.loads(v["piece"])
         center = [float(x) for x in json.loads(v["center"])]
-        sheets = spec.get("sheets", [spec])
-        if len(center) != 3 or not 1 <= len(sheets) <= 4 or sum(len(s["clumps"]) for s in sheets) > 40:
+        sheets, locks = spec.get("sheets", [spec] if "lines" in spec else []), spec.get("locks", [])
+        whole = [p for p in spec.get("panels", []) if p.get("whole")]
+        sheets = sheets + [_panel(p) for p in spec.get("panels", []) if not p.get("whole")]
+        if len(center) != 3 or not sheets + locks + whole or len(sheets) > 12 or len(locks) > 120:
+            raise ValueError
+        if sum(len(s["clumps"]) for s in sheets) > 80:
             raise ValueError
     except (ValueError, TypeError, KeyError):
         raise ValueError(
-            'piece 是 {"lines", "clumps"} 或 {"sheets": [...]}，最多 40 束；center 是 [x,y,z]'
+            'piece 是 {"panels": [...]}、{"locks": [...]} 或 {"lines", "clumps"}；最多 12 片、80 个尖、120 根；center 是 [x,y,z]'
         ) from None
-    allowed = {"rows", "ridge", "carve", "sink", "thickness"}
-    shape = {k: x for k, x in spec.items() if k not in ("sheets", "lines", "clumps", "weld")}
+    allowed = {"rows", "ridge", "sink", "thickness", "crest"}
+    shape = {
+        k: x
+        for k, x in spec.items()
+        if k not in ("sheets", "panels", "locks", "lines", "clumps", "weld", "seams")
+    }
     if set(shape) - allowed:
         raise ValueError(f"不认识的字段：{sorted(set(shape) - allowed)}；可用 {sorted(allowed)}")
-    built = [hair.piece(s["lines"], s["clumps"], center=center, **shape) for s in sheets]
+    if v["stage"] == "form":
+        if not spec.get("panels"):
+            raise ValueError("form 只出整片的大形，要用 panels；单根的 locks 和手画的 lines 从 cut 开始")
+        sheets, locks, whole = [], [], spec["panels"]
+    built = [
+        hair.piece(s["lines"], s["clumps"], center=center, seams=s.get("seams"), **shape | s.get("shape", {}))
+        for s in sheets
+    ]
+    built += [
+        hair.plate(p["guides"], center=center, thickness=p.get("thickness", shape.get("thickness", 0.06)))
+        for p in whole
+    ]
+    for k in locks:
+        own = {"rows": 16, "ridge": 0.2, "sink": 0.12, "thickness": 0.05, "crest": 0.0}
+        own |= {n: x for n, x in (shape | k).items() if n in own}
+        sheet = hair.lock(center, **{n: x for n, x in k.items() if n not in own and n != "id"})
+        built.append(hair.piece(sheet["lines"], sheet["clumps"], center=center, **own))
+    if not built:
+        return Result(True, f"{v['name']}：大形阶段没有它的事", {})
     collection = bpy.data.collections.get(v["collection"]) or bpy.data.collections.new(v["collection"])
     if collection.name not in ctx.scene.collection.children:
         ctx.scene.collection.children.link(collection)
@@ -1050,15 +1090,16 @@ def _hair(ctx, v):
         work.edges.ensure_lookup_table()
         for edge in work.edges:
             edge[layer] = creases.get(tuple(sorted(x.index for x in edge.verts)), 0.0)
-        if len(built) > 1 and spec.get("weld", True):
+        if len(sheets) > 1 and spec.get("weld", "panels" not in spec):
             _join_roots(work)
         bmesh.ops.recalc_face_normals(work, faces=work.faces)
         work.to_mesh(mesh)
     finally:
         work.free()
-    mesh.shade_smooth()
     obj = _put(ctx, collection, v["name"], mesh)
-    add_subdivision(obj)
+    if v["stage"] == "mesh":
+        mesh.shade_smooth()
+        add_subdivision(obj)
     outputs |= {"object": obj.name, "faces": len(mesh.polygons), "line_error": _line_error(ctx, obj, built)}
     return Result(True, f"{obj.name}：一件，{len(mesh.polygons)} 面", outputs)
 
@@ -1538,6 +1579,113 @@ def _seen(objects, view, sheet, box):
     return ids, deep, normal
 
 
+BORDERS = np.array([(0.9, 0.12, 0.12), (0.08, 0.43, 0.94), (0, 0.6, 0.3), (0.94, 0.55, 0), (0.6, 0.16, 0.78), (0, 0.65, 0.72), (0.5, 0.5, 0), (1, 0.24, 0.62)])  # fmt: skip
+
+
+def _hair_check(ctx, v):
+    root = prefs.project_root()
+    sheet = json.loads(project_path(v["lines"], root).read_text(encoding="utf-8"))
+    if not {"unit", "ground", "views"} <= set(sheet):
+        raise ValueError("lines 要用 character.trace 写出的文件")
+    ctx.view_layer.update()
+    pieces = [
+        o
+        for o in ctx.view_layer.objects
+        if o.type == "MESH" and o.name.startswith("Hair.") and not o.hide_render
+    ]
+    skull = ctx.view_layer.objects.get(v["head"])
+    if not pieces or skull is None:
+        raise ValueError(f"场景里要有 Hair.* 和 {v['head']}")
+    views = dict(sheet["views"]) | json.loads(v["middle"])
+    if v["view"] not in views:
+        raise ValueError(f"不知道 {v['view']} 视图的中线在哪列，用 middle 给出，已有 {sorted(views)}")
+    try:
+        box = [int(x) for x in json.loads(v["box"])]
+        x0, y0, x1, y1 = box
+    except (ValueError, TypeError):
+        raise ValueError("box 是原图上的 [左, 上, 右, 下]，像素") from None
+    zoom = v["zoom"]
+    if x1 <= x0 or y1 <= y0 or (x1 - x0) * (y1 - y0) * zoom**2 > 1_500_000:
+        raise ValueError("框太大或是空的；放大看一处，一次最多 150 万像素")
+    image = bpy.data.images.load(str(project_path(v["sheet"], root)), check_existing=False)
+    try:
+        rgb = _pixels(image)[..., :3].astype(float)
+    finally:
+        bpy.data.images.remove(image)
+    fine = {
+        "unit": sheet["unit"] / zoom,
+        "ground": sheet["ground"] * zoom,
+        "views": {k: x * zoom for k, x in views.items()},
+    }
+    others = [
+        o
+        for o in ctx.view_layer.objects
+        if o.type == "MESH" and o is not skull and o not in pieces and not o.hide_render
+    ]
+    ids, _, _ = _seen([*pieces, skull, *others], v["view"], fine, [x * zoom for x in box])
+    paper = np.ones(((y1 - y0), (x1 - x0), 3))
+    rows = slice(max(y0, 0), min(y1, rgb.shape[0]))
+    columns = slice(max(x0, 0), min(x1, rgb.shape[1]))
+    paper[rows.start - y0 : rows.stop - y0, columns.start - x0 : columns.stop - x0] = rgb[rows, columns]
+    paper = np.repeat(np.repeat(paper.mean(2, keepdims=True), zoom, 0), zoom, 1) * 0.55 + 0.45
+    paper = np.repeat(paper, 3, 2) if paper.shape[2] == 1 else paper
+    colors = np.vstack([BORDERS[np.arange(len(pieces)) % len(BORDERS)], [[0, 0, 0]]])
+    seen = ids >= 0
+    hair = seen & (ids < len(pieces))
+    paper[hair] = paper[hair] * 0.8 + colors[ids[hair]] * 0.2
+    border = np.zeros(ids.shape, bool)
+    border[1:] |= ids[1:] != ids[:-1]
+    border[:, 1:] |= ids[:, 1:] != ids[:, :-1]
+    paper[border] = colors[np.where(ids[border] >= 0, np.minimum(ids[border], len(pieces)), len(pieces))]
+
+    behind = _seen(
+        [*pieces, skull], "back", {**sheet, "views": {**views, "back": 0}}, _head_box(skull, sheet)
+    )[0]
+    bare = float((behind == len(pieces)).sum() / max((behind >= 0).sum(), 1))
+    solid = _triangles([skull]).reshape(-1, 3)  # world space, like the hair
+    tree = BVHTree.FromPolygons(
+        [tuple(p) for p in solid], [(i, i + 1, i + 2) for i in range(0, len(solid), 3)]
+    )
+    tall = np.ptp(solid[:, 2])
+    inside, wrong = {}, []
+    for obj in pieces:
+        deepest = 0.0
+        for corner in np.unique(_triangles([obj]).reshape(-1, 3).round(4), axis=0):
+            spot, out, _, far = tree.find_nearest(Vector(corner))
+            if spot is not None and (Vector(corner) - spot).dot(out) < 0:
+                deepest = max(deepest, far)
+        inside[obj.name] = round(float(deepest / tall), 3)
+    faces = sum(2 * len(o.data.polygons) for o in pieces)
+    if bare > 0.002:
+        wrong.append(f"后面看得到头皮，占 {bare:.1%}；补一层贴头皮的底")
+    if deep := [n for n, x in inside.items() if x > 0.05]:
+        wrong.append(f"插进头里超过头高的 5%：{'、'.join(deep)}")
+    if faces > 40_000:
+        wrong.append(f"笼子 {faces} 三角，超过 4 万；减排数，不要靠细分前的面做圆")
+    return Result(
+        True,
+        "没有明显的错，看图" if not wrong else "；".join(wrong),
+        {
+            "wrong": wrong,
+            "bare": round(bare, 4),
+            "inside": inside,
+            "triangles": faces,
+            "colors": {o.name: [round(float(c), 2) for c in colors[i]] for i, o in enumerate(pieces)},
+            "picture": _picture(paper),
+        },
+    )
+
+
+def _head_box(skull, sheet):
+    points = np.array([skull.matrix_world @ Vector(c) for c in skull.bound_box])
+    lo, hi = points.min(0), points.max(0)
+    wide = max(abs(lo[0]), abs(hi[0]))
+    return [
+        int(-wide / sheet["unit"]), int(sheet["ground"] - hi[2] / sheet["unit"]),
+        int(wide / sheet["unit"]) + 1, int(sheet["ground"] - lo[2] / sheet["unit"]) + 1,
+    ]  # fmt: skip
+
+
 def _match(ctx, v):
     sheet = json.loads(project_path(v["lines"], prefs.project_root()).read_text(encoding="utf-8"))
     if not {"unit", "ground", "views", "lines"} <= set(sheet):
@@ -1619,6 +1767,32 @@ REGISTRY.add(
         ),
         run=_match,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.hair_check",
+        label="头发对图",
+        description="Lay the hair over the sheet, half transparent and enlarged, one color per piece: a side by side picture "
+        "hides offsets, this shows them. Look at one spot at a time (box), from the front, both sides and the back. Also "
+        "measures bare scalp from behind, how deep pieces sink into the head, and the triangles of the cage.",
+        params=(
+            Param("sheet", "path", "设定图", required=True),
+            Param("lines", "path", "character.trace 写出的文件，提供比例和中线", default="lines.json"),
+            Param("view", "enum", "哪个视图", default="front", choices=tuple(VIEWS)),
+            Param("box", "str", "放大看的框，原图像素 [左,上,右,下]", required=True),
+            Param(
+                "middle",
+                "str",
+                '描线文件里没有的视图，补它的中线那列，如 {"back":1262,"left":1782}',
+                default="{}",
+            ),
+            Param("zoom", "int", "放大几倍", default=3, min=1, max=6),
+            Param("head", "str", "头的物体名", default="Doll.Head"),
+        ),
+        run=_hair_check,
+        undo=False,
+        effect="writes_files",
     )
 )
 REGISTRY.add(
@@ -1806,21 +1980,31 @@ REGISTRY.add(
     Operation(
         id="character.hair",
         label="发片",
-        description="One large hair piece (front, middle, back...) as a single closed quad mesh, like a cast figure part. "
-        "Draw the edge lines first (stage=lines), look at them against the sheet, then build the mesh from the same "
-        "lines (stage=mesh). Never plant strands one by one. Same name replaces the piece.",
+        description="One large hair piece: whole at the root, broken into points only toward the end. Give two or more flow lines "
+        "and how the end parts; the operation cuts it. Work in this order: stage=form (uncut low-poly plate, fix the outline "
+        "and volume against the sheet), stage=cut (the points, still no subdivision), stage=mesh (subdivision, last). "
+        "Set single J ends and loose strands on with locks. Never build hair from strands alone. Same name replaces the piece.",
         params=(
             Param("name", "str", "发片名，例如 Hair.Front", required=True),
             Param(
                 "piece",
                 "str",
-                '{"lines": N+1 lines root to notch [[x,y,z],...], "clumps": N of {"left": [...], "right": [...], "tip": '
-                '[x,y,z]} below the notch, "rows" 16, "ridge" 0.22, "carve" 0.35, "sink" 0.1, "thickness" 0.1}; '
-                'or {"sheets": [two of these whose roots share a line], ...} welded into one',
+                '{"panels": [{"guides": 2+ flow lines root to hem [[x,y,z],...], left to right seen from outside, '
+                '"groups": [3,4,3] = three branches with 3, 4 and 3 points, "deep" 0.55 where branches part, "shallow" 0.8 '
+                'where points part, "uneven" 0..1, "flick" outward, "lean" to one side, "seed", "seams": {"3": [0.05, 1]} long '
+                'seam at line 3, 1 the lock after it lies on top; or "tips" and "splits" by hand}], '
+                '"locks": [{"path": center line, "width", "tips" 1..4, "fork" 0.62, "root" 0.4, "taper" 1.8}], '
+                '"rows" 16, "ridge" 0.22, "crest" 0, "thickness" 0.1}; also {"lines", "clumps"} with every edge drawn',
                 required=True,
             ),
             Param("center", "str", "头部中心 [x,y,z]，发片朝外的方向从这里算", required=True),
-            Param("stage", "enum", "先出边线，再出网格", default="mesh", choices=("lines", "mesh")),
+            Param(
+                "stage",
+                "enum",
+                "lines 边线；form 整片大形；cut 切开，低面数；mesh 细分",
+                default="mesh",
+                choices=("lines", "form", "cut", "mesh"),
+            ),
             Param("collection", "str", "放进哪个集合", default="Hair"),
         ),
         run=_hair,
@@ -1830,7 +2014,7 @@ REGISTRY.add(
     Operation(
         id="character.hairstyle",
         label="整套发型",
-        description="A finished set of hair pieces for the doll base (front, middle, back, under, inner), restyled by "
+        description="A finished set of hair pieces for the doll base (front, middle, side, back, under, loose), restyled by "
         "length, volume, curl and unevenness. Use it for variants or as a start; edit single pieces with character.hair.",
         params=(
             Param("style", "str", "发型", default="long_parted"),

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import bpy
 import pytest
+from mathutils import Matrix
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "research" / "q-face"))
 import hair as guides
@@ -27,16 +28,82 @@ def test_doll_base_subdivides(run):
     assert result.outputs["reports"][0]["passed"]
 
 
-def test_hair_lines_then_one_mesh(run):
+def test_hair_form_then_cut_then_subdivision(run):
     middle = json.dumps(guides.pieces()["Hair.Middle"])
     common = {"name": "Hair.Middle", "piece": middle, "center": json.dumps(guides.CENTER)}
     assert run("character.hair", stage="lines", **common).ok
     assert "Hair.Middle" not in bpy.data.objects
-    result = run("character.hair", **common)
-    assert result.ok, result.message
+    faces = {}
+    for stage in ("form", "cut", "mesh"):
+        result = run("character.hair", stage=stage, **common)
+        assert result.ok, result.message
+        faces[stage] = result.outputs["faces"]
+        piece = bpy.data.objects["Hair.Middle"]
+        assert bool(piece.modifiers) == (stage == "mesh")  # the form is judged without subdivision
+    assert faces["form"] < faces["cut"] == faces["mesh"]
     assert result.outputs["line_error"]["mean"] < 0.01
     report = run("model.subdiv_check", names='["Hair.Middle"]').outputs["reports"][0]
     assert report["passed"] and report["quads"] == 1.0
+
+
+def test_the_form_can_be_shown_before_it_is_subdivided(run):
+    from mrelay.asset import logic
+    from mrelay.asset import ops as asset
+
+    pieces = guides.pieces()
+    common = {"center": json.dumps(guides.CENTER), "stage": "form"}
+    assert run("character.hair", name="Hair.Back", piece=json.dumps(pieces["Hair.Back"]), **common).ok
+    made, step = [bpy.data.objects["Hair.Back"]], logic.step("character", "hair")
+    wrong, look = asset.check(step, made, [], final=False)
+    assert wrong == [] and any("细分" in x for x in look)
+    assert any("细分" in x for x in asset.check(step, made, [])[0])
+    refused = run("character.hair", name="Hair.Loose", piece=json.dumps(pieces["Hair.Loose"]), **common)
+    assert not refused.ok and "panels" in refused.message
+
+
+def test_hairstyle_builds_every_piece_closed_and_light(run):
+    result = run("character.hairstyle", length=0.8, curl=0.2, uneven=0.5, seed=3)
+    assert result.ok, result.message
+    pieces = [bpy.data.objects[n] for n in result.outputs["objects"]]
+    assert {p.name for p in pieces} == set(guides.pieces())
+    assert sum(2 * len(p.data.polygons) for p in pieces) < 30_000
+    for piece in pieces:
+        sides = {}
+        for face in piece.data.polygons:
+            assert len(face.vertices) == 4
+            for key in face.edge_keys:
+                sides[key] = sides.get(key, 0) + 1
+        assert set(sides.values()) == {2}, piece.name
+
+
+def test_hair_check_lays_the_hair_over_the_sheet(run):
+    import shutil
+
+    from mrelay.blender import prefs
+
+    source = Path(guides.__file__).parent
+    for name in ("Q.png", "lines.json"):
+        shutil.copy(source / name, prefs.project_root() / name)
+    assert run("character.base", height=6.84).ok
+    for name, piece in guides.pieces().items():
+        args = {"name": name, "piece": json.dumps(piece), "center": json.dumps(guides.CENTER)}
+        assert run("character.hair", stage="cut", **args).ok
+    head = bpy.data.objects["Doll.Head"]  # an unapplied transform must not change what is measured
+    half = Matrix.Scale(0.5, 4)
+    head.data.transform(half.inverted(), shape_keys=True)
+    head.matrix_world = half
+    found = {}
+    for left_out in ("", "Hair.Back"):
+        if left_out:
+            bpy.data.objects.remove(bpy.data.objects["Hair.Back"])
+            bpy.data.objects["Hair.Scalp"].hide_render = True  # hidden hair covers nothing
+        result = run("character.hair_check", sheet="Q.png", view="right", box="[640,100,800,300]", zoom=1)
+        assert result.ok, result.message
+        assert (prefs.project_root() / result.outputs["picture"]).is_file()
+        found[left_out] = result.outputs
+    assert found[""]["wrong"] == [] and found[""]["bare"] == 0
+    assert max(found[""]["inside"].values()) < 0.05
+    assert found["Hair.Back"]["bare"] > 0.1  # without the back pieces the scalp shows
 
 
 def test_builtin_find_and_run(run):
