@@ -265,6 +265,13 @@ def _note(ctx, v):
     return _report(sheet)
 
 
+def _approve(ctx, v):
+    sheet = _read(v["name"])
+    logic.approve(sheet, logic.step(sheet["kind"], v["step"]), v["words"])
+    _write(sheet)
+    return _report(sheet)
+
+
 _NAME = Param("name", "str", "资产名", required=True)
 _STEP = Param("step", "str", "哪一步", required=True)
 for operation in (
@@ -281,7 +288,7 @@ for operation in (
         id="asset.status",
         label="资产进度",
         description="What to do now. `next` is the only step to work on; states: blocked, todo, notes (the user asked for a "
-        "change), redo (a step below changed topology), recheck (a step below moved), done. Read it first in every session.",
+        "change), redo (a step below changed topology), recheck (a step below moved), review (show the picture and wait for the user's yes), done. Read it first in every session.",
         params=(_NAME,),
         run=_status,
         effect="readonly",
@@ -320,6 +327,15 @@ for operation in (
         "version answers it.",
         params=(_NAME, _STEP, Param("text", "str", "意见", required=True)),
         run=_note,
+        effect="writes_files",
+    ),
+    Operation(
+        id="asset.approve",
+        label="用户点头",
+        description="Record that the user has seen the published picture and said yes, in their words. Until then nothing can be "
+        "built on the step. Never approve for them: silence, or your own opinion, is not a yes.",
+        params=(_NAME, _STEP, Param("words", "str", "用户的原话", required=True)),
+        run=_approve,
         effect="writes_files",
     ),
 ):

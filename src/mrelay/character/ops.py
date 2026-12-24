@@ -16,7 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, plate, trace
+from . import garment, hair, logic, plate, shape, trace
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -70,6 +70,139 @@ def _base(ctx, v):
         mesh.update()
     names = sorted(o.name for o in target.objects)
     return Result(True, f"娃娃素体：{len(names)} 件", {"objects": names, "height": v["height"]})
+
+
+def _bodies() -> dict[str, Path]:
+    return {p.stem: p for p in sorted((ASSETS / "bodies").glob("*.json"))}
+
+
+def _coords(data):
+    p = np.empty(len(data) * 3)
+    data.foreach_get("co", p)
+    return p.reshape(-1, 3)
+
+
+def _rest():
+    """Body and head as shipped: they tell which part of the figure a point is."""
+    with bpy.data.libraries.load(str(ASSETS / "doll.blend")) as (_, target):
+        target.objects = ["Doll.Body", "Doll.Head"]
+    out = []
+    for obj in target.objects:
+        mesh = obj.data
+        out.append(_coords(mesh.vertices))
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+    return out
+
+
+def _figure(ctx, label=""):
+    parts, _ = _parts(ctx, label)
+    rest = _rest()
+    pair = parts["Doll.Body"], parts["Doll.Head"]
+    if [len(o.data.vertices) for o in pair] != [len(r) for r in rest]:
+        raise ValueError("这个素体的布线改过，量不了比例；用 character.base 重新载入")
+    return parts, pair, rest
+
+
+def _ratios(pair, rest):
+    return shape.measure(*(_coords(o.data.vertices) for o in pair), *rest)
+
+
+def _targets(v):
+    """Ratios to reach: a preset, with single values from `ratios` on top."""
+    want = {}
+    if v["preset"]:
+        known = _bodies()
+        if v["preset"] not in known:
+            raise ValueError(f"没有体型 {v['preset']}，现有 {sorted(known)}")
+        want = json.loads(known[v["preset"]].read_text(encoding="utf-8"))["ratios"]
+    want |= json.loads(v["ratios"])
+    if unknown := set(want) - set(shape.RATIOS):
+        raise ValueError(f"没有比例 {sorted(unknown)}，可用 {shape.RATIOS}")
+    if not all(isinstance(n, (int, float)) and 0.02 < n < 12 for n in want.values()):
+        raise ValueError("比例要是正数")
+    return want
+
+
+def _against(have, want):
+    return [
+        {"name": k, "means": shape.RATIOS[k], "model": have[k], "reference": want[k], "off": round(have[k] / want[k] - 1, 3)}
+        for k in sorted(want, key=lambda k: -abs(have[k] / want[k] - 1))
+    ]  # fmt: skip
+
+
+def _measure(ctx, v):
+    _, pair, rest = _figure(ctx, v["label"])
+    have, want = _ratios(pair, rest), _targets(v)
+    rows = _against(have, want)
+    bad = [r for r in rows if abs(r["off"]) > 0.04]
+    text = (
+        "，".join(f"{r['name']} {r['off']:+.0%}" for r in bad) or "都在 4% 以内"
+        if want
+        else "没有给参考，只报模型"
+    )
+    return Result(True, text, {"ratios": have, "means": shape.RATIOS, "compare": rows})
+
+
+def _proportion(ctx, v):
+    parts, pair, rest = _figure(ctx, v["label"])
+    if any(m.type == "ARMATURE" for o in pair for m in o.modifiers) or any(o.parent_bone for o in pair):
+        raise ValueError("已经绑定了，先定比例再绑定")
+    want = _targets(v)
+    if not want:
+        raise ValueError("给 preset 或 ratios")
+    body, skull = pair
+    face = [o for n, o in parts.items() if n.startswith("Doll.") and n != "Doll.Body"]
+    meshes = {o.data for o in face}
+
+    def every(change):
+        for mesh in meshes:
+            blocks = mesh.shape_keys.key_blocks if mesh.shape_keys else [mesh.vertices]
+            for block in blocks:
+                data = block.data if mesh.shape_keys else block
+                data.foreach_set("co", change(_coords(data)).ravel())
+            if mesh.shape_keys:
+                mesh.vertices.foreach_set("co", _coords(mesh.shape_keys.key_blocks[0].data).ravel())
+
+    def tall():
+        top = float(_coords(skull.data.vertices)[:, 2].max())
+        return top - float(_coords(body.data.vertices)[:, 2].min())
+
+    size = v["height"] or tall()
+    first = _ratios(pair, rest)
+    unit = tall() / DOLL_HEIGHT
+    for mesh in meshes | {body.data}:
+        mesh.transform(Matrix.Scale(1 / unit, 4), shape_keys=True)
+    for _ in range(6):
+        have = _ratios(pair, rest)
+        f = {k: 1.0 if k not in want else want[k] / have[k] for k in shape.RATIOS}
+        every(lambda p, f=f: shape.move_head(p, f))
+        if f["head_height"] != 1:
+            have = _ratios(pair, rest)
+            f |= {k: want[k] / have[k] for k in want if k not in ("head_height", "head_depth")}
+        p = _coords(body.data.vertices)
+        if "heads" in want:
+            low = p[:, 2].min()
+            head = _coords(skull.data.vertices)
+            chin = head[rest[1][:, 2] < 4.6, 2].min()
+            p, rise = shape.heads(p, chin, head[:, 2].max() - chin, want["heads"])
+            every(lambda q, rise=rise: q + [0, 0, rise])
+            body.data.vertices.foreach_set("co", (p - [0, 0, p[:, 2].min() - low]).ravel())
+            have = _ratios(pair, rest)
+            f |= {k: want[k] / have[k] for k in want if k not in ("heads", "head_height", "head_depth")}
+            p = _coords(body.data.vertices)
+        body.data.vertices.foreach_set("co", shape.move_body(p, rest[0], f).ravel())
+    grow = Matrix.Scale(size / tall(), 4)
+    for mesh in meshes | {body.data}:
+        mesh.transform(grow, shape_keys=True)
+        mesh.update()
+    rows = _against(_ratios(pair, rest), want)
+    worst = max(abs(r["off"]) for r in rows)
+    return Result(
+        True,
+        f"比例已调，最大差 {worst:.1%}",
+        {"before": first, "compare": rows, "ratios": _ratios(pair, rest)},
+    )
 
 
 def _styles() -> dict[str, Path]:
@@ -1280,6 +1413,41 @@ REGISTRY.add(
         run=_base,
     )
 )
+_LABEL = Param("label", "str", "角色名，按配方生成时是资产名；直接搭的留空", default="")
+_PRESET = Param("preset", "str", "现成体型：" + "、".join(_bodies()), default="")
+_WANT = Param(
+    "ratios",
+    "str",
+    '从参考图量出的比例，JSON，如 {"head_height":1.14,"waist":0.35}；写了的才改',
+    default="{}",
+)
+REGISTRY.add(
+    Operation(
+        id="character.measure",
+        label="量素体比例",
+        description="The figure's proportions as ratios you can also read off a picture (head width is the unit), next to the "
+        "reference's, worst first. Measure the reference before shaping anything; never judge proportions by eye.",
+        params=(_PRESET, _WANT, _LABEL),
+        run=_measure,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.proportion",
+        label="按比例调素体",
+        description="Bring the doll base to the reference's ratios: how many heads tall, head width and depth, legs, shoulder, "
+        "chest, waist, hip, arms. Only points move, so topology, face loops, fingers and shape keys stay usable. One base, "
+        "many characters. Do it before hair, clothes and rig.",
+        params=(
+            _PRESET,
+            _WANT,
+            Param("height", "float", "全高（米），0 是不变", default=0.0, min=0, max=100),
+            _LABEL,
+        ),
+        run=_proportion,
+    )
+)
 REGISTRY.add(
     Operation(
         id="character.reference",
@@ -1373,7 +1541,6 @@ REGISTRY.add(
         run=_hairstyle,
     )
 )
-_LABEL = Param("label", "str", "角色名，按配方生成时是资产名；直接搭的留空", default="")
 _CLOTH = (
     Param("name", "str", "衣服件名", required=True),
     Param("color", "str", "颜色 [r,g,b]", default="[0.8,0.75,0.7]"),

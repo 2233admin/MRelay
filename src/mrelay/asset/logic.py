@@ -24,21 +24,22 @@ class Step:
     open_ends: tuple[str, ...] = ()  # meshes that may have a boundary
     clear_of: str = ""  # step whose surface these parts must not sink into
     objects: bool = True
+    signoff: bool = False  # the user has to like it before anything is built on it
     moves: tuple[tuple[str, tuple[str, ...]], ...] = ()  # object, the shape keys it must have to be animated
 
 
 KINDS: dict[str, tuple[Step, ...]] = {
     "character": (
         Step("plan", "拆件与描线", (), "列部件表；character.trace 描正视图", objects=False),
-        Step("base", "素体", ("plan",), "character.base；只移动点，不改布线；手脚大概即可；眼洞、眼皮、口腔要能动",
-             ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head"),
-             moves=(("Doll.Head", ("eyeBlink", "jawOpen")),)),
+        Step("base", "素体", ("plan",), "先从参考图量比例，character.proportion 调到位，character.measure 核对；只移动点，不改布线",
+             ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head"), signoff=True),
         Step("face", "眼睛和嘴", ("base",), "睫毛和眉用 character.plate，一件成形", ("Doll.*",),
-             ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Accent*", "Doll.Lip")),
-        Step("hair", "头发", ("base", "face"), "character.hair，几大片，先画边线", ("Hair.*",), clear_of="base"),
-        Step("clothes", "衣服", ("base",), "character.garment，从内到外", clear_of="base"),
-        Step("extras", "鞋和配饰", ("base", "hair", "clothes"), "重复件只做一次", clear_of="base"),
-        Step("rig", "绑定", ("base", "face", "hair", "clothes", "extras"), "character.rig", ("*",)),
+             ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Accent*", "Doll.Lip"), signoff=True),
+        Step("hair", "头发", ("base", "face"), "character.hair，几大片，先画边线", ("Hair.*",), clear_of="base", signoff=True),
+        Step("clothes", "衣服", ("base",), "character.garment，从内到外", clear_of="base", signoff=True),
+        Step("extras", "鞋和配饰", ("base", "hair", "clothes"), "重复件只做一次", clear_of="base", signoff=True),
+        Step("rig", "绑定", ("base", "face", "hair", "clothes", "extras"), "character.rig；模型全部点头以后才开始", ("*",),
+             moves=(("Doll.Head", ("eyeBlink", "jawOpen")),)),
         Step("surface", "上色", ("base", "face", "hair", "clothes", "extras"), "结构都发布以后再做", objects=False),
     )
 }  # fmt: skip
@@ -71,7 +72,7 @@ def new(name: str, kind: str) -> dict[str, Any]:
 
 
 def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
-    """(state, why). blocked, todo, notes, redo, recheck or done."""
+    """(state, why). blocked, todo, notes, redo, recheck, review or done."""
     have = sheet["steps"]
     missing = [n for n in s.needs if not have.get(n, {}).get("version")]
     if missing:
@@ -79,6 +80,9 @@ def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
         return "blocked", f"先发布{labels}"
     mine = have.get(s.id, {})
     if not mine.get("version"):
+        for need in (step(sheet["kind"], n) for n in s.needs):
+            if need.signoff and have[need.id].get("approved") != have[need.id]["version"]:
+                return "blocked", f"用户还没认可{need.label} v{have[need.id]['version']}"
         return "todo", s.how
     waiting = [n["text"] for n in mine.get("notes", []) if not n.get("done")]
     if waiting:
@@ -91,7 +95,11 @@ def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
             return "redo", f"{label} v{now['version']} 改了布线"
         if now["shape"] != used["shape"]:
             moved.append(f"{label} v{now['version']} 动了形状")
-    return ("recheck", "，".join(moved)) if moved else ("done", f"v{mine['version']}")
+    if moved:
+        return "recheck", "，".join(moved)
+    if s.signoff and mine.get("approved") != mine["version"]:
+        return "review", f"v{mine['version']} 等用户看图点头"
+    return "done", f"v{mine['version']}"
 
 
 def overview(sheet: dict[str, Any]) -> list[dict[str, str]]:
@@ -114,7 +122,11 @@ def publish(sheet: dict[str, Any], s: Step, record: dict[str, Any]) -> int:
         raise ValueError(f"{s.label}还不能发布：{why}")
     have = sheet["steps"]
     last = have.get(s.id)
-    if name in ("notes", "done") and last and all(last[k] == record[k] for k in ("topology", "shape")):
+    if (
+        name in ("notes", "review", "done")
+        and last
+        and all(last[k] == record[k] for k in ("topology", "shape"))
+    ):
         raise ValueError(
             f"和 v{last['version']} 一模一样" + (f"，意见还没处理：{why}" if name == "notes" else "")
         )
@@ -134,3 +146,16 @@ def note(sheet: dict[str, Any], s: Step, text: str) -> None:
     if not text.strip():
         raise ValueError("意见不能为空")
     mine.setdefault("notes", []).append({"text": text.strip(), "on": mine["version"]})
+
+
+def approve(sheet: dict[str, Any], s: Step, words: str) -> None:
+    """The user's yes to the version on show. It lapses with the next version."""
+    name, why = state(sheet, s)
+    if name == "done":
+        return
+    if name != "review":
+        raise ValueError(f"{s.label}现在不能认可：{why}")
+    if not words.strip():
+        raise ValueError("写下用户的原话")
+    mine = sheet["steps"][s.id]
+    mine.update(approved=mine["version"], words=words.strip())

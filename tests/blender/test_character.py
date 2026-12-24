@@ -1,5 +1,6 @@
 import json
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import bpy
@@ -129,12 +130,40 @@ def test_pipeline_checks_publishes_and_loads(run, tmp_path, monkeypatch):
         result = run("asset.publish", name="doll", step=step)
         assert result.ok, result
         assert (tmp_path / result.outputs["picture"]).is_file()
+        result = run("asset.approve", name="doll", step=step, words="可以")
     assert result.outputs["next"]["step"] == "hair"
     head.data.vertices[0].co.x += 0.01
     second = run("asset.publish", name="doll", step="base")
-    assert second.outputs["compares"] and second.outputs["next"]["state"] == "recheck"
+    assert second.outputs["compares"] and second.outputs["next"]["state"] == "review"
     run("asset.load", name="doll", steps='["base"]', version=1)
     assert bpy.data.objects["Doll.Head"].data.vertices[0].co.x < 0.005
     bpy.data.objects.remove(bpy.data.objects["Doll.Head"])
     assert run("asset.load", name="doll").outputs["loaded"] == {"base": 2, "face": 1}
     assert "Doll.Head" in bpy.context.view_layer.objects
+
+
+ODD = '{"heads": 4, "waist": 0.42, "head_height": 1.2}'
+
+
+@pytest.mark.parametrize("want", [{"preset": "boy"}, {"preset": "kid"}, {"ratios": ODD}])
+def test_one_base_reaches_other_proportions(run, want):
+    run("character.base", height=1.0)
+    body, head = bpy.data.objects["Doll.Body"], bpy.data.objects["Doll.Head"]
+    faces = [tuple(p.vertices) for p in body.data.polygons]
+    result = run("character.proportion", **want)
+    assert result.ok, result.message
+    assert max(abs(r["off"]) for r in result.outputs["compare"]) < 0.01
+    assert [tuple(p.vertices) for p in body.data.polygons] == faces
+    top = max(v.co.z for v in head.data.vertices)
+    assert top == pytest.approx(1.0, abs=0.01)
+    assert {k.name for k in head.data.shape_keys.key_blocks} >= {"eyeBlink", "jawOpen"}
+    assert run("model.subdiv_check", names='["Doll.Body"]').outputs["reports"][0]["passed"]
+    assert run("character.measure", **want).message == "都在 4% 以内"
+
+
+def test_hands_have_five_separate_fingers(run):
+    run("character.base", height=6.84)
+    points = [v.co for v in bpy.data.objects["Doll.Body"].data.vertices]
+    out = sorted(p.y for p in points if p.x > 2.3 and abs(p.z - 3.98) < 0.1)
+    gaps = [b - a for a, b in pairwise(out) if b - a > 0.012]
+    assert len(gaps) >= 3
