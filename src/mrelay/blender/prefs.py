@@ -56,6 +56,11 @@ class MRelaySettings:
     mcp_port: bpy.props.IntProperty(
         name="MCP 端口", default=0, min=0, max=65535, description="0 表示由系统分配"
     )
+    auto_tidy: bpy.props.BoolProperty(
+        name="小队合并后自动整理场景",
+        default=False,
+        description="合并小队交接后，把手工部件容器改为组，并把跑偏的原点移回部件中心；只改动本次合并的物体，可撤销",
+    )
     permission_tier: bpy.props.EnumProperty(
         name="Agent 权限",
         items=[
@@ -83,6 +88,7 @@ class MRelaySettings:
         col.prop(self, "llm_remote_standing")
         col.prop(self, "programs")
         col.prop(self, "mcp_enabled")
+        col.prop(self, "auto_tidy")
         col.prop(self, "mcp_port")
         col.prop(self, "permission_tier")
         col.prop(self, "infheart_standing_hosts")
@@ -123,6 +129,10 @@ def comfy_port() -> int:
 
 def llm_port() -> int:
     return get().llm_port
+
+
+def auto_tidy() -> bool:
+    return get().auto_tidy
 
 
 def permission_tier() -> str:

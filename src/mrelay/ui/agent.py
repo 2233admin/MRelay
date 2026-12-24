@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import bpy
 
-from ..agent import instructions
+from ..agent import approvals, instructions, questions
+from ..blender.operators import redraw_sidebars
+from ..conversation import logic as conv_logic
+from ..conversation import ops as conv_ops
+from ..memory import logic as memory_logic
 from . import logic
 from .common import Sidebar, log_dir, op, op_label, pending, result_line, runs, runs_in_order
 
@@ -53,6 +57,23 @@ def draw_plan(layout, plan: dict):
         op(row, "plan.revise", **pid)
 
 
+MAX_QUESTIONS = 4
+
+
+def draw_questions(layout, root) -> None:
+    """Open clarifying questions. A plan that has one open waits until it is answered or skipped."""
+    for row in questions.open_questions(root)[:MAX_QUESTIONS]:
+        box = layout.box()
+        box.label_multiline(text=row["text"], max_lines=4)
+        if row["options"]:
+            col = box.column(align=True)
+            for choice in row["options"]:
+                op(col, "question.answer", text=choice, question=row["id"], answer=choice)
+        else:
+            op(box, "question.answer", text="回答…", question=row["id"])
+        op(box, "question.skip", question=row["id"])
+
+
 class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
     bl_label = "Agent"
     bl_order = 2
@@ -64,6 +85,7 @@ class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
         layout = self.layout
         if pending(layout, "plan"):
             return
+        draw_questions(layout, log_dir().parent)
         plan = logic.latest_plan(runs_in_order())
         if plan and plan["state"] in ACTIVE:
             draw_plan(layout, plan)
@@ -75,12 +97,27 @@ class MRELAY_PT_agent(Sidebar, bpy.types.Panel):
         op(layout, "plan.draft")
         if plan and plan["state"] in ("done", "failed", "human"):
             op(layout, "plan.replay", plan_id=plan["plan_id"])
+            op(layout, "plan.export_markdown", plan_id=plan["plan_id"])
         result_line(layout, "plan")
 
 
 class Child(Sidebar):
     bl_parent_id = "MRELAY_PT_agent"
     bl_options = {"DEFAULT_CLOSED"}
+
+
+STREAM_INTERVAL = 0.25
+
+
+def _stream_tick():
+    """Redraws the chat panel while a reply is arriving. It stops on its own once nothing is busy."""
+    redraw_sidebars(bpy.context)
+    return STREAM_INTERVAL if conv_ops.any_busy() else None
+
+
+def ensure_stream() -> None:
+    if conv_ops.any_busy() and not bpy.app.timers.is_registered(_stream_tick):
+        bpy.app.timers.register(_stream_tick, first_interval=STREAM_INTERVAL)
 
 
 class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
@@ -90,19 +127,67 @@ class MRELAY_PT_agent_chat(Child, bpy.types.Panel):
         layout = self.layout
         if pending(layout, "chat"):
             return
+        root = log_dir().parent
+        ident = conv_logic.current_id(root)
+        record = None
+        if ident:
+            try:
+                record = conv_logic.load(root, ident)
+            except ValueError as error:
+                layout.label(text=str(error), icon="ERROR")
+        state = conv_ops.progress(ident)
         row = layout.row(align=True)
         op(row, "conversation.new")
         op(row, "conversation.search")
         op(row, "conversation.resume")
-        reply = logic.latest_reply(runs())
-        if reply:
-            layout.box().label_multiline(text=reply, max_lines=12)
+        if record is not None:
+            op(layout, "conversation.rename")
+            row = layout.row(align=True)
+            op(row, "conversation.pin#on")
+            op(row, "conversation.pin#off")
+            op(row, "conversation.archive#on")
+            op(row, "conversation.archive#off")
+        if state["busy"]:
+            ensure_stream()
+            box = layout.box()
+            box.label(text="回复中…", icon="SORTTIME")
+            if state["partial"]:
+                box.label_multiline(text=state["partial"], max_lines=12)
+        else:
+            if record and record["turns"]:
+                layout.box().label_multiline(text=record["turns"][-1]["answer"], max_lines=12)
+            elif not record and (reply := logic.latest_reply(runs())):
+                layout.box().label_multiline(text=reply, max_lines=12)
+            if state["error"]:
+                layout.label(text=state["error"], icon="ERROR")
+        if record and record["pending"]:
+            layout.label(text=f"排队 {len(record['pending'])} 条", icon="TIME")
         row = layout.row(align=True)
         op(row, "conversation.send")
         op(row, "conversation.cancel")
+        row.enabled = state["busy"]
+        if record is not None and record["pending"]:
+            op(layout, "conversation.withdraw")
+        if record is not None:
+            for item in record.get("attachments", []):
+                row = layout.row(align=True)
+                row.label(text=item["name"], icon="FILE")
+                op(row, "conversation.detach", attachment=item["id"])
+            op(layout, "conversation.attach")
+        last = len(record["turns"]) - 1 if record else -1
+        if last >= 0:
+            row = layout.row(align=True)
+            op(row, "conversation.regenerate", index=last)
+            op(row, "conversation.edit_resend", index=last)
+            op(row, "conversation.delete_turn", index=last)
         row = layout.row(align=True)
         op(row, "conversation.draft")
         op(row, "conversation.to_plan")
+        row = layout.row(align=True)
+        op(row, "conversation.set_reply")
+        op(row, "conversation.save_input")
+        if record is not None:
+            op(layout, "conversation.delete")
         result_line(layout, "chat")
 
 
@@ -233,6 +318,65 @@ class MRELAY_PT_agent_notes(Child, bpy.types.Panel):
         result_line(layout, "instructions")
 
 
+MAX_CARDS = 6
+MAX_MEMORY = 12
+
+
+class MRELAY_PT_agent_memory(Child, bpy.types.Panel):
+    bl_label = "记忆"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "memory"):
+            return
+        root = log_dir().parent
+        try:
+            data = memory_logic.load(root)
+        except ValueError as error:
+            layout.label(text=str(error), icon="ERROR")
+            return
+        op(layout, "memory.add")
+        for row in data["entries"][:MAX_MEMORY]:
+            line = layout.row(align=True)
+            line.label(text=f"[{memory_logic.KIND_LABELS.get(row['kind'], row['kind'])}] {row['content']}")
+            op(line, "memory.edit", entry=row["id"])
+            op(line, "memory.delete", entry=row["id"])
+        if not data["entries"]:
+            layout.label(text="还没有项目记忆")
+        if data["pending"]:
+            layout.label(text="模型提议（待批准）", icon="QUESTION")
+            for row in data["pending"][:MAX_MEMORY]:
+                box = layout.box()
+                box.label_multiline(text=row["content"], max_lines=3)
+                line = box.row(align=True)
+                op(line, "memory.approve", entry=row["id"])
+                op(line, "memory.reject", entry=row["id"])
+        op(layout, "memory.export")
+        result_line(layout, "memory")
+
+
+class MRELAY_PT_agent_approvals(Child, bpy.types.Panel):
+    bl_label = "审批"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "approvals"):
+            return
+        cards = approvals.pending(runs_in_order())
+        if not cards:
+            layout.label(text="没有待审批的操作", icon="CHECKMARK")
+        for card in cards[:MAX_CARDS]:
+            box = layout.box()
+            box.label(text=f"{op_label(card['op'])} · {card['tier']}", icon="INFO")
+            note = ", ".join(f"{k}={v}" for k, v in sorted(card["params"].items()))[:120]
+            if note:
+                box.label(text=note)
+            row = box.row(align=True)
+            op(row, "approval.approve", ref=card["ref"])
+            op(row, "approval.reject", ref=card["ref"])
+        result_line(layout, "approvals")
+
+
 class MRELAY_PT_agent_sandbox(Child, bpy.types.Panel):
     bl_label = "沙盒与检查点"
 
@@ -260,4 +404,6 @@ classes = (
     MRELAY_PT_agent_demo,
     MRELAY_PT_agent_cards,
     MRELAY_PT_agent_notes,
+    MRELAY_PT_agent_approvals,
+    MRELAY_PT_agent_memory,
 )

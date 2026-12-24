@@ -7,8 +7,9 @@ import json
 import time
 
 from ..core import audit
-from ..core.ops import REGISTRY, Operation, Param, Result
-from . import cards, instructions, logic, planner, proposals
+from ..core.ops import REGISTRY, Operation, Param, Result, inside
+from ..memory import logic as memory_logic
+from . import approvals, cards, instructions, logic, planner, proposals, questions
 from . import runtime as runtime_mod
 from .skills import logic as skill_logic
 
@@ -49,6 +50,14 @@ def _propose(ctx, v):
 
 def draft_plan(ctx, rt, brief, context="", *, team=False, demo=False, actor="human"):
     """Plan a brief with the local model and submit it for review; the shared path for every drafting op."""
+    scene = getattr(ctx, "scene", None)
+    if scene is not None:
+        from .scene_context.ops import prompt_for
+
+        context = f"{prompt_for(scene)}\n\n{context}" if context else prompt_for(scene)
+    memo = memory_logic.prompt_block(rt.project_root)
+    if memo:
+        context = f"{memo}\n\n{context}" if context else memo
     steps = planner.steps_for(REGISTRY, rt, brief, context, team=team, demo=demo)
     raw = {"title": brief[:64], "steps_json": json.dumps(steps, ensure_ascii=False)}
     return REGISTRY.invoke(
@@ -110,6 +119,9 @@ def _revise(ctx, v):
     rt = _rt()
     old = _load(rt, v["plan_id"])
     context = "上一版计划：\n" + json.dumps(old.steps, ensure_ascii=False)
+    answered = questions.answered_for_plan(rt.project_root, v["plan_id"])
+    if answered:
+        context += "\n已回答的提问：\n" + "\n".join(f"- {row['text']} → {row['answer']}" for row in answered)
     result = draft_plan(ctx, rt, v["note"], context)
     if not result.ok:
         return result
@@ -120,6 +132,20 @@ def _revise(ctx, v):
 def _need(plan: logic.PlanState, ok: bool, message: str) -> None:
     if not ok:
         raise ValueError(f"{message}（当前状态：{plan.status}）")
+
+
+def _wait_for_answers(rt, plan_id: str) -> None:
+    """A plan with an open question waits: it cannot be approved or run until the human answers."""
+    if questions.open_for_plan(rt.project_root, plan_id):
+        raise ValueError("计划有待回答的提问，请先在面板中回答或跳过")
+
+
+def _approve(ctx, v):
+    rt = _rt()
+    plan = _load(rt, v["plan_id"])
+    _need(plan, plan.status == "proposed", "只能批准待审计划")
+    _wait_for_answers(rt, v["plan_id"])
+    return _answer(rt, "plan.approve", v, True, "已批准", v["plan_id"])
 
 
 def _state_change(op_id, check, message):
@@ -135,6 +161,7 @@ def _state_change(op_id, check, message):
 def _run_next(ctx, v):
     rt = _rt()
     plan = _load(rt, v["plan_id"])
+    _wait_for_answers(rt, v["plan_id"])
     if not plan.runnable:
         return _answer(rt, "plan.run_next", v, False, f"计划不可执行（{plan.status}）", v["plan_id"])
     step = plan.next_step()
@@ -159,6 +186,53 @@ def _replay(ctx, v):
     folder = auto.replay_folder(rt.project_root, v["plan_id"])
     auto_ops.launch_viewer(rt, folder)
     return _answer(rt, "plan.replay", v, True, "已打开回放", v["plan_id"])
+
+
+def _export_markdown(ctx, v):
+    rt = _rt()
+    plan = _load(rt, v["plan_id"])
+    lines = [f"# {plan.title}", "", f"状态：{logic.view(plan)['state']}", ""]
+    for index, step in enumerate(plan.steps, 1):
+        note = ", ".join(f"{k}={val}" for k, val in sorted(step["params"].items()))
+        lines.append(f"{index}. `{step['op']}`" + (f" — {note}" if note else ""))
+    target = inside(rt.project_root / ".mrelay" / "plans" / f"{plan.id}.md", rt.project_root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return Result(
+        True, f"计划已导出：{target.name}", {"path": target.relative_to(rt.project_root).as_posix()}
+    )
+
+
+def _approval_decide(ctx, v, *, approve: bool):
+    rt = _rt()
+    card = approvals.find(audit.read(rt.log_path), v["ref"])
+    if not approve:
+        return Result(True, f"已拒绝：{card['op']}", {"ref": card["ref"]})
+    result = REGISTRY.invoke(
+        card["op"], card["params"], ctx, actor="human", log_path=rt.log_path, project_root=rt.project_root
+    )
+    return Result(result.ok, result.message, {"ref": card["ref"], **result.outputs})
+
+
+def _question_ask(ctx, v):
+    rt = _rt()
+    options = questions.parse_options(v["options_json"])
+    if v["plan_id"]:
+        _load(rt, v["plan_id"])
+    item = questions.ask(rt.project_root, v["text"], options, v["plan_id"])
+    return Result(True, f"已提问：{item['text']}", {"question": item["id"], "plan_id": v["plan_id"]})
+
+
+def _question_answer(ctx, v):
+    rt = _rt()
+    item = questions.answer(rt.project_root, v["question"], v["answer"])
+    return Result(True, f"已回答：{item['answer']}", {"question": item["id"]})
+
+
+def _question_skip(ctx, v):
+    rt = _rt()
+    item = questions.skip(rt.project_root, v["question"])
+    return Result(True, "已跳过提问", {"question": item["id"]})
 
 
 def _mcp_read(ctx, v):
@@ -209,6 +283,7 @@ def _mcp_export(ctx, v):
     return Result(True, f"报告已导出：{path.name}", {"path": path.relative_to(rt.project_root).as_posix()})
 
 
+_REF = Param("ref", "str", "审批编号", required=True)
 _PLAN_ID = Param("plan_id", "str", "计划编号", required=True)
 _PROPOSAL = Param("proposal", "str", "提案文件名", required=True)
 
@@ -251,11 +326,9 @@ _OPS = [
     Operation(
         id="plan.approve",
         label="批准计划",
-        description="人工批准计划，之后 Agent 才能执行其步骤",
+        description="人工批准计划，之后 Agent 才能执行其步骤；有待回答的提问时不能批准",
         params=(_PLAN_ID,),
-        run=_state_change(
-            "plan.approve", lambda p: _need(p, p.status == "proposed", "只能批准待审计划"), "已批准"
-        ),
+        run=_approve,
         undo=False,
         agent=False,
     ),
@@ -348,6 +421,68 @@ _OPS = [
 ]
 
 _OPS += [
+    Operation(
+        id="plan.export_markdown",
+        label="计划存为 Markdown",
+        description="把计划导出到项目 .mrelay/plans 下的 Markdown 文件",
+        params=(_PLAN_ID,),
+        run=_export_markdown,
+        undo=False,
+        agent=False,
+        effect="writes_files",
+    ),
+    Operation(
+        id="question.ask",
+        label="提问",
+        description="向人工提出一个澄清问题（最多 4 个选项，空列表为自由回答）；只记录在项目中，不改动场景",
+        params=(
+            Param("text", "str", "问题", required=True),
+            Param("options_json", "str", "选项（JSON 字符串数组，可为空）", default=""),
+            Param("plan_id", "str", "关联计划（可选）", default=""),
+        ),
+        run=_question_ask,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="approval.approve",
+        label="批准并执行",
+        description="人工批准一条被档位拦下的操作，并以人工身份执行",
+        params=(_REF,),
+        run=lambda ctx, v: _approval_decide(ctx, v, approve=True),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="approval.reject",
+        label="拒绝",
+        description="人工拒绝一条被档位拦下的操作，不执行",
+        params=(_REF,),
+        run=lambda ctx, v: _approval_decide(ctx, v, approve=False),
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="question.answer",
+        label="回答提问",
+        description="人工回答一个待答问题",
+        params=(
+            Param("question", "str", "提问编号", required=True),
+            Param("answer", "str", "回答", required=True),
+        ),
+        run=_question_answer,
+        undo=False,
+        agent=False,
+    ),
+    Operation(
+        id="question.skip",
+        label="跳过提问",
+        description="人工跳过一个待答问题",
+        params=(Param("question", "str", "提问编号", required=True),),
+        run=_question_skip,
+        undo=False,
+        agent=False,
+    ),
     Operation(
         id="cards.save",
         label="新建卡牌",

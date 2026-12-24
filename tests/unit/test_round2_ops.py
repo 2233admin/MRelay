@@ -14,7 +14,7 @@ from mrelay.agent.skills import logic as skill_logic
 from mrelay.agent.skills import ops as _skill_ops  # noqa: F401
 from mrelay.automation import logic as auto
 from mrelay.conversation import logic as convo
-from mrelay.conversation import ops as _conv_ops  # noqa: F401
+from mrelay.conversation import ops as _conv_ops
 from mrelay.core import audit, egress, procenv
 from mrelay.core.ops import REGISTRY, Operation, Param, Result
 from mrelay.scheduling import logic as sched
@@ -164,8 +164,11 @@ def test_conversation_send_persist_search_fork_draft(env):
     created = run("conversation.new", {}, env)
     cid = created.outputs["session"]
     answer = run("conversation.send", {"text": "你好世界", "scene_info": False, "reference": ""}, env)
-    assert answer.ok and answer.outputs["reply"].startswith("回复") and answer.outputs["session"] == cid
+    assert answer.ok and answer.outputs["session"] == cid
+    _conv_ops._live[cid].thread.join(timeout=20)
+    assert _conv_ops.progress(cid)["busy"] is False and _conv_ops.progress(cid)["error"] == ""
     record = convo.load(env.project_root, cid)
+    assert record["turns"][0]["answer"].startswith("回复")
     assert len(record["turns"]) == 1 and record["session"]
     found = run("conversation.search", {"keyword": "你好"}, env, actor="agent")
     assert found.outputs["count"] == 1 and [row["id"] for row in json.loads(found.outputs["results"])] == [
@@ -177,6 +180,60 @@ def test_conversation_send_persist_search_fork_draft(env):
     assert fork["forked_from"] == cid and fork["turns"] == record["turns"] and fork["session"] == ""
 
 
+def _settle(cid):
+    chat = _conv_ops._live.get(cid)
+    if chat is not None and chat.thread is not None:
+        chat.thread.join(timeout=20)
+
+
+def test_conversation_turn_edits_queue_and_metadata(env):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    for text in ("第一问", "第二问"):
+        assert run("conversation.send", {"text": text, "scene_info": False, "reference": ""}, env).ok
+        _settle(cid)
+    turns = convo.load(env.project_root, cid)["turns"]
+    assert [t["question"] for t in turns] == ["第一问", "第二问"]
+
+    assert run("conversation.regenerate", {"index": 1}, env).ok
+    _settle(cid)
+    assert [t["question"] for t in convo.load(env.project_root, cid)["turns"]] == ["第一问", "第二问"]
+
+    assert run("conversation.edit_resend", {"index": 0, "text": "改过的"}, env).ok
+    _settle(cid)
+    # Editing turn 0 drops everything after it, so only the edited question remains.
+    assert [t["question"] for t in convo.load(env.project_root, cid)["turns"]] == ["改过的"]
+    assert not run("conversation.regenerate", {"index": 9}, env).ok
+
+    assert run("conversation.delete_turn", {"index": 0}, env).ok
+    assert convo.load(env.project_root, cid)["turns"] == []
+
+    chat = _conv_ops._open(env, cid)
+    chat.enqueue("待撤回")
+    assert run("conversation.withdraw", {}, env).outputs["text"] == "待撤回"
+    assert convo.load(env.project_root, cid)["pending"] == []
+
+    assert run("conversation.send", {"text": "归档前", "scene_info": False, "reference": ""}, env).ok
+    _settle(cid)
+    assert run("conversation.rename", {"title": "新标题"}, env).ok
+    assert run("conversation.pin", {"pinned": True}, env).ok
+    assert run("conversation.archive", {"archived": True}, env).ok
+    assert convo.search(env.project_root, "") == []
+    rows = convo.search(env.project_root, "", include_archived=True)
+    assert rows[0]["title"] == "新标题" and rows[0]["pinned"] and rows[0]["archived"]
+
+    assert run("conversation.set_reply", {"style": "简洁", "language": "中文", "custom": "别用表格"}, env).ok
+    record = convo.load(env.project_root, cid)
+    assert record["style"] == "简洁" and record["language"] == "中文"
+    assert "别用表格" in convo.reply_brief(record)
+
+    assert not run("conversation.delete", {"confirm": False}, env).ok
+    assert convo.current_id(env.project_root) == cid
+    assert run("conversation.delete", {"confirm": True}, env).ok
+    assert convo.current_id(env.project_root) == ""
+    with pytest.raises(ValueError):
+        convo.load(env.project_root, cid)
+
+
 def test_conversation_queue_and_record_validation(env):
     record = convo.new_record()
     queued = dict(record, pending=[])
@@ -186,6 +243,142 @@ def test_conversation_queue_and_record_validation(env):
     assert loaded["pending"][0]["text"] == "待发"
     with pytest.raises(ValueError):
         convo.load(env.project_root, "../../etc")
+
+
+def test_open_question_holds_plan_until_answered(env):
+    steps = json.dumps([{"op": "test.echo", "params": {"n": 1}}])
+    plan = run("plan.propose", {"title": "a", "steps_json": steps}, env, actor="agent").outputs["plan_id"]
+    asked = run(
+        "question.ask",
+        {"text": "选哪个？", "options_json": '["A", "B"]', "plan_id": plan},
+        env,
+        actor="agent",
+    )
+    assert asked.ok
+    qid = asked.outputs["question"]
+    held = run("plan.approve", {"plan_id": plan}, env)
+    assert not held.ok and "提问" in held.message
+    assert not run("question.answer", {"question": qid, "answer": "C"}, env).ok
+    assert not run("question.answer", {"question": qid, "answer": "A"}, env, actor="agent").ok
+    assert run("question.answer", {"question": qid, "answer": "A"}, env).ok
+    assert not run("question.skip", {"question": qid}, env).ok
+    assert run("plan.approve", {"plan_id": plan}, env).ok
+    export = run("plan.export_markdown", {"plan_id": plan}, env)
+    body = (env.project_root / export.outputs["path"]).read_text(encoding="utf-8")
+    assert export.ok and body.startswith("# a") and "test.echo" in body
+
+
+def test_question_can_be_skipped_and_free_text(env):
+    free = run("question.ask", {"text": "目标尺寸？"}, env, actor="agent").outputs["question"]
+    assert run("question.answer", {"question": free, "answer": "2 米"}, env).ok
+    skipped = run("question.ask", {"text": "颜色？", "options_json": '["红"]'}, env, actor="agent")
+    assert run("question.skip", {"question": skipped.outputs["question"]}, env).ok
+    assert not run(
+        "question.ask", {"text": "x", "options_json": '["a","b","c","d","e"]'}, env, actor="agent"
+    ).ok
+
+
+def test_held_back_run_becomes_card_and_approval_runs_it(env):
+    from mrelay.agent import approvals
+
+    if "test.merge_me" not in {op.id for op in REGISTRY.all()}:
+        REGISTRY.add(
+            Operation(
+                id="test.merge_me",
+                label="合并",
+                description="test",
+                run=lambda ctx, v: Result(True, "merged", {"n": v["n"]}),
+                params=(Param("n", "int", "n", required=True),),
+                undo=False,
+                effect="merges",
+            )
+        )
+
+    def gated(n):
+        return REGISTRY.invoke(
+            "test.merge_me",
+            {"n": n},
+            None,
+            actor="agent",
+            log_path=env.log_path,
+            project_root=env.project_root,
+            tier="需确认",
+        )
+
+    held = gated(7)
+    assert not held.ok and held.outputs.get("pending") is True
+    cards = approvals.pending(audit.read(env.log_path))
+    assert [c["op"] for c in cards] == ["test.merge_me"] and cards[0]["params"] == {"n": 7}
+    rejected = run("approval.reject", {"ref": cards[0]["ref"]}, env)
+    assert rejected.ok and approvals.pending(audit.read(env.log_path)) == []
+    assert not run("approval.approve", {"ref": cards[0]["ref"]}, env).ok
+
+    gated(8)
+    card = approvals.pending(audit.read(env.log_path))[0]
+    approved = run("approval.approve", {"ref": card["ref"]}, env)
+    assert approved.ok and approved.outputs["n"] == 8
+    assert approvals.pending(audit.read(env.log_path)) == []
+
+
+def test_attachments_copy_quote_then_clear_on_send(env, tmp_path):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    notes = tmp_path / "notes.txt"
+    notes.write_text("材料正文", encoding="utf-8")
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"\x89PNG")
+    added = run("conversation.attach", {"source": str(notes)}, env)
+    assert added.ok
+    assert run("conversation.attach", {"source": str(picture)}, env).ok
+    record = convo.load(env.project_root, cid)
+    kinds = {item["name"]: item["kind"] for item in record["attachments"]}
+    assert kinds == {"notes.txt": "text", "shot.png": "image"}
+    copied = env.project_root / record["attachments"][0]["path"]
+    assert copied.is_file() and copied.read_text(encoding="utf-8") == "材料正文"
+    assert run("conversation.send", {"text": "看附件", "scene_info": False, "reference": ""}, env).ok
+    _settle(cid)
+    record = convo.load(env.project_root, cid)
+    assert "材料正文" in record["turns"][0]["context"] and "shot.png" in record["turns"][0]["context"]
+    assert record["attachments"] == []
+    assert not run("conversation.detach", {"attachment": "nope"}, env).ok
+
+
+def test_detach_removes_the_copy(env, tmp_path):
+    cid = run("conversation.new", {}, env).outputs["session"]
+    source = tmp_path / "data.csv"
+    source.write_text("a,b\n1,2\n", encoding="utf-8")
+    run("conversation.attach", {"source": str(source)}, env)
+    item = convo.load(env.project_root, cid)["attachments"][0]
+    copy = env.project_root / item["path"]
+    assert copy.is_file()
+    assert run("conversation.detach", {"attachment": item["id"]}, env).ok
+    assert not copy.exists() and convo.load(env.project_root, cid)["attachments"] == []
+
+
+def test_memory_is_project_scoped_and_needs_approval(env):
+    from mrelay.memory import logic as mem
+    from mrelay.memory import ops as _memory_ops  # noqa: F401
+
+    assert run("memory.add", {"content": "单位用毫米", "kind": "事实", "tags": "单位, 规范"}, env).ok
+    assert not run("memory.add", {"content": "单位用毫米"}, env).ok
+    proposed = run(
+        "memory.propose",
+        {"entries_json": json.dumps([{"content": "默认焦距 50", "kind": "偏好"}, {"content": "单位用毫米"}])},
+        env,
+        actor="agent",
+    )
+    assert proposed.ok and proposed.outputs["count"] == 1
+    data = mem.load(env.project_root)
+    assert len(data["entries"]) == 1 and len(data["pending"]) == 1
+    assert run("memory.approve", {"entry": data["pending"][0]["id"]}, env).ok
+    eid = mem.load(env.project_root)["entries"][-1]["id"]
+    assert run("memory.edit", {"entry": eid, "content": "单位统一用毫米", "kind": "流程", "tags": ""}, env).ok
+    block = mem.prompt_block(env.project_root)
+    assert "单位统一用毫米" in block and "[流程]" in block
+    assert not run("memory.reject", {"entry": "mem-missing"}, env).ok
+    assert run("memory.delete", {"entry": eid}, env).ok
+    exported = run("memory.export", {}, env)
+    assert exported.ok and (env.project_root / exported.outputs["path"]).is_file()
+    assert not run("memory.approve", {"entry": "mem-x"}, env, actor="agent").ok
 
 
 def test_schedule_add_due_run_remove(env):
