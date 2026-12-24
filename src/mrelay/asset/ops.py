@@ -14,7 +14,7 @@ from ..blender import prefs
 from ..character import ops as character
 from ..character import trace
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import logic
+from . import logic, parts
 
 QUADS = 0.99
 SUNK = 0.02  # share of points that may lie in the skin before it is mentioned
@@ -73,6 +73,60 @@ def _objects(ctx, sheet, step, names):
     if twice:
         raise ValueError(f"这些物体属于别的步骤：{twice}")
     return [ctx.view_layer.objects[n] for n in wanted]
+
+
+def _part(ctx, v):
+    sheet = _read(v["name"])
+    step = logic.step(sheet["kind"], v["step"])
+    if not logic.split(step):
+        raise ValueError(f"{step.label}不分部件")
+    if "parts" not in sheet:
+        sheet["parts"] = {}
+    ctx.view_layer.update()
+    objects = _objects(ctx, sheet, step, json.loads(v["names"]))
+    regions = parts.regions(step, objects)
+    now = {ident: parts.prints(region) for ident, region in regions.items()}
+    have = logic.progress(sheet, step, now)
+    level = min(have.values())
+    ident = v["part"] or next((k for k, n in have.items() if n == level), "")
+    if ident not in regions:
+        raise ValueError(f"没有 {ident} 这个部件，现有 {list(regions)}")
+    part = logic.part(step, ident)
+    todo = logic.PASSES[min(have[ident], len(logic.PASSES) - 1)]
+    numbers, wrong = parts.measure(part, todo, regions[ident], objects)
+    if v["seen"].strip():
+        if wrong:
+            return Result(False, f"{part['label']}的{logic.PASS_LABELS[todo]}还不能过", {"wrong": wrong})
+        done = logic.mark(sheet, step, now, ident, v["seen"])
+        have = logic.progress(sheet, step, now)
+        level = min(have.values())
+        message = f"{part['label']}：{logic.PASS_LABELS[done]}过了。"
+        extra = {}
+    else:
+        sheet["parts"].setdefault(step.id, {}).setdefault(ident, {})["shown"] = now[ident]["exact"]
+        needed = {n for need in step.needs for n in sheet["steps"].get(need, {}).get("objects", [])}
+        around = [o for n in sorted(needed) if (o := ctx.view_layer.objects.get(n)) and o.type == "MESH"]
+        around += [o for o in objects if o.type == "MESH" and o not in around]
+        wire = todo == "flow"
+        if wire:
+            around = list(dict.fromkeys(o for o, _ in regions[ident]))
+        extra = {
+            "part": ident,
+            "pass": todo,
+            "look_for": part[todo],
+            "numbers": numbers,
+            "wrong": wrong,
+            "picture": character._picture(parts.closeup(part, regions[ident], around, wire)),
+        }
+        message = f"{part['label']}·{logic.PASS_LABELS[todo]}：{part[todo]}。"
+    _write(sheet)
+    left = [k for k, n in have.items() if n == level]
+    if level == len(logic.PASSES):
+        message += "部件全部做完，可以发布"
+    else:
+        message += f"{logic.PASS_LABELS[logic.PASSES[level]]}这一遍还剩 {len(left)} 件"
+    table = {k: {"label": logic.part(step, k)["label"], "passed": logic.PASSES[:n]} for k, n in have.items()}
+    return Result(True, message, {**extra, "left": left if level < len(logic.PASSES) else [], "parts": table})
 
 
 def _prints(objects):
@@ -209,6 +263,13 @@ def _publish(ctx, v):
         "objects": names,
         "look": look,
     }
+    if "parts" in sheet and logic.split(step):
+        now = {k: parts.prints(r) for k, r in parts.regions(step, objects).items()}
+        have = logic.progress(sheet, step, now)
+        record["passes"] = min(have.values())
+        if not record["passes"]:
+            left = [logic.part(step, k)["label"] for k, n in have.items() if not n]
+            raise ValueError(f"大形还没有逐个部件看过，用 asset.part：{'、'.join(left)}")
     logic.publish(sheet, step, record)  # refuses before anything is written
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / record["file"]
@@ -294,10 +355,28 @@ for operation in (
         effect="readonly",
     ),
     Operation(
+        id="asset.part",
+        label="逐个部件看",
+        description="Work through a step part by part, in four passes over the whole: form, build, flow, detail. Call it "
+        "with name and step to get the next part: a close-up, what to look for, and numbers. Compare with the reference, "
+        "repair, and look again. When it is right, call it with `part` and `seen`: what you checked and saw, not just ok. "
+        "A pass opens only when every part has the pass before. Changing a part later reopens only that part.",
+        params=(
+            _NAME,
+            _STEP,
+            Param("part", "str", "哪个部件，空着就给下一个", default=""),
+            Param("seen", "str", "看图后确认的内容；空着只出图", default=""),
+            Param("names", "str", "物体名 JSON；素体、眼睛、头发会自己找", default="[]"),
+        ),
+        run=_part,
+        effect="writes_files",
+    ),
+    Operation(
         id="asset.publish",
         label="发布一步",
         description="Check a step and save it as a version that never changes. If `wrong` is not empty nothing is saved: repair "
-        "and publish again. Then look at the clay picture; from version 2 on the last version is above the new one. If the new "
+        "and publish again. Modelled steps are published twice for the user: after the form pass, and when all passes are done "
+        "(see asset.part). Then look at the clay picture; from version 2 on the last version is above the new one. If the new "
         "one is not clearly better, go back. Send the picture to the user and go on with `next`.",
         params=(
             _NAME,
