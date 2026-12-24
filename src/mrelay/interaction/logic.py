@@ -15,6 +15,7 @@ MAX_STEPS = 1024
 CUE_ACTORS = ("agent", "mcp", "schedule")
 MAX_CUES_PER_OP = 4
 MESSAGE_LIMIT = 239
+NARRATION_LIMIT = 120
 SPEEDS = {"0.5": 0.5, "1": 1.0, "2": 2.0, "4": 4.0, "step": 1.0}
 ELLIPSIS = "…"
 
@@ -104,6 +105,41 @@ def drag_point(start: Iterable[float], end: Iterable[float], progress: float) ->
     sx, sy = start
     ex, ey = end
     return sx + (ex - sx) * eased, sy + (ey - sy) * eased
+
+
+def choreograph(points: Sequence[Iterable[float]], progress: float) -> tuple[float, float]:
+    """Pointer position along a path of waypoints. Each leg takes an equal share of ``progress`` and is
+    eased on its own, so the pointer slows into every waypoint. Two points reduce to ``drag_point``."""
+    path = [tuple(float(c) for c in point) for point in points]
+    if not path:
+        raise ValueError("pointer path needs at least one point")
+    if len(path) == 1:
+        return path[0]
+    t = max(0.0, min(1.0, progress))
+    legs = len(path) - 1
+    scaled = t * legs
+    leg = min(int(scaled), legs - 1)
+    return drag_point(path[leg], path[leg + 1], scaled - leg)
+
+
+def narration(label: str, ok: bool, message: str) -> str:
+    """One line of narration built from a real operation result: what ran, and whether it finished.
+    The status stays whole; only the label is shortened to fit NARRATION_LIMIT."""
+    head = (label or "操作").strip() or "操作"
+    if ok:
+        tail = "：完成"
+    else:
+        reason = " ".join((message or "").split())[:60]
+        tail = "：未完成" + (f"，{reason}" if reason else "")
+    room = NARRATION_LIMIT - len(tail)
+    if len(head) > room:
+        head = head[: max(room - 1, 0)] + ELLIPSIS
+    return head + tail
+
+
+def should_narrate(op_id: str, actor: str) -> bool:
+    """Narrate what non-human actors do, never the demo's own controls (that would feed back into itself)."""
+    return actor in CUE_ACTORS and not op_id.startswith("interaction.")
 
 
 def pointer(tip: tuple[float, float], label: tuple[float, float]) -> list[tuple[float, float]]:

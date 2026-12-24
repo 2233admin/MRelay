@@ -46,6 +46,7 @@ class MR_PG_demo(bpy.types.PropertyGroup):
     index: IntProperty(default=0, min=0)
     show: BoolProperty(default=False)
     recording: BoolProperty(options={"SKIP_SAVE"})
+    narrating: BoolProperty(options={"SKIP_SAVE"})
 
 
 def _redraw():
@@ -241,6 +242,14 @@ def _set_recording(ctx, v):
         record_changes(ctx)
         _activate(scene)
     return Result(True, "录制中" if cfg.recording else "已停止录制")
+
+
+def _narrate(ctx, v):
+    cfg = ctx.scene.mr_demo
+    cfg.narrating = v["enabled"]
+    if cfg.narrating:
+        _activate(ctx.scene)
+    return Result(True, "解说已开启" if cfg.narrating else "解说已关闭")
 
 
 def _play(ctx, v):
@@ -451,6 +460,16 @@ REGISTRY.add(
 )
 REGISTRY.add(
     Operation(
+        id="interaction.narrate",
+        label="解说开关",
+        description="开启后，智能体、MCP 与定时操作的结果各记为一行解说步骤，显示在视口，只读取结果",
+        params=(Param("enabled", "bool", "解说", default=True),),
+        run=_narrate,
+        agent=False,
+    )
+)
+REGISTRY.add(
+    Operation(
         id="interaction.set_recording",
         label="录制选区变化",
         description="开始或结束录制：录制期间，新选中的物体自动记为步骤（只读取选区）",
@@ -580,6 +599,10 @@ def _on_invoke(op, actor, values, result):
     scene = bpy.context.scene
     if scene is None or not hasattr(scene, "mr_demo"):
         return
+    if scene.mr_demo.narrating and logic.should_narrate(op.id, actor):
+        _append(
+            bpy.context, logic.DEFAULT_ROLE, logic.narration(op.label, result.ok, result.message), op.label
+        )
     if not logic.should_cue(op.id, actor, result.ok, scene.mr_demo.show):
         return
     selected = [obj.name for obj in bpy.context.view_layer.objects if obj.select_get()]
@@ -587,6 +610,63 @@ def _on_invoke(op, actor, values, result):
         obj = scene.objects.get(name)
         if obj is not None:
             _append(bpy.context, logic.DEFAULT_ROLE, op.label, op.label, obj=obj)
+
+
+def _no_window(what: str) -> Result:
+    return Result(True, f"后台运行没有窗口，未{what}", {"changed": False})
+
+
+def _view3d(ctx):
+    screen = getattr(ctx, "screen", None)
+    if bpy.app.background or getattr(ctx, "window", None) is None or screen is None:
+        return None
+    return next((a for a in screen.areas if a.type == "VIEW_3D"), None)
+
+
+def _view_frame_object(ctx, v):
+    obj = _object(ctx.scene, v["object"])
+    area = _view3d(ctx)
+    if area is None:
+        return _no_window("对准视口")
+    rv3d = area.spaces.active.region_3d
+    rv3d.view_location = _center(obj)
+    area.tag_redraw()
+    return Result(True, f"视口已对准 {obj.name}（选区未改动）", {"changed": True})
+
+
+def _view_workspace(ctx, v):
+    window = getattr(ctx, "window", None)
+    if bpy.app.background or window is None:
+        return _no_window("切换工作区")
+    workspace = bpy.data.workspaces.get(v["name"])
+    if workspace is None:
+        raise ValueError(f"没有工作区：{v['name']}")
+    window.workspace = workspace
+    return Result(True, f"已切换到工作区 {workspace.name}", {"changed": True})
+
+
+REGISTRY.add(
+    Operation(
+        id="view.frame_object",
+        label="对准物体",
+        description="把 3D 视口的中心移到物体上，不改变选区；后台运行没有视口，只返回说明",
+        params=(Param("object", "str", "物体名称", required=True),),
+        run=_view_frame_object,
+        undo=False,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="view.workspace",
+        label="切换工作区",
+        description="切换窗口的工作区（如 Layout、Modeling）；后台运行没有窗口，只返回说明",
+        params=(Param("name", "str", "工作区名称", required=True),),
+        run=_view_workspace,
+        undo=False,
+        effect="readonly",
+    )
+)
 
 
 classes = (MR_PG_cue, MR_PG_demo)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,9 +21,12 @@ from ...core.ops import REGISTRY, Operation, Param, Result, inside
 from ..logic import check_steps, parse_steps
 from ..observe import ops as observe
 from ..tidy import ops as tidy
-from . import logic
+from . import logic, roles
 
 _LOG = "runs.jsonl"
+_MEMORY = "memory/roles.json"
+MAX_ROLE_NOTES = 200
+MAX_NOTE = 500
 
 
 def _root() -> Path:
@@ -122,10 +126,12 @@ def _records(scene: bpy.types.Scene) -> list[dict[str, Any]]:
     return rows
 
 
-def _run_step(ctx, step: dict[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+def _run_step(ctx, step: dict[str, Any], names: Mapping[str, str], preset: str = "") -> dict[str, Any]:
     op = REGISTRY.get(step["op"])
     if op.effect not in logic.ALLOWED_EFFECTS:
         return {"op": step["op"], "ok": False, "message": f"效果为 {op.effect}，小队中不允许"}
+    if preset and not roles.allowed(preset, step["op"]):
+        return {"op": step["op"], "ok": False, "message": f"角色 {preset} 不能使用 {step['op']}"}
     result = REGISTRY.invoke(
         step["op"],
         logic.translate(step.get("params", {}), names),
@@ -156,6 +162,23 @@ def _assign_op(ctx, v):
     )
 
 
+def _execute(origin, sandbox, steps, verify, win, preset: str = ""):
+    """Run steps in a sandbox, then its verify checks when every step passed: (rows, step_ok, evidence)."""
+    names = {o.get(observe.SOURCE, o.name): o.name for o in sandbox.objects}
+    sub = SandboxContext(sandbox, win)
+    rows, step_ok, evidence = [], True, []
+    with _pinned(win, sandbox):
+        for step in steps:
+            row = _run_step(sub, step, names, preset)
+            rows.append(row)
+            if not row["ok"]:
+                step_ok = False
+                break
+        if step_ok:
+            evidence = [_run_step(sub, check, names) for check in verify]
+    return rows, step_ok, evidence
+
+
 def _run_op(ctx, v):
     origin = ctx.scene
     if origin.get(observe.SANDBOX):
@@ -175,18 +198,7 @@ def _run_op(ctx, v):
     for index, group in enumerate(logic.assign(steps, v["roles"]), start=1):
         role = f"r{index}"
         sandbox = observe.copy_scene(origin, f"{origin.name}__{run_id}_{role}", win)
-        names = {o.get(observe.SOURCE, o.name): o.name for o in sandbox.objects}
-        sub = SandboxContext(sandbox, win)
-        rows, step_ok, evidence = [], True, []
-        with _pinned(win, sandbox):
-            for step in group:
-                row = _run_step(sub, step, names)
-                rows.append(row)
-                if not row["ok"]:
-                    step_ok = False
-                    break
-            if step_ok:
-                evidence = [_run_step(sub, check, names) for check in verify]
+        rows, step_ok, evidence = _execute(origin, sandbox, group, verify, win)
         handoff = logic.Handoff(
             role=role,
             sandbox=sandbox.name,
@@ -209,6 +221,46 @@ def _run_op(ctx, v):
         f"小队 {run_id}：{passed}/{len(handoffs)} 份交接通过验证",
         {"run_id": run_id, "input_version": version, "handoffs": state["handoffs"]},
     )
+
+
+def _preview_op(ctx, v):
+    """Run steps in a throwaway sandbox and report what they would change; the origin is never touched."""
+    origin = ctx.scene
+    if origin.get(observe.SANDBOX):
+        raise ValueError("沙盒中不能预演")
+    steps = _checked(v["steps_json"], "steps")
+    for step in steps:
+        effect = REGISTRY.get(step["op"]).effect
+        if effect not in logic.ALLOWED_EFFECTS:
+            raise ValueError(f"{step['op']} 的效果为 {effect}，预演中不允许")
+    win = getattr(ctx, "window", None) or bpy.context.window
+    before = _records(origin)
+    sandbox = observe.copy_scene(origin, f"{origin.name}__preview_{logic.new_run_id()}", win)
+    try:
+        rows, step_ok, _ = _execute(origin, sandbox, steps, [], win)
+        after = _records(sandbox)
+        out = observe.logic.diff(before, after)
+        out["touched"] = logic.changed_versions(logic.versions(before), logic.versions(after))
+    finally:
+        _drop_scene(sandbox)
+    text = (
+        f"预演 {len(steps)} 步（未应用）：新增 {len(out['added'])}，删除 {len(out['removed'])}，"
+        f"改动 {len(out['touched'])}（含网格与修改器）"
+    )
+    if not step_ok:
+        text += "；有步骤失败"
+    return Result(step_ok, text, {"steps": rows, "diff": out, "applied": False})
+
+
+def _plan_op(ctx, v):
+    from .. import runtime as runtime_mod
+    from ..scene_context.ops import prompt_for
+    from . import brief
+
+    scene = getattr(ctx, "scene", None)
+    context = prompt_for(scene) if scene is not None else ""
+    planned = brief.plan(REGISTRY, runtime_mod.current(), v["goal"], team=v["team"], context=context)
+    return Result(True, f"规划 {planned['roles']} 个角色，{len(planned['steps'])} 步", planned)
 
 
 def _handoffs_op(ctx, v):
@@ -305,6 +357,168 @@ def _discard_op(ctx, v):
     return Result(True, f"已丢弃小队 {v['run_id']}", {"discarded": dropped})
 
 
+def _checked_for(preset: str, steps_json: str, verify_json: str = "") -> tuple[list, list]:
+    """Steps and checks for a preset: effects must be allowed in a squad and tools inside the preset."""
+    roles.preset(preset)
+    steps = _checked(steps_json, "steps")
+    for step in steps:
+        effect = REGISTRY.get(step["op"]).effect
+        if effect not in logic.ALLOWED_EFFECTS:
+            raise ValueError(f"{step['op']} 的效果为 {effect}，小队中不允许")
+        if not roles.allowed(preset, step["op"]):
+            raise ValueError(f"角色 {preset} 不能使用 {step['op']}")
+    checks = _checked(verify_json, "verify") if verify_json else []
+    return steps, checks
+
+
+def _pending(state: dict[str, Any], role: str) -> tuple[int, logic.Handoff]:
+    for index, raw in enumerate(state["handoffs"]):
+        if raw["role"] == role:
+            return index, logic.Handoff.from_dict(raw)
+    raise ValueError(f"没有子代理：{role}")
+
+
+def _spawn_op(ctx, v):
+    origin = ctx.scene
+    if origin.get(observe.SANDBOX):
+        raise ValueError("沙盒中不能派生子代理")
+    steps, checks = _checked_for(v["role"], v["steps_json"], v["verify_json"])
+    run_id = v["run_id"] or logic.new_run_id()
+    if not logic.valid_run_id(run_id):
+        raise ValueError("run_id 无效")
+    if v["run_id"] and _state_path(run_id).is_file():
+        state = _load(run_id)
+        if state["origin"] != origin.name:
+            raise ValueError("该小队属于另一个场景")
+    else:
+        state = {"run_id": run_id, "origin": origin.name, "handoffs": []}
+    win = getattr(ctx, "window", None) or bpy.context.window
+    versions = logic.versions(_records(origin))
+    number = len(state["handoffs"]) + 1
+    role = f"{v['role']}-{number}"
+    sandbox = observe.copy_scene(origin, f"{origin.name}__{run_id}_{role}", win)
+    handoff = logic.Handoff(
+        role=role,
+        sandbox=sandbox.name,
+        input_version=logic.input_version(versions),
+        input_objects=versions,
+        status="pending",
+        preset=v["role"],
+        planned=steps,
+        checks=checks,
+    )
+    state["handoffs"].append(handoff.to_dict())
+    _save(state)
+    return Result(
+        True, f"子代理 {role} 已派生，等待执行", {"run_id": run_id, "role": role, "steps": len(steps)}
+    )
+
+
+def _steer_op(ctx, v):
+    state = _load(v["run_id"])
+    index, handoff = _pending(state, v["role"])
+    if handoff.status != "pending":
+        raise ValueError(f"{v['role']} 已执行，不能再改指令")
+    steps, checks = _checked_for(handoff.preset, v["steps_json"], v["verify_json"])
+    handoff.planned, handoff.checks = steps, checks
+    state["handoffs"][index] = handoff.to_dict()
+    _save(state)
+    return Result(
+        True, f"{v['role']} 的指令已更新（{len(steps)} 步）", {"role": v["role"], "steps": len(steps)}
+    )
+
+
+def _wait_op(ctx, v):
+    origin = ctx.scene
+    state = _load(v["run_id"])
+    win = getattr(ctx, "window", None) or bpy.context.window
+    finished = []
+    for index, raw in enumerate(state["handoffs"]):
+        handoff = logic.Handoff.from_dict(raw)
+        if handoff.status != "pending":
+            continue
+        sandbox = bpy.data.scenes.get(handoff.sandbox)
+        if sandbox is None:
+            handoff.status, handoff.reason = "stale", "沙盒已不存在"
+        else:
+            rows, step_ok, evidence = _execute(
+                origin, sandbox, handoff.planned, handoff.checks, win, handoff.preset
+            )
+            handoff.steps = rows
+            handoff.changed = logic.changed_versions(handoff.input_objects, logic.versions(_records(sandbox)))
+            logic.judge(handoff, step_ok, evidence)
+        state["handoffs"][index] = handoff.to_dict()
+        finished.append({"role": handoff.role, "status": handoff.status, "reason": handoff.reason})
+    _save(state)
+    passed = sum(1 for item in finished if item["status"] == "accepted")
+    return Result(
+        True,
+        f"小队 {v['run_id']}：{len(finished)} 个子代理已完成，{passed} 个通过验证",
+        {"finished": finished},
+    )
+
+
+def _subagents_op(ctx, v):
+    state = _load(v["run_id"])
+    rows = [
+        {
+            "role": h.role,
+            "preset": h.preset,
+            "status": h.status,
+            "reason": h.reason,
+            "planned": len(h.planned),
+        }
+        for h in (logic.Handoff.from_dict(raw) for raw in state["handoffs"])
+    ]
+    return Result(True, f"小队 {v['run_id']}：{len(rows)} 个子代理", {"subagents": rows})
+
+
+def _cancel_op(ctx, v):
+    state = _load(v["run_id"])
+    index, handoff = _pending(state, v["role"])
+    if handoff.status != "pending":
+        raise ValueError(f"{v['role']} 已不在等待中")
+    sandbox = bpy.data.scenes.get(handoff.sandbox)
+    if sandbox is not None:
+        _drop_scene(sandbox)
+    handoff.status, handoff.reason = "cancelled", "已取消"
+    state["handoffs"][index] = handoff.to_dict()
+    _save(state)
+    return Result(True, f"已取消 {v['role']}", {"role": v["role"]})
+
+
+def _roles_op(ctx, v):
+    return Result(True, f"{len(roles.PRESETS)} 个角色预设", {"roles": roles.catalogue()})
+
+
+def _memory_path() -> Path:
+    return inside(_root() / ".mrelay" / _MEMORY, _root())
+
+
+def _remember_op(ctx, v):
+    roles.preset(v["role"])
+    note = v["note"].strip()
+    if not note or len(note) > MAX_NOTE:
+        raise ValueError(f"备注需为 1 到 {MAX_NOTE} 字")
+    path = _memory_path()
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    notes = data.setdefault(v["role"], [])
+    if len(notes) >= MAX_ROLE_NOTES:
+        raise ValueError(f"{v['role']} 的备注已满 {MAX_ROLE_NOTES} 条")
+    notes.append({"text": note, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return Result(True, f"已记入 {v['role']}（共 {len(notes)} 条）", {"count": len(notes)})
+
+
+def _recall_op(ctx, v):
+    roles.preset(v["role"])
+    path = _memory_path()
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    notes = data.get(v["role"], [])
+    return Result(True, f"{v['role']}：{len(notes)} 条备注", {"notes": notes})
+
+
 _STEPS = Param("steps_json", "str", "步骤（JSON 数组，每项 op 与 params）", required=True)
 _ROLES = Param("roles", "int", "角色数", default=3, min=1, max=logic.MAX_ROLES)
 _RUN = Param("run_id", "str", "小队编号", required=True)
@@ -330,6 +544,108 @@ _OPS = [
         ),
         run=_run_op,
         effect="undoable",
+    ),
+    Operation(
+        id="subagent.spawn",
+        label="派生子代理",
+        description="按角色预设在沙盒副本中登记一个子代理的步骤，等待 subagent.wait 执行；工作场景不变",
+        params=(
+            Param("role", "enum", "角色预设", required=True, choices=tuple(roles.PRESETS)),
+            _STEPS,
+            Param("verify_json", "str", "验证步骤（JSON，仅 verify.*）", default=""),
+            Param("run_id", "str", "已有小队编号（留空则新建）", default=""),
+        ),
+        run=_spawn_op,
+        effect="undoable",
+    ),
+    Operation(
+        id="subagent.steer",
+        label="调整子代理",
+        description="在子代理执行前替换它的步骤与验证；执行后不能再改",
+        params=(
+            _RUN,
+            Param("role", "str", "子代理编号（如 builder-1）", required=True),
+            _STEPS,
+            Param("verify_json", "str", "验证步骤（JSON，仅 verify.*）", default=""),
+        ),
+        run=_steer_op,
+        effect="undoable",
+    ),
+    Operation(
+        id="subagent.wait",
+        label="等待子代理",
+        description="依次执行小队中等待中的子代理并做验证；Blender 单线程，调用即同步完成",
+        params=(_RUN,),
+        run=_wait_op,
+        effect="undoable",
+    ),
+    Operation(
+        id="subagent.list",
+        label="列出子代理",
+        description="列出小队中每个子代理的角色预设、状态与原因",
+        params=(_RUN,),
+        run=_subagents_op,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="subagent.cancel",
+        label="取消子代理",
+        description="取消一个尚未执行的子代理并删除它的沙盒",
+        params=(_RUN, Param("role", "str", "子代理编号", required=True)),
+        run=_cancel_op,
+        effect="destructive",
+    ),
+    Operation(
+        id="role.list",
+        label="角色预设",
+        description="列出角色预设：能力、允许使用的操作前缀、默认技能",
+        params=(),
+        run=_roles_op,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="role.remember",
+        label="记入角色备注",
+        description="把一条备注记入本项目的角色记忆（项目级，不随角色人格）",
+        params=(
+            Param("role", "enum", "角色预设", required=True, choices=tuple(roles.PRESETS)),
+            Param("note", "str", "备注（1 到 500 字）", required=True),
+        ),
+        run=_remember_op,
+        undo=False,
+        effect="writes_files",
+    ),
+    Operation(
+        id="role.recall",
+        label="读取角色备注",
+        description="读取本项目中某个角色预设的备注",
+        params=(Param("role", "enum", "角色预设", required=True, choices=tuple(roles.PRESETS)),),
+        run=_recall_op,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="scene.preview_changes",
+        label="预演修改",
+        description="在一次性沙盒中执行步骤并返回增删改清单，场景不改动（不落地、不进撤销栈）",
+        params=(_STEPS,),
+        run=_preview_op,
+        undo=False,
+        effect="readonly",
+    ),
+    Operation(
+        id="squad.plan",
+        label="小队规划",
+        description="从一句自然语言目标读出小队形态（角色数、并行副本、组队）并由本机模型规划步骤，只返回计划，不执行",
+        params=(
+            Param("goal", "str", "目标（自然语言，最多 8192 字）", required=True),
+            Param("team", "bool", "按团队协作规划", default=False),
+        ),
+        run=_plan_op,
+        undo=False,
+        effect="readonly",
     ),
     Operation(
         id="squad.handoffs",

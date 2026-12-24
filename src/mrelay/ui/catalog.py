@@ -247,6 +247,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
     "demo": (
         _e("interaction.set_recording#on", "录制选区变化", "REC", enabled=True),
         _e("interaction.set_recording#off", "结束录制", "SNAP_FACE", enabled=False),
+        _e("interaction.narrate#on", "开启解说", "TEXT", enabled=True),
+        _e("interaction.narrate#off", "关闭解说", "CANCEL", enabled=False),
         _e("interaction.snapshot_selection", "追加当前选区", "RESTRICT_SELECT_OFF"),
         _e("interaction.cue_object", "标注物体", "PINNED"),
         _e("interaction.cue_point", "标注空间位置", "EMPTY_AXIS"),

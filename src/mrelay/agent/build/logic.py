@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,3 +102,44 @@ def parse_items(spec: str) -> list[Item]:
             )
         )
     return items
+
+
+MAX_SAMPLES = 64
+TOP_COLOURS = 5
+
+
+def analyse_pixels(flat: Sequence[float], width: int, height: int) -> dict[str, Any]:
+    """Colour and shape summary of a row-major RGBA float image, sampled on a grid of at most
+    MAX_SAMPLES per side. Only this summary leaves the machine; the pixels are not kept."""
+    if width < 1 or height < 1 or len(flat) != width * height * 4:
+        raise ValueError("image size does not match its pixels")
+    step = max(1, math.ceil(max(width, height) / MAX_SAMPLES))
+    counts: Counter[tuple[int, int, int]] = Counter()
+    total = opaque = 0
+    luma = 0.0
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            i = (y * width + x) * 4
+            r, g, b, a = flat[i : i + 4]
+            total += 1
+            if a < 0.5:
+                continue
+            opaque += 1
+            bins = tuple(min(15, max(0, int(c * 16))) for c in (r, g, b))
+            counts[bins] += 1
+            luma += 0.2126 * r + 0.7152 * g + 0.0722 * b
+    colours = [
+        {
+            "hex": "#" + "".join(f"{min(255, int((k + 0.5) * 16)):02x}" for k in key),
+            "share": round(n / opaque, 3),
+        }
+        for key, n in counts.most_common(TOP_COLOURS)
+    ]
+    return {
+        "width": width,
+        "height": height,
+        "aspect": round(width / height, 3),
+        "opaque_share": round(opaque / total, 3),
+        "mean_luma": round(luma / opaque, 3) if opaque else 0.0,
+        "colours": colours,
+    }
