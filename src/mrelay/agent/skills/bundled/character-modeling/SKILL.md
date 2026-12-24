@@ -58,7 +58,7 @@ metadata:
 ## 3 素体
 一套素体做所有角色：布线固定，带五指手、眼洞、口腔。换角色只换比例，不重做。
 1. **先量参考，再动手。** 头宽（不含耳朵）当 1，从正面图量出：几头身、头高、裆高、肩、胸、腰、胯、臂长、四肢粗细。被衣服挡住的用实物或人体的比例补。查得到官方尺寸就用官方的。
-2. `character.base` 载入，`character.proportion` 写进这些比例。现成体型：Q 版 girl、boy、kid（GSC 官方尺寸），高挑 anime_teen_girl、anime_adult_woman、anime_teen_boy、anime_adult_man，可以只改其中几项。4 头身以上要带 `form=tall`，换成高挑的人体截面；直接拉长 Q 版会变成管子。
+2. `character.base` 载入，`character.proportion` 写进这些比例。现成体型：Q 版 girl、boy、kid（GSC 官方尺寸），高挑 anime_teen_girl、anime_adult_woman、anime_teen_boy、anime_adult_man，可以只改其中几项。4 头身以上要带 `form=tall`，换成高挑的人体截面；直接拉长 Q 版会变成管子。Q 版的头不能配高挑身体，这类体型现在只有身体，头要单独做。
    **别人的模型只能看，不能拿。** 米哈游在模之屋等处放出的模型不许二次分发，也不许拆部件改别的模型。不把它们的网格、贴图、骨架放进仓库或产物，只记公开的比例数字并写出处。
 3. `character.measure` 逐项对比，差超过 4% 的继续调。再把轮廓叠到原图上看。不要凭眼睛说比例对了。
 

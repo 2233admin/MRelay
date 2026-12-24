@@ -6,6 +6,7 @@ __pycache__/
 .env*
 mihoyo.png
 BRAND.txt
+/references/
 # Runtime assets the add-on needs; the patterns above must not drop them.
 !src/mrelay/infheart/**/*.blend
 !research/**/*.blend

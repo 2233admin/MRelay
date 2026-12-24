@@ -213,7 +213,8 @@ def _proportion(ctx, v):
         if form and turn == 1:
             faces = np.array([tuple(g.vertices) for g in body.data.polygons])
             wide = 2 * float(_coords(skull.data.vertices)[np.abs(rest[1][:, 2] - 5.7) < 0.35, 0].max())
-            p = shape.anatomy(p, rest[0], faces, form, wide)
+            low = float(_coords(skull.data.vertices)[rest[1][:, 2] < 4.6, 2].min())
+            p = shape.anatomy(p, rest[0], faces, form, wide, low)
         body.data.vertices.foreach_set("co", p.ravel())
     grow = Matrix.Scale(size / tall(), 4)
     for mesh in meshes | {body.data}:
@@ -221,9 +222,14 @@ def _proportion(ctx, v):
         mesh.update()
     rows = _against(_ratios(pair, rest), want)
     worst = max(abs(r["off"]) for r in rows)
+    note = ""
+    if form:
+        for obj in face:
+            obj.hide_viewport = obj.hide_render = True
+        note = "；Q 版的头不配这个身体，已隐藏"
     return Result(
         True,
-        f"比例已调，最大差 {worst:.1%}",
+        f"比例已调，最大差 {worst:.1%}{note}",
         {"before": first, "compare": rows, "ratios": _ratios(pair, rest)},
     )
 
@@ -270,7 +276,7 @@ def _limit(obj, ctx):
 
 def _precision(ctx, v):
     parts, start = _parts(ctx, v["label"])
-    parts = {n: o for n, o in parts.items() if not n.startswith("Game.")}
+    parts = {n: o for n, o in parts.items() if not n.startswith("Game.") and not o.hide_render}
     count = lambda mesh: sum(len(f.vertices) - 2 for f in mesh.polygons)  # noqa: E731
     if v["level"] == "animation":
         total = 0

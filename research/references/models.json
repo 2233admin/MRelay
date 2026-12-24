@@ -1,0 +1,64 @@
+{
+ "about": "参考模型清单。只记出处、规则和要学的东西；模型文件放本地 references/，不进仓库，也不进发布包",
+ "models": [
+  {
+   "name": "白银之城 菲斯",
+   "url": "https://www.aplaybox.com/details/model/fyBKn7EyqqeX",
+   "author": "宁嗲我叫那路多",
+   "ip": "白银之城（乐元素）",
+   "rules": {
+    "commercial": false,
+    "redistribute": "可以，须附原规则和借物表",
+    "modify": true,
+    "beyond_video": true
+   },
+   "learn": "正常比例的头型、脸、眼睛",
+   "state": "等文件"
+  },
+  {
+   "name": "白银之城 阿芙",
+   "url": "https://www.aplaybox.com/details/model/Vgy5uPXjIHqL",
+   "author": "宁嗲我叫那路多",
+   "ip": "白银之城（乐元素）",
+   "rules": {
+    "commercial": false,
+    "redistribute": "可以，须附原规则和借物表",
+    "modify": true,
+    "beyond_video": true
+   },
+   "learn": "矮个体型的头身比、脸",
+   "state": "等文件"
+  },
+  {
+   "name": "原神 丽莎 素体",
+   "url": "https://www.aplaybox.com/details/model/5GpmrqXuceA3",
+   "author": "蒙德究史尼（改造），神帝宇（原模型）",
+   "ip": "原神（miHoYo）",
+   "rules": {
+    "commercial": false,
+    "redistribute": false,
+    "modify": true,
+    "beyond_video": true
+   },
+   "learn": "成女身体截面",
+   "state": "等文件"
+  },
+  {
+   "name": "崩铁 Maid 体型 素体（无头）",
+   "url": "https://www.aplaybox.com/details/model/ckyi2dZkrsCw",
+   "author": "Shane-Wang",
+   "ip": "星穹铁道（miHoYo）",
+   "rules": {
+    "commercial": false,
+    "redistribute": false,
+    "modify": true,
+    "beyond_video": false
+   },
+   "learn": "身体正面和侧面轮廓",
+   "state": "只在网页看，已量",
+   "used_in": [
+    "anime_adult_woman"
+   ]
+  }
+ ]
+}
