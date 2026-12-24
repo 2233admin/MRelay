@@ -2,15 +2,15 @@
  "label": "女孩",
  "source": "素体原样",
  "ratios": {
-  "heads": 2.7642,
+  "heads": 2.7626,
   "head_height": 1.1417,
   "head_depth": 1.1332,
-  "legs": 0.5289,
+  "legs": 0.5285,
   "shoulder": 0.5077,
   "chest": 0.4168,
   "waist": 0.3418,
   "hip": 0.5375,
-  "arm": 0.8907,
+  "arm": 0.8911,
   "upper_arm": 0.1337,
   "thigh": 0.2308,
   "calf": 0.1606

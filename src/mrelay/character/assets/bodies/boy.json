@@ -2,17 +2,17 @@
  "label": "男孩",
  "source": "按 https://www.goodsmile.com/en/nendoroiddoll 男女尺寸之比：肩 27/25，胸 57/58，其余相同",
  "ratios": {
-  "heads": 2.758,
-  "head_height": 1.135,
-  "head_depth": 1.126,
-  "legs": 0.527,
-  "shoulder": 0.5454,
-  "chest": 0.4074,
-  "waist": 0.34,
-  "hip": 0.5345,
-  "arm": 0.877,
-  "upper_arm": 0.128,
-  "thigh": 0.2295,
-  "calf": 0.155
+  "heads": 2.7626,
+  "head_height": 1.1417,
+  "head_depth": 1.1332,
+  "legs": 0.5285,
+  "shoulder": 0.5483,
+  "chest": 0.4096,
+  "waist": 0.3418,
+  "hip": 0.5375,
+  "arm": 0.8911,
+  "upper_arm": 0.1337,
+  "thigh": 0.2308,
+  "calf": 0.1606
  }
 }

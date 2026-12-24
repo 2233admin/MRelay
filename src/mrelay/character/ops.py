@@ -16,12 +16,14 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, plate, shape, standard, survey, trace
+from . import face as faces
+from . import garment, hair, logic, plate, sculpt, shape, standard, survey, trace
 from . import head as heads
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
 VIEWS = ("front", "right", "back", "left")
+ON_THE_BALL = ("Iris", "Amber", "Shade", "Shine", "Pupil", "Spark", "Accent")
 
 
 def add_mesh(ctx, name, verts, faces, collection=None):
@@ -270,6 +272,156 @@ def _proportion(ctx, v):
         True,
         f"比例已调，最大差 {worst:.1%}{note}",
         {"before": first, "compare": rows, "ratios": _ratios(pair, rest)},
+    )
+
+
+def _as_shipped(obj, rest):
+    """The scale of an object that has only been scaled since it was loaded."""
+    points = _coords(obj.data.vertices)
+    if len(points) != len(rest):
+        raise ValueError(f"{obj.name} 的布线改过，用 character.base 重新载入")
+    scale = float(np.ptp(points[:, 2]) / np.ptp(rest[:, 2]))
+    if np.abs(points / scale - rest).max() > 2e-3:
+        raise ValueError(
+            f"{obj.name} 已经改过形，先 character.base 再 character.fit，最后 character.proportion"
+        )
+    return scale
+
+
+def _fit(ctx, v):
+    """Lay the face on the traced lines: lids, eyeball, iris, mouth, jaw, lash, brow; then blink and jaw anew."""
+    parts, start = _parts(ctx, v["label"])
+    if start:
+        raise ValueError("直接在 character.base 载入的素体上做")
+    sheet = faces.Sheet(
+        json.loads(project_path(v["lines"], prefs.project_root()).read_text(encoding="utf-8"))
+    )
+    head = parts["Doll.Head"]
+    if "Doll.Sclera.L" not in parts:
+        raise ValueError("素体要带眼睛：character.base 用 face=true")
+    size = _as_shipped(head, _rest()[1])
+    points = {n: _coords(o.data.vertices) / size for n, o in parts.items() if n != "Doll.Body"}
+    ids = {k: list(i) for k, i in head["parts"].items()}
+    mesh = head.data
+    edges = np.array([e.vertices[:] for e in mesh.edges])
+    mesh.calc_loop_triangles()
+    triangles = np.array([t.vertices[:] for t in mesh.loop_triangles])
+    quads = np.array([f.vertices[:] for f in mesh.polygons])
+    c0 = faces.centre(points["Doll.Sclera.L"])
+    before = faces.Skin(c0, c0)
+    ring = np.array(ids["eye0"])
+    q, skin, drop, report = faces.move(points["Doll.Head"], edges, triangles, quads, ids, sheet, c0)
+    if report["flipped"] or report["crossing"]:
+        return Result(
+            False,
+            f"描线对不上这张脸：{report['flipped']} 个面翻了，{report['crossing']} 处穿插；先查 lid、mouth、face.jaw 的描线",
+            report,
+        )
+    on_ball, flat = faces.layers(sheet, skin), faces.plates(sheet)
+    collection = head.users_collection[0]
+    for obj in (o for o in parts.values() if o.data.shape_keys):
+        obj.shape_key_clear()
+
+    def write(name, p):
+        parts[name].data.vertices.foreach_set("co", (p * size).ravel())
+        parts[name].data.update()
+        points[name] = p
+
+    points_before = points["Doll.Head"]
+    write("Doll.Head", q)
+    middle, deep = np.zeros(1), 4.59
+    sink = float((skin.surface(middle, middle + deep + drop) - before.surface(middle, middle + deep))[0])
+    for name in ("Doll.Teeth.Upper", "Doll.Teeth.Lower", "Doll.Tongue", "Doll.Lip"):
+        if name in points:
+            write(name, points[name] + [0, sink, drop])
+    away = (q[ring] - points_before[ring]).mean(0) * [1, 0, 1]
+    for name in [n for n in points if n.rsplit(".", 1)[0] in ("Doll.Lash", "Doll.Crease", "Doll.Brow")]:
+        if name.rsplit(".", 1)[0] not in flat:  # not traced: the shipped piece goes along with the eye
+            a = points[name]
+            b = a + away * [np.sign(a[:, 0].mean()), 1, 1]
+            b[:, 1] += skin.skin(b[:, 0], b[:, 2]) - before.skin(a[:, 0], a[:, 2])
+            write(name, b)
+    pieces = {"Sclera": faces.white(skin.c), **on_ball}
+    for name in ON_THE_BALL:
+        for side in "LR":
+            old = parts.get(f"Doll.{name}.{side}")
+            if name not in on_ball and old:
+                bpy.data.objects.remove(old)
+    for name, (p, quads) in pieces.items():
+        for side, sign in (("L", 1), ("R", -1)):
+            full = f"Doll.{name}.{side}"
+            fresh = bpy.data.meshes.new(full)
+            fresh.from_pydata(
+                (p * [sign, 1, 1] * size).tolist(), [], [tuple(int(i) for i in f[::sign]) for f in quads]
+            )
+            fresh.polygons.foreach_set("use_smooth", [True] * len(fresh.polygons))
+            old = parts.get(full)
+            if old and old.data.materials:
+                fresh.materials.append(old.data.materials[0])
+            else:
+                fresh.materials.append(_paint(f"Doll.{name}", (0.3, 0.2, 0.2)))
+            if old:
+                old.data = fresh
+            else:
+                add_subdivision(_put(ctx, collection, full, fresh))
+    for name in ("Doll.Lash", "Doll.Crease", "Doll.Brow"):
+        if name not in flat:
+            continue
+        thick, color = faces.DATA["plates"][name]
+        scaled = json.loads(json.dumps(flat[name]), parse_float=lambda x: float(x) * size)
+        done = _plate(
+            ctx,
+            {"name": name, "shape": json.dumps(scaled), "on": '["Doll.Head", "Doll.Sclera.L"]', "color": json.dumps(color),
+             "thickness": thick * size, "gap": 0.003 * size, "mirror": True},
+        )  # fmt: skip
+        report[name] = {"sunk": done.outputs["sunk"], "off": done.outputs["off"]}
+    parts, _ = _parts(ctx, "")
+    rest = {
+        n: _coords(o.data.vertices) / size
+        for n, o in parts.items()
+        if n.startswith(
+            ("Doll.Head", "Doll.Lash.", "Doll.Crease.", "Doll.Teeth.Lower", "Doll.Tongue", "Doll.Lip")
+        )
+    }
+    for name, blocks in faces.keys(rest, ids, skin, drop).items():
+        obj = parts[name]
+        obj.shape_key_add(name="Basis", from_mix=False)
+        for key, p in blocks.items():
+            block = obj.shape_key_add(name=key, from_mix=False)
+            block.data.foreach_set("co", (p * size).ravel())
+            block.value = 0
+    ctx.view_layer.update()
+    kept = [n for n in ("Doll.Lash", "Doll.Crease", "Doll.Brow") if n not in flat]
+    text = f"脸照描线贴好，最多动 {report['moved']:.3f}" + (
+        f"；没有描线、沿用出厂的：{'、'.join(kept)}" if kept else ""
+    )
+    return Result(True, text, {**report, "mouth": round(drop, 4), "layers": sorted(on_ball), "kept": kept})
+
+
+def _sculpt_rows(text):
+    source = text.strip() or (ASSETS / "sculpt" / "human.json").read_text(encoding="utf-8")
+    data = json.loads(source)
+    return sculpt.parse(data["rows"] if isinstance(data, dict) else data)
+
+
+def _sculpt(ctx, v):
+    """Push the smooth surface of the body by numbers whose places are named on the shipped base."""
+    body = _parts(ctx, v["label"])[0]["Doll.Body"]
+    rest = _rest()[0]
+    p = _coords(body.data.vertices)
+    if len(p) != len(rest):
+        raise ValueError("这个素体的布线改过，位置对不上；用 character.base 重新载入")
+    if body.data.shape_keys:
+        raise ValueError("身体已经有形态键，先修形再做形态键")
+    rows = _sculpt_rows(v["rows"])
+    surface = sculpt.Surface([tuple(f.vertices) for f in body.data.polygons], len(p))
+    size = float(np.ptp(rest[:, 2]) / np.ptp(p[:, 2]))
+    q, far = sculpt.lifts(surface, p * size, rest, rows)
+    q /= size
+    body.data.vertices.foreach_set("co", q.ravel())
+    body.data.update()
+    return Result(
+        True, f"按 {len(rows)} 条数字修了形，最多动 {far:.3f}", {"rows": len(rows), "moved": round(far, 4)}
     )
 
 
@@ -1482,7 +1634,7 @@ def _trace(ctx, v):
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ValueError(
             'lines 是 {"unit": 每像素多长, "ground": 脚底那行, "views": {"front": 中线那列}, '
-            '"lines": {名字: {"view", "at": [[x,y], ...], "closed"?, "map"?: "ink|edge"}}}'
+            '"marks"?: {"crown": [x,y], ...}, "lines": {名字: {"view", "at": [[x,y], ...], "closed"?, "map"?: "ink|edge|keep"}}}'
         ) from None
     image = bpy.data.images.load(str(project_path(v["path"], root)), check_existing=False)
     try:
@@ -1493,6 +1645,8 @@ def _trace(ctx, v):
     out = project_path(v["out"], root)
     out.parent.mkdir(parents=True, exist_ok=True)
     data = {"sheet": v["path"], "unit": unit, "ground": ground, "views": views, "lines": lines}
+    if "marks" in sheet:
+        data["marks"] = {k: [float(x), float(y)] for k, (x, y) in sheet["marks"].items()}
     out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     drawn, (x0, y0) = trace.overlay(rgb, lines.values())
     return Result(
@@ -1563,7 +1717,8 @@ def _match(ctx, v):
         if (box[2] - box[0]) * (box[3] - box[1]) > 1_500_000:
             raise ValueError(f"{view} 视图的描线范围太大，先把设定图缩小再描")
         ids, deep, normal = _seen(objects, view, sheet, box)
-        edges, drawn = trace.model_lines(ids, deep / sheet["unit"], normal)
+        flat = [i for i, o in enumerate(objects) if any(f".{n}." in o.name for n in ON_THE_BALL)]
+        edges, drawn = trace.model_lines(ids, deep / sheet["unit"], normal, flat)
         edges = edges + box[:2]
         for name, line in lines.items():
             off = trace.gap(trace.dense(line["points"], line.get("closed")), edges)
@@ -1619,6 +1774,41 @@ REGISTRY.add(
         ),
         run=_match,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.fit",
+        label="照图修脸",
+        description="Lay the doll's face on lines traced from the user's picture: eye openings, eyeballs, every layer of the "
+        "iris, mouth, jaw, lashes, brows. Edge flow stays, blink and jaw keys are worked out again. Which lines it reads is in "
+        "`asset.status` of the plan step. Order: character.base, character.fit, character.proportion, character.sculpt. "
+        "Run it on a freshly loaded base; to correct, fix the traced lines and start from the base again.",
+        params=(
+            Param("lines", "path", "character.trace 写出的文件，带 marks", default="lines.json"),
+            Param("label", "str", "角色名，直接搭的留空", default=""),
+        ),
+        run=_fit,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.sculpt",
+        label="按数字修人体",
+        description="Push and pull the smooth surface of the body by numbers. Without `rows` it puts in what a human body has: "
+        "elbow point, kneecap, collarbone, spine groove, ball of the thumb, neck leaning forward; it fits any proportion. To repair "
+        "one place, give only that: what, from, to, reach, lift. Places are named on the shipped base (6.84 tall, facing -y, "
+        "arms out), whatever the figure's size now. Run the human rows once, after character.proportion.",
+        params=(
+            Param(
+                "rows",
+                "str",
+                '[{"what", "from": [x,y,z], "to": [x,y,z], "reach", "lift"}]；空着用真人那套',
+                default="",
+            ),
+            Param("label", "str", "角色名，直接搭的留空", default=""),
+        ),
+        run=_sculpt,
     )
 )
 REGISTRY.add(

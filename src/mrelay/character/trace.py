@@ -115,8 +115,10 @@ def smooth(points, sigma):
 
 
 def curve(points, closed=False, count=24):
-    """Catmull-Rom through the points, one array of samples per gap."""
+    """Catmull-Rom through the points, one array of samples per gap. Closed: the first point again at the end."""
     p = np.asarray(points, float)
+    if closed and not np.allclose(p[0], p[-1]):
+        p = np.vstack([p, p[:1]])
     ends = (p[-2:-1], p[1:2]) if closed else (2 * p[:1] - p[1:2], 2 * p[-1:] - p[-2:-1])
     q = np.vstack([ends[0], p, ends[1]])
     t = np.linspace(0, 1, count)[:, None]
@@ -203,6 +205,11 @@ def run(rgb, table, scale=4):
     lines, weak = {}, []
     for name, t in table.items():
         kind, closed = t.get("map", "ink"), bool(t.get("closed"))
+        if kind == "keep":  # small or hidden: the anchors are the line
+            line = np.vstack(curve(t["at"], closed)) if len(t["at"]) > 2 else np.asarray(t["at"], float)
+            lines[name] = {"view": t["view"], "closed": closed,
+                           "points": [[round(float(c), 2) for c in p] for p in thin(line, 0.05)]}  # fmt: skip
+            continue
         line, on = snap(maps[kind], np.asarray(t["at"], float) - [x0, y0], scale, closed=closed)
         line += np.array([x0, y0])
         turn, where = kink(line)
@@ -249,18 +256,21 @@ def overlay(rgb, lines, crop=True):
     return out, (int(x0), int(y0))
 
 
-def model_lines(ids, depth, normal):
-    """Pixels where a drawing of the model would have a line, and a clay picture. Depth in pixels."""
+def model_lines(ids, depth, normal, drawn=()):
+    """Pixels where a drawing of the model would have a line, and a clay picture. Depth in pixels.
+    `drawn`: objects whose outline counts although they lie flat on another, like a pupil."""
+    flat = np.isin(ids, list(drawn))
     marks = np.zeros(ids.shape, bool)
     spots = []
     for axis in (0, 1):
         cut = lambda a, lo, hi: np.take(a, range(lo, a.shape[axis] + hi), axis)  # noqa: B023, E731
         a, b = cut(ids, 0, -1), cut(ids, 1, 0)
+        paint = cut(flat, 0, -1) | cut(flat, 1, 0)
         outside = (a < 0) != (b < 0)
         jump = np.abs(cut(depth, 0, -1) - cut(depth, 1, 0))
         fold = (cut(normal, 0, -1) * cut(normal, 1, 0)).sum(-1) < 0.85
         line = outside | (
-            (a >= 0) & (b >= 0) & ((jump > 6) | (fold & (jump < 6)) | ((a != b) & (jump > 1.5)))
+            (a >= 0) & (b >= 0) & ((jump > 6) | (fold & (jump < 6)) | ((a != b) & ((jump > 1.5) | paint)))
         )
         y, x = np.nonzero(line)
         half = [0.5 * (axis == 1), 0.5 * (axis == 0)]

@@ -1,69 +1,82 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Does the body read as a human one? Shape numbers that survive any proportion: where a limb is thickest, which way it
-bows, whether bone shows. Read off the smooth surface; ranges are in anatomy.json."""
+bows, whether bone shows. Read off the smooth surface. Where to look (`at`) and what is human (`range`) are in anatomy.json.
+
+Doll units, facing -y, arms out, palms down. Along a bone 0 is its head and 1 its tail.
+"""
 
 from __future__ import annotations
 
 import json
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-ROWS = json.loads((Path(__file__).parent / "anatomy.json").read_text(encoding="utf-8"))["rows"]
+DATA = json.loads((Path(__file__).parent / "anatomy.json").read_text(encoding="utf-8"))
+ROWS = DATA["rows"]
+HAND = DATA["hand"]
 
 
-def joints(points, home, same, skeleton):
+def joints(points, home, skeleton):
     """The skeleton of the shipped doll moved onto this body: each joint goes with the skin round it."""
-    kin = {}
-    for name, _, head, tail in skeleton:
-        kin[name] = tuple(_moved(np.array(j, float), points, home, same) for j in (head, tail))
-    return kin
 
+    def moved(joint):
+        near = np.argsort(np.linalg.norm(home - joint, axis=1))[: DATA["skin_round_joint"]]
+        return joint + points[near].mean(0) - home[near].mean(0)
 
-def _moved(joint, points, home, same):
-    near = np.argsort(np.linalg.norm(home - joint, axis=1))[:24]
-    mine = np.isin(same, near)
-    if not mine.any():
-        return joint
-    return joint + points[mine].mean(0) - home[same[mine]].mean(0)
+    return {name: tuple(moved(np.array(j, float)) for j in (head, tail)) for name, _, head, tail in skeleton}
 
 
 class Body:
-    """Smooth surface in doll units, facing -y, arms out."""
+    """`points`, `faces`: smooth surface. `cage`, `home`: the control points now and as shipped, matched."""
 
-    def __init__(self, points, faces, bones):
-        self.points, self.bones = points, bones
+    def __init__(self, points, faces, cage, home, pairs, skeleton):
+        self.points, self.cage, self.home, self.links = points, cage, home, pairs
+        self.bones = joints(cage, home, skeleton)
+        loops = np.array(faces)
         self.pairs = np.unique(
-            np.sort([(f[i], f[(i + 1) % len(f)]) for f in faces for i in range(len(f))], axis=1), axis=0
+            np.sort(np.stack([loops, np.roll(loops, -1, 1)], 2).reshape(-1, 2), axis=1), axis=0
         )
         self.tree = BVHTree.FromPolygons([tuple(p) for p in points], [tuple(f) for f in faces])
+        self.sizes = {}
 
-    def cut(self, axis, at, keep):
-        a, b = (self.points[self.pairs[:, k]] for k in (0, 1))
-        da, db = a[:, axis] - at, b[:, axis] - at
-        hit = (da < 0) != (db < 0)
-        t = da[hit] / (da[hit] - db[hit])
-        q = a[hit] + (b[hit] - a[hit]) * t[:, None]
+    def slice(self, centre, way, keep):
+        """Points where a plane meets the skin."""
+        d = (self.points - centre) @ way
+        a, b = d[self.pairs[:, 0]], d[self.pairs[:, 1]]
+        hit = (a < 0) != (b < 0)
+        t = a[hit] / (a[hit] - b[hit])
+        one, two = (self.points[self.pairs[hit, k]] for k in (0, 1))
+        q = one + (two - one) * t[:, None]
         q = q[keep(q)]
         if len(q) < 4:
             raise ValueError("这里切不到截面")
         return q
 
-    def leg(self, z):
-        """A level section of the left leg: width, depth, front and back."""
-        return self._size(self.cut(2, z, lambda q: q[:, 0] > 0), 0)
+    def cut(self, axis, at, keep):
+        return self.slice(np.eye(3)[axis] * at, np.eye(3)[axis], keep)
 
-    def arm(self, x):
-        """An upright section of the left arm. Palm down: width runs front to back, height is thickness."""
-        return self._size(self.cut(0, x, lambda q: q[:, 2] > self.bones["forearm.L"][0][2] - 0.6), 2)
+    def along(self, bone, t):
+        """A section across a limb: width, depth (front to back), its front and its back.
 
-    @staticmethod
-    def _size(q, across):
-        low, high = q.min(0), q.max(0)
-        wide, deep = high[across] - low[across], high[1] - low[1]
-        return {"wide": wide, "deep": deep, "front": low[1], "back": high[1], "mean": (wide * deep) ** 0.5}
+        Arms are cut upright with the palm down: `deep` runs front to back, `wide` is thickness.
+        """
+        if (bone, t) not in self.sizes:
+            a, b = self.bones[bone]
+            if bone in ("upper_arm.L", "forearm.L"):
+                floor = a[2] - DATA["below_arm"]
+                q, across = self.cut(0, a[0] + (b[0] - a[0]) * t, lambda q: q[:, 2] > floor), 2
+            else:
+                q, across = self.cut(2, a[2] + (b[2] - a[2]) * t, lambda q: q[:, 0] > 0), 0
+            self.sizes[bone, t] = _size(q, across)
+        return self.sizes[bone, t]
+
+    def trunk(self, z):
+        inner = self.bones["shoulder.L"][1][0]
+        return _size(self.cut(2, z, lambda q: np.abs(q[:, 0]) < inner * DATA["trunk_reach"]), 0)
 
     def ray(self, start, way):
         hit, *_ = self.tree.ray_cast(Vector(start), Vector(way))
@@ -71,188 +84,221 @@ class Body:
             raise ValueError("这里没有表面")
         return np.array(hit)
 
-    def shin(self, t):
-        a, b = self.bones["shin.L"]
-        return self.leg(a[2] + (b[2] - a[2]) * t)
-
-    def thigh(self, t):
-        a, b = self.bones["thigh.L"]
-        return self.leg(a[2] + (b[2] - a[2]) * t)
-
-    def upper(self, t):
-        a, b = self.bones["upper_arm.L"]
-        return self.arm(a[0] + (b[0] - a[0]) * t)
-
-    def fore(self, t):
-        a, b = self.bones["forearm.L"]
-        return self.arm(a[0] + (b[0] - a[0]) * t)
-
-    def trunk(self, z):
-        inner = self.bones["shoulder.L"][1][0]
-        return self._size(self.cut(2, z, lambda q: np.abs(q[:, 0]) < inner * 1.5), 0)
-
+    @cached_property
     def fingers(self):
-        """Per finger, index to little: length from the web, and thickness along it."""
-        tip = self.points[:, 0].max()
-        wrist = self.bones["forearm.L"][1][0]
-        found = None
-        for x in np.linspace(tip - 0.02 * (tip - wrist), wrist, 90):
-            y = np.sort(self.cut(0, x, lambda q: np.ones(len(q), bool))[:, 1])
-            gaps = np.flatnonzero(np.diff(y) > 0.012)
-            groups = np.split(y, gaps + 1)
-            if len(groups) >= 4:
-                found = x, [(g[0] + g[-1]) / 2 for g in groups[-4:]]
-            elif found:
-                break
-        if not found:
-            raise ValueError("分不出四根手指")
-        web, middle = found
+        """Index to little, then thumb: where it starts, which way it runs, how long it is, thickness along it."""
+        out = []
+        for box, count in ((HAND["fingers"], 4), (HAND["thumb"], 1)):
+            low, high = np.array(box, float).T
+            inside = ((self.home >= low) & (self.home <= high)).all(1)
+            groups = _groups(inside, self.links)[:count]
+            if len(groups) < count:
+                raise ValueError("分不出手指")
+            out += sorted(groups, key=lambda g: self.home[g, 1].mean())
         rows = []
-        for y in middle:
-            sizes, x, step = [], web + 1e-4, (tip - web) / 60
-            while x < tip:
-                q = self.cut(0, x, lambda q, y=y: np.abs(q[:, 1] - y) < 0.055) if x < tip - step else []
-                if len(q) < 4:
-                    break
-                y = (q[:, 1].min() + q[:, 1].max()) / 2
-                sizes.append(float(np.ptp(q[:, 1])))
-                x += step
-            rows.append((x - web, np.array(sizes)))
-        return web, rows
+        for g in out:
+            p, h = self.cage[g], self.home[g]
+            order = np.argsort(h[:, 0])
+            few = max(4, len(g) // 5)
+            root, tip = p[order[:few]].mean(0), p[order[-few:]].mean(0)
+            way = (tip - root) / np.linalg.norm(tip - root)
+            along = (p - root) @ way
+            rows.append({"root": root, "way": way, "from": float(along.min()), "long": float(np.ptp(along))})
+        across = [np.linalg.norm(np.cross(self.points - r["root"], r["way"]), axis=1) for r in rows]
+        for k, r in enumerate(rows):
+            others = [a for j, a in enumerate(across) if j != k and (k < 4) == (j < 4)]
+            limit = HAND["reach"] * r["long"]
+            near = across[k] < np.minimum(np.min(others, axis=0) if others else np.inf, limit)
+            mine = self.points[near]
+            far = float(((mine - r["root"]) @ r["way"]).max())
+            r["long"] = far - r["from"]
+            side = np.cross([0, 0, 1], r["way"])
+            side /= np.linalg.norm(side)
+            size = []
+            for t in np.linspace(*HAND["along"], HAND["steps"]):
+                centre = r["root"] + r["way"] * (r["from"] + t * r["long"])
+                q = self.slice(
+                    centre, r["way"], lambda q, c=centre, w=limit: np.linalg.norm(q - c, axis=1) < w
+                )
+                rivals = [
+                    np.linalg.norm(np.cross(q - o["root"], o["way"]), axis=1) for o in rows[:4] if o is not r
+                ]
+                own = np.linalg.norm(np.cross(q - r["root"], r["way"]), axis=1)
+                q = q[own <= np.min(rivals, axis=0)] if k < 4 else q
+                size.append(float(np.ptp(q @ side)))
+            r["size"] = np.array(size)
+        return rows
+
+    @property
+    def web(self):
+        """Where the four fingers part, and the wrist, along the arm."""
+        roots = [r["root"] + r["way"] * r["from"] for r in self.fingers[:4]]
+        a, b = self.bones["hand.L"]
+        return float(np.mean(roots, axis=0)[0]), float(a[0] + HAND["crease"] * (b[0] - a[0]))
 
 
-def _between(f, a, b, at, side):
-    """How far a section's edge stands out from the straight line between its neighbours, against its depth."""
-    one, two, mid = f(a), f(b), f(at)
-    line = one[side] + (two[side] - one[side]) * (at - a) / (b - a)
-    out = line - mid[side] if side == "front" else mid[side] - line
-    return out / mid["deep"]
+def _size(q, across):
+    low, high = q.min(0), q.max(0)
+    wide, deep = high[across] - low[across], high[1] - low[1]
+    return {"wide": wide, "deep": deep, "front": low[1], "back": high[1], "mean": (wide * deep) ** 0.5}
 
 
-def _peak(f):
-    t = np.linspace(0.05, 0.95, 19)
-    return float(t[np.argmax([f(x)["mean"] for x in t])])
+def _groups(inside, pairs):
+    """Connected groups of the marked points, largest first."""
+    label = np.where(inside, np.arange(len(inside)), -1)
+    mine = pairs[inside[pairs].all(1)]
+    while True:
+        low = np.minimum(label[mine[:, 0]], label[mine[:, 1]])
+        new = label.copy()
+        np.minimum.at(new, mine[:, 0], low)
+        np.minimum.at(new, mine[:, 1], low)
+        if (new == label).all():
+            break
+        label = new
+    names, count = np.unique(label[inside], return_counts=True)
+    return [np.flatnonzero(label == n) for n in names[np.argsort(-count)]]
 
 
-def _joint_bump(b):
-    knee, a, c = b.bones["shin.L"][0][2], b.bones["thigh.L"], b.bones["shin.L"]
-    up, down = 0.25 * (a[0][2] - a[1][2]), 0.25 * (c[0][2] - c[1][2])
-    one, two, mid = b.leg(knee + up), b.leg(knee - down), b.leg(knee)
-    line = (one["front"] * down + two["front"] * up) / (up + down)
-    return (line - mid["front"]) / mid["deep"]
+def _stands_out(b, bone, side, at):
+    """How far one side of a limb stands out from the straight line between two places either side, against its depth."""
+    low, mid, high = (b.along(bone, t) for t in at)
+    line = low[side] + (high[side] - low[side]) * (at[1] - at[0]) / (at[2] - at[0])
+    return (line - mid[side] if side == "front" else mid[side] - line) / mid["deep"]
 
 
-def _olecranon(b):
-    x, a, c = b.bones["forearm.L"][0][0], b.bones["upper_arm.L"], b.bones["forearm.L"]
-    out, far = 0.3 * (a[1][0] - a[0][0]), 0.35 * (c[1][0] - c[0][0])
-    one, two, mid = b.arm(x - out), b.arm(x + far), b.arm(x)
-    line = (one["back"] * far + two["back"] * out) / (out + far)
-    return (mid["back"] - line) / mid["deep"]
+def _over_joint(b, upper, lower, side, up, down):
+    """The same at a joint: `up` and `down` are shares of the bones above and below it."""
+    one, mid, two = b.along(upper, 1 - up), b.along(lower, 0.0), b.along(lower, down)
+    far = [abs(np.linalg.norm(b.bones[n][1] - b.bones[n][0])) * t for n, t in ((upper, up), (lower, down))]
+    line = one[side] + (two[side] - one[side]) * far[0] / sum(far)
+    return (line - mid[side] if side == "front" else mid[side] - line) / mid["deep"]
 
 
-def _relief(b, x, z, step, back):
-    """How far the skin at a point stands out from the skin above and below it."""
-    far = 5 if back else -5
-    y = [b.ray((x, far, z + d), (0, -1 if back else 1, 0))[1] for d in (-step, 0, step)]
-    out = y[1] - (y[0] + y[2]) / 2
-    return (out if back else -out) / b.trunk(z)["deep"]
+def _peak(b, bone, at):
+    t = np.linspace(at[0], at[1], int(at[2]))
+    return float(t[np.argmax([b.along(bone, float(x))["mean"] for x in t])])
 
 
-def _clavicle(b):
+def _ridge(b, at):
+    """The collarbone: what is left of the front of the shoulder when its smooth curve is taken away."""
     a, c = b.bones["shoulder.L"]
-    x, half = (a[0] + c[0]) / 2, b.trunk(a[2])["deep"]
-    return max(_relief(b, x, z, 0.12 * half, False) for z in np.linspace(a[2] - 0.1 * half, a[2] + 0.3 * half, 17))
+    x = a[0] + (c[0] - a[0]) * at["across"]
+    deep = b.trunk(a[2])["deep"]
+    z = np.linspace(a[2] + at["low"] * deep, a[2] + at["high"] * deep, at["steps"])
+    y = np.array([b.ray((x, -5, v), (0, 1, 0))[1] for v in z])
+    t = np.linspace(-1, 1, len(z))
+    left = np.polyval(np.polyfit(t, y, at["curve"]), t) - y
+    return float(left[1:-1].max()) / deep
 
 
-def _spine(b):
-    z = b.bones["spine"][1][2]
-    side = 0.16 * b.trunk(z)["wide"]
-    y = [b.ray((x, 5, z), (0, -1, 0))[1] for x in (0, side)]
-    return (y[1] - y[0]) / b.trunk(z)["deep"]
+def _spine(b, at):
+    a, c = b.bones[at["bone"]]
+    z = a[2] + (c[2] - a[2]) * at["t"]
+    trunk = b.trunk(z)
+    middle, side = (b.ray((x * trunk["wide"], 5, z), (0, -1, 0))[1] for x in (0, at["side"]))
+    return (side - middle) / trunk["deep"]
 
 
-def _lumbar(b):
+def _lumbar(b, at):
     low, high, waist = b.bones["thigh.L"][0][2], b.bones["chest"][0][2], b.bones["spine"][0][2]
-    back = lambda z: b.ray((0.12 * b.trunk(waist)["wide"], 5, z), (0, -1, 0))[1]  # noqa: E731
-    line = back(low) + (back(high) - back(low)) * (waist - low) / (high - low)
-    return (line - back(waist)) / b.trunk(waist)["deep"]
+    trunk = b.trunk(waist)
+    back = [b.ray((at["side"] * trunk["wide"], 5, z), (0, -1, 0))[1] for z in (low, waist, high)]
+    line = back[0] + (back[2] - back[0]) * (waist - low) / (high - low)
+    return (line - back[1]) / trunk["deep"]
 
 
-def _neck(b):
+def _neck(b, at):
+    """Middle of the column low and high; forward is -y."""
     a, c = b.bones["neck"]
-    size = [b.cut(2, z, lambda q: np.abs(q[:, 0]) < 0.4 * b.bones["upper_arm.L"][0][0] * 2)[:, 1] for z in (a[2] + 0.35 * (c[2] - a[2]), c[2])]
-    middle = [(s.min() + s.max()) / 2 for s in size]
-    return (middle[0] - middle[1]) / np.ptp(size[1])
+    reach = at["reach"] * b.bones["upper_arm.L"][0][0]
+    rows = [
+        b.cut(2, a[2] + t * (c[2] - a[2]), lambda q: np.abs(q[:, 0]) < reach)[:, 1]
+        for t in (at["low"], at["high"])
+    ]
+    middle = [(r.min() + r.max()) / 2 for r in rows]
+    return (middle[0] - middle[1]) / np.ptp(rows[1])
 
 
-def _ball(b):
-    q = b.points[(b.points[:, 0] > 0) & (b.points[:, 2] < b.bones["foot.L"][0][2] * 0.6)]
-    low, long = q[:, 1].min(), np.ptp(q[:, 1])
-    wide = lambda t: np.ptp(b.cut(1, low + t * long, lambda p: (p[:, 0] > 0) & (p[:, 2] < b.bones["foot.L"][0][2] * 0.6))[:, 0])  # noqa: E731
-    return wide(0.3) / wide(0.85)
+def _foot(b):
+    q = b.points[(b.points[:, 0] > 0) & (b.points[:, 2] < b.bones["foot.L"][0][2] * DATA["foot_below"])]
+    return q.min(0), np.ptp(q, axis=0)
 
 
-def _arch(b):
-    q = b.points[(b.points[:, 0] > 0) & (b.points[:, 2] < b.bones["foot.L"][0][2] * 0.6)]
-    low, long = q.min(0), np.ptp(q, axis=0)
-    under = [b.ray((low[0] + 0.25 * long[0], low[1] + t * long[1], low[2] - 1), (0, 0, 1))[2] for t in np.linspace(0.45, 0.65, 9)]
+def _ball(b, at):
+    low, long = _foot(b)
+    top = b.bones["foot.L"][0][2] * DATA["foot_below"]
+    wide = [
+        np.ptp(b.cut(1, low[1] + t * long[1], lambda p: (p[:, 0] > 0) & (p[:, 2] < top))[:, 0])
+        for t in (at["ball"], at["heel"])
+    ]
+    return wide[0] / wide[1]
+
+
+def _arch(b, at):
+    low, long = _foot(b)
+    x = low[0] + at["inner"] * long[0]
+    under = [
+        b.ray((x, low[1] + t * long[1], low[2] - 1), (0, 0, 1))[2]
+        for t in np.linspace(*at["along"], at["steps"])
+    ]
     return (max(under) - low[2]) / long[1]
 
 
-def _tips(b, k):
-    _, rows = b.fingers()
-    ends = [r[0] for r in rows]
-    return ends[k] / ends[1]
+def _thenar(b, at):
+    web, wrist = b.web
+    x = wrist + at["along"] * (web - wrist)
+    q = b.cut(0, x, lambda q: q[:, 2] > b.bones["forearm.L"][0][2] - DATA["below_arm"])
+    low, wide, z = q[:, 1].min(), np.ptp(q[:, 1]), float(q[:, 2].mean())
+    thick = [
+        b.ray((x, low + t * wide, z + 5), (0, 0, -1))[2] - b.ray((x, low + t * wide, z - 5), (0, 0, 1))[2]
+        for t in (at["thumb"], at["hollow"])
+    ]
+    return thick[0] / thick[1]
 
 
-def _palm(b):
-    web, rows = b.fingers()
-    return (web - b.bones["forearm.L"][1][0]) / rows[1][0]
-
-
-def _knuckles(b):
-    """The least of the four fingers: how much a joint swells over the bones either side of it."""
-    _, rows = b.fingers()
+def _knuckles(b, at):
+    """The least of the four: how much a finger's middle joint stands out from the bones either side of it."""
+    t = np.linspace(*HAND["along"], HAND["steps"])
     best = []
-    for _, size in rows:
-        n = len(size)
-        swell = [size[i] / ((size[max(i - n // 6, 0)] + size[min(i + n // 6, n - 1)]) / 2) - 1 for i in range(n // 4, 3 * n // 4)]
-        best.append(max(swell))
+    for r in b.fingers[:4]:
+        low, joint, high = (np.interp(x, t, r["size"]) for x in at)
+        best.append(joint / ((low + high) / 2) - 1)
     return min(best)
-
-
-def _thenar(b):
-    a = b.bones["forearm.L"][1][0]
-    web, _ = b.fingers()
-    q = b.cut(0, a + 0.3 * (web - a), lambda q: np.ones(len(q), bool))
-    low, high = q[:, 1].min(), q[:, 1].max()
-    x = a + 0.3 * (web - a)
-    thick = lambda t: b.ray((x, low + t * (high - low), 9), (0, 0, -1))[2] - b.ray((x, low + t * (high - low), 0), (0, 0, 1))[2]  # noqa: E731
-    return thick(0.25) / thick(0.55)
 
 
 MEASURE = {
     "neck_lean": _neck,
-    "clavicle": _clavicle,
-    "ribs": lambda b: b.trunk(b.bones["chest"][0][2])["deep"] / b.trunk(b.bones["chest"][0][2])["wide"],
+    "clavicle": _ridge,
+    "ribs": lambda b, at: (s := b.trunk(b.bones["chest"][0][2]))["deep"] / s["wide"],
     "spine_groove": _spine,
     "lumbar": _lumbar,
-    "biceps": lambda b: b.upper(0.55)["mean"] / b.upper(0.92)["mean"],
-    "olecranon": _olecranon,
-    "forearm_peak": lambda b: _peak(b.fore),
-    "forearm_taper": lambda b: max(b.fore(t)["mean"] for t in np.linspace(0, 0.5, 11)) / b.fore(0.97)["mean"],
-    "wrist_flat": lambda b: b.fore(0.97)["deep"] / b.fore(0.97)["wide"],
-    "palm_length": _palm,
+    "biceps": lambda b, at: b.along("upper_arm.L", at[0])["mean"] / b.along("upper_arm.L", at[1])["mean"],
+    "olecranon": lambda b, at: _over_joint(b, "upper_arm.L", "forearm.L", "back", *at),
+    "forearm_peak": lambda b, at: _peak(b, "forearm.L", at),
+    "forearm_taper": lambda b, at: (
+        b.along("forearm.L", _peak(b, "forearm.L", at[:3]))["mean"] / b.along("forearm.L", at[3])["mean"]
+    ),
+    "wrist_flat": lambda b, at: (s := b.along("forearm.L", at[0]))["deep"] / s["wide"],
+    "palm_length": lambda b, at: (b.web[0] - b.web[1]) / b.fingers[1]["long"],
     "thenar": _thenar,
-    "index": lambda b: _tips(b, 0),
-    "ring": lambda b: _tips(b, 2),
-    "little": lambda b: _tips(b, 3),
+    "index": lambda b, at: b.fingers[0]["long"] / b.fingers[1]["long"],
+    "ring": lambda b, at: b.fingers[2]["long"] / b.fingers[1]["long"],
+    "little": lambda b, at: b.fingers[3]["long"] / b.fingers[1]["long"],
+    "finger_taper": lambda b, at: float(
+        np.mean(
+            [
+                np.interp(at[0], np.linspace(*HAND["along"], HAND["steps"]), r["size"])
+                / np.interp(at[1], np.linspace(*HAND["along"], HAND["steps"]), r["size"])
+                for r in b.fingers[:4]
+            ]
+        )
+    ),
     "knuckles": _knuckles,
-    "thigh_bow": lambda b: _between(b.thigh, 0.15, 0.95, 0.5, "front"),
-    "kneecap": _joint_bump,
-    "calf_peak": lambda b: _peak(b.shin),
-    "calf_back": lambda b: _between(b.shin, 0.0, 0.95, 0.33, "back"),
-    "ankle_deep": lambda b: b.shin(0.88)["deep"] / b.shin(0.88)["wide"],
+    "thigh_bow": lambda b, at: _stands_out(b, "thigh.L", "front", at),
+    "kneecap": lambda b, at: _over_joint(b, "thigh.L", "shin.L", "front", *at),
+    "calf_peak": lambda b, at: _peak(b, "shin.L", at),
+    "calf_back": lambda b, at: _stands_out(b, "shin.L", "back", at),
+    "ankle_deep": lambda b, at: (s := b.along("shin.L", at[0]))["deep"] / s["wide"],
     "foot_ball": _ball,
     "arch": _arch,
 }
@@ -265,17 +311,16 @@ def check(body, part=""):
         if part and row["part"] != part:
             continue
         low, high = row["range"]
+        note = {}
         try:
-            value = float(MEASURE[row["id"]](body))
-            note = {}
+            value = round(float(MEASURE[row["id"]](body, row.get("at"))), 3)
         except ValueError as problem:
             value, note = None, {"problem": str(problem)}
         good = value is not None and low <= value <= high
         out.append(
-            {
-                "id": row["id"], "part": row["part"], "what": row["what"], "ok": good,
-                "value": value if value is None else round(value, 3), "range": row["range"],
-                **({} if good else {"fix": row["fix"]}), **note,
-            }
-        )  # fmt: skip
+            {k: row[k] for k in ("id", "part", "what", "range")}
+            | {"value": value, "ok": good}
+            | ({} if good else {"fix": row["fix"]})
+            | note
+        )
     return out
