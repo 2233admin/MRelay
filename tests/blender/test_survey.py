@@ -24,7 +24,7 @@ def region(p):
     return "首" if z > 4.22 else "上半身" if z > 3.1 else "下半身"
 
 
-def write_pmx(path, points, owner, faces):
+def write_pmx(path, points, owner, faces, materials=0):
     """Smallest valid PMX: utf-16, 4-byte indices, one skin bone per point."""
     text = lambda s: struct.pack("<i", len(b := s.encode("utf-16-le"))) + b  # noqa: E731
     names = list(BONES)
@@ -32,7 +32,10 @@ def write_pmx(path, points, owner, faces):
     out += struct.pack("<i", len(points))
     for (x, y, z), who in zip(points, owner, strict=True):
         out += struct.pack("<3f3f2fBif", x, z, y, 0, 0, 1, 0, 0, 0, names.index(who), 1.0)
-    out += struct.pack("<i", faces.size) + faces.astype("<i4").tobytes() + struct.pack("<ii", 0, 0)
+    out += struct.pack("<i", faces.size) + faces.astype("<i4").tobytes() + struct.pack("<ii", 0, materials)
+    for _ in range(materials):
+        out += text("skin") * 2 + bytes(65) + struct.pack("<bbbBb", -1, -1, 0, 0, -1)
+        out += text("") + struct.pack("<i", faces.size)
     out += struct.pack("<i", len(names))
     for name in names:
         x, y, z = BONES[name]
@@ -87,3 +90,18 @@ def test_game_precision_fits_the_budget_and_keeps_the_shape(run):
     source = bpy.data.objects["Doll.Body"].evaluated_get(bpy.context.evaluated_depsgraph_get())
     assert body.dimensions.x == pytest.approx(source.dimensions.x, rel=0.02)
     assert not any("Game" in o.name for o in bpy.data.objects if o.modifiers)
+
+
+def test_a_pmx_comes_back_as_quads(run, tmp_path):
+    n = 6
+    points = [(x / n, 0.0, 3 + z / n) for z in range(n + 1) for x in range(n + 1)]
+    faces = []
+    for z in range(n):
+        for x in range(n):
+            a = z * (n + 1) + x
+            faces += [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+    write_pmx(tmp_path / "net.pmx", points, ["頭"] * len(points), np.array(faces), materials=1)
+    result = run("character.quads", file="net.pmx", height=1.0)
+    assert result.ok, result.message
+    assert result.outputs["quads"] == result.outputs["faces"] == n * n
+    assert max(bpy.data.objects[result.outputs["objects"][0]].dimensions) == pytest.approx(1.0, rel=1e-3)

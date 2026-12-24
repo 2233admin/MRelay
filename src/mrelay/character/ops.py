@@ -282,6 +282,62 @@ def _survey(ctx, v):
     return Result(True, text, found)
 
 
+def _quads(ctx, v):
+    """Every connected piece of a PMX as its own quad object, with UV and texture, at the wanted height."""
+    path = project_path(v["file"], prefs.project_root())
+    if path.suffix.lower() != ".pmx":
+        raise ValueError("只读 .pmx；其他格式先用自己的软件转")
+    p, _, faces, _, parts, uv, skins = survey.read_pmx(path, looks=True)
+    p = p * (v["height"] / np.ptp(p[:, 2]))
+    title = v["label"] or path.stem
+    if title in bpy.data.collections:
+        raise ValueError(f"已有 {title}")
+    root = bpy.data.collections.new(title)
+    ctx.scene.collection.children.link(root)
+    made, four, total = [], 0, 0
+    for name, which in parts.items():
+        used, index = np.unique(faces[which][:, [0, 2, 1]], return_inverse=True)
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(p[used].tolist(), [], index.reshape(-1, 3).tolist())
+        mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", uv[used][index.ravel()].ravel())
+        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=v["height"] * 5e-6)
+        layer = bm.loops.layers.uv.active
+        for edge in bm.edges:
+            if len(edge.link_loops) == 2:
+                a, b = edge.link_loops
+                pair = (a, b.link_loop_next), (a.link_loop_next, b)
+                edge.seam = any((x[layer].uv - y[layer].uv).length > 1e-4 for x, y in pair)
+        bmesh.ops.join_triangles(
+            bm, faces=bm.faces, cmp_seam=True, angle_face_threshold=math.radians(60),
+            angle_shape_threshold=math.radians(70), topology_influence=1.2,
+        )  # fmt: skip
+        material = bpy.data.materials.new(f"{title}.{name}")
+        image = path.parent / skins[name].replace("\\", "/")
+        if skins[name] and image.resolve().is_relative_to(path.parent.resolve()) and image.is_file():
+            material.use_nodes = True
+            node = material.node_tree.nodes.new("ShaderNodeTexImage")
+            node.image = bpy.data.images.load(str(image), check_existing=True)
+            shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            material.node_tree.links.new(node.outputs[0], shader.inputs["Base Color"])
+        four += sum(len(f.verts) == 4 for f in bm.faces)
+        total += len(bm.faces)
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.materials.append(material)
+        obj = bpy.data.objects.new(f"{title}.{name}", mesh)
+        root.objects.link(obj)
+        made.append(obj.name)
+    share = 2 * four / (four + total) if total else 0
+    return Result(
+        True,
+        f"{len(made)} 件，{total} 面，四边面占 {share:.0%}",
+        {"objects": made, "faces": total, "quads": four},
+    )
+
+
 def _limit(obj, ctx):
     """The cage with mirror applied, every point moved onto the smooth surface, shape keys included."""
     keys = obj.data.shape_keys.key_blocks[1:] if obj.data.shape_keys else []
@@ -1617,6 +1673,20 @@ REGISTRY.add(
         ),
         run=_survey,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.quads",
+        label="模型转四边面",
+        description="Bring a finished .pmx from the project folder in as editable quads: one object per material, welded, UV and "
+        "texture kept, the author's edge flow recovered from the triangles. Check the author's terms before passing the result on.",
+        params=(
+            Param("file", "path", "项目里的 .pmx", required=True),
+            Param("height", "float", "全高（米）", default=1.6, min=0.01, max=100),
+            Param("label", "str", "名字，空则用文件名", default=""),
+        ),
+        run=_quads,
     )
 )
 REGISTRY.add(

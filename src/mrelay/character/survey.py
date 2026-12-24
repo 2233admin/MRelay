@@ -25,8 +25,9 @@ class _Reader:
         self.at += n
 
 
-def read_pmx(path):
-    """Points (x left, y back, z up), skin bone per point, faces, bone positions, faces of each material."""
+def read_pmx(path, looks=False):
+    """`looks`: also return the UV of each point and the texture of each material.
+    Points (x left, y back, z up), skin bone per point, faces, bone positions, faces of each material."""
     r = _Reader(Path(path).read_bytes())
     if r.take("4s")[0] != b"PMX ":
         raise ValueError("不是 PMX 文件")
@@ -39,10 +40,12 @@ def read_pmx(path):
     index = {1: "b", 2: "h", 4: "i"}
     bone = index[bsize]
     count = r.take("i")[0]
-    points, owner = np.empty((count, 3)), np.empty(count, int)
+    points, owner, uv = np.empty((count, 3)), np.empty(count, int), np.empty((count, 2))
     for i in range(count):
         points[i] = r.take("3f")
-        r.skip(20 + 16 * more)
+        r.skip(12)
+        uv[i] = r.take("2f")
+        r.skip(16 * more)
         kind = r.take("B")[0]
         if kind == 0:
             owner[i] = r.take(bone)[0]
@@ -59,13 +62,15 @@ def read_pmx(path):
     n = r.take("i")[0]
     faces = np.frombuffer(r.data, {1: "<u1", 2: "<u2", 4: "<i4"}[vsize], n, r.at).astype(int).reshape(-1, 3)
     r.skip(n * vsize)
-    for _ in range(r.take("i")[0]):
-        text()
-    parts, start = {}, 0
+    images = [text() for _ in range(r.take("i")[0])]
+    parts, skins, start = {}, {}, 0
     for _ in range(r.take("i")[0]):
         title = text()
         text()
-        r.skip(16 + 12 + 4 + 12 + 1 + 16 + 4 + tsize * 2 + 1)
+        r.skip(16 + 12 + 4 + 12 + 1 + 16 + 4)
+        which = r.take({1: "b", 2: "h", 4: "i"}[tsize])[0]
+        skins[title] = images[which] if 0 <= which < len(images) else ""
+        r.skip(tsize + 1)
         r.skip(1 if r.take("B")[0] else tsize)
         text()
         n = r.take("i")[0] // 3
@@ -90,7 +95,8 @@ def read_pmx(path):
                 r.skip(24 if r.take("B")[0] else 0)
         bones[name] = np.array([place[0], place[2], place[1]])
         names.append(name)
-    return points[:, [0, 2, 1]], np.array(names, object)[owner], faces, bones, parts
+    out = points[:, [0, 2, 1]], np.array(names, object)[owner], faces, bones, parts
+    return (*out, uv * [1, -1] + [0, 1], skins) if looks else out
 
 
 def _text(r, utf8):
