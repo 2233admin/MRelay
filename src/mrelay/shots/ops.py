@@ -209,6 +209,7 @@ def _mp4(ctx, v):
         render.resolution_x, render.resolution_y = v["width"], v["height"]
         render.resolution_percentage = 100
         render.fps, render.fps_base = v["fps"], 1
+        render.image_settings.media_type = "VIDEO"
         render.image_settings.file_format = "FFMPEG"
         render.ffmpeg.format = "MPEG4"
         render.ffmpeg.codec = "H264"

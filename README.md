@@ -47,6 +47,14 @@ Rust 批量建模支持 Windows x64；Apple 芯片 Mac 需自行安装 Blender M
 
 MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好设置 MRelay 页启用后，用面板里的“复制客户端配置”把配置粘贴到 Claude Code 等客户端。说明见 [docs/MCP.md](docs/MCP.md) 与 [docs/Agent模式方案.md](docs/Agent模式方案.md)。
 
+### 无头运行
+
+```
+blender -b --python tools/headless.py -- --project <目录> --allow-edits --save out.blend
+```
+
+先安装并启用扩展。不加 `--allow-edits` 时 Agent 只能读。客户端配置见 [docs/MCP.md](docs/MCP.md)，工具与直接写 bpy 的对照见 [evals/ablation](evals/ablation/README.md)。
+
 ## 文档
 
 - [架构与安全规则](docs/架构.md)
