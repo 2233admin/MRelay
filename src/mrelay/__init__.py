@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-3.0-only
+from . import ui
+from .agent import acp_ops as _acp_ops  # noqa: F401  registers operations
+from .agent import effects, mcp_ops
+from .agent import logic as _agent_logic
+from .agent import ops as _agent_ops  # noqa: F401  registers operations
+from .agent import runtime as _runtime
+from .agent.background import ops as _background_ops  # noqa: F401  registers operations
+from .agent.build import ops as _build_ops  # noqa: F401  registers operations
+from .agent.nodes import ops as _nodes_ops  # noqa: F401  registers operations
+from .agent.observe import ops as _observe_ops  # noqa: F401  registers operations
+from .agent.review import ops as _review_ops  # noqa: F401  registers operations
+from .agent.scene_context import ops as _scene_context_ops  # noqa: F401  registers operations
+from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
+from .agent.squad import ops as _squad_ops  # noqa: F401  registers operations
+from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
+from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
+from .automation import ops as _automation_ops  # noqa: F401  registers operations
+from .blender import operators, prefs
+from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
+from .core import requests_gate
+from .core.ops import REGISTRY
+from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
+from .generation import ops as _generation_ops  # noqa: F401  registers operations
+from .geometry import interactive as _geometry_tools
+from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
+from .interaction import ops as interaction_ops
+from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
+from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
+from .memory import ops as _memory_ops  # noqa: F401  registers operations
+from .notify import ops as _notify_ops  # noqa: F401  registers operations
+from .project import drop as _drop
+from .project import library_ops as _library_ops
+from .project import ops as _project_ops  # noqa: F401  registers operations
+from .scene import ops as _scene_ops
+from .scene import space_map as _space_map
+from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operations
+from .scheduling import runner as _scheduler
+from .shots import ops as _shots_ops  # noqa: F401  registers operations
+
+_infheart = None
+
+
+def _register_original() -> bool:
+    """Register the ported original; it brings the combined preferences. False if it cannot load here."""
+    global _infheart
+    try:
+        from . import infheart
+
+        infheart.register()
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        _infheart = None
+        return False
+    _infheart = infheart
+    return True
+
+
+def register():
+    requests_gate.configure(prefs.egress_policy)
+    prefs.register(own=not _register_original())
+    effects.apply(REGISTRY)
+    _runtime.set_runtime(prefs.runtime())
+    _scene_ops.register()
+    _space_map.register()
+    _scheduler.register()
+    interaction_ops.register()
+    _geometry_tools.register()
+    operators.register()
+    _drop.register()
+    _library_ops.register_timers()
+    ui.register()
+    _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
+
+
+def unregister():
+    global _infheart
+    mcp_ops.shutdown()
+    ui.unregister()
+    _library_ops.unregister_timers()
+    _drop.unregister()
+    operators.unregister()
+    _geometry_tools.unregister()
+    interaction_ops.unregister()
+    _scheduler.unregister()
+    _space_map.unregister()
+    _scene_ops.unregister()
+    _runtime.set_runtime(None)
+    prefs.unregister()
+    if _infheart is not None:
+        _infheart.unregister()
+        _infheart = None
+    requests_gate.configure(None)

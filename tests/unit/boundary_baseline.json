@@ -1,0 +1,327 @@
+{
+  "infheart/External/input_method_hook/_objc_bridge.py": [
+    "ctypes",
+    "ctypes.CFUNCTYPE",
+    "ctypes.POINTER",
+    "ctypes.Structure",
+    "ctypes.byref",
+    "ctypes.c_bool",
+    "ctypes.c_char_p",
+    "ctypes.c_double",
+    "ctypes.c_size_t",
+    "ctypes.c_uint",
+    "ctypes.c_uint16",
+    "ctypes.c_uint64",
+    "ctypes.c_uint8",
+    "ctypes.c_void_p",
+    "ctypes.pointer",
+    "ctypes.sizeof",
+    "ctypes.util"
+  ],
+  "infheart/External/input_method_hook/macosx.py": [
+    "ctypes",
+    "ctypes.CFUNCTYPE",
+    "ctypes.POINTER",
+    "ctypes.c_bool",
+    "ctypes.c_double",
+    "ctypes.c_uint64",
+    "ctypes.c_void_p"
+  ],
+  "infheart/External/input_method_hook/windows.py": [
+    "ctypes",
+    "ctypes.CFUNCTYPE",
+    "ctypes.POINTER",
+    "ctypes.Structure",
+    "ctypes.byref",
+    "ctypes.c_int",
+    "ctypes.c_longlong",
+    "ctypes.c_void_p",
+    "ctypes.windll",
+    "ctypes.wintypes"
+  ],
+  "infheart/native/automation/__init__.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/native/automation/edit_snap.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/native/automation/replay.py": [
+    "subprocess"
+  ],
+  "infheart/native/automation/tablet.py": [
+    "http.server",
+    "http.server.BaseHTTPRequestHandler",
+    "http.server.ThreadingHTTPServer",
+    "socket server created outside core/ingress.py"
+  ],
+  "infheart/native/conversation/acp_client.py": [
+    "subprocess"
+  ],
+  "infheart/native/generation/comfy.py": [
+    "http.client",
+    "http.client.HTTPConnection"
+  ],
+  "infheart/native/interaction/native/app/renderer.py": [
+    "ctypes"
+  ],
+  "infheart/native/interaction/native/lib/slimgui/__init__.py": [
+    "importlib.metadata",
+    "importlib.metadata.version"
+  ],
+  "infheart/native/interaction/native/lib/slimgui/integrations/opengl.py": [
+    "ctypes"
+  ],
+  "infheart/native/interaction/native/paint.py": [
+    "ctypes"
+  ],
+  "infheart/native/mcp/builtin_server.py": [
+    "http.server",
+    "http.server.BaseHTTPRequestHandler",
+    "http.server.ThreadingHTTPServer",
+    "socket server created outside core/ingress.py"
+  ],
+  "infheart/native/mcp/client.py": [
+    "subprocess"
+  ],
+  "infheart/native/mcp/ui.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/native/mcp/windows_job.py": [
+    "ctypes",
+    "ctypes.wintypes"
+  ],
+  "infheart/native/production/local_worker.py": [
+    "http.client"
+  ],
+  "infheart/native/production/shots.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/native/production/studio.py": [
+    "subprocess"
+  ],
+  "infheart/src/align_object/__init__.py": [
+    "importlib"
+  ],
+  "infheart/src/i18n/loader.py": [
+    "importlib"
+  ],
+  "infheart/src/preferences/debug.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/acp/_yaml/constructor.py": [
+    "__import__()"
+  ],
+  "infheart/src/studio/agent/acp/client.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/acp/codex_desktop.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/acp/dsh_models.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/acp/npm_runtime.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/acp/scene_stdio.py": [
+    "http.client",
+    "http.client.HTTPConnection",
+    "http.client.HTTPException"
+  ],
+  "infheart/src/studio/agent/background_blender.py": [
+    "ctypes",
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/background_blender_worker.py": [
+    "compile()",
+    "exec()"
+  ],
+  "infheart/src/studio/agent/forma_runtime.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/llm/openai_client.py": [
+    "socket"
+  ],
+  "infheart/src/studio/agent/markdown/renderer.py": [
+    "os.startfile()",
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/mcp/builtin_server.py": [
+    "http.server",
+    "http.server.BaseHTTPRequestHandler",
+    "http.server.ThreadingHTTPServer",
+    "socket server created outside core/ingress.py"
+  ],
+  "infheart/src/studio/agent/mcp/client.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/mcp/doctor.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/mcp/runtime_install.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/mcp/windows_job.py": [
+    "ctypes",
+    "ctypes.wintypes"
+  ],
+  "infheart/src/studio/agent/tools/blender_dev_tools.py": [
+    "compile()",
+    "exec()"
+  ],
+  "infheart/src/studio/agent/tools/computer_tools.py": [
+    "asyncio",
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/agent/tools/file_tools.py": [
+    "compile()"
+  ],
+  "infheart/src/studio/agent/tools/shell_tools.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/ui/media_cards.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/agent/ui/reasoning_gauge.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/agent/ui/slot_visuals.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/agent/web/http_transport.py": [
+    "http.client",
+    "socket",
+    "ssl"
+  ],
+  "infheart/src/studio/agent/web/security.py": [
+    "socket"
+  ],
+  "infheart/src/studio/assets/preview_prep.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/assets/preview_prep_worker.py": [
+    "importlib"
+  ],
+  "infheart/src/studio/assets/preview_proxy.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/assets/preview_proxy_worker.py": [
+    "importlib"
+  ],
+  "infheart/src/studio/component/customization_wizard.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/component/feedback_preflight.py": [
+    "compile()"
+  ],
+  "infheart/src/studio/component/live_commentary.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/component/translation_workbench.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/core/prompt_wrap.py": [
+    "importlib.metadata",
+    "importlib.metadata.PackageNotFoundError",
+    "importlib.metadata.version"
+  ],
+  "infheart/src/studio/gui/app/renderer.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/gui/director_film_core.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/gui/paint.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/gui/scene_video_player.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/image_edit/editor_ui.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/image_edit/elements_panel.py": [
+    "egress consent minted outside CONSENT_SITES"
+  ],
+  "infheart/src/studio/image_edit/local_ai/store.py": [
+    "importlib"
+  ],
+  "infheart/src/studio/local_references/recognition_transport.py": [
+    "socket"
+  ],
+  "infheart/src/studio/panels/history_panel.py": [
+    "os.startfile()",
+    "subprocess"
+  ],
+  "infheart/src/studio/panels/utils.py": [
+    "os.startfile()",
+    "subprocess"
+  ],
+  "infheart/src/studio/prompt_optimizer/store.py": [
+    "ctypes",
+    "ctypes.wintypes"
+  ],
+  "infheart/src/studio/prompt_optimizer/ui.py": [
+    "importlib"
+  ],
+  "infheart/src/studio/training/transcription.py": [
+    "subprocess"
+  ],
+  "infheart/src/studio/training/video_evidence.py": [
+    "importlib",
+    "importlib.import_module"
+  ],
+  "infheart/src/studio/video_decoder/decoder.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/video_decoder/ffmpeg_defs.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/video_decoder/ffmpeg_libs.py": [
+    "ctypes"
+  ],
+  "infheart/src/studio/video_decoder/stream_info.py": [
+    "ctypes"
+  ],
+  "infheart/src/utils/__init__.py": [
+    "subprocess"
+  ],
+  "infheart/src/utils/asset_library_snapshot.py": [
+    "subprocess"
+  ],
+  "infheart/src/utils/clipboard.py": [
+    "ctypes",
+    "subprocess"
+  ],
+  "infheart/src/utils/computer_use_deps.py": [
+    "ctypes",
+    "importlib",
+    "subprocess"
+  ],
+  "infheart/src/utils/cua_driver_pip.py": [
+    "subprocess"
+  ],
+  "infheart/src/utils/device_info.py": [
+    "subprocess"
+  ],
+  "infheart/src/utils/image_clipboard.py": [
+    "subprocess"
+  ],
+  "infheart/src/utils/ime_event.py": [
+    "ctypes"
+  ],
+  "infheart/src/utils/memory_info.py": [
+    "ctypes",
+    "subprocess"
+  ],
+  "infheart/src/utils/pkg_installer.py": [
+    "importlib"
+  ],
+  "infheart/src/utils/wheel_vendor.py": [
+    "ctypes"
+  ],
+  "infheart/src/utils/window.py": [
+    "ctypes",
+    "ctypes.wintypes"
+  ]
+}
