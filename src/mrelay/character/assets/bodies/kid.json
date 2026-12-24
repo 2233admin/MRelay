@@ -1,0 +1,18 @@
+{
+ "label": "小孩",
+ "source": "按 https://www.goodsmile.com/en/nendoroiddoll 小孩与女孩尺寸之比：高 65/100，腿 20/38，臂 25/32，胸 56/58，腰 56/52，胯 62/65，大腿 30/36",
+ "ratios": {
+  "heads": 2.1427,
+  "head_height": 1.135,
+  "head_depth": 1.126,
+  "legs": 0.4267,
+  "shoulder": 0.505,
+  "chest": 0.4002,
+  "waist": 0.3662,
+  "hip": 0.5098,
+  "arm": 0.6852,
+  "upper_arm": 0.128,
+  "thigh": 0.1913,
+  "calf": 0.155
+ }
+}
