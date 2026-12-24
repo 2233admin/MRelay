@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from . import ui
 from .agent import acp_ops as _acp_ops  # noqa: F401  registers operations
-from .agent import effects, mcp_ops
+from .agent import effects, mcp_ops, rust_host
 from .agent import logic as _agent_logic
 from .agent import ops as _agent_ops  # noqa: F401  registers operations
 from .agent import runtime as _runtime
@@ -75,12 +75,14 @@ def register():
     _drop.register()
     _library_ops.register_timers()
     ui.register()
+    rust_host.register()
     _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
 
 
 def unregister():
     global _infheart
     mcp_ops.shutdown()
+    rust_host.unregister()
     ui.unregister()
     _library_ops.unregister_timers()
     _drop.unregister()

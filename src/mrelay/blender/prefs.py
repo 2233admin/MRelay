@@ -8,6 +8,12 @@ import bpy
 from ..core import egress, procenv
 
 ROOT = __package__.rsplit(".", 1)[0]
+tier_listeners: list = []  # called when the permission tier changes
+
+
+def _tier_changed(_self, _context):
+    for listener in tuple(tier_listeners):
+        listener()
 
 
 class MRelaySettings:
@@ -95,6 +101,7 @@ class MRelaySettings:
             ("完全访问", "完全访问", "包括删除和覆盖；出网、进程、云端仍只限人工"),
         ],
         default="需确认",
+        update=_tier_changed,
     )
     infheart_standing_hosts: bpy.props.StringProperty(
         name="原版请求长期许可的主机",

@@ -1,0 +1,23 @@
+name: rust
+on:
+  pull_request:
+    paths: ["rust/**", "tools/build_rust.py", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --locked --release -p rust-blender-mcp -p rust-blender-mcp-proto -p bmcp-geom
+        working-directory: rust
+      - run: python3 tools/build_rust.py --out bin || python tools/build_rust.py --out bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.os }}
+          path: bin/

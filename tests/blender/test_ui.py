@@ -469,6 +469,7 @@ def test_copy_client_config_points_at_packaged_proxy(enabled, monkeypatch):
     from mrelay.blender import prefs
     from mrelay.ui import common
 
+    monkeypatch.setattr(common.rust_host, "available", lambda: False)  # the fallback for other platforms
     # the config must name the proxy shipped inside the extension, and that file must exist
     assert common.SCRIPT.is_file()
     assert common.SCRIPT.parts[-2:] == ("agent", "mcp_proxy.py")

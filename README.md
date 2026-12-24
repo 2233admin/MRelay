@@ -33,7 +33,7 @@ python tools/restore_assets.py <MRelayStudio 目录或 MRelay-0.2.0.zip>
 
 在工作台对话里输入 `/mesh-workflow 为 Body 建模，三角面少于 12000，要求封闭、UV 和材质`。Agent 用 `mrelay_model_step` 逐步建模，用只读的 `mrelay_pipeline_gate` 检查，失败时按对象和位置修复。细节见 [mesh-workflow](src/mrelay/infheart/native/skills/bundled/mesh-workflow/SKILL.md)。
 
-Rust 批量建模支持 Windows x64；Apple 芯片 Mac 需自行安装 Blender MCP (Rust) 0.5.7 扩展。
+Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附带 Windows x64、Apple 芯片 Mac 和 Linux x64 的编译结果。
 
 ## 联网与数据
 
@@ -47,14 +47,15 @@ Rust 批量建模支持 Windows x64；Apple 芯片 Mac 需自行安装 Blender M
 
 MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好设置 MRelay 页启用后，用面板里的“复制客户端配置”把配置粘贴到 Claude Code 等客户端。说明见 [docs/MCP.md](docs/MCP.md) 与 [docs/Agent模式方案.md](docs/Agent模式方案.md)。
 
-### 无头运行
+### 不开 Blender 直接用
+
+客户端配置指向扩展里的 `bin/<平台>/rust-blender-mcp`，环境变量 `MRELAY_PROJECT` 指向项目目录。Agent 自己启动一个没有窗口的 Blender，做完给你一张图。源码在 [rust/](rust/README.md)，耗时见 [evals/latency](evals/latency/README.md)。
+
+想看着光标一步步做：
 
 ```
-blender -b --python tools/headless.py -- --project <目录> --allow-edits --save out.blend
-blender --enable-event-simulate --python tools/headless.py -- --project <目录> --allow-edits --show   # 看着光标做
+blender --enable-event-simulate --python tools/headless.py -- --project <目录> --allow-edits --show
 ```
-
-先安装并启用扩展。不加 `--allow-edits` 时 Agent 只能读。客户端配置见 [docs/MCP.md](docs/MCP.md)，工具与直接写 bpy 的对照见 [evals/ablation](evals/ablation/README.md)。
 
 ## 文档
 

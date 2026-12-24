@@ -14,6 +14,7 @@ import bpy
 from ..blender import prefs
 from ..core.ingress import Gateway, Ingress, Scope
 from ..core.ops import REGISTRY, Operation, Result
+from . import rust_host
 from .observe import ops as observe_ops
 
 SKILLS = Path(__file__).resolve().parent / "skills" / "bundled"
@@ -119,6 +120,7 @@ def shutdown() -> None:
     if _ingress is not None:
         _ingress.stop()
         _ingress = None
+    rust_host.stop()
     if bpy.app.timers.is_registered(_runner.drain):
         bpy.app.timers.unregister(_runner.drain)
 
@@ -142,7 +144,10 @@ def _start(ctx, v):
     )
     _ingress = Ingress(gateway)
     url = _ingress.start(port=settings.mcp_port)
-    return Result(True, f"MCP 服务已启动：{url}", {"url": url})
+    rust = rust_host.available()
+    if rust:
+        rust_host.start(headless=bpy.app.background)
+    return Result(True, "MCP 服务已启动" + ("（Rust）" if rust else f"：{url}"), {"url": url, "rust": rust})
 
 
 def _stop(ctx, v):

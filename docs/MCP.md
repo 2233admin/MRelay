@@ -4,7 +4,15 @@ MCP 客户端通过标准输入输出启动本地 Python 进程。每个 Agent �
 
 ## 接入
 
-最简单的方式是在 Blender 的「本机服务与出网 · Agent 接入」中启动 MCP 服务，再点「复制客户端配置」。复制的内容使用 Blender 自带的 Python，并指向扩展内的 `mcp_proxy.py` 与当前项目目录，无需另装 Python。粘贴到支持 stdio MCP 的客户端配置即可。下面的示例仅供手动配置时参考，其中的路径需改为实际安装位置和项目目录。
+在 Blender 的「本机服务与出网 · Agent 接入」里点「复制客户端配置」，粘贴到支持 stdio MCP 的客户端。
+
+```json
+{"mcpServers": {"mrelay": {"command": "<扩展目录>/bin/windows-x64/rust-blender-mcp.exe", "env": {"MRELAY_PROJECT": "D:/Studio/ProjectA"}}}}
+```
+
+它连上已打开的 Blender；没有打开的，Agent 可自己启动一个没有窗口的（`session` 的 `launch`）。MRelay 的操作都在 `mrelay` 工具里，先用 `query` 查找。已打开的 Blender 按权限档限制它：「需确认」时只读。Python 执行始终关闭。
+
+没有 Rust 组件的平台改用下面的 Python 代理。
 
 ```json
 {
