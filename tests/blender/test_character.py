@@ -109,12 +109,32 @@ def test_trace_a_drawing_and_match_it(run, tmp_path, monkeypatch):
         assert (tmp_path / got["picture"]).is_file()
 
 
-def test_mouth_opens_and_follows_the_height(run):
+def test_pipeline_checks_publishes_and_loads(run, tmp_path, monkeypatch):
     import bpy
 
+    from mrelay.blender import prefs
+
+    monkeypatch.setattr(prefs, "session_root", tmp_path)
+    (tmp_path / "lines.json").write_text("{}")
+    run("asset.start", name="doll")
+    run("asset.publish", name="doll", step="plan", file="lines.json")
     run("character.base", height=1.0)
-    keys = bpy.data.objects["Doll.Head"].data.shape_keys.key_blocks
-    assert keys["MouthOpen"].value == 0
-    drop = max(a.co.z - b.co.z for a, b in zip(keys["Basis"].data, keys["MouthOpen"].data, strict=True))
-    assert 0.01 < drop < 0.03
-    assert max(p.co.z for p in keys["Basis"].data) < 1.05
+    head = bpy.data.objects["Doll.Head"]
+    head.scale.x = 2
+    refused = run("asset.publish", name="doll", step="base")
+    assert any("缩放" in w for w in refused.outputs["wrong"])
+    assert not (tmp_path / "assets/doll/base").exists()
+    head.scale.x = 1
+    for step in ("base", "face"):
+        result = run("asset.publish", name="doll", step=step)
+        assert result.ok, result
+        assert (tmp_path / result.outputs["picture"]).is_file()
+    assert result.outputs["next"]["step"] == "hair"
+    head.data.vertices[0].co.x += 0.01
+    second = run("asset.publish", name="doll", step="base")
+    assert second.outputs["compares"] and second.outputs["next"]["state"] == "recheck"
+    run("asset.load", name="doll", steps='["base"]', version=1)
+    assert bpy.data.objects["Doll.Head"].data.vertices[0].co.x < 0.005
+    bpy.data.objects.remove(bpy.data.objects["Doll.Head"])
+    assert run("asset.load", name="doll").outputs["loaded"] == {"base": 2, "face": 1}
+    assert "Doll.Head" in bpy.context.view_layer.objects

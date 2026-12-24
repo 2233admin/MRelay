@@ -269,6 +269,8 @@ def model_lines(ids, depth, normal):
     light = np.array([-0.35, -0.75, 0.55])
     side = np.abs(normal[..., 0]).mean() > np.abs(normal[..., 1]).mean()
     light = light[[1, 0, 2]] * [-1, 1, 1] if side else light
+    if normal[..., 1].mean() > 0 and not side:  # seen from the back
+        light = light * [1, -1, 1]
     clay = np.where(ids < 0, 1.0, 0.35 + 0.5 * np.clip((normal * light).sum(-1), 0, 1))
     clay = np.where(marks & (ids >= 0), 0.1, clay)
     return np.vstack(spots), np.repeat(clay[..., None], 3, axis=2)

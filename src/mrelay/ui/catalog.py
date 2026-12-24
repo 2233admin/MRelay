@@ -351,6 +351,7 @@ MODULE_OF_PREFIX = {
     "builtin": "geometry",
     "character": "geometry",
     "recipe": "geometry",
+    "asset": "geometry",
     "shots": "shots",
     "lighting": "lighting",
     "lookdev": "lookdev",
