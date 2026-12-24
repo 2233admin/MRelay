@@ -175,7 +175,7 @@ def _edges(value, station, mask, at):
     return np.interp(at, where, low), np.interp(at, where, high)
 
 
-def anatomy(p, rest, faces, form, wide):
+def anatomy(p, rest, faces, form, wide, chin):
     """Give the limbs and trunk the sections of another kind of figure. Same points, another body."""
     q = p.copy()
     s = np.sign(rest[:, 0])
@@ -215,12 +215,20 @@ def anatomy(p, rest, faces, form, wide):
     front, back, down, over = (v * wide for v in _table(form["arm"], np.clip(ax, 0.50, 1.92)))
     line = float(z[(np.abs(ax - 1.3) < 0.1) & (rz > 3.7)].mean())
     far = 1 - ease(ax, WRIST - 0.05, WRIST + 0.12)
+    hand = ease(ax, WRIST - 0.05, WRIST + 0.12) * (rz > 3.6)
+    thin_y, thin_z = form.get("hand", (1, 1))
+    y = y + hand * (thin_y - 1) * (y - 0.03 * wide)
+    z = z + hand * (thin_z - 1) * (z - line)
     ay = y + far * (fit(y, *_edges(y, ax, mask, ax), front, back) - y)
     az = z + far * (fit(z, *_edges(z, ax, mask, ax), line + down, line + over) - z)
 
     nx = nx + leg * (lx - x) + trunk * (1 - open_) * (tx - x)
-    ny = ny + leg * (ly - y) + trunk * (ty - y) + arm * (ay - y)
-    nz = nz + arm * (az - z)
+    ny = ny + leg * (ly - p[:, 1]) + trunk * (ty - p[:, 1]) + arm * (ay - p[:, 1])
+    nz = nz + arm * (az - p[:, 2])
+    if "shoulder" in form:
+        drop = ground + form["shoulder"] * (chin - ground) - line
+        body = np.where(rz < 2.3, 0, np.clip((nz - top) / (line - top), 0, 1))
+        nz = nz + drop * body * (1 - ease(rz, 4.15, 4.72) * (ax < 0.45))
     nx[rest[:, 0] == 0] = 0
     q = np.stack([nx * s, ny, nz], 1)
 
