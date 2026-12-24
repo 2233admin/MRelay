@@ -21,6 +21,7 @@ ACTIONS: dict[str, str] = {
 
 DROPPED = (
     "character-modeling",
+    "procedural-assets",
     "scene-health-check",
     "render-troubleshooting",
     "blender-scripting-guidelines",

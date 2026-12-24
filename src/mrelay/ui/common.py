@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import datetime
+import json
 import shutil
 from pathlib import Path
 
 import bpy
 
+from ..agent import rust_host
 from ..blender import operators, prefs
 from ..core.ops import REGISTRY
 from . import catalog, logic
@@ -143,14 +145,18 @@ class MRELAY_OT_unavailable(bpy.types.Operator):
 class MRELAY_OT_copy_client_config(bpy.types.Operator):
     bl_idname = "mrelay.copy_client_config"
     bl_label = "复制客户端配置"
-    bl_description = "把 Claude Code 等客户端的 MCP 配置复制到剪贴板（使用 Blender 自带的 Python，无需另装）"
+    bl_description = "把 Claude Code 等客户端的 MCP 配置复制到剪贴板"
     bl_options = {"INTERNAL"}
 
     def execute(self, context):
         if not SCRIPT.is_file():
             self.report({"ERROR"}, "扩展中缺少 mcp_proxy.py，请重新安装")
             return {"CANCELLED"}
-        text = logic.client_config(python_command(), str(SCRIPT), str(prefs.project_root()))
+        if rust_host.available():
+            server = rust_host.client_config(prefs.project_root())
+            text = json.dumps({"mcpServers": {"mrelay": server}}, ensure_ascii=False, indent=2)
+        else:
+            text = logic.client_config(python_command(), str(SCRIPT), str(prefs.project_root()))
         context.window_manager.clipboard = text
         self.report({"INFO"}, "已复制客户端配置")
         return {"FINISHED"}

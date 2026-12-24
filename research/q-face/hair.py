@@ -41,8 +41,8 @@ def f(px, py, off=0.0):
     return [x, CENTER[1] - (d + off) * math.sqrt(1 - r * r), z]
 
 
-def clump(tip, left=(), right=()):
-    return {"left": list(left), "right": list(right), "tip": tip}
+def clump(tip, left=(), right=(), **shape):
+    return {"left": list(left), "right": list(right), "tip": tip, **shape}
 
 
 def fringe():
@@ -96,7 +96,7 @@ def middle():
     return {"sheets": sheets, "rows": 22, "ridge": .16, "carve": .25}
 
 
-def fan(turns, z, off, drift, notches, tips, root):
+def fan(turns, z, off, drift, notches, tips, root, carve=None):
     lines = []
     for turn, notch in zip(turns, notches, strict=True):
         pull = lambda k: 180 + (turn - 180) * (1 - drift * k)  # noqa: B023, E731
@@ -109,34 +109,57 @@ def fan(turns, z, off, drift, notches, tips, root):
         for p in (l, r):
             at = math.degrees(math.atan2(p[0], CENTER[1] - p[1])) % 360
             side.append([a(at + (turn - at) * k, p[2] + (end - p[2]) * h, off + .03 + (out + .06 - off) * g) for k, h, g in ((.1, .3, .4), (.3, .58, .8), (.66, .85, 1))])
-        clumps.append(clump(a(turn, end, out), *side))
+        clumps.append(clump(a(turn, end, out), *side, **({"carve": carve[i]} if carve else {})))
     return lines, clumps
 
 
 def back():
     """后片: the crown to the crossing ends, one mesh."""
-    turns = [114, 131, 147, 163, 180, 197, 213, 229, 246]
+    turns = [114, 124, 145, 155, 180, 190, 214, 225, 246]
     root = lambda t: [.16 * math.sin(math.radians(t)), .30 - .16 * math.cos(math.radians(t)), 6.9]  # noqa: E731
-    tips = [(118, 2.5, .18), (152, 2.3, .24), (138, 2.72, .16), (190, 2.5, .26), (172, 2.72, .14), (226, 2.66, .18), (206, 2.3, .24), (243, 2.45, .18)]
-    lines, clumps = fan(turns, (6.72, 6.2, 5.5, 4.8), .0, .16, [3.9, 3.8, 4.1, 4.0, 4.35, 4.05, 4.15, 3.75, 3.9], tips, root)
+    tips = [(118, 2.42, .18), (133, 2.62, .24), (150, 3.0, .16), (186, 3.12, .24), (174, 3.3, .14), (212, 3.0, .18), (229, 2.6, .24), (243, 2.38, .18)]
+    lines, clumps = fan(turns, (6.72, 6.2, 5.5, 4.8), .0, .16, [3.9, 4.0, 3.9, 4.5, 4.4, 4.6, 4.0, 4.1, 3.9], tips, root, [0, .4, 0, .3, 0, .4, 0, .3])
     return {"lines": lines, "clumps": clumps, "rows": 22, "ridge": .16, "carve": .25}
+
+
+def back_top():
+    """后片上层: a second short sheet over the middle whose ends cross into the V."""
+    root = lambda t: [.2 * math.sin(math.radians(t)), .34 - .16 * math.cos(math.radians(t)), 6.93]  # noqa: E731
+    tips = [(193, 2.72, .2), (199, 3.35, .3), (164, 3.2, .34), (166, 2.62, .24)]
+    lines, clumps = fan([133, 152, 178, 205, 229], (6.72, 6.2, 5.5, 4.9), .07, .3, [4.2, 4.3, 4.75, 4.2, 4.1], tips, root, [.3, 0, 0, .35])
+    return {"lines": lines, "clumps": clumps, "rows": 22, "ridge": .13, "carve": .25, "thickness": .07}
 
 
 def under():
     """后片下层: the long curled ends below the back piece."""
-    turns = [118, 129, 141, 153, 166, 180, 194, 207, 219, 231, 243, 254, 264]
-    tips = [(104, 1.72, .1), (134, 1.95, .2), (126, 2.0, .06), (160, 1.98, .16), (150, 2.12, .0), (186, 2.05, .16), (176, 2.14, .0), (212, 1.94, .18), (204, 2.12, .02), (236, 1.98, .18), (232, 1.86, .04), (266, 1.72, .1)]
-    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.1, .0, [3.2, 3.1, 3.3, 3.1, 3.35, 3.2, 3.4, 3.2, 3.3, 3.1, 3.25, 3.1, 3.2], tips, lambda t: a(t, 5.5, -.16))
+    turns = [118, 125, 141, 149, 166, 176, 194, 202, 219, 227, 243, 251, 264]
+    tips = [(102, 1.72, .1), (116, 1.9, .2), (124, 2.12, .06), (138, 2.42, .16), (150, 2.85, .0), (166, 3.15, .1), (194, 3.12, .0), (208, 2.8, .1), (222, 2.4, .06), (235, 2.1, .18), (246, 1.86, .04), (268, 1.72, .1)]
+    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.1, .0, [3.2, 3.4, 3.1, 3.7, 3.6, 4.0, 4.1, 4.0, 3.6, 3.6, 3.1, 3.3, 3.2], tips, lambda t: a(t, 5.5, -.16), [.3, 0] * 6)
     return {"lines": lines, "clumps": clumps, "rows": 18, "ridge": .2, "carve": .25}
 
 
 def inner():
     """内片: closes the nape."""
     turns = [122, 142, 161, 180, 208, 236, 264]
-    tips = [(128, 2.6, -.4), (150, 2.7, -.4), (166, 2.8, -.4), (194, 2.8, -.4), (222, 2.7, -.4), (252, 2.6, -.4)]
-    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.4, .0, [3.1] * 7, tips, lambda t: a(t, 5.6, -.4))
+    tips = [(128, 2.8, -.4), (150, 3.1, -.4), (166, 3.25, -.4), (194, 3.25, -.4), (222, 3.1, -.4), (252, 2.8, -.4)]
+    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.4, .0, [3.5] * 7, tips, lambda t: a(t, 5.6, -.4))
     return {"lines": lines, "clumps": clumps, "rows": 12, "ridge": .06, "carve": 0}
 
 
+def loose():
+    """飘丝: a few rings at the sides, two sheets of slim clumps rooted under the middle piece."""
+    sheets = []
+    for s in (-1, 1):
+        t = lambda d: s * d  # noqa: E731
+        base = [a(t(101), 5.0, -.12), a(t(105), 5.05, -.12), a(t(110), 5.0, -.12)]
+        lines = [[base[0], a(t(96), 4.4, .06), a(t(90), 3.9, .22)], [base[1], a(t(101), 4.45, .05), a(t(98), 4.15, .1)], [base[2], a(t(108), 4.4, .06), a(t(107), 3.8, .2)]]
+        clumps = [
+            clump(a(t(76), 2.5, -.2), [a(t(82), 3.4, .32), a(t(80), 2.9, .28)], [a(t(86), 3.45, .36), a(t(85), 2.85, .34), a(t(81), 2.55, .1)]),
+            clump(a(t(90), 2.2, .0), [a(t(97), 3.5, .3), a(t(98), 2.8, .36), a(t(95), 2.4, .24)], [a(t(102), 3.4, .34), a(t(103), 2.8, .4), a(t(99), 2.3, .26)]),
+        ]
+        sheets.append({"lines": lines, "clumps": clumps})
+    return {"sheets": sheets, "rows": 18, "ridge": .3, "carve": 0, "thickness": .05, "weld": False}
+
+
 def pieces():
-    return {"Hair.Front": fringe(), "Hair.Middle": middle(), "Hair.Back": back(), "Hair.BackUnder": under(), "Hair.Inner": inner()}
+    return {"Hair.Front": fringe(), "Hair.Middle": middle(), "Hair.Back": back(), "Hair.BackTop": back_top(), "Hair.BackUnder": under(), "Hair.Inner": inner(), "Hair.Loose": loose()}

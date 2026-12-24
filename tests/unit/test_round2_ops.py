@@ -27,6 +27,7 @@ BUNDLED = {
     "material-authoring",
     "mesh-editing",
     "node-graph-editing",
+    "procedural-assets",
     "product-rendering",
     "render-troubleshooting",
     "scene-replication",

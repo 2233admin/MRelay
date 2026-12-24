@@ -56,6 +56,8 @@ INGRESS = "core/ingress.py"
 OUTBOUND = {"urllib", "ssl", "socket", "requests", "urllib3", "httpx", "aiohttp", "ftplib"}
 OUTBOUND |= {"smtplib", "telnetlib", "websocket", "websockets", "asyncio"}
 LISTENERS = {"HTTPServer", "ThreadingHTTPServer", "TCPServer", "ThreadingTCPServer", "UDPServer"}
+# The only file allowed to load a native module, after checking it against bin/SHA256SUMS.
+NATIVE_LOADER = "agent/rust_host.py"
 # http.client is the one client library the three owners below may import; everything else stays out.
 PROXY = "agent/mcp_proxy.py"
 HTTP_CLIENT_OWNERS = {"core/egress.py", "core/ingress.py", PROXY}
@@ -145,7 +147,8 @@ def violations(path: Path) -> list[str]:
         problems += [n for n in names if hits(n, PROCESS_MODULES)]
         problems += [f"{c}()" for c in called & {"os." + c for c in PROCESS_CALLS}]
         problems += [n for n in names if n in {f"os.{c}" for c in PROCESS_CALLS}]
-    problems += [n for n in names if hits(n, DYNAMIC_MODULES)]
+    dynamic = [n for n in names if hits(n, DYNAMIC_MODULES)]
+    problems += [n for n in dynamic if name != NATIVE_LOADER or n != "importlib.util"]
     if name != "core/procenv.py":
         problems += [n for n in names if hits(n, {"ctypes"})]
     problems += [f"{c}()" for c in called & DYNAMIC_CALLS]

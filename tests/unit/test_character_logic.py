@@ -13,7 +13,7 @@ import hair as guides
 
 def _sheets():
     for name, spec in guides.pieces().items():
-        shape = {k: v for k, v in spec.items() if k not in ("sheets", "lines", "clumps")}
+        shape = {k: v for k, v in spec.items() if k not in ("sheets", "lines", "clumps", "weld")}
         for i, sheet in enumerate(spec.get("sheets") or [spec]):
             yield pytest.param(sheet, shape, id=f"{name}.{i}")
 
@@ -56,3 +56,22 @@ def test_neighbours_share_the_line_down_to_the_notch():
 def test_bad_lines_are_explained(lines):
     with pytest.raises(ValueError, match="边线"):
         hair.piece(lines, [{"tip": [0, 0, -1]}], center=(0, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {},
+        {"folds": 12, "wave": [0, 0.1, 0.2]},
+        {"start": 20, "end": 160, "hem": [[20, 0.4], [90, 1], [160, 0.4]]},
+    ],
+)
+def test_garments_are_closed_quads(shape):
+    from mrelay.character import garment
+
+    points = [[0, 0, 2], [0, 0, 1], [0, 0, 0]]
+    verts, faces, creases, outer, flow = garment.loft(points, [[0.5, 0.4], [1, 0.8], [1.5, 1.2]], **shape)
+    directed = Counter((f[k], f[(k + 1) % 4]) for f in faces for k in range(4))
+    assert set(directed.values()) == {1} and all((b, a) in directed for a, b in directed)
+    assert len(flow) == len(verts) and 0 < outer < len(faces)
+    assert set(creases) <= {tuple(sorted(e)) for e in directed}

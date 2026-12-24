@@ -1,0 +1,388 @@
+{
+ "name": "desk_lamp",
+ "kind": "prop",
+ "about": "台灯：底座、两段臂、灯罩",
+ "params": {
+  "height": {
+   "min": 0.32,
+   "max": 0.62,
+   "default": 0.46
+  },
+  "reach": {
+   "min": 0.02,
+   "max": 0.18,
+   "default": 0.1
+  },
+  "base": {
+   "min": 0.065,
+   "max": 0.12,
+   "default": 0.09
+  },
+  "shade_top": {
+   "min": 0.012,
+   "max": 0.06,
+   "default": 0.022
+  },
+  "shade_open": {
+   "min": 0.055,
+   "max": 0.11,
+   "default": 0.075
+  },
+  "shade_deep": {
+   "min": 0.07,
+   "max": 0.16,
+   "default": 0.12
+  },
+  "tilt": {
+   "min": 0,
+   "max": 0.6,
+   "default": 0.35
+  },
+  "sides": {
+   "choices": [
+    6,
+    8,
+    64
+   ],
+   "default": 64
+  },
+  "color": {
+   "choices": [
+    [
+     0.55,
+     0.05,
+     0.03
+    ],
+    [
+     0.04,
+     0.22,
+     0.3
+    ],
+    [
+     0.72,
+     0.5,
+     0.08
+    ],
+    [
+     0.62,
+     0.6,
+     0.55
+    ],
+    [
+     0.05,
+     0.2,
+     0.09
+    ]
+   ],
+   "default": [
+    0.55,
+    0.05,
+    0.03
+   ]
+  },
+  "steel": {
+   "choices": [
+    [
+     0.6,
+     0.6,
+     0.62
+    ],
+    [
+     0.75,
+     0.52,
+     0.22
+    ]
+   ],
+   "default": [
+    0.6,
+    0.6,
+    0.62
+   ]
+  }
+ },
+ "let": {
+  "elbow": "=height*0.65",
+  "bulb": "=min(shade_open*0.5, 0.032)",
+  "bx": "=reach+shade_deep*0.6*sin(tilt)",
+  "bz": "=height-shade_deep*0.6*cos(tilt)"
+ },
+ "steps": [
+  {
+   "op": "mesh.primitive_cylinder_add",
+   "args": {
+    "vertices": 64,
+    "radius": "=base",
+    "depth": 0.022,
+    "location": [
+     0,
+     0,
+     0.011
+    ]
+   },
+   "name": "Base"
+  },
+  {
+   "op": "mesh.bevel",
+   "on": "Base",
+   "select": {
+    "sharp": 60
+   },
+   "args": {
+    "offset": 0.003,
+    "segments": 3
+   }
+  },
+  {
+   "curve": {
+    "points": [
+     [
+      0,
+      0,
+      0.018
+     ],
+     [
+      "=-reach",
+      0,
+      "=elbow"
+     ]
+    ],
+    "radius": 0.006
+   },
+   "name": "ArmLower"
+  },
+  {
+   "curve": {
+    "points": [
+     [
+      "=-reach",
+      0,
+      "=elbow"
+     ],
+     [
+      "=reach",
+      0,
+      "=height"
+     ]
+    ],
+    "radius": 0.006
+   },
+   "name": "ArmUpper"
+  },
+  {
+   "op": "object.convert",
+   "on": [
+    "ArmLower",
+    "ArmUpper"
+   ],
+   "args": {
+    "target": "MESH"
+   }
+  },
+  {
+   "op": "mesh.remove_doubles",
+   "on": "ArmLower"
+  },
+  {
+   "op": "mesh.remove_doubles",
+   "on": "ArmUpper"
+  },
+  {
+   "op": "mesh.primitive_uv_sphere_add",
+   "args": {
+    "segments": 32,
+    "ring_count": 16,
+    "radius": 0.014,
+    "location": [
+     "=-reach",
+     0,
+     "=elbow"
+    ]
+   },
+   "name": "Joint"
+  },
+  {
+   "mesh": {
+    "verts": [
+     [
+      0.0,
+      0,
+      0
+     ],
+     [
+      "=shade_top",
+      0,
+      0
+     ],
+     [
+      "=shade_open",
+      0,
+      "=-shade_deep"
+     ],
+     [
+      "=shade_open-0.002",
+      0,
+      "=-shade_deep"
+     ],
+     [
+      "=shade_top-0.002",
+      0,
+      -0.002
+     ],
+     [
+      0.0,
+      0,
+      -0.002
+     ]
+    ]
+   },
+   "name": "Shade",
+   "at": [
+    "=reach",
+    0,
+    "=height"
+   ]
+  },
+  {
+   "modifier": "SCREW",
+   "on": "Shade",
+   "set": {
+    "steps": "=sides",
+    "render_steps": "=sides",
+    "use_merge_vertices": true,
+    "merge_threshold": 1e-05
+   },
+   "apply": true
+  },
+  {
+   "op": "transform.rotate",
+   "on": "Shade",
+   "mode": "OBJECT",
+   "args": {
+    "value": "=tilt",
+    "orient_axis": "Y"
+   }
+  },
+  {
+   "op": "mesh.primitive_uv_sphere_add",
+   "args": {
+    "segments": 32,
+    "ring_count": 16,
+    "radius": "=bulb",
+    "location": [
+     "=bx",
+     0,
+     "=bz"
+    ]
+   },
+   "name": "Bulb"
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "Base",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "ArmLower",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "ArmUpper",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "Joint",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "Shade",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "uv.smart_project",
+   "on": "Bulb",
+   "args": {
+    "island_margin": 0.01
+   }
+  },
+  {
+   "op": "object.shade_auto_smooth",
+   "on": [
+    "Base",
+    "ArmLower",
+    "ArmUpper",
+    "Joint",
+    "Shade",
+    "Bulb"
+   ],
+   "args": {
+    "angle": 0.6
+   }
+  },
+  {
+   "material": "Black",
+   "on": [
+    "Base",
+    "Joint"
+   ],
+   "set": {
+    "Base Color": [
+     0.03,
+     0.03,
+     0.035
+    ],
+    "Roughness": 0.45
+   }
+  },
+  {
+   "material": "Metal",
+   "on": [
+    "ArmLower",
+    "ArmUpper"
+   ],
+   "set": {
+    "Base Color": "=steel",
+    "Metallic": 1,
+    "Roughness": 0.25
+   }
+  },
+  {
+   "material": "Shade",
+   "on": "Shade",
+   "set": {
+    "Base Color": "=color",
+    "Roughness": 0.35
+   }
+  },
+  {
+   "material": "Glow",
+   "on": "Bulb",
+   "set": {
+    "Base Color": [
+     1,
+     0.85,
+     0.6
+    ],
+    "Emission Color": [
+     1,
+     0.85,
+     0.6
+    ],
+    "Emission Strength": 4
+   }
+  }
+ ]
+}

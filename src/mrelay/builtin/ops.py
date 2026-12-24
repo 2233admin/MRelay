@@ -591,7 +591,16 @@ RUNNERS = {
 }  # fmt: skip
 
 
-def execute(ctx, steps, watch=lambda kind, step: None) -> Result:
+def execute(ctx, steps, watch=lambda kind, step: None, quiet=False) -> Result:
+    """`quiet` skips the report of what each step changed, which walks the whole scene twice per step."""
+    if quiet:
+        for index, (kind, step) in enumerate(steps):
+            try:
+                RUNNERS[kind](ctx, step)
+            except Exception as error:
+                return Result(False, f"第 {index} 步失败：{str(error).strip().removeprefix('Error: ')}")
+            ctx.view_layer.update()
+        return Result(True, f"{len(steps)} 步完成")
     start, done, used = _measure(ctx), [], {"现成能力": 0, "自写几何": 0}
     for index, (kind, step) in enumerate(steps):
         before = _fingerprint(ctx)

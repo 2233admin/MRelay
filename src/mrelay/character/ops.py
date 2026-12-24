@@ -11,11 +11,11 @@ from uuid import uuid4
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import hair, logic
+from . import garment, hair, logic
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -58,13 +58,472 @@ def _base(ctx, v):
     for obj in target.objects:
         collection.objects.link(obj)
         obj.hide_render = obj.hide_viewport = False
-        obj.data.transform(size)
-        obj.data.update()
         for modifier in obj.modifiers:
             if modifier.type == "MIRROR":
                 modifier.merge_threshold *= v["height"] / DOLL_HEIGHT
+    for mesh in {obj.data for obj in target.objects}:  # left and right share meshes
+        mesh.transform(size)
+        mesh.update()
     names = sorted(o.name for o in target.objects)
     return Result(True, f"娃娃素体：{len(names)} 件", {"objects": names, "height": v["height"]})
+
+
+def _styles() -> dict[str, Path]:
+    return {p.stem: p for p in sorted((ASSETS / "hair").glob("*.json"))}
+
+
+def _hairstyle(ctx, v):
+    styles = _styles()
+    if v["style"] not in styles:
+        raise ValueError(f"没有发型 {v['style']}，现有 {sorted(styles)}")
+    style = json.loads(styles[v["style"]].read_text(encoding="utf-8"))
+    pieces = hair.restyle(style, **{k: v[k] for k in ("length", "volume", "curl", "uneven", "seed")})
+    made, errors = [], []
+    for name, piece in pieces.items():
+        args = {"name": name, "piece": json.dumps(piece), "center": json.dumps(style["center"])}
+        result = _hair(ctx, {**args, "stage": "mesh", "collection": "Hair"})
+        obj = bpy.data.objects[name]
+        lines = bpy.data.objects[f"{name}.Lines"]
+        data = lines.data
+        bpy.data.objects.remove(lines)
+        bpy.data.curves.remove(data)
+        obj.data.transform(Matrix.Scale(v["height"] / style["height"], 4))
+        shade = style["colors"].get(name, 1.0)
+        color = [v[c] * shade for c in ("red", "green", "blue")]
+        code = "".join(f"{round(c * 255):02x}" for c in color)
+        obj.data.materials.append(_paint(f"{name}.{code}", color))
+        made.append(name)
+        errors.append(result.outputs["line_error"]["mean"])
+    return Result(True, f"发型 {v['style']}：{len(made)} 片", {"objects": made, "line_error": max(errors)})
+
+
+def _paint(name, color, roughness=0.45):
+    material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    _shade(material, color, roughness)
+    return material
+
+
+def _color(text, label="color"):
+    try:
+        value = [float(x) for x in json.loads(text)]
+        if len(value) != 3 or not all(0 <= x <= 1 for x in value):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError(f"{label} 是 [r,g,b]，每个 0 到 1") from None
+    return value
+
+
+def _cloth(ctx, v, verts, faces, creases, outer, flow=None):
+    """Mesh object with subdivision, cloth material, lining on the inner faces, and the hem trim."""
+    collection = bpy.data.collections.get("Clothes") or bpy.data.collections.new("Clothes")
+    if collection.name not in ctx.scene.collection.children:
+        ctx.scene.collection.children.link(collection)
+    mesh = bpy.data.meshes.new(v["name"])
+    mesh.from_pydata([tuple(p) for p in verts], [], faces)
+    work = bmesh.new()
+    try:
+        work.from_mesh(mesh)
+        layer = work.edges.layers.float.new("crease_edge")
+        for edge in work.edges:
+            edge[layer] = creases.get(tuple(sorted(x.index for x in edge.verts)), 0.0)
+        if flow is not None:
+            uv = work.loops.layers.uv.new("Flow")
+            for face in work.faces:
+                for loop in face.loops:
+                    loop[uv].uv = flow[loop.vert.index]
+        bmesh.ops.recalc_face_normals(work, faces=work.faces)
+        work.to_mesh(mesh)
+    finally:
+        work.free()
+    mesh.shade_smooth()
+    color = _color(v["color"])
+    paint = bpy.data.materials.get(v["name"]) or bpy.data.materials.new(v["name"])
+    _shade(paint, color, 0.6)
+    if v["trim"] > 0 and flow is not None:
+        _trim(paint, color, _color(v["trim_color"], "trim_color"), v["trim"])
+    mesh.materials.append(paint)
+    if v["lining"]:
+        inside = bpy.data.materials.new(f"{v['name']}.Lining")
+        _shade(inside, _color(v["lining"], "lining"), 0.6)
+        mesh.materials.append(inside)
+        for face in mesh.polygons[outer : outer * 2]:
+            face.material_index = 1
+    obj = _put(ctx, collection, v["name"], mesh)
+    obj["mrelay_bones"] = v["bones"]
+    add_subdivision(obj)
+    return obj
+
+
+def _shade(material, color, roughness):
+    material.use_nodes = True
+    shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    shader.inputs["Base Color"].default_value = (*color, 1)
+    shader.inputs["Roughness"].default_value = roughness
+    material.diffuse_color = (*color, 1)
+    return shader
+
+
+def _trim(material, color, band, width):
+    """A band along the hem, read from the Flow UV map, so it follows any cut."""
+    tree = material.node_tree
+    shader = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+    uv = tree.nodes.new("ShaderNodeUVMap")
+    uv.uv_map = "Flow"
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    ramp = tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "CONSTANT"
+    ramp.color_ramp.elements[0].color = (*color, 1)
+    ramp.color_ramp.elements[1].position = 1 - width
+    ramp.color_ramp.elements[1].color = (*band, 1)
+    last = ramp.color_ramp.elements.new(1 - width * 0.35)
+    last.color = (*color, 1)
+    tree.links.new(uv.outputs["UV"], split.inputs[0])
+    tree.links.new(split.outputs["Y"], ramp.inputs["Fac"])
+    tree.links.new(ramp.outputs["Color"], shader.inputs["Base Color"])
+
+
+def _garment(ctx, v):
+    try:
+        shape = json.loads(v["shape"])
+        points, radii = shape.pop("points"), shape.pop("radii")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError('shape 是 JSON 对象，至少有 "points" 和 "radii"') from None
+    allowed = {"rows", "sides", "folds", "wave", "start", "end", "hem", "thickness", "edge", "front"}
+    if set(shape) - allowed:
+        raise ValueError(f"不认识的字段：{sorted(set(shape) - allowed)}；可用 {sorted(allowed)}")
+    if shape.get("rows", 8) > 60 or shape.get("sides", 24) > 200 or shape.get("folds", 0) > 80:
+        raise ValueError("rows 最多 60，sides 最多 200，folds 最多 80")
+    verts, faces, creases, outer, flow = garment.loft(points, radii, **shape)
+    made = []
+    for side in (1, -1) if v["mirror"] else (1,):
+        name = v["name"] + ("" if not v["mirror"] else ".L" if side > 0 else ".R")
+        obj = _cloth(ctx, {**v, "name": name}, verts * [side, 1, 1], faces, creases, outer, flow)
+        made.append(obj.name)
+    return Result(True, f"{v['name']}：{len(faces)} 面", {"objects": made, "faces": len(faces)})
+
+
+def _fitted(ctx, v):
+    source = bpy.data.objects.get(v["body"])
+    if source is None or source.type != "MESH":
+        raise ValueError(f"没有网格 {v['body']}")
+    try:
+        low, high = (np.array(x, float) for x in json.loads(v["box"]))
+    except (ValueError, TypeError):
+        raise ValueError("box 是 [[x,y,z],[x,y,z]]") from None
+    mesh = source.data
+    points = np.array([source.matrix_world @ x.co for x in mesh.vertices])
+    normals = np.array([source.matrix_world.to_3x3() @ x.normal for x in mesh.vertices])
+    inside = ((points >= low) & (points <= high)).all(1)
+    faces = [tuple(p.vertices) for p in mesh.polygons if inside[list(p.vertices)].all()]
+    if not faces:
+        raise ValueError("box 里没有完整的面")
+    used = sorted({i for f in faces for i in f})
+    index = {old: new for new, old in enumerate(used)}
+    faces = [tuple(index[i] for i in f) for f in faces]
+    skin, out = points[used], normals[used]
+    outer = skin + out * v["gap"]
+    if v["heel"]:  # raise the back of the foot, fading out toward the top of the boot
+        tall = np.ptp(outer[:, 2])
+        back = np.clip((outer[:, 1] + tall * 0.32) / (tall * 0.36), 0, 1)
+        fade = np.clip(1 - (outer[:, 2] - outer[:, 2].min()) / tall, 0, 1)
+        outer[:, 2] += v["heel"] * back**2 * (3 - 2 * back) * fade
+    creases = {}
+    solid = hair.close(faces, len(used), creases, 0.5)
+    verts = np.concatenate([outer, outer - out * min(v["thickness"], v["gap"] * 0.8)])
+    drop = (outer[:, 2].max() - outer[:, 2]) / max(np.ptp(outer[:, 2]), 1e-6)
+    flow = np.tile(np.column_stack([np.zeros(len(used)), drop]), (2, 1))
+    obj = _cloth(ctx, v, verts, solid, creases, len(faces), flow)
+    if v["cover"]:
+        group = source.vertex_groups.get("Covered") or source.vertex_groups.new(name="Covered")
+        rim = {i for key in creases for i in key if i < len(used)}
+        group.add([used[i] for i in range(len(used)) if i not in rim], 1.0, "REPLACE")
+        if "Covered" not in source.modifiers:
+            mask = source.modifiers.new("Covered", "MASK")
+            mask.vertex_group, mask.invert_vertex_group = "Covered", True
+            with ctx.temp_override(object=source, active_object=source):
+                bpy.ops.object.modifier_move_to_index(modifier=mask.name, index=0)
+    return Result(True, f"{obj.name}：{len(solid)} 面", {"objects": [obj.name], "faces": len(solid)})
+
+
+GROUPS = {
+    "head": ("head",),
+    "torso": ("hips", "spine", "chest", "neck", "shoulder.L", "shoulder.R"),
+    "hips": ("hips",),
+    "chest": ("chest",),
+    "arm": ("shoulder", "upper_arm", "forearm", "hand"),
+    "leg": ("thigh", "shin", "foot"),
+}
+
+
+def _weights(points, bones, allowed):
+    """Nearest bones, blended over the joints; at most four per vertex."""
+    names = [b[0] for b in bones if b[0] in allowed or b[0].rsplit(".", 1)[0] in allowed]
+    ends = {b[0]: (np.array(b[2]), np.array(b[3])) for b in bones}
+    gaps = []
+    for name in names:
+        head, tail = ends[name]
+        axis = tail - head
+        t = np.clip(((points - head) @ axis) / (axis @ axis), 0, 1)
+        gap = np.linalg.norm(points - (head + t[:, None] * axis), axis=1)
+        if name.endswith((".L", ".R")):
+            wrong = points[:, 0] * (1 if name.endswith(".L") else -1) < 0
+            gap = np.where(wrong, gap + 100, gap)
+        gaps.append(gap)
+    gaps = np.array(gaps).T
+    near = gaps.min(1, keepdims=True)
+    weight = np.maximum(near, 1e-5) ** 6 / np.maximum(gaps, 1e-5) ** 6
+    order = np.argsort(-weight, axis=1)[:, 4:]
+    np.put_along_axis(weight, order, 0, axis=1)
+    weight[weight < 0.02] = 0
+    return names, weight / weight.sum(1, keepdims=True)
+
+
+def _parts(ctx, label):
+    """Meshes of one character by their plain names; `label` is the asset name a recipe gave it."""
+    start = f"{label}." if label else ""
+    found = {
+        o.name[len(start) :]: o for o in ctx.scene.objects if o.type == "MESH" and o.name.startswith(start)
+    }
+    if "Doll.Body" not in found:
+        raise ValueError(f"没有 {start}Doll.Body；按配方生成的角色要填 label")
+    return found, start
+
+
+def _rig(ctx, v):
+    parts, start = _parts(ctx, v["label"])
+    body = parts["Doll.Body"]
+    if f"{start}Doll.Rig" in bpy.data.objects:
+        raise ValueError(f"已有 {start}Doll.Rig")
+    ctx.view_layer.update()
+    scale = max(x.co.z for x in body.data.vertices) / 4.72
+    bones = garment.skeleton(scale)
+    data = bpy.data.armatures.new(f"{start}Doll.Rig")
+    rig = bpy.data.objects.new(f"{start}Doll.Rig", data)
+    body.users_collection[0].objects.link(rig)
+    root = body.parent
+    if root is not None:
+        rig.parent = root
+    ctx.view_layer.update()
+    local = rig.matrix_world.inverted()
+    rig.show_in_front = True
+    ctx.view_layer.objects.active = rig
+    with ctx.temp_override(object=rig, active_object=rig, selected_objects=[rig]):
+        bpy.ops.object.mode_set(mode="EDIT")
+        for name, parent, head, tail in bones:
+            bone = data.edit_bones.new(name)
+            bone.head, bone.tail = head, tail
+            if parent:
+                bone.parent = data.edit_bones[parent]
+        bpy.ops.object.mode_set(mode="OBJECT")
+    everything = tuple(b[0] for b in bones)
+    centers = {b[0]: (np.array(b[2]) + np.array(b[3])) / 2 for b in bones}
+    report = {}
+    for name, obj in parts.items():
+        points = np.array([local @ obj.matrix_world @ x.co for x in obj.data.vertices])
+        if name == "Doll.Body":
+            allowed = tuple(b for b in everything if b != "head")
+        elif name.startswith(("Doll.", "Hair.")):
+            allowed = GROUPS["head"]
+        elif obj.get("mrelay_bones") in GROUPS:
+            allowed = GROUPS[obj["mrelay_bones"]]
+        else:  # an ornament follows one bone
+            middle = points.mean(0)
+            near = min(centers, key=lambda n: np.linalg.norm(centers[n] - middle))
+            allowed = ("head",) if middle[2] > 4.35 * scale else (near,)
+        if len(allowed) == 1:
+            matrix = obj.matrix_world.copy()
+            obj.parent, obj.parent_type, obj.parent_bone = rig, "BONE", allowed[0]
+            ctx.view_layer.update()
+            obj.matrix_world = matrix
+            report[obj.name] = allowed[0]
+            continue
+        names, weight = _weights(points, bones, allowed)
+        covered = obj.vertex_groups.get("Covered")
+        for group in [g for g in obj.vertex_groups if g != covered]:
+            obj.vertex_groups.remove(group)
+        groups = [obj.vertex_groups.new(name=n) for n in names]
+        for i, k in zip(*np.nonzero(weight), strict=True):
+            groups[k].add([int(i)], float(weight[i, k]), "REPLACE")
+        modifier = obj.modifiers.new("Rig", "ARMATURE")
+        modifier.object = rig
+        with ctx.temp_override(object=obj, active_object=obj):
+            bpy.ops.object.modifier_move_to_index(modifier=modifier.name, index=0)
+        matrix = obj.matrix_world.copy()
+        obj.parent = rig
+        obj.matrix_world = matrix
+        report[obj.name] = len(names)
+    return Result(True, f"骨骼 {len(bones)} 根，绑定 {len(report)} 件", {"rig": rig.name, "bound": report})
+
+
+def _pose(ctx, v):
+    rig = bpy.data.objects.get(f"{v['label']}.Doll.Rig" if v["label"] else "Doll.Rig")
+    if rig is None:
+        raise ValueError("先用 character.rig 绑定")
+    try:
+        turns = json.loads(v["turns"])
+        assert isinstance(turns, dict) and all(len(t) == 3 for t in turns.values())
+    except (ValueError, TypeError, AssertionError):
+        raise ValueError('turns 是 {"骨骼": [绕X, 绕Y, 绕Z 度数]}，按世界轴') from None
+    unknown = set(turns) - {b.name for b in rig.pose.bones}
+    if unknown:
+        raise ValueError(f"没有骨骼 {sorted(unknown)}，可用 {[b.name for b in rig.pose.bones]}")
+    if v["reset"]:
+        for bone in rig.pose.bones:
+            bone.matrix_basis.identity()
+    for bone in rig.pose.bones:  # parents come first
+        if bone.name not in turns:
+            continue
+        ctx.view_layer.update()
+        turn = Euler([math.radians(a) for a in turns[bone.name]]).to_matrix().to_4x4()
+        at = bone.matrix.translation.copy()
+        bone.matrix = Matrix.Translation(at) @ turn @ Matrix.Translation(-at) @ bone.matrix
+    ctx.view_layer.update()
+    return Result(True, f"摆好 {len(turns)} 根骨骼", {"posed": sorted(turns)})
+
+
+def _merged(ctx, objects):
+    """The finished surfaces of all parts as one temporary mesh, with their materials and the Atlas UVs."""
+    ctx.view_layer.update()
+    depsgraph = ctx.evaluated_depsgraph_get()
+    work, slots = bmesh.new(), []
+    try:
+        for obj in objects:
+            source = obj.evaluated_get(depsgraph)
+            mesh = bpy.data.meshes.new_from_object(source, preserve_all_data_layers=True, depsgraph=depsgraph)
+            mesh.transform(obj.matrix_world)
+            if obj.matrix_world.is_negative:
+                mesh.flip_normals()
+            base = len(slots)
+            slots.extend(obj.data.materials)
+            first = len(work.faces)
+            work.from_mesh(mesh)
+            work.faces.ensure_lookup_table()
+            for face in work.faces[first:]:
+                face.material_index = min(base + face.material_index, len(slots) - 1)
+            bpy.data.meshes.remove(mesh)
+        merged = bpy.data.meshes.new("mrelay_bake")
+        work.to_mesh(merged)
+    finally:
+        work.free()
+    for material in slots:
+        merged.materials.append(material)
+    merged.uv_layers.active = merged.uv_layers["Atlas"]
+    merged.uv_layers["Atlas"].active_render = True
+    whole = bpy.data.objects.new("mrelay_bake", merged)
+    ctx.scene.collection.objects.link(whole)
+    ctx.view_layer.objects.active = whole
+    for obj in ctx.view_layer.objects:
+        obj.select_set(obj is whole)
+    return whole
+
+
+def _bake(ctx, v):
+    parts, start = _parts(ctx, v["label"])
+    root = prefs.project_root()
+    folder = project_path(v["folder"], root)
+    folder.mkdir(parents=True, exist_ok=True)
+    objects = [o for o in parts.values() if o.data.materials and any(o.data.materials)]
+    singles = list({o.data: o for o in objects}.values())  # shared meshes unwrap once
+    for obj in singles:
+        layers = obj.data.uv_layers
+        layer = layers.get("Atlas") or layers.new(name="Atlas")
+        layers.active = layer
+        layer.active_render = True
+    with ctx.temp_override(
+        object=singles[0],
+        active_object=singles[0],
+        selected_objects=singles,
+        selected_editable_objects=singles,
+    ):
+        ctx.view_layer.objects.active = singles[0]
+        for obj in ctx.view_layer.objects:
+            obj.select_set(obj in singles)
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.0)
+        bpy.ops.uv.select_all(action="SELECT")
+        bpy.ops.uv.average_islands_scale()
+        bpy.ops.uv.pack_islands(margin=0.002, rotate=True)
+        bpy.ops.object.mode_set(mode="OBJECT")
+    materials = {m for o in objects for m in o.data.materials if m}
+    images = {
+        k: bpy.data.images.new(f"{start}{k}", v["size"], v["size"], alpha=False) for k in ("Color", "AO")
+    }
+    images["AO"].colorspace_settings.name = "Non-Color"
+    shaders, metals = {}, {}
+    for material in materials:
+        material.use_nodes = True
+        tree = material.node_tree
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.name = "mrelay_bake"
+        shader = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if shader is not None:
+            shaders[material] = shader
+            metals[material] = shader.inputs["Metallic"].default_value
+            shader.inputs["Metallic"].default_value = 0  # metal has no diffuse color to bake
+    scene = ctx.scene
+    before = scene.render.engine, scene.cycles.samples
+    scene.render.engine = "CYCLES"
+    if scene.world is None:
+        scene.world = bpy.data.worlds.new("World")
+    reach = scene.world.light_settings.distance
+    scene.world.light_settings.distance = 0.03 * parts["Doll.Body"].dimensions.z  # creases, not whole shadows
+    whole = _merged(ctx, singles)  # one object bakes in one pass; many would rebuild the scene each time
+    hidden = {o: o.hide_render for o in scene.objects if o is not whole}
+    try:
+        for obj in hidden:
+            obj.hide_render = True
+        with ctx.temp_override(object=whole, active_object=whole, selected_objects=[whole]):
+            for kind, samples in (("Color", 8), ("AO", v["samples"])):
+                scene.cycles.samples = samples
+                for material in materials:
+                    node = material.node_tree.nodes["mrelay_bake"]
+                    node.image = images[kind]
+                    material.node_tree.nodes.active = node
+                how = {"type": "DIFFUSE", "pass_filter": {"COLOR"}} if kind == "Color" else {"type": "AO"}
+                bpy.ops.object.bake(**how, margin=6, use_clear=kind == "Color")
+    finally:
+        scene.render.engine, scene.cycles.samples = before
+        scene.world.light_settings.distance = reach
+        for obj, value in hidden.items():
+            obj.hide_render = value
+        data = whole.data
+        bpy.data.objects.remove(whole)
+        bpy.data.meshes.remove(data)
+        for material in materials:
+            material.node_tree.nodes.remove(material.node_tree.nodes["mrelay_bake"])
+        for material, value in metals.items():
+            shaders[material].inputs["Metallic"].default_value = value
+    size = v["size"] * v["size"] * 4
+    color, shade = np.empty(size, np.float32), np.empty(size, np.float32)
+    images["Color"].pixels.foreach_get(color)
+    images["AO"].pixels.foreach_get(shade)
+    color, shade = color.reshape(-1, 4), shade.reshape(-1, 4)
+    color[:, :3] *= 1 - v["shade"] * (1 - np.clip(shade[:, :1], 0, 1))
+    images["Color"].pixels.foreach_set(color.ravel())
+    path = folder / f"{start}color.png"
+    images["Color"].filepath_raw = str(path)
+    images["Color"].file_format = "PNG"
+    images["Color"].save()
+    bpy.data.images.remove(images["AO"])
+    baked = {}
+    for metal in (False, True):
+        material = bpy.data.materials.new(f"{start}Baked{'.Metal' if metal else ''}")
+        shader = _shade(material, [0.8, 0.8, 0.8], 0.35 if metal else 0.55)
+        shader.inputs["Metallic"].default_value = 0.6 if metal else 0.0
+        node = material.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = images["Color"]
+        material.node_tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
+        baked[metal] = material
+    for obj in singles:
+        for slot in range(len(obj.data.materials)):
+            old = obj.data.materials[slot]
+            obj.data.materials[slot] = baked[metals.get(old, 0) > 0.3]
+    return Result(
+        True,
+        f"UV 与贴图：{len(objects)} 件，{v['size']} 像素",
+        {"texture": path.relative_to(root).as_posix(), "objects": len(objects), "materials": 2},
+    )
 
 
 def _put(ctx, collection, name, obj_data):
@@ -90,7 +549,7 @@ def _hair(ctx, v):
             'piece 是 {"lines", "clumps"} 或 {"sheets": [...]}，最多 40 束；center 是 [x,y,z]'
         ) from None
     allowed = {"rows", "ridge", "carve", "sink", "thickness"}
-    shape = {k: x for k, x in spec.items() if k not in ("sheets", "lines", "clumps")}
+    shape = {k: x for k, x in spec.items() if k not in ("sheets", "lines", "clumps", "weld")}
     if set(shape) - allowed:
         raise ValueError(f"不认识的字段：{sorted(set(shape) - allowed)}；可用 {sorted(allowed)}")
     built = [hair.piece(s["lines"], s["clumps"], center=center, **shape) for s in sheets]
@@ -105,7 +564,7 @@ def _hair(ctx, v):
             line.points.add(len(path) - 1)
             for point, at in zip(line.points, path, strict=True):
                 point.co = (*at, 1)
-    lines = _put(ctx, collection, curve.name, curve)
+    lines = _put(ctx, collection, f"{v['name']}.Lines", curve)
     lines.hide_render = True
     outputs = {"lines": lines.name, "pieces": [m for _, _, _, m, _ in built]}
     if v["stage"] == "lines":
@@ -125,7 +584,7 @@ def _hair(ctx, v):
         work.edges.ensure_lookup_table()
         for edge in work.edges:
             edge[layer] = creases.get(tuple(sorted(x.index for x in edge.verts)), 0.0)
-        if len(built) > 1:
+        if len(built) > 1 and spec.get("weld", True):
             _join_roots(work)
         bmesh.ops.recalc_face_normals(work, faces=work.faces)
         work.to_mesh(mesh)
@@ -609,5 +1068,112 @@ REGISTRY.add(
             Param("collection", "str", "放进哪个集合", default="Hair"),
         ),
         run=_hair,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.hairstyle",
+        label="整套发型",
+        description="A finished set of hair pieces for the doll base (front, middle, back, under, inner), restyled by "
+        "length, volume, curl and unevenness. Use it for variants or as a start; edit single pieces with character.hair.",
+        params=(
+            Param("style", "str", "发型", default="long_parted"),
+            Param(
+                "height", "float", "娃娃全高（米），和 character.base 一致", default=1.0, min=0.01, max=100
+            ),
+            Param("length", "float", "耳下长度倍数", default=1.0, min=0.15, max=1.4),
+            Param("volume", "float", "蓬松度", default=1.0, min=0.97, max=1.3),
+            Param("curl", "float", "发尾绕向，正数向后", default=0.0, min=-0.6, max=0.6),
+            Param("uneven", "float", "发尾参差", default=0.0, min=0.0, max=1.5),
+            Param("seed", "int", "参差的随机种子", default=0, min=0, max=999_999),
+            Param("red", "float", "颜色", default=0.89, min=0.0, max=1.0),
+            Param("green", "float", "颜色", default=0.22, min=0.0, max=1.0),
+            Param("blue", "float", "颜色", default=0.04, min=0.0, max=1.0),
+        ),
+        run=_hairstyle,
+    )
+)
+_LABEL = Param("label", "str", "角色名，按配方生成时是资产名；直接搭的留空", default="")
+_CLOTH = (
+    Param("name", "str", "衣服件名", required=True),
+    Param("color", "str", "颜色 [r,g,b]", default="[0.8,0.75,0.7]"),
+    Param("lining", "str", "里布颜色 [r,g,b]，空为同色", default=""),
+    Param("trim", "float", "下摆镶边宽度，占长度的比例", default=0.0, min=0.0, max=0.5),
+    Param("trim_color", "str", "镶边颜色 [r,g,b]", default="[0.75,0.45,0.1]"),
+    Param("bones", "enum", "跟随哪组骨骼", default="torso", choices=tuple(GROUPS)),
+)
+REGISTRY.add(
+    Operation(
+        id="character.garment",
+        label="衣服件",
+        description="One piece of clothing as a closed quad shell around a path: skirt, sleeve, collar, belt, open panel. "
+        'shape is JSON: {"points": [[x,y,z],...] waist to hem, "radii": [[across, front to back],...], "folds": 24 with '
+        '"wave": [0,0.03,0.08] ripples the hem itself, "start"/"end" degrees (0 front, 90 left) leave a panel open, '
+        '"hem": [[degrees, 0..1],...] cuts the lower edge, "rows", "sides", "thickness", "edge" crease}. Inner layers first.',
+        params=(
+            *_CLOTH,
+            Param("shape", "str", "形状 JSON", required=True),
+            Param("mirror", "bool", "左右各一件", default=False),
+        ),
+        run=_garment,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.fitted",
+        label="贴身衣物",
+        description="Tight clothing (boots, stockings, bodice) taken from the body's own faces inside a world box and "
+        "pushed out, so it keeps the joint loops.",
+        params=(
+            *_CLOTH,
+            Param("body", "str", "取自哪个物体", default="Doll.Body"),
+            Param("box", "str", "范围 [[最小],[最大]]", required=True),
+            Param("gap", "float", "离皮肤的距离", default=0.03, min=0.0001, max=1),
+            Param("thickness", "float", "厚度", default=0.02, min=0.0001, max=1),
+            Param("heel", "float", "鞋跟高度，抬起脚后部", default=0.0, min=0.0, max=1),
+            Param("cover", "bool", "隐藏被盖住的皮肤", default=True),
+        ),
+        run=_fitted,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.rig",
+        params=(_LABEL,),
+        label="绑定娃娃",
+        description="Skeleton for the doll base in T pose and weights for everything in the scene: body by joints, hair "
+        "and face to the head, clothes by their bone group, ornaments to the nearest bone. Do it after all parts are done.",
+        run=_rig,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.pose",
+        label="摆姿势",
+        description="Turn bones around world axes, in degrees. A pose: "
+        '{"upper_arm.L":[0,50,0],"upper_arm.R":[0,-50,0]}.',
+        params=(
+            Param("turns", "str", '{"骨骼":[X,Y,Z]}', required=True),
+            Param("reset", "bool", "先回到初始姿势", default=True),
+            _LABEL,
+        ),
+        run=_pose,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.bake",
+        label="UV 与贴图",
+        description="Only for realistic or baked game assets, not for cel-shaded ones. Unwrap every part into one atlas, bake color with ambient occlusion into one PNG and switch all "
+        "parts to it. Do it last, in the rest pose; the source materials are replaced.",
+        params=(
+            _LABEL,
+            Param("size", "int", "贴图边长", default=2048, min=256, max=8192),
+            Param("shade", "float", "暗部强度", default=0.45, min=0.0, max=1.0),
+            Param("samples", "int", "暗部采样", default=32, min=1, max=256),
+            Param("folder", "path", "项目内的文件夹", default="textures"),
+        ),
+        run=_bake,
+        effect="writes_files",
     )
 )

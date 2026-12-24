@@ -93,10 +93,13 @@ def main():
         bpy.app.timers.register(until_stopped, first_interval=0.5, persistent=True)
         return
     # Background Blender has no event loop, so nothing else runs the queued tool calls.
+    bridge = sys.modules[name + ".agent.rust_host"]._bridge
     try:
         while descriptor.exists():
+            if bridge is not None:
+                bridge.tick()
             mcp_ops._runner.drain()
-            time.sleep(0.01)
+            time.sleep(0.001)
     except KeyboardInterrupt:
         pass
     finally:

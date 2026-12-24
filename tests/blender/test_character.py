@@ -46,3 +46,31 @@ def test_builtin_find_and_run(run):
     ]
     result = run("builtin.run", steps=json.dumps(steps))
     assert result.ok, result.message
+
+
+def test_recipe_variants_differ_and_keep_the_scene(run):
+    bpy.ops.mesh.primitive_cube_add()
+    bpy.context.object.name = "Base"
+    result = run("recipe.variants", name="desk_lamp", count=3, seed=2)
+    assert result.ok, result.message
+    sizes = {tuple(v["size"]) for v in result.outputs["variants"]}
+    assert len(sizes) == 3
+    assert "Base" in bpy.data.objects and "desk_lamp_2_01.Base" in bpy.data.objects
+
+
+def test_dressed_character_rigs_and_moves(run):
+    assert run("recipe.build", name="doll_dress").ok
+    bound = run("character.rig", label="doll_dress")
+    assert bound.ok, bound.message
+    sleeve = bpy.data.objects["doll_dress.Sleeve.Cuff.L"]
+
+    def lowest():
+        evaluated = sleeve.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        return min((evaluated.matrix_world @ v.co).z for v in evaluated.to_mesh().vertices)
+
+    before = lowest()
+    assert run("character.pose", label="doll_dress", turns='{"upper_arm.L": [0, 45, 0]}').ok
+    assert lowest() < before - 0.05
+    names = [o.name for o in bpy.data.objects if o.name.startswith("doll_dress.Skirt")]
+    checked = run("model.subdiv_check", names=json.dumps(names))
+    assert all(r["passed"] for r in checked.outputs["reports"]), checked.outputs

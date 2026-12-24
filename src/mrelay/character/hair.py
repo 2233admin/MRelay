@@ -48,7 +48,23 @@ def spline(points, count, before=None):
     d = np.vstack(dense)
     s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(d, axis=0), axis=1))])
     want = np.linspace(0, s[-1], count)
-    return np.stack([np.interp(want, s, d[:, c]) for c in range(3)], axis=1)
+    return np.stack([np.interp(want, s, d[:, c]) for c in range(d.shape[1])], axis=1)
+
+
+def close(faces, count, creases, edge):
+    """Add the inner skin (vertex i + count under vertex i) and the walls along every open edge."""
+    used = {}
+    for face in faces:
+        for a, b in zip(face, (*face[1:], face[0]), strict=True):
+            used.setdefault(tuple(sorted((a, b))), []).append((a, b))
+    skin = [tuple(v + count for v in reversed(face)) for face in faces]
+    walls = []
+    for key, sides in used.items():
+        if len(sides) == 1:
+            a, b = sides[0]
+            walls.append((b, a, a + count, b + count))
+            creases[key] = creases[tuple(sorted((a + count, b + count)))] = edge
+    return [*faces, *skin, *walls]
 
 
 def outlines(lines, clumps, rows):
@@ -100,6 +116,7 @@ def piece(lines, clumps, *, center, rows=16, ridge=0.22, carve=0.35, sink=0.1, t
         width = np.linalg.norm(right - left, axis=1)
         if width[: rows - 1].min() < 1e-5:
             raise ValueError(f"第 {i} 束两条边在中途重合")
+        cut, puff = clumps[i].get("carve", carve), clumps[i].get("ridge", ridge)
         fade = np.sin(np.pi * np.clip(np.linspace(0.04, 1, rows + 1), 0, 1)) ** 0.5
         for r in range(rows + 1):
             for c, u in enumerate(COLUMNS):
@@ -113,31 +130,24 @@ def piece(lines, clumps, *, center, rows=16, ridge=0.22, carve=0.35, sink=0.1, t
                 if shared and c == 0:
                     index[i, r, c] = index[i - 1, r, N - 1]
                     continue
-                lift = arc + width[r] * ridge * (RIDGE[c] - (carve * fade[r] if c == N // 2 else 0))
+                lift = arc + width[r] * puff * (RIDGE[c] - (cut * fade[r] if c == N // 2 else 0))
                 if shared:
                     lift -= sink * width[r] * min(1.0, (split[line] - r) / 2)
                 thick = min(thickness, 0.45 * width[r]) * (0.4 if edge else 1.0)
                 index[i, r, c] = len(outer)
                 outer.append(flat + way * lift)
                 inner.append(flat + way * (min(lift, arc) - thick))
-    count, faces, used = len(outer), [], {}
+    faces = []
     for i in range(len(edges)):
         for r in range(rows):
             for c in range(N - 1):
-                face = [index[i, r, c], index[i, r + 1, c], index[i, r + 1, c + 1], index[i, r, c + 1]]
-                faces.append(tuple(face))
-                for k in range(4):
-                    used.setdefault(tuple(sorted((face[k], face[k - 1]))), []).append((face[k - 1], face[k]))
+                faces.append((index[i, r, c], index[i, r + 1, c], index[i, r + 1, c + 1], index[i, r, c + 1]))
             for c, value in ((0, 0.5), (N - 1, 0.5), (N // 2, 0.3 if carve else 0.0)):
                 if value:
-                    creases[tuple(sorted((index[i, r, c], index[i, r + 1, c])))] = value
-    faces += [tuple(v + count for v in reversed(face)) for face in faces]
-    for key, sides in used.items():
-        if len(sides) == 1:
-            a, b = sides[0]
-            faces.append((b, a, a + count, b + count))
-            creases[key] = 0.5
-            creases[tuple(sorted((a + count, b + count)))] = 0.5
+                    creases[tuple(sorted((index[i, r, c], index[i, r + 1, c])))] = (
+                        value if cut or c != N // 2 else 0
+                    )
+    faces = close(faces, len(outer), creases, 0.5)
     widths = np.array(
         [np.linalg.norm(r[: rows * 2 // 3] - s[: rows * 2 // 3], axis=1).max() for s, r in edges]
     )
@@ -150,3 +160,48 @@ def piece(lines, clumps, *, center, rows=16, ridge=0.22, carve=0.35, sink=0.1, t
         "length": [round(t, 3) for t in total],
     }
     return np.array(outer + inner), faces, creases, measured, edges
+
+
+def restyle(style, *, length=1.0, volume=1.0, curl=0.0, uneven=0.0, seed=0):
+    """The same edge lines, longer, fuller, curlier or less regular; pieces keep sharing their lines."""
+    cx, cy, _ = style["center"]
+    pivot = style["pivot"]
+    low = min(p[2] for s in _sheets(style) for c in s["clumps"] for p in [c["tip"]])
+
+    def move(p):
+        x, y, z = p
+        drop = max(0.0, pivot - z) / (pivot - low)
+        grow = 1 + (volume - 1) * min(1.0, max(0.0, (7.0 - z) / 1.5))
+        turn = curl * drop**2 * (1 if x >= cx else -1)
+        dx, dy = (x - cx) * grow, (y - cy) * grow
+        z = z if z >= pivot else pivot - (pivot - z) * length
+        return [cx + dx * np.cos(turn) - dy * np.sin(turn), cy + dx * np.sin(turn) + dy * np.cos(turn), z]
+
+    rng = np.random.default_rng(seed)
+
+    def sheet(s):
+        clumps = []
+        for c in s["clumps"]:
+            tip = np.array(c["tip"], float)
+            shift = rng.normal(0, 1, 3) * uneven * np.array([0.10, 0.06, 0.16])
+            count = max(len(c.get("left", ())), len(c.get("right", ())), 1)
+            side = {
+                k: [
+                    move(np.array(p) + shift * (i + 1) / (count + 1) * 0.6)
+                    for i, p in enumerate(c.get(k, ()))
+                ]
+                for k in ("left", "right")
+            }
+            clumps.append({**c, **side, "tip": move(tip + shift)})
+        return {"lines": [[move(p) for p in line] for line in s["lines"]], "clumps": clumps}
+
+    out = {}
+    for name, spec in style["pieces"].items():
+        shape = {k: v for k, v in spec.items() if k not in ("sheets", "lines", "clumps")}
+        sheets = [sheet(s) for s in spec.get("sheets", [spec])]
+        out[name] = {**shape, "sheets": sheets}
+    return out
+
+
+def _sheets(style):
+    return [s for spec in style["pieces"].values() for s in spec.get("sheets", [spec])]

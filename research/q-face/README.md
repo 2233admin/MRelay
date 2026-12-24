@@ -1,6 +1,6 @@
 # Q 版角色 · 脸部建模交接
 
-> 2026-12-24：拆件表见 [parts.json](parts.json) 和 [parts.png](parts.png)，素体已进 `character.base`。头发按前片、中片、后片、后片下层、内片重做，每片一个网格，边线在 [hair.py](hair.py)，结果见 [hair.png](hair.png) 和 [Q-Hair.blend](Q-Hair.blend)。下一步是衣服，从内层裙开始。流程见技能 `character-modeling`。下文是脸部的记录，仍然有效。
+> 2026-12-24：拆件表 [parts.json](parts.json)，头发边线 [hair.py](hair.py)，衣服和饰品 [outfit.py](outfit.py)，整套已是配方 `doll_dress`。灰模对照 [clay.png](clay.png)，和原画的结构差距还大，清单在 GitHub issue。上色按日式赛璐璐，等结构确认后再做。流程见技能 `character-modeling`。下文是脸部的记录，仍然有效。
 
 2026-12-17 · MRelay · feature/reference-character-pipeline · 基于 34f0485
 
