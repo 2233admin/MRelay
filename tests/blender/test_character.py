@@ -5,6 +5,7 @@ from pathlib import Path
 
 import bpy
 import pytest
+from mathutils import Matrix
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "research" / "q-face"))
 import hair as guides
@@ -72,6 +73,10 @@ def test_hair_check_lays_the_hair_over_the_sheet(run):
     for name, piece in guides.pieces().items():
         args = {"name": name, "piece": json.dumps(piece), "center": json.dumps(guides.CENTER)}
         assert run("character.hair", stage="cut", **args).ok
+    head = bpy.data.objects["Doll.Head"]  # an unapplied transform must not change what is measured
+    half = Matrix.Scale(0.5, 4)
+    head.data.transform(half.inverted(), shape_keys=True)
+    head.matrix_world = half
     found = {}
     for left_out in ("", "Hair.Back"):
         if left_out:
@@ -82,6 +87,7 @@ def test_hair_check_lays_the_hair_over_the_sheet(run):
         assert (prefs.project_root() / result.outputs["picture"]).is_file()
         found[left_out] = result.outputs
     assert found[""]["wrong"] == [] and found[""]["bare"] == 0
+    assert max(found[""]["inside"].values()) < 0.05
     assert found["Hair.Back"]["bare"] > 0.1  # without the back pieces the scalp shows
 
 

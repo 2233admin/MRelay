@@ -1633,8 +1633,11 @@ def _hair_check(ctx, v):
         [*pieces, skull], "back", {**sheet, "views": {**views, "back": 0}}, _head_box(skull, sheet)
     )[0]
     bare = float((behind == len(pieces)).sum() / max((behind >= 0).sum(), 1))
-    tree = BVHTree.FromObject(skull, ctx.evaluated_depsgraph_get())
-    tall = skull.dimensions.z
+    solid = _triangles([skull]).reshape(-1, 3)  # world space, like the hair
+    tree = BVHTree.FromPolygons(
+        [tuple(p) for p in solid], [(i, i + 1, i + 2) for i in range(0, len(solid), 3)]
+    )
+    tall = np.ptp(solid[:, 2])
     inside, wrong = {}, []
     for obj in pieces:
         deepest = 0.0
@@ -1642,7 +1645,7 @@ def _hair_check(ctx, v):
             spot, out, _, far = tree.find_nearest(Vector(corner))
             if spot is not None and (Vector(corner) - spot).dot(out) < 0:
                 deepest = max(deepest, far)
-        inside[obj.name] = round(deepest / tall, 3)
+        inside[obj.name] = round(float(deepest / tall), 3)
     faces = sum(2 * len(o.data.polygons) for o in pieces)
     if bare > 0.002:
         wrong.append(f"后面看得到头皮，占 {bare:.1%}；补一层贴头皮的底")
