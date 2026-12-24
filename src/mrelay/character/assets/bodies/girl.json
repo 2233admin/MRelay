@@ -2,17 +2,17 @@
  "label": "女孩",
  "source": "素体原样",
  "ratios": {
-  "heads": 2.758,
-  "head_height": 1.135,
-  "head_depth": 1.126,
-  "legs": 0.527,
-  "shoulder": 0.505,
-  "chest": 0.4145,
-  "waist": 0.34,
-  "hip": 0.5345,
-  "arm": 0.877,
-  "upper_arm": 0.128,
-  "thigh": 0.2295,
-  "calf": 0.155
+  "heads": 2.7642,
+  "head_height": 1.1417,
+  "head_depth": 1.1332,
+  "legs": 0.5289,
+  "shoulder": 0.5077,
+  "chest": 0.4168,
+  "waist": 0.3418,
+  "hip": 0.5375,
+  "arm": 0.8907,
+  "upper_arm": 0.1337,
+  "thigh": 0.2308,
+  "calf": 0.1606
  }
 }

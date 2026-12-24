@@ -170,9 +170,67 @@ def test_one_base_reaches_other_proportions(run, want):
     assert run("character.measure", **want).message == "都在 4% 以内"
 
 
+def _pieces(mesh, keep):
+    """Connected groups among the points that pass `keep`."""
+    left = {v.index for v in mesh.vertices if keep(v.co)}
+    beside = {i: [] for i in left}
+    for a, b in (e.vertices for e in mesh.edges):
+        if a in left and b in left:
+            beside[a].append(b)
+            beside[b].append(a)
+    out = []
+    while left:
+        todo, piece = [left.pop()], []
+        while todo:
+            i = todo.pop()
+            piece.append(mesh.vertices[i].co.copy())
+            new = [j for j in beside[i] if j in left]
+            left.difference_update(new)
+            todo += new
+        out.append(piece)
+    return out
+
+
 def test_hands_have_five_separate_fingers(run):
     run("character.base", height=6.84)
-    points = [v.co for v in bpy.data.objects["Doll.Body"].data.vertices]
-    out = sorted(p.y for p in points if p.x > 2.3 and abs(p.z - 3.98) < 0.1)
-    gaps = [b - a for a, b in pairwise(out) if b - a > 0.012]
-    assert len(gaps) >= 3
+    graph = bpy.context.evaluated_depsgraph_get()
+    mesh = (
+        bpy.data.objects["Doll.Body"].evaluated_get(graph).data
+    )  # the skin itself: the cage stands outside it
+    for side in (1, -1):
+        fingers = _pieces(mesh, lambda p, side=side: p.x * side > 2.24)
+        thumb = _pieces(mesh, lambda p, side=side: 2.0 < p.x * side < 2.22 and p.y < -0.19)
+        assert len(fingers) == 4 and len(thumb) == 1
+        fingers.sort(key=lambda f: sum(p.y for p in f) / len(f))
+        assert all(min((p - q).length for p in a for q in b) > 0.005 for a, b in pairwise(fingers))
+
+
+def test_feet_have_five_toes_and_stand_on_the_floor(run):
+    run("character.base", height=6.84)
+    body = bpy.data.objects["Doll.Body"]
+    mesh = body.data
+    skin = body.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert abs(min(v.co.z for v in skin.vertices)) < 0.004
+    for side in (1, -1):
+        foot = [v.co for v in mesh.vertices if v.co.x * side > 0 and v.co.z < 0.3]
+        front = sorted(p.y for p in foot)[0]
+        tips = [f for f in mesh.polygons if f.normal.y < -0.9 and f.center.z < 0.08 and f.center.x * side > 0]
+        assert len(tips) == 5 and front < -0.6
+
+
+def test_the_base_passes_the_standard(run):
+    run("character.base", height=6.84)
+    assert run("character.standard").outputs["short"] == []
+
+
+def test_lids_shut_and_the_light_sits_over_a_small_pupil(run):
+    run("character.base", height=6.84)
+    size = {n: bpy.data.objects[f"Doll.{n}.L"].dimensions for n in ("Iris", "Pupil", "Spark")}
+    assert size["Pupil"].x < size["Iris"].x / 4 and size["Spark"].x < size["Pupil"].z
+    head = bpy.data.objects["Doll.Head"]
+    ring = list(head["parts"]["eye0"])
+    shut = [head.data.shape_keys.key_blocks["eyeBlink"].data[i].co for i in ring]
+    spots = {round(p.x, 2): [] for p in shut}
+    for p in shut:
+        spots[round(p.x, 2)].append(p.z)
+    assert all(max(z) - min(z) < 0.03 for z in spots.values())
