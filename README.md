@@ -12,6 +12,8 @@ MRelay 把场景管理、建模、图像处理、镜头、Agent 协作和文件�
 
 在 Studio 中选择 `mesh-workflow`，或输入 `/mesh-workflow 为 Body 建模，三角面少于 12000，要求封闭、UV 和材质`。先核对交付网格清单，用 `mrelay_model_step` 查询参数并按授权逐步建模，使用只读工具 `mrelay_pipeline_gate` 检查当前帧。失败时按对象、阶段和问题位置修复，保留相同条件复检。动画、渲染与引擎验收需要另做。
 
+检查地板与饰面时，请把两者放在同一检查范围。若同向、近乎平行的面局部重叠且间距约 1 毫米以内，报告会列出 `z_fighting_risk` 和对应的对象名、面号。这是导出后可能闪烁的提示，不拦截交付。装饰叠层也可能触发，需在目标引擎复核。若 `surface_scan` 为 `incomplete` 或 `skipped_budget`，请缩小范围，保留需要对照的两侧再查。
+
 制作计划选用该 Skill 时自动启用几何门禁，复核、预览或导出前检查网格。额外的 UV、材质和蒙皮要求需在只读检查时指定。详见 [工作流程](MRelay/skills/bundled/mesh-workflow/SKILL.md)、[工具选择](MRelay/skills/bundled/mesh-workflow/references/modeling-tools.md)和[功能对照](MRelay-Coverage.csv)。
 
 ## 安装与项目
