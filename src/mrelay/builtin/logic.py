@@ -52,13 +52,15 @@ BLOCKED = frozenset(
         "anim.driver_button_edit",
     ]
 )
-KINDS = ("op", "modifier", "asset", "mesh", "curve", "material")
+KINDS = ("op", "modifier", "asset", "mesh", "curve", "tube", "crease", "material")
 FIELDS = {
     "op": {"op", "args", "on", "mode", "select", "name"},
     "modifier": {"modifier", "on", "set", "apply", "name"},
     "asset": {"asset", "on", "set", "apply", "name"},
     "mesh": {"mesh", "name", "at", "collection"},
     "curve": {"curve", "name", "at", "collection"},
+    "tube": {"tube", "name", "at", "collection"},
+    "crease": {"crease", "on", "select"},
     "material": {"material", "on", "set"},
 }
 SYNONYMS = {

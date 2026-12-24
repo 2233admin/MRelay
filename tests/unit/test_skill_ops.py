@@ -16,6 +16,7 @@ EXPECTED = {
     "ai-studio-asset-loader",
     "animation-keyframes",
     "blender-scripting-guidelines",
+    "character-modeling",
     "computer-use",
     "create-agent-content",
     "create-command-set",

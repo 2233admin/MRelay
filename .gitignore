@@ -9,4 +9,5 @@ BRAND.txt
 # Runtime assets the add-on needs; the patterns above must not drop them.
 !src/mrelay/infheart/**/*.blend
 !research/**/*.blend
+!src/mrelay/character/assets/*.blend
 imgui.ini

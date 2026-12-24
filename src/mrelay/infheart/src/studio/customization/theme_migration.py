@@ -5,14 +5,14 @@ from dataclasses import dataclass
 import json
 from typing import Callable, Protocol
 
-THEME_MIGRATION_VERSION = 1
-PUBLIC_THEME_IDS = ("tripo", "neon", "chili_quiet", "chili_mist", "chili_deepsea")
+THEME_MIGRATION_VERSION = 2
+PUBLIC_THEME_IDS = ("blender", "tripo", "neon", "chili_quiet", "chili_mist", "chili_deepsea")
 _PERSISTED_IDS = {
     0: "classic", 1: "neon", 2: "forest", 3: "glass", 4: "graphite_legacy",
     5: "lavender", 6: "metal", 7: "midnight", 8: "ocean", 9: "sunset",
     10: "desert", 11: "sunrise", 12: "moonlight", 13: "graphite",
     14: "paper", 15: "terminal", 16: "chili_quiet", 17: "chili_mist",
-    18: "chili_deepsea", 19: "tripo",
+    18: "chili_deepsea", 19: "tripo", 20: "blender",
 }
 
 
@@ -114,7 +114,9 @@ def migrate_theme_preferences(preferences: ThemePreferences, *, identity: ThemeI
     try:
         preferences.ui_theme_migration_backup = snapshot
         if identity.is_set:
-            preferences.ui_theme = normalize_theme_id(identity.name)
+            name = normalize_theme_id(identity.name)
+            # Version 2 made the Blender palette the default; tripo was the old default.
+            preferences.ui_theme = "blender" if name == "tripo" else name
         preferences.customization_draft = migrate_draft_theme(preferences.customization_draft)
         preferences.ui_theme_migration_version = THEME_MIGRATION_VERSION
         if persist is not None:

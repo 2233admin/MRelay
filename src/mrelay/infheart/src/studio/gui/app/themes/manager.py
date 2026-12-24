@@ -21,7 +21,7 @@ CORNER_STYLES = ("THEME", "SQUARE", "ROUND", "SOFT")
 # nineteen slots remain reserved. Retired values are decoded privately by the
 # independent theme migration and never appear in public theme menus.
 _PERSISTED_THEME_NUMBERS = {
-    "neon": 1, "chili_quiet": 16, "chili_mist": 17, "chili_deepsea": 18, "tripo": 19,
+    "neon": 1, "chili_quiet": 16, "chili_mist": 17, "chili_deepsea": 18, "tripo": 19, "blender": 20,
 }
 
 

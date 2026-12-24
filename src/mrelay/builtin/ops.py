@@ -15,6 +15,8 @@ import bpy
 from mathutils import Vector
 
 from ..blender import prefs
+from ..character import logic as cages
+from ..character.ops import add_mesh
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
 from . import logic
 
@@ -517,6 +519,52 @@ def _run_curve(ctx, step):
     _place(ctx, bpy.data.objects.new(step.get("name", "Curve"), curve), step)
 
 
+def _run_tube(ctx, step):
+    raw = dict(step["tube"])
+    if unknown := set(raw) - {"points", "radii", "sides", "up", "open", "ring", "exact"}:
+        raise ValueError(f"tube 不支持 {sorted(unknown)}")
+    path = logic.points(raw.get("points"), "points")
+    radii = [[r, r] if isinstance(r, (int, float)) else r for r in raw.get("radii", [])]
+    radii = logic.points(radii, "radii", 2)
+    up = logic.points([raw["up"]], "up")[0] if "up" in raw else None
+    ring = bool(raw.get("ring"))
+    verts, faces = cages.tube(
+        path,
+        radii,
+        raw.get("sides", 8),
+        up,
+        caps=not raw.get("open"),
+        closed_loop=ring,
+        grow=not raw.get("exact"),
+    )
+    obj = add_mesh(ctx, step.get("name", "Tube"), verts, faces)
+    ctx.scene.collection.objects.unlink(obj)
+    _place(ctx, obj, step)
+
+
+def _run_crease(ctx, step):
+    value = step["crease"]
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("crease 取 0 到 1：1 为硬边，0.3 到 0.8 为半软边，0 为清除")
+    for obj in _objects(ctx, step.get("on")):
+        for other in list(ctx.selected_objects):
+            other.select_set(False)
+        obj.select_set(True)
+        ctx.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            if not _select_elements(obj, step.get("select")):
+                raise ValueError("select 没有选中任何元素")
+            mesh = bmesh.from_edit_mesh(obj.data)
+            layer = mesh.edges.layers.float.get("crease_edge") or mesh.edges.layers.float.new("crease_edge")
+            for edge in mesh.edges:
+                if edge.select:
+                    edge[layer] = value
+            bmesh.update_edit_mesh(obj.data)
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def _run_material(ctx, step):
     material = bpy.data.materials.get(step["material"]) or bpy.data.materials.new(step["material"])
     shader = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -539,7 +587,7 @@ def _run_material(ctx, step):
 
 RUNNERS = {
     "op": _run_op, "modifier": _run_modifier, "asset": _run_asset,
-    "mesh": _run_mesh, "curve": _run_curve, "material": _run_material,
+    "mesh": _run_mesh, "curve": _run_curve, "tube": _run_tube, "crease": _run_crease, "material": _run_material,
 }  # fmt: skip
 
 
@@ -566,7 +614,7 @@ def execute(ctx, steps, watch=lambda kind, step: None) -> Result:
         elif after == before and kind != "material" and "filepath" not in step.get("args", {}):
             row["warning"] = "场景没有变化，请检查参数或选择"
         done.append(row)
-        used["自写几何" if kind in ("mesh", "curve") else "现成能力"] += kind != "material"
+        used["自写几何" if kind in ("mesh", "curve", "tube") else "现成能力"] += kind != "material"
         watch(kind, step)
     changes = _changes(start, _measure(ctx))
     warnings = sum("warning" in r for r in done)
@@ -628,7 +676,10 @@ REGISTRY.add(
         '{"material":"Steel","on":["Body"],"set":{"Base Color":[0.6,0.6,0.6],"Metallic":1,"Roughness":0.3}}. '
         'When nothing built-in fits, give geometry: {"mesh":{"verts":[[x,y,z]],"faces":[[0,1,2]]},"name":"Body",'
         '"at":[0,0,0]} (verts alone make a polyline, a profile for SCREW) | {"curve":{"points":[[x,y,z]],'
-        '"radius":0.01,"smooth":true},"name":"Pipe"}. op steps may set "name" for the object they create. select: '
+        '"radius":0.01,"smooth":true},"name":"Pipe"}. {"tube":{"points":[[x,y,z]],"radii":[[w,d]],"sides":8,"up":[0,1,0]},'
+        '"name":"Lock"} is an all-quad closed tube for limbs, hair, sleeves and cloth; radii are the size after subdivision ("exact":true keeps the cage at that size, "open":true skips caps, "ring":true '
+        'joins the ends) | {"crease":1,"on":["Boot"],"select":{"sharp":40}} keeps edges hard under subdivision, 0.3-0.8 '
+        'semi-soft. op steps may set "name" for the object they create. select: '
         '"all", {"faces":[0]}, {"edges":[0]}, {"verts":[0]}, {"facing":"+Z"}, {"sharp":30}, {"boundary":true}, '
         '{"box":[[min],[max]]} in world space. Angles are radians except sharp. Then check with model.gate.',
         params=(Param("steps", "str", "步骤，JSON 数组文本", required=True),),

@@ -32,6 +32,7 @@ BUNDLED = {
     "scene-replication",
     "ai-studio-asset-loader",
     "blender-scripting-guidelines",
+    "character-modeling",
     "addon-development",
     "computer-use",
     "lighting-setup",

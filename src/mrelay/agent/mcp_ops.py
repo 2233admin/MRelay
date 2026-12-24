@@ -18,7 +18,8 @@ from .observe import ops as observe_ops
 
 SKILLS = Path(__file__).resolve().parent / "skills" / "bundled"
 CORE = (
-    "builtin.find", "builtin.describe", "builtin.run", "model.gate", "scene.context", "observe.objects",
+    "builtin.find", "builtin.describe", "builtin.run", "character.base", "character.reference",
+    "character.compare", "model.subdiv_check", "model.gate", "scene.context", "observe.objects",
     "observe.object_detail", "observe.render", "lighting.three_point", "shots.create_shot",
     "checkpoint.create", "delivery.usd_export", "delivery.exchange_export",
 )  # fmt: skip
@@ -83,6 +84,7 @@ class MainThreadRunner:
 
 _runner = MainThreadRunner()
 _ingress: Ingress | None = None
+presenter = None  # set by tools/headless.py --show
 
 
 def _execute(fn: Callable[[], Any]) -> Any:
@@ -130,7 +132,13 @@ def _start(ctx, v):
         raise ValueError("MCP 服务已在运行")
     root = prefs.project_root()
     gateway = Gateway(
-        registry=REGISTRY, root=root, scope=scope, executor=_execute, skills_root=SKILLS, core=CORE
+        registry=REGISTRY,
+        root=root,
+        scope=scope,
+        executor=_execute,
+        skills_root=SKILLS,
+        core=CORE,
+        presenter=presenter,
     )
     _ingress = Ingress(gateway)
     url = _ingress.start(port=settings.mcp_port)

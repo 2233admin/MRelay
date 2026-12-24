@@ -51,6 +51,7 @@ MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好�
 
 ```
 blender -b --python tools/headless.py -- --project <目录> --allow-edits --save out.blend
+blender --enable-event-simulate --python tools/headless.py -- --project <目录> --allow-edits --show   # 看着光标做
 ```
 
 先安装并启用扩展。不加 `--allow-edits` 时 Agent 只能读。客户端配置见 [docs/MCP.md](docs/MCP.md)，工具与直接写 bpy 的对照见 [evals/ablation](evals/ablation/README.md)。

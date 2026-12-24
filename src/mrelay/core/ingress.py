@@ -37,7 +37,7 @@ NOTES = {
     "merges": "合并工作场景",
     "destructive": "删除或覆盖数据",
 }
-IMAGE_OUTPUTS = {"observe.render": "path"}
+IMAGE_OUTPUTS = {"observe.render": "path", "character.compare": "path"}
 PARSE_ERROR, INVALID_REQUEST = -32700, -32600
 METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = -32601, -32602, -32603
 
@@ -109,6 +109,7 @@ class Gateway:
         skills_root: Path | None = None,
         origins: frozenset[str] = frozenset(),
         core: tuple[str, ...] | None = None,
+        presenter: Callable[[dict, Callable[[str, dict], Result]], Result] | None = None,
     ):
         self.registry = registry
         self.root = root
@@ -116,6 +117,7 @@ class Gateway:
         self.executor = executor
         self.skills_root = skills_root
         self.origins = origins
+        self.presenter = presenter  # plays builtin.run visibly, on this worker thread
         self.core = core  # None lists every tool up front
         self.token = ""
         self.hosts: frozenset[str] = frozenset()
@@ -280,7 +282,10 @@ class Gateway:
         if name not in {t["name"] for t in self.registry.tool_schemas()}:
             return _tool_text(False, f"unknown tool: {name}")
         try:
-            result: Result = self.executor(lambda: self._run(name, arguments))
+            if name == "builtin.run" and self.presenter is not None:
+                result = self.presenter(arguments, lambda n, a: self.executor(lambda: self._run(n, a)))
+            else:
+                result = self.executor(lambda: self._run(name, arguments))
         except TimeoutError:
             return _tool_text(False, "执行超时：Blender 主线程没有在时限内响应")
         except Exception:
