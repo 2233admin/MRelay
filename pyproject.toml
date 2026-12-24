@@ -15,6 +15,7 @@ src = ["src", "tests/unit"]
 extend-exclude = [
   "src/mrelay/infheart",
   "tests/native",
+  "evals",
   "research",
   "tools/build_character.py",
   "tools/check_model.py",

@@ -105,11 +105,8 @@ def test_still_and_mp4_write_into_project(enabled):
     assert len(bpy.data.scenes) == 1
 
     assert not _run("shots.render_mp4", width=31, height=32, fps=24, samples=1).ok
-    try:
-        scene.render.image_settings.file_format = "FFMPEG"
-    except TypeError:
+    if not bpy.app.build_options.codec_ffmpeg:
         pytest.skip("this bpy build has no FFMPEG encoder")
-    scene.render.image_settings.file_format = "JPEG"
     movie = _run("shots.render_mp4", width=32, height=32, fps=12, samples=1)
     assert movie.ok, movie.message
     assert Path(movie.outputs["path"]).is_file()

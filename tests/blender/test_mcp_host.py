@@ -180,3 +180,36 @@ def test_effect_labels_name_registered_operations_and_generation_is_human_only()
     agent_ids = {t["name"] for t in REGISTRY.tool_schemas()}
     assert not (human_only & agent_ids)
     assert {"generation.image", "generation.list_models"} <= agent_ids
+
+
+def test_tools_get_a_real_blender_context(enabled):
+    """A stand-in context once made every selection, light, camera and export tool fail over MCP."""
+    enabled.mcp_enabled = True
+    enabled.permission_tier = "自动执行"
+    assert human("mcp.start").ok
+
+    def call(name, **arguments):
+        result = drive_call(name, arguments)[1]["result"]
+        assert not result["isError"], (name, result["content"])
+        return json.loads(result["content"][-1]["text"])
+
+    first = call("geometry.add_primitive", shape="box")["object"]
+    second = call("geometry.add_primitive", shape="cylinder")["object"]
+    spec = {"items": [{"name": "Fresh", "shape": "box"}]}
+    call("build.apply", spec=json.dumps(spec))
+    call("model.select", names='["Fresh"]')
+    assert call("model.select", names=json.dumps([second, first]))["active"] == first
+    call("geometry.add_modifier", kind="BOOLEAN", boolean="UNION")
+    assert bpy.data.objects[first].modifiers[0].object == bpy.data.objects[second]
+    call("lighting.three_point", subject=first)
+    call("shots.create_shot")
+
+
+def test_sandbox_edits_stay_out_of_the_working_scene(enabled):
+    enabled.mcp_enabled = True
+    assert human("mcp.start").ok
+    assert human("sandbox.open", {"name": "try"}).ok
+    before = set(bpy.data.scenes["Scene"].objects)
+    result = drive_call("geometry.add_primitive", {"shape": "box"})[1]["result"]
+    assert not result["isError"], result["content"]
+    assert set(bpy.data.scenes["Scene"].objects) == before

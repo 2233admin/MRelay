@@ -28,6 +28,7 @@ from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
+from .modeling import ops as _modeling_ops  # noqa: F401  registers operations
 from .notify import ops as _notify_ops  # noqa: F401  registers operations
 from .project import drop as _drop
 from .project import library_ops as _library_ops

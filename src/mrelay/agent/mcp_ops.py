@@ -7,7 +7,6 @@ import queue
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import bpy
@@ -81,11 +80,23 @@ _runner = MainThreadRunner()
 _ingress: Ingress | None = None
 
 
+def _execute(fn: Callable[[], Any]) -> Any:
+    """Run on the main thread, in the active sandbox when one is open, with Blender's full context."""
+
+    def run():
+        scene = observe_ops.agent_scene(bpy.context.scene)
+        with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+            scene.view_layers[0].update()  # objects linked by the previous call are not listed until then
+            return fn()
+
+    return _runner(run)
+
+
 def scope() -> Scope:
-    """Main thread only. The agent works in the active sandbox when one is open."""
-    scene = observe_ops.agent_scene(bpy.context.scene)
+    """Called inside _execute, so the context already points at the agent's scene."""
+    scene = bpy.context.scene
     return Scope(
-        context=SimpleNamespace(scene=scene),
+        context=bpy.context,
         tier=prefs.permission_tier(),
         sandboxed=bool(scene.get(observe_ops.SANDBOX)),
     )
@@ -113,7 +124,7 @@ def _start(ctx, v):
     if status()["running"]:
         raise ValueError("MCP 服务已在运行")
     root = prefs.project_root()
-    gateway = Gateway(registry=REGISTRY, root=root, scope=scope, executor=_runner, skills_root=SKILLS)
+    gateway = Gateway(registry=REGISTRY, root=root, scope=scope, executor=_execute, skills_root=SKILLS)
     _ingress = Ingress(gateway)
     url = _ingress.start(port=settings.mcp_port)
     return Result(True, f"MCP 服务已启动：{url}", {"url": url})

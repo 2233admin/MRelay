@@ -58,7 +58,8 @@ class Param:
             "path": "string",
             "enum": "string",
         }
-        out: dict[str, Any] = {"type": kinds[self.kind], "description": self.label}
+        unit = "（弧度）" if self.subtype == "ANGLE" else ""
+        out: dict[str, Any] = {"type": kinds[self.kind], "description": self.label + unit}
         if self.choices:
             out["enum"] = list(self.choices)
         if self.min is not None:
