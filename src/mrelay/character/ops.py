@@ -16,7 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, trace
+from . import garment, hair, logic, plate, trace
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -204,6 +204,94 @@ def _garment(ctx, v):
         obj = _cloth(ctx, {**v, "name": name}, verts * [side, 1, 1], faces, creases, outer, flow)
         made.append(obj.name)
     return Result(True, f"{v['name']}：{len(faces)} 面", {"objects": made, "faces": len(faces)})
+
+
+def _plate(ctx, v):
+    try:
+        shape = json.loads(v["shape"])
+        on = json.loads(v["on"])
+        if not {"top", "low"} <= set(shape) <= {"top", "low", "spurs", "columns", "rows"}:
+            raise ValueError
+        points, quads, thick, height, pins = plate.net(**shape)
+    except (KeyError, TypeError, json.JSONDecodeError):
+        raise ValueError(
+            'shape 是 {"top": [[x,z],...], "low": [...], "spurs": [{"side": "top|low", "left", "right", "tip"}]}'
+        ) from None
+    surfaces = [bpy.data.objects.get(n) for n in on]
+    if not surfaces or None in surfaces:
+        raise ValueError("on 要列出它贴着的物体，如头和眼白")
+    ctx.view_layer.update()
+    corners = _triangles(surfaces)
+    tree = BVHTree.FromPolygons(
+        [tuple(p) for p in corners.reshape(-1, 3)], [(i, i + 1, i + 2) for i in range(0, 3 * len(corners), 3)]
+    )
+    start, way = float(corners[..., 1].min()) - 1, Vector((0, 1, 0))
+
+    def skin(p):
+        return np.array(
+            [h.y if (h := tree.ray_cast(Vector((x, start, z)), way)[0]) else np.nan for x, z in p]
+        )
+
+    gap = v["gap"]
+    # Look at the surface between the points too: a cage point can clear it while the middle of its face does not.
+    hits = np.array(
+        [
+            [*skin(points)],
+            *(
+                [
+                    skin(points + np.array(d) * v["thickness"])
+                    for d in ((0.4, 0), (-0.4, 0), (0, 0.4), (0, -0.4))
+                ]
+            ),
+        ]
+    )
+    with np.errstate(all="ignore"):
+        wanted = np.where(
+            np.isnan(hits).all(0), np.nan, np.nanmin(np.where(np.isnan(hits), np.inf, hits), axis=0)
+        )
+    y = plate.drape(quads, wanted, gap, pins)
+    sheet = np.stack([points[:, 0], y, points[:, 1]], 1)
+    flat = bpy.data.meshes.new("plate")
+    flat.from_pydata([tuple(p) for p in sheet], [], quads)
+    normals = np.array([n.vector[:] for n in flat.vertex_normals])
+    bpy.data.meshes.remove(flat)
+    normals *= np.where(normals[:, 1:2] > 0, -1, 1)
+    verts, faces, creases = plate.thicken(sheet, quads, normals, thick * v["thickness"])
+    collection = surfaces[0].users_collection[0]
+    made, sunk, off = [], 0.0, 0.0
+    for sign in (1, -1) if v["mirror"] else (1,):
+        name = v["name"] + ("" if not v["mirror"] else ".L" if sign > 0 else ".R")
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([(sign * a, b, c) for a, b, c in verts], [], faces)
+        work = bmesh.new()
+        try:
+            work.from_mesh(mesh)
+            layer = work.edges.layers.float.new("crease_edge")
+            for edge in work.edges:
+                edge[layer] = creases.get(tuple(sorted(x.index for x in edge.verts)), 0.0)
+            bmesh.ops.recalc_face_normals(work, faces=work.faces)
+            work.to_mesh(mesh)
+        finally:
+            work.free()
+        mesh.shade_smooth()
+        obj = _put(ctx, collection, name, mesh)
+        add_subdivision(obj)
+        lid = obj.vertex_groups.new(name="Lid")  # 1 on the edge that sits on the lid, 0 at the far side
+        for i, h in enumerate([*height, *height]):
+            lid.add([i], float(h), "REPLACE")
+        mesh.materials.append(_paint(name if not v["mirror"] else v["name"], _color(v["color"])))
+        made.append(obj.name)
+        if sign > 0:
+            ctx.view_layer.update()
+            done = _triangles([obj]).reshape(-1, 3)
+            deep = done[:, 1] - skin(done[:, [0, 2]])
+            sunk = float(np.nanmax(np.nan_to_num(deep, nan=-1)))
+            off = max(tree.find_nearest(Vector(p))[3] for p in sheet)
+    return Result(
+        True,
+        f"{v['name']}：一件，{len(faces)} 面" + (f"，有 {sunk:.4f} 陷进表面" if sunk > 0 else "，没有穿插"),
+        {"objects": made, "faces": len(faces), "sunk": round(max(sunk, 0), 5), "off": round(off, 5)},
+    )
 
 
 def _fitted(ctx, v):
@@ -990,10 +1078,10 @@ def _compare(ctx, v):
     )
 
 
-def _picture(rgb):
-    """Save rows of 0..1 rgb, top first, under .mrelay/renders and return the project path."""
+def _picture(rgb, target=None):
+    """Save rows of 0..1 rgb, top first, as PNG: under .mrelay/renders, returning the project path, or to `target`."""
     relative = Path(".mrelay") / "renders" / f"lines-{uuid4().hex[:8]}.png"
-    target = prefs.project_root() / relative
+    target = target or prefs.project_root() / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     picture = bpy.data.images.new("mrelay_lines", rgb.shape[1], rgb.shape[0])
     try:
@@ -1089,7 +1177,10 @@ def _match(ctx, v):
     if not objects:
         raise ValueError("没有可以比较的网格")
     report, panes = {}, []
-    for view in sheet["views"]:
+    chosen = [n.strip() for n in v["views"].split(",")]
+    if not set(chosen) <= set(sheet["views"]):
+        raise ValueError(f"描线里只有 {sorted(sheet['views'])} 视图")
+    for view in chosen:
         lines = {k: x for k, x in sheet["lines"].items() if x["view"] == view}
         if not lines:
             continue
@@ -1108,6 +1199,8 @@ def _match(ctx, v):
             }
         shifted = [{**x, "points": (np.asarray(x["points"]) - box[:2]).tolist()} for x in lines.values()]
         panes.append(trace.overlay(drawn, shifted, crop=False)[0])
+    if not report:
+        raise ValueError(f"{v['views']} 视图没有描线")
     order = sorted(report, key=lambda k: -report[k]["p90"])
     tall = max(p.shape[0] for p in panes)
     canvas = np.concatenate(
@@ -1148,9 +1241,29 @@ REGISTRY.add(
         params=(
             Param("lines", "path", "character.trace 写出的文件", default="lines.json"),
             Param("names", "str", '只比较这些物体，如 ["Doll.Head"]', default="[]"),
+            Param("views", "str", "对哪些视图；侧面图常画得不准，只作参考", default="front"),
         ),
         run=_match,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.plate",
+        label="贴面片",
+        description="One thin piece that lies on the face: lashes, brows, lid lines. Give the front view outline as a top "
+        "and a low line; flicks and wings are spurs extruded from its own edges, so it stays one mesh. It is laid on the "
+        "surface, thickened and subdivided, and carries a `Lid` weight for binding. Never add flicks as separate objects.",
+        params=(
+            Param("name", "str", "名称", required=True),
+            Param("shape", "str", "正视图里的二维外形，单位同场景", required=True),
+            Param("on", "str", '贴在哪些物体上，如 ["Doll.Head","Doll.Sclera.L"]', required=True),
+            Param("thickness", "float", "厚度", default=0.005, min=0.0001, max=10),
+            Param("gap", "float", "离表面多远", default=0.0005, min=0, max=10),
+            Param("color", "str", "颜色 [r,g,b]", default="[0.04,0.01,0.02]"),
+            Param("mirror", "bool", "左右各一件", default=True),
+        ),
+        run=_plate,
     )
 )
 REGISTRY.add(
@@ -1162,7 +1275,7 @@ REGISTRY.add(
         "Write the part breakdown before modeling anything on it (skill character-modeling).",
         params=(
             Param("height", "float", "不含头发的全高（米）", default=1.0, min=0.01, max=100),
-            Param("face", "bool", "带上眼睛、眉睫和口腔", default=True),
+            Param("face", "bool", "带上眼睛、眉睫和嘴", default=True),
         ),
         run=_base,
     )

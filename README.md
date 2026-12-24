@@ -51,6 +51,10 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好设置 MRelay 页启用后，用面板里的“复制客户端配置”把配置粘贴到 Claude Code 等客户端。说明见 [docs/MCP.md](docs/MCP.md) 与 [docs/Agent模式方案.md](docs/Agent模式方案.md)。
 
+### 做一个角色
+
+`asset.start` 建一个资产，之后按固定顺序做：拆件描线、素体、眼睛和嘴、头发、衣服、鞋和配饰、绑定、上色。每一步过了检查才能发布成一个不再变的版本，后一步只用已发布的版本。版本、检查结果和你的意见都在项目的 `assets/<名字>/` 里。
+
 ### 不开 Blender 直接用
 
 客户端配置指向扩展里的 `bin/<平台>/rust-blender-mcp`，环境变量 `MRELAY_PROJECT` 指向项目目录。Agent 自己启动一个没有窗口的 Blender，做完给你一张图。源码在 [rust/](rust/README.md)，耗时见 [evals/latency](evals/latency/README.md)。

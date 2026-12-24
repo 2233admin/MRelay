@@ -1,10 +1,10 @@
 # Q 版角色 · 脸部建模交接
 
-> 2026-12-24：拆件表 [parts.json](parts.json)，头发边线 [hair.py](hair.py)，衣服和饰品 [outfit.py](outfit.py)，整套已是配方 `doll_dress`。描线锚点 [lines.py](lines.py)，睫毛、眉、耳、口腔 [base.py](base.py)，头部对图 [match.png](match.png)，全身灰模 [clay.png](clay.png)。脸和头发已照描线重做，衣服还没有，清单在 GitHub issue。上色按日式赛璐璐，等结构确认后再做。流程见技能 `character-modeling`。下文是脸部的记录，仍然有效。
+> 2026-12-24：拆件表 [parts.json](parts.json)，头发边线 [hair.py](hair.py)，衣服和饰品 [outfit.py](outfit.py)，整套已是配方 `doll_dress`。描线锚点 [lines.py](lines.py)，睫毛、眉、双眼皮 [lash.py](lash.py)，头部对图 [match.png](match.png)，全身灰模 [clay.png](clay.png)。脸和头发已照描线重做，衣服还没有，清单在 GitHub issue。上色按日式赛璐璐，等结构确认后再做。流程见技能 `character-modeling`。下文是脸部的记录，仍然有效。
 
 2026-12-17 · MRelay · feature/reference-character-pipeline · 基于 34f0485
 
-**下一步先做可张口的口周拓扑试件**（12-24 已完成：形态键 `MouthOpen`）。现有小嘴是闭口造型基准。保留这一版供对照。在工程副本上试开口和拉宽，先验证网格，再考虑正式绑定。保持眉眼、耳朵和头部外轮廓不动，暂不推进头发和衣服。
+**下一步先做可张口的口周拓扑试件**（12-24 试过开口，嘴周会起皱，已退回；头、眼、耳、嘴保持原版）。现有小嘴是闭口造型基准。保留这一版供对照。在工程副本上试开口和拉宽，先验证网格，再考虑正式绑定。保持眉眼、耳朵和头部外轮廓不动，暂不推进头发和衣服。
 
 ## 换电脑
 
