@@ -16,7 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, plate, shape, survey, trace
+from . import garment, hair, logic, plate, shape, standard, survey, trace
 from . import head as heads
 
 ASSETS = Path(__file__).parent / "assets"
@@ -336,6 +336,34 @@ def _quads(ctx, v):
         f"{len(made)} 件，{total} 面，四边面占 {share:.0%}",
         {"objects": made, "faces": total, "quads": four},
     )
+
+
+def _standard(ctx, v):
+    body = _parts(ctx, v["label"])[0]["Doll.Body"]
+    points = _coords(body.data.vertices)
+    size = np.ptp(_rest()[0][:, 2]) / np.ptp(points[:, 2])
+    bones = {name: (head, tail) for name, _, head, tail in garment.skeleton(1.0)}
+    rows, found = standard.check(points * size, [tuple(f.vertices) for f in body.data.polygons], bones)
+    short = [r["place"] for r in rows if not r["ok"]]
+    text = "全部达标" if not short else f"不够：{'、'.join(short)}"
+    return Result(True, text, {"rows": rows, "short": short, **found})
+
+
+def _library(ctx, v):
+    """The user's own .blend files, kept on this machine only."""
+    folder = prefs.project_root() / "references"
+    files = {p.stem: p for p in sorted(folder.glob("*.blend"))} if folder.is_dir() else {}
+    if not v["name"]:
+        return Result(True, f"{len(files)} 个本地资产", {"assets": sorted(files), "folder": str(folder)})
+    if v["name"] not in files:
+        raise ValueError(f"没有 {v['name']}，现有 {sorted(files)}")
+    with bpy.data.libraries.load(str(files[v["name"]])) as (source, target):
+        target.objects = list(source.objects)
+    collection = bpy.data.collections.new(v["name"])
+    ctx.scene.collection.children.link(collection)
+    for obj in target.objects:
+        collection.objects.link(obj)
+    return Result(True, f"载入 {len(target.objects)} 件", {"objects": [o.name for o in target.objects]})
 
 
 def _limit(obj, ctx):
@@ -1673,6 +1701,27 @@ REGISTRY.add(
         ),
         run=_survey,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.standard",
+        label="布线对标准",
+        description="Check Doll.Body against the edge flow of a finished game body: points round each limb, rows across each joint, "
+        "hand density, share of quads, holes. Run it before asking the user to approve a base.",
+        params=(_LABEL,),
+        run=_standard,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.library",
+        label="本地资产库",
+        description="List or load .blend assets from the project's references/ folder: finished bodies, clothes, hair. They stay on "
+        "this machine and are never committed.",
+        params=(Param("name", "str", "资产名，空则列出", default=""),),
+        run=_library,
     )
 )
 REGISTRY.add(
