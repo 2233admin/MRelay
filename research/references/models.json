@@ -13,7 +13,10 @@
     "beyond_video": true
    },
    "learn": "正常比例的头型、脸、眼睛",
-   "state": "等文件"
+   "state": "已量",
+   "used_in": [
+    "heads/anime"
+   ]
   },
   {
    "name": "白银之城 阿芙",
@@ -27,7 +30,10 @@
     "beyond_video": true
    },
    "learn": "矮个体型的头身比、脸",
-   "state": "等文件"
+   "state": "已量",
+   "used_in": [
+    "heads/anime"
+   ]
   },
   {
    "name": "原神 丽莎 素体",

@@ -17,6 +17,7 @@ from mathutils.bvhtree import BVHTree
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
 from . import garment, hair, logic, plate, shape, survey, trace
+from . import head as heads
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -154,8 +155,46 @@ def _measure(ctx, v):
     return Result(True, text, {"ratios": have, "means": shape.RATIOS, "compare": rows})
 
 
+def _new_head(ctx, name, pair, rest, start):
+    """Build a head of its own on the body; the chibi head only told the size."""
+    numbers = json.loads((ASSETS / "heads" / f"{name}.json").read_text(encoding="utf-8"))
+    p, faces, marks = heads.build(numbers)
+    skull = _coords(pair[1].data.vertices)
+    size = float(skull[np.abs(rest[1][:, 2] - 5.7) < 0.35, 0].max())
+    neck = _coords(pair[0].data.vertices)[rest[0][:, 2] > 4.6]
+    move = np.array(
+        [0, neck[:, 1].mean() - size * numbers["neck"]["centre"][1], skull[rest[1][:, 2] < 4.6, 2].min()]
+    )
+    pieces = {"Head": (p, faces, (0.8, 0.66, 0.58)), **heads.features(numbers, p, marks)}
+    for title, (points, quads, color) in pieces.items():
+        mesh = bpy.data.meshes.new(f"{start}Doll.New.{title}")
+        mesh.from_pydata((points * size + move).tolist(), [], np.asarray(quads).tolist())
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+        material = pair[0].data.materials[0] if title == "Head" and pair[0].data.materials else None
+        if material is None:
+            material = bpy.data.materials.new(mesh.name)
+            _shade(material, color, 0.6)
+        mesh.materials.append(material)
+        obj = bpy.data.objects.new(mesh.name, mesh)
+        pair[0].users_collection[0].objects.link(obj)
+        obj.parent, obj.matrix_world = pair[0].parent, pair[0].matrix_world
+        mirror = obj.modifiers.new("Mirror", "MIRROR")
+        mirror.use_clip, mirror.merge_threshold = True, 1e-4 * size
+        smooth = obj.modifiers.new("Subdivision", "SUBSURF")
+        smooth.levels = smooth.render_levels = 2
+    return name
+
+
 def _proportion(ctx, v):
     parts, pair, rest = _figure(ctx, v["label"])
+    start = _parts(ctx, v["label"])[1]
+    for name in [n for n in parts if n.startswith("Doll.New.")]:
+        bpy.data.meshes.remove(parts.pop(name).data)
     if any(m.type == "ARMATURE" for o in pair for m in o.modifiers) or any(o.parent_bone for o in pair):
         raise ValueError("已经绑定了，先定比例再绑定")
     want = _targets(v)
@@ -226,7 +265,7 @@ def _proportion(ctx, v):
     if form:
         for obj in face:
             obj.hide_viewport = obj.hide_render = True
-        note = "；Q 版的头不配这个身体，已隐藏"
+        note = f"；头 {_new_head(ctx, form['head'], pair, rest, start)}"
     return Result(
         True,
         f"比例已调，最大差 {worst:.1%}{note}",

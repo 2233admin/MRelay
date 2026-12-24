@@ -1,10 +1,10 @@
 {
- "label": "成女 6.7 头身",
+ "label": "成女 7 头身",
  "source": "崩铁 Maid 体型的正面和侧面轮廓（https://www.aplaybox.com/details/model/ckyi2dZkrsCw 的网页预览），误差约 5%。头宽和背部是估计。不含原模型的网格。",
  "form": "tall",
  "ratios": {
-  "heads": 6.7,
-  "head_height": 1.22,
+  "heads": 7.0,
+  "head_height": 1.21,
   "legs": 0.625,
   "shoulder": 1.28,
   "chest": 0.86,
@@ -14,7 +14,7 @@
   "upper_arm": 0.27,
   "thigh": 0.6,
   "calf": 0.38,
-  "neck": 0.25,
+  "neck": 0.33,
   "hand": 0.72,
   "foot": 1.0
  }

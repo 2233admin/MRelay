@@ -26,7 +26,7 @@ class _Reader:
 
 
 def read_pmx(path):
-    """Points (x left, y back, z up), skin bone per point, faces, bone positions."""
+    """Points (x left, y back, z up), skin bone per point, faces, bone positions, faces of each material."""
     r = _Reader(Path(path).read_bytes())
     if r.take("4s")[0] != b"PMX ":
         raise ValueError("不是 PMX 文件")
@@ -61,12 +61,16 @@ def read_pmx(path):
     r.skip(n * vsize)
     for _ in range(r.take("i")[0]):
         text()
+    parts, start = {}, 0
     for _ in range(r.take("i")[0]):
-        text(), text()
+        title = text()
+        text()
         r.skip(16 + 12 + 4 + 12 + 1 + 16 + 4 + tsize * 2 + 1)
         r.skip(1 if r.take("B")[0] else tsize)
         text()
-        r.skip(4)
+        n = r.take("i")[0] // 3
+        parts[title] = np.arange(start, start + n)
+        start += n
     bones, names = {}, []
     for _ in range(r.take("i")[0]):
         name = text()
@@ -86,7 +90,7 @@ def read_pmx(path):
                 r.skip(24 if r.take("B")[0] else 0)
         bones[name] = np.array([place[0], place[2], place[1]])
         names.append(name)
-    return points[:, [0, 2, 1]], np.array(names, object)[owner], faces, bones
+    return points[:, [0, 2, 1]], np.array(names, object)[owner], faces, bones, parts
 
 
 def _text(r, utf8):
@@ -110,7 +114,7 @@ def _ring(p, faces, centre, axis, near):
 
 def survey(path, crown=0.0, head_width=0.0):
     """`crown`: height of the skull's top as a share of the figure, if hair or a hat hides it. Head width likewise."""
-    p, owner, faces, bones = read_pmx(path)
+    p, owner, faces, bones, _ = read_pmx(path)
     if missing := [j for j in BONES.values() if j not in bones]:
         raise ValueError(f"缺骨骼 {missing}，不是标准人形")
     side = 1 if bones[BONES["arm"]][0] > 0 else -1
