@@ -23,9 +23,12 @@ RATIOS = {
     "upper_arm": "上臂粗 ÷ 头宽",
     "thigh": "大腿粗 ÷ 头宽",
     "calf": "小腿粗 ÷ 头宽",
+    "neck": "脖子粗 ÷ 头宽",
+    "hand": "手长（手腕到指尖）÷ 头宽",
+    "foot": "脚长 ÷ 头宽",
 }
 EAR = slice(373, 462)
-CROTCH, CHIN, SHOULDER, LEG = 2.13, 4.35, 0.52, 0.29  # places on `rest`
+WRIST = 1.89  # on `rest`
 
 
 def ease(v, lo, hi):
@@ -36,6 +39,10 @@ def ease(v, lo, hi):
 def _near(rest, z, wide=0.08, x=(0.0, 0.62)):
     away = np.abs(rest[:, 0])
     return (np.abs(rest[:, 2] - z) < wide) & (away >= x[0]) & (away <= x[1])
+
+
+def _wrist(rest):
+    return (np.abs(rest[:, 0] - WRIST) < 0.03) & (rest[:, 2] > 3.7)
 
 
 def _span(p, mask, axis):
@@ -70,6 +77,9 @@ def measure(body, head, body_rest, head_rest):
         "upper_arm": _span(body, limb(1.0), 2) / wide,
         "thigh": _span(body, side & _near(body_rest, 1.75), 0) / wide,
         "calf": _span(body, side & _near(body_rest, 0.95), 0) / wide,
+        "neck": _span(body, _near(body_rest, 4.52, 0.1, (0, 0.3)), 0) / wide,
+        "hand": (float(body[:, 0].max()) - float(body[_wrist(body_rest), 0].mean())) / wide,
+        "foot": _span(body, side & (body_rest[:, 2] < 0.2), 1) / wide,
     }
     return {k: round(float(v), 4) for k, v in out.items()}
 
@@ -107,7 +117,7 @@ def move_body(p, rest, f):
 
     arm = ease(ax, 0.40, 0.66) * ease(rz, 3.5, 3.72)
     leg = 1 - ease(rz, 1.55, 2.4)
-    width = _along(rz, [(2.1, f["hip"]), (2.5, f["hip"]), (3.2, f["waist"]), (3.62, f["chest"]), (3.95, f["shoulder"]), (4.15, f["shoulder"]), (4.4, 1.0)])  # fmt: skip
+    width = _along(rz, [(2.1, f["hip"]), (2.5, f["hip"]), (3.2, f["waist"]), (3.62, f["chest"]), (3.95, f["shoulder"]), (4.12, f["shoulder"]), (4.4, f["neck"])])  # fmt: skip
     depth = (
         _along(rz, [(2.1, f["hip"]), (2.5, f["hip"]), (3.2, f["waist"]), (3.62, f["chest"]), (4.0, 1.0)])
         ** 0.7
@@ -119,17 +129,116 @@ def move_body(p, rest, f):
     trunk_x = x * width
     leg_x = centre * (1 + (f["hip"] - 1) * 0.5 * ease(rz, 0.4, 2.0)) + (x - centre) * thick
     leg_x = np.where(ax < 0.045, np.minimum(leg_x, x), leg_x)
-    arm_x = joint * f["shoulder"] + (x - joint) * f["arm"]
+    wrist, tip = float(x[_wrist(rest)].mean()), float(x.max())
+    hand_size, reach = (tip - wrist) * f["hand"], (tip - joint) * f["arm"]
+    fore = (reach - hand_size) / (wrist - joint)  # what is left of the arm for upper arm and forearm
+    arm_x = joint * f["shoulder"] + np.where(
+        x < wrist, (x - joint) * fore, reach - hand_size + (x - wrist) * f["hand"]
+    )
     nx = trunk_x * (1 - leg) + leg_x * leg
     nx = nx * (1 - arm) + arm_x * arm
     ny = y * (depth * (1 - leg) + thick * leg)
-    hand = ease(ax, 1.70, 1.89)
-    fat = 1 + (f["upper_arm"] - 1) * arm * (1 - hand)
+    hand = ease(ax, 1.62, WRIST + 0.06)
+    fat = 1 + (f["upper_arm"] * (1 - hand) + f["hand"] * hand - 1) * arm
     line = float(z[(np.abs(ax - 1.0) < 0.06) & (rz > 3.7)].mean())
     ny = ny * (1 - arm) + y * fat * arm
     nz = z + (z - line) * (fat - 1) * arm
+    sole = 1 - ease(rz, 0.22, 0.5)
+    heel = float(y[(rz < 0.2)].max())
+    ny += sole * ((y - heel) * f["foot"] + heel - y)
+    nx = nx + sole * leg * (x - centre) * (f["foot"] - 1) * 0.8
+    nz = nz + sole * (z - ground) * (f["foot"] - 1) * 0.6
     nx[rest[:, 0] == 0] = 0
     return np.stack([nx * s, ny, nz], 1)
+
+
+def _table(rows, at, wide=0.05):
+    rows = np.asarray(rows, float)
+    fine = np.arange(rows[0, 0], rows[-1, 0] + 1e-6, 0.01)
+    k = np.exp(-(np.linspace(-2, 2, 2 * int(wide * 200) + 1) ** 2) / 2)
+    pad, out = len(k) // 2, []
+    for c in range(1, rows.shape[1]):
+        v = np.interp(fine, rows[:, 0], rows[:, c])
+        v = np.concatenate([2 * v[0] - v[pad:0:-1], v, 2 * v[-1] - v[-2 : -pad - 2 : -1]])
+        out.append(np.interp(at, fine, np.convolve(v, k / k.sum(), "valid")))
+    return out
+
+
+def _edges(value, station, mask, at):
+    """Lowest and highest value of the ring at every station."""
+    where = np.unique(np.round(station[mask], 2))
+    low, high = [], []
+    for w in where:
+        ring = value[mask & (np.abs(station - w) < 0.035)]
+        low.append(ring.min())
+        high.append(ring.max())
+    return np.interp(at, where, low), np.interp(at, where, high)
+
+
+def anatomy(p, rest, faces, form, wide):
+    """Give the limbs and trunk the sections of another kind of figure. Same points, another body."""
+    q = p.copy()
+    s = np.sign(rest[:, 0])
+    x, y, z = np.abs(p[:, 0]), p[:, 1], p[:, 2]
+    ax, rz = np.abs(rest[:, 0]), rest[:, 2]
+    nx, ny, nz = x.copy(), y.copy(), z.copy()
+    fit = lambda v, lo, hi, a, b: a + (v - lo) / np.maximum(hi - lo, 1e-6) * (b - a)  # noqa: E731
+
+    ground = z.min()
+    length = float(np.ptp(y[rz < 0.2]))
+    low = float(z[np.abs(rz - 0.36) < 0.08].mean())
+    top = float(z[(ax < 1e-3) & (rz < 2.6)].min())
+    want = ground + form["foot"] * length
+    nz = np.where(rz < 0.36, ground + (z - ground) * (want - ground) / (low - ground), z)
+    up = (rz >= 0.36) & (rz < 2.3) & (z < top)
+    nz = np.where(up, want + (z - low) * (top - want) / (top - low), nz)
+
+    thigh = 1 - ease(rz, 2.05, 2.4)
+    leg = ease(rz, 0.34, 0.5) * thigh
+    a, b, front, back = (v * wide for v in _table(form["leg"], np.clip(rz, 0.38, 2.25)))
+    mask = (rz > 0.33) & (rz < 2.28)
+    middle = float(x[rz < 0.2].min() + x[rz < 0.2].max()) / 2 + 0.05 * wide * ease(rz, 0.4, 2.1)
+    lx = fit(x, *_edges(x, rz, mask, rz), middle + a, middle + b)
+    lx = np.maximum(lx, 0.012 * wide)
+    ly = fit(y, *_edges(y, rz, mask, rz), front, back)
+
+    arm = ease(ax, 0.48, 0.70) * ease(rz, 3.5, 3.7)
+    trunk = (1 - thigh) * (1 - arm)
+    mask = (rz > 2.1) & (rz < 4.75) & (ax < np.where(rz < 3.6, 0.7, 0.5))
+    half, front, back = (v * wide for v in _table(form["trunk"], np.clip(rz, 2.13, 4.72)))
+    _, edge = _edges(x, rz, mask, rz)
+    tx = x / np.maximum(edge, 1e-6) * half
+    open_ = ease(rz, 3.6, 3.75) * (1 - ease(rz, 4.2, 4.3))
+    ty = fit(y, *_edges(y, rz, mask, rz), front, back)
+
+    mask = (ax > 0.44) & (ax < 1.95) & (rz > 3.68)
+    front, back, down, over = (v * wide for v in _table(form["arm"], np.clip(ax, 0.50, 1.92)))
+    line = float(z[(np.abs(ax - 1.3) < 0.1) & (rz > 3.7)].mean())
+    far = 1 - ease(ax, WRIST - 0.05, WRIST + 0.12)
+    ay = y + far * (fit(y, *_edges(y, ax, mask, ax), front, back) - y)
+    az = z + far * (fit(z, *_edges(z, ax, mask, ax), line + down, line + over) - z)
+
+    nx = nx + leg * (lx - x) + trunk * (1 - open_) * (tx - x)
+    ny = ny + leg * (ly - y) + trunk * (ty - y) + arm * (ay - y)
+    nz = nz + arm * (az - z)
+    nx[rest[:, 0] == 0] = 0
+    q = np.stack([nx * s, ny, nz], 1)
+
+    corner = q[faces]
+    flat = np.cross(corner[:, 2] - corner[:, 0], corner[:, 3] - corner[:, 1])
+    out = np.zeros_like(q)
+    for c in range(4):
+        np.add.at(out, faces[:, c], flat)
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+    near = np.stack([ax, rest[:, 1], rz], 1)
+    lift = np.zeros(len(q))
+    for one, two, size, much in form["under"]:
+        one, two = np.array(one), np.array(two)
+        t = np.clip(((near - one) @ (two - one)) / ((two - one) @ (two - one)), 0, 1)
+        lift += much * np.exp(-(((near - one - t[:, None] * (two - one)) ** 2).sum(1)) / size**2)
+    q += out * lift[:, None] * wide
+    q[rest[:, 0] == 0, 0] = 0
+    return q
 
 
 def move_head(p, f):

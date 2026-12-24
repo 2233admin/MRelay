@@ -1,0 +1,21 @@
+{
+ "label": "少女 6 头身",
+ "source": "米哈游类比例，用自己的素体变出来，不含米哈游的网格。头身比：https://www.bilibili.com/read/cv35814240/ ；头肩比：https://www.zhihu.com/question/649927550/answer/3443271358 ；躯干和腿 2:3：https://badbrain2077.github.io/10-草稿/原神素体学习/ ；其余按人体比例估计，没有出处",
+ "form": "tall",
+ "ratios": {
+  "heads": 6.0,
+  "head_height": 1.2,
+  "legs": 0.6,
+  "shoulder": 1.11,
+  "chest": 0.9,
+  "waist": 0.71,
+  "hip": 1.02,
+  "arm": 2.75,
+  "upper_arm": 0.25,
+  "thigh": 0.5,
+  "calf": 0.33,
+  "neck": 0.36,
+  "hand": 0.68,
+  "foot": 0.95
+ }
+}

@@ -1,0 +1,21 @@
+{
+ "label": "少年 6 头身",
+ "source": "米哈游类比例，用自己的素体变出来，不含米哈游的网格。头身比和躯干腿比例：https://badbrain2077.github.io/10-草稿/原神素体学习/ ；其余按人体比例估计，没有出处",
+ "form": "tall",
+ "ratios": {
+  "heads": 6.0,
+  "head_height": 1.2,
+  "legs": 0.59,
+  "shoulder": 1.36,
+  "chest": 1.08,
+  "waist": 0.86,
+  "hip": 0.97,
+  "arm": 2.8,
+  "upper_arm": 0.28,
+  "thigh": 0.5,
+  "calf": 0.35,
+  "neck": 0.42,
+  "hand": 0.74,
+  "foot": 1.02
+ }
+}
