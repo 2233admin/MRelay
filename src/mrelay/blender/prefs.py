@@ -9,6 +9,7 @@ from ..core import egress, procenv
 
 ROOT = __package__.rsplit(".", 1)[0]
 tier_listeners: list = []  # called when the permission tier changes
+session_root: Path | None = None  # project of an agent's own Blender, instead of the saved setting
 
 
 def _tier_changed(_self, _context):
@@ -154,7 +155,7 @@ def _items(text: str, sep: str = ",") -> list[str]:
 
 
 def project_root() -> Path:
-    path = Path(bpy.path.abspath(get().project_root)).expanduser().resolve()
+    path = session_root or Path(bpy.path.abspath(get().project_root)).expanduser().resolve()
     path.mkdir(parents=True, exist_ok=True)
     return path
 

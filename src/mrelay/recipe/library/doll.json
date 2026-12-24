@@ -1,0 +1,93 @@
+{
+ "name": "doll",
+ "kind": "character",
+ "about": "娃娃素体加一套发型",
+ "params": {
+  "length": {
+   "min": 0.3,
+   "max": 1.25,
+   "default": 1.0
+  },
+  "volume": {
+   "min": 0.98,
+   "max": 1.16,
+   "default": 1.0
+  },
+  "curl": {
+   "min": -0.35,
+   "max": 0.35,
+   "default": 0.0
+  },
+  "uneven": {
+   "min": 0.0,
+   "max": 1.2,
+   "default": 0.0
+  },
+  "seed": {
+   "min": 0,
+   "max": 9999,
+   "default": 0
+  },
+  "color": {
+   "choices": [
+    [
+     0.89,
+     0.22,
+     0.04
+    ],
+    [
+     0.05,
+     0.035,
+     0.03
+    ],
+    [
+     0.78,
+     0.58,
+     0.3
+    ],
+    [
+     0.62,
+     0.66,
+     0.75
+    ],
+    [
+     0.72,
+     0.22,
+     0.3
+    ],
+    [
+     0.07,
+     0.13,
+     0.3
+    ]
+   ],
+   "default": [
+    0.89,
+    0.22,
+    0.04
+   ]
+  }
+ },
+ "steps": [
+  {
+   "call": "character.base",
+   "args": {
+    "height": 1.0
+   }
+  },
+  {
+   "call": "character.hairstyle",
+   "args": {
+    "height": 1.0,
+    "length": "=length",
+    "volume": "=volume",
+    "curl": "=curl",
+    "uneven": "=uneven",
+    "seed": "=seed",
+    "red": "=color[0]",
+    "green": "=color[1]",
+    "blue": "=color[2]"
+   }
+  }
+ ]
+}

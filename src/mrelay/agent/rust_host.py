@@ -66,13 +66,6 @@ def client_config(project: Path) -> dict:
     return {"command": str(server), "args": [], "env": {"MRELAY_PROJECT": str(project)}}
 
 
-def _root() -> Path:
-    chosen = os.environ.get("MRELAY_PROJECT") if _launched else None
-    root = Path(chosen).expanduser().resolve() if chosen else prefs.project_root()
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
 def _tier() -> str:
     return "自动执行" if _launched else prefs.permission_tier()
 
@@ -88,7 +81,9 @@ def _call(name: str | None, arguments: str, query: str | None, read_only: bool):
             scene.view_layers[0].update()
             return fn()
 
-    gateway = Gateway(registry=REGISTRY, root=_root(), scope=scope, executor=execute, skills_root=SKILLS)
+    gateway = Gateway(
+        registry=REGISTRY, root=prefs.project_root(), scope=scope, executor=execute, skills_root=SKILLS
+    )
     if not name:
         reply = gateway._find(query or "")
     elif name not in {op.id for op in REGISTRY.all()}:
@@ -111,6 +106,10 @@ def refresh() -> None:
 def attach(bridge, launched: bool = True) -> None:
     global _bridge, _launched
     _bridge, _launched = bridge, launched
+    chosen = os.environ.get("MRELAY_PROJECT") if launched else None
+    if chosen:
+        prefs.session_root = Path(chosen).expanduser().resolve()
+        prefs.session_root.mkdir(parents=True, exist_ok=True)
     bridge.set_host(_call)
     refresh()
 

@@ -35,6 +35,10 @@ python tools/restore_assets.py <MRelayStudio 目录或 MRelay-0.2.0.zip>
 
 Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附带 Windows x64、Apple 芯片 Mac 和 Linux x64 的编译结果。
 
+## 程序化资产
+
+模型存成带参数的配方，一次生成一批不同的版本：`recipe.save`、`recipe.build`、`recipe.variants`。分道具、角色、场景三类，自带 `desk_lamp`、`doll`、`doll_dress`。做法见技能 [procedural-assets](src/mrelay/agent/skills/bundled/procedural-assets/SKILL.md) 和 [character-modeling](src/mrelay/agent/skills/bundled/character-modeling/SKILL.md)。
+
 ## 联网与数据
 
 - 默认不联网：不检查更新、不拉公告、不上传设备信息、不在云端保留生成图片，问题反馈默认不附带提示词与日志。

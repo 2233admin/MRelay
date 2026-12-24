@@ -350,6 +350,7 @@ MODULE_OF_PREFIX = {
     "model": "geometry",
     "builtin": "geometry",
     "character": "geometry",
+    "recipe": "geometry",
     "shots": "shots",
     "lighting": "lighting",
     "lookdev": "lookdev",

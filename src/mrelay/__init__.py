@@ -35,6 +35,7 @@ from .notify import ops as _notify_ops  # noqa: F401  registers operations
 from .project import drop as _drop
 from .project import library_ops as _library_ops
 from .project import ops as _project_ops  # noqa: F401  registers operations
+from .recipe import ops as _recipe_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
 from .scene import space_map as _space_map
 from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operations

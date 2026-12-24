@@ -30,6 +30,7 @@ EXPECTED = {
     "mesh-editing",
     "model-reveal",
     "node-graph-editing",
+    "procedural-assets",
     "product-rendering",
     "render-troubleshooting",
     "scene-health-check",
