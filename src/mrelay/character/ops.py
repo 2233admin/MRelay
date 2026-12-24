@@ -343,7 +343,9 @@ def _standard(ctx, v):
     points = _coords(body.data.vertices)
     size = np.ptp(_rest()[0][:, 2]) / np.ptp(points[:, 2])
     bones = {name: (head, tail) for name, _, head, tail in garment.skeleton(1.0)}
-    rows, found = standard.check(points * size, [tuple(f.vertices) for f in body.data.polygons], bones)
+    rows, found = standard.check(
+        points * size, [tuple(f.vertices) for f in body.data.polygons], bones, v["level"]
+    )
     short = [r["place"] for r in rows if not r["ok"]]
     text = "全部达标" if not short else f"不够：{'、'.join(short)}"
     return Result(True, text, {"rows": rows, "short": short, **found})
@@ -352,7 +354,7 @@ def _standard(ctx, v):
 def _library(ctx, v):
     """The user's own .blend files, kept on this machine only."""
     folder = prefs.project_root() / "references"
-    files = {p.stem: p for p in sorted(folder.glob("*.blend"))} if folder.is_dir() else {}
+    files = {p.stem: p for p in sorted(folder.rglob("*.blend"))} if folder.is_dir() else {}
     if not v["name"]:
         return Result(True, f"{len(files)} 个本地资产", {"assets": sorted(files), "folder": str(folder)})
     if v["name"] not in files:
@@ -1707,9 +1709,10 @@ REGISTRY.add(
     Operation(
         id="character.standard",
         label="布线对标准",
-        description="Check Doll.Body against the edge flow of a finished game body: points round each limb, rows across each joint, "
-        "hand density, share of quads, holes. Run it before asking the user to approve a base.",
-        params=(_LABEL,),
+        description="Check the edge flow of Doll.Body: points round each limb, rows across each joint, hand density, share of quads, "
+        "holes. `game` is the floor taken from a game model; `film` is the aim for our own bases. Passing is needed, not enough: "
+        "look at the smoothed shape too.",
+        params=(Param("level", "enum", "精度", default="film", choices=standard.LEVELS), _LABEL),
         run=_standard,
         effect="readonly",
     )

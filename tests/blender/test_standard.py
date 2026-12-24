@@ -17,6 +17,7 @@ def test_standard_is_the_same_at_any_size_and_sees_a_hole(run):
     run("character.base", height=6.84)
     first = run("character.standard")
     assert first.ok, first.message
+    assert set(run("character.standard", level="game").outputs["short"]) <= set(first.outputs["short"])
     body = bpy.data.objects["Doll.Body"]
     for v in body.data.vertices:
         v.co *= 0.25
@@ -39,6 +40,8 @@ def test_library_lists_and_loads_local_files(run, tmp_path):
     obj = bpy.data.objects.new("sleeve", mesh)
     bpy.data.libraries.write(str(tmp_path / "references" / "coat.blend"), {obj})
     bpy.data.objects.remove(obj)
+    (tmp_path / "references" / "coats").mkdir()
+    (tmp_path / "references" / "coat.blend").rename(tmp_path / "references" / "coats" / "coat.blend")
     assert run("character.library").outputs["assets"] == ["coat"]
     assert run("character.library", name="coat").outputs["objects"] == ["sleeve"]
     assert not run("character.library", name="../coat").ok
