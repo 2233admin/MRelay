@@ -47,7 +47,7 @@ KINDS: dict[str, tuple[Step, ...]] = {
              ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head"), signoff=True),
         Step("face", "眼睛和嘴", ("base",), "睫毛和眉用 character.plate，一件成形", ("Doll.*",),
              ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Shade*", "Doll.Accent*", "Doll.Lip"), signoff=True),
-        Step("hair", "头发", ("base", "face"), "character.hair，几大片，先画边线", ("Hair.*",), clear_of="base", signoff=True),
+        Step("hair", "头发", ("base", "face"), "按技能 hair-modeling：先整片大形，再切开，最后细分；character.hair_check 叠图查", ("Hair.*",), clear_of="base", signoff=True),
         Step("clothes", "衣服", ("base",), "character.garment，从内到外", clear_of="base", signoff=True),
         Step("extras", "鞋和配饰", ("base", "hair", "clothes"), "重复件只做一次", clear_of="base", signoff=True),
         Step("rig", "绑定", ("base", "face", "hair", "clothes", "extras"), "character.rig；模型全部点头以后才开始", ("*",),

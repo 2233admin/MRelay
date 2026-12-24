@@ -1,6 +1,8 @@
-"""Hair of the Q character as large one-piece parts, each given by its edge lines. Units of Q-Face-Contours.blend.
+"""Hair of the Q character: a few large pieces, whole at the root and broken up at the end. Units of Q-Face-Contours.blend.
 
-`pieces()` maps a name to the `piece` argument of the `character.hair` operation. Points are read off Q.png: 1 px = 0.01.
+`pieces()` maps a name to the `piece` argument of the `character.hair` operation. Every piece is given by its flow lines,
+read off Q.png (1 px = 0.01), and by how its end parts. Shape them with stage=form first, then cut, and subdivide last.
+Run this file to write the shipped hairstyle from it.
 """
 
 import json
@@ -10,21 +12,28 @@ from pathlib import Path
 CENTER = (0.0, 0.22, 5.5)
 MID, GROUND = 270, 731  # px of the center line and the soles in the front view
 
-# Hair outline taken from the traced sheet: height, half width, depth in front of and behind the center.
+# Hair outline read off the three views: height, half width, depth in front of and behind the center.
 SHELL = [
-    (7.0, 0.02, 0.02, 0.02), (6.9, 0.62, 0.36, 0.62), (6.7, 0.90, 0.64, 0.97), (6.4, 1.13, 0.98, 1.24), (6.0, 1.28, 1.27, 1.43),
-    (5.5, 1.34, 1.38, 1.48), (5.2, 1.36, 1.26, 1.48), (5.0, 1.38, 1.18, 1.48), (4.5, 1.40, 1.15, 1.5), (4.0, 1.48, 1.2, 1.56), (3.5, 1.64, 1.2, 1.7),
-    (3.0, 1.87, 1.2, 1.86), (2.5, 2.08, 1.2, 1.93), (2.0, 2.14, 1.2, 1.75),
+    (7.02, 0.26, -0.04, 0.40), (6.97, 0.50, 0.12, 0.58), (6.86, 0.76, 0.40, 0.84), (6.63, 0.99, 0.72, 1.07), (6.43, 1.13, 0.95, 1.23), (6.2, 1.25, 1.12, 1.35),
+    (5.9, 1.35, 1.25, 1.45), (5.5, 1.39, 1.32, 1.50), (5.0, 1.41, 1.26, 1.50), (4.6, 1.43, 1.20, 1.50), (4.2, 1.50, 1.20, 1.56), (3.8, 1.64, 1.2, 1.70),
+    (3.4, 1.84, 1.2, 1.86), (3.0, 2.04, 1.2, 1.97), (2.6, 2.18, 1.2, 2.02), (2.2, 2.20, 1.2, 1.97), (1.8, 2.10, 1.2, 1.84),
 ]  # fmt: skip
 
 
 def shell(z):
+    """Half width, front and back depth at a height, on a smooth curve through the rows."""
     rows = SHELL
     z = min(max(z, rows[-1][0]), rows[0][0])
-    for (z1, *a), (z0, *b) in zip(rows, rows[1:]):
-        if z >= z0:
-            t = (z - z0) / (z1 - z0)
-            return [q + (p - q) * t for p, q in zip(a, b)]
+    i = next(i for i in range(len(rows) - 1) if z >= rows[i + 1][0])
+    r = [rows[max(i - 1, 0)], rows[i], rows[i + 1], rows[min(i + 2, len(rows) - 1)]]
+    h = r[2][0] - r[1][0]
+    t = (z - r[1][0]) / h
+    out = []
+    for c in (1, 2, 3):
+        m = [(r[j + 1][c] - r[j - 1][c]) / (r[j + 1][0] - r[j - 1][0]) * h for j in (1, 2)]
+        p, q = r[1][c], r[2][c]
+        out.append(p * (1 + 2 * t) * (1 - t) ** 2 + m[0] * t * (1 - t) ** 2 + q * t * t * (3 - 2 * t) + m[1] * t * t * (t - 1))
+    return out
 
 
 def a(turn, z, off=0.0):
@@ -35,16 +44,51 @@ def a(turn, z, off=0.0):
     return [(w + off) * math.sin(t), CENTER[1] - (d + off) * math.cos(t), z]
 
 
+SKULL = json.loads((Path(__file__).parent / "skull.json").read_text("utf-8"))
+
+
+def beyond(x, y, z):
+    """How far a point stands off the head (eye sockets and ears closed), along the ray from the head's center."""
+    cx, cy, cz = SKULL["center"]
+    dx, dy, dz = abs(x - cx), y - cy, z - cz
+    r = math.sqrt(dx * dx + dy * dy + dz * dz) or 1e-6
+    g, step = SKULL["radius"], SKULL["step"]
+    p, q = math.degrees(math.acos(min(max(dz / r, -1), 1))) / step, math.degrees(math.atan2(dx, -dy)) / step
+    i, j = min(int(p), len(g) - 2), min(int(q), len(g[0]) - 2)
+    u, v = p - i, q - j
+    return r - ((g[i][j] * (1 - v) + g[i][j + 1] * v) * (1 - u) + (g[i + 1][j] * (1 - v) + g[i + 1][j + 1] * v) * u)
+
+
+def reach(place, gap):
+    """The far point of a ray, `place(0)` outside to `place(1)` inside, that stands `gap` off the head."""
+    lo, hi = 0.0, 1.0
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if beyond(*place(mid)) > gap else (lo, mid)
+    return place(hi)
+
+
+def gap(x):
+    """Hair stands off the forehead in the middle and lies close at the temples."""
+    return .05 + .20 * max(0.0, 1 - (abs(x) / .85) ** 2)
+
+
 def f(px, py, off=0.0):
-    """A point of the front view (sheet pixels) laid on the outline. The sides hug the head closer than an ellipse."""
+    """A point of the front view (sheet pixels) laid over the face, `off` farther out than `gap`."""
     x, z = (px + 0.5 - MID) * 0.01, (GROUND - py) * 0.01
-    w, d, _ = shell(z)
-    r = min(abs(x) / w, 0.985)
-    ease = lambda lo, hi: (lambda t: t * t * (3 - 2 * t))(min(max((r - lo) / (hi - lo), 0), 1))  # noqa: E731
-    return [x, CENTER[1] - (d + off) * (math.sqrt(1 - r * r) - 0.2 * ease(0.15, 0.6) * (1 - ease(0.75, 1))), z]
+    return reach(lambda t: (x, -2.5 + t * (2.5 + SKULL["center"][1]), z), gap(x) + off)
+
+
+def skin(turn, z, off=0.0):
+    """A point of the scalp: 0 front, 90 her left, 180 back."""
+    t, (cx, cy, _) = math.radians(turn), SKULL["center"]
+    return reach(lambda k: (cx + 2.5 * (1 - k) * math.sin(t), cy - 2.5 * (1 - k) * math.cos(t), z), off)
 
 
 LINES = {k: v["points"] for k, v in json.loads((Path(__file__).parent / "lines.json").read_text("utf-8"))["lines"].items()}
+
+
+LOCKS = {k["id"]: k for k in json.loads((Path(__file__).parent / "locks.json").read_text("utf-8"))["locks"]}
 
 
 def cut(name, count, lo=0.0, hi=1.0):
@@ -62,201 +106,235 @@ def cut(name, count, lo=0.0, hi=1.0):
     return out
 
 
-def on(points, off=0.0, fade=None):
-    """Traced points laid on the hair; `fade` is the offset at the last one."""
-    n = max(len(points) - 1, 1)
-    return [f(x, y, off if fade is None else off + (fade - off) * i / n) for i, (x, y) in enumerate(points)]
-
-
-HEAD = json.loads((Path(__file__).parent / "head.json").read_text("utf-8"))["front"]
-
-
-def clear(p, gap=0.07):
-    """Move a point forward until it is `gap` in front of the face."""
-    x, y, z = p
-    u, v = abs(x) / 0.05, (z - 4.3) / 0.05
-    i, j = int(v), int(u)
-    if not (0 <= i < len(HEAD) - 1 and j < len(HEAD[0]) - 1):
-        return p
-    near = [HEAD[i + a][j + b] for a in (0, 1) for b in (0, 1)]
-    if None in near or max(near) > 0.6:
-        return p
-    u, v = u - j, v - i
-    face = (near[0] * (1 - u) + near[1] * u) * (1 - v) + (near[2] * (1 - u) + near[3] * u) * v
-    return [x, min(y, face - gap), z]
-
-
-# Where the frame sheet lies in depth, read off the side view: sheet row, y of its front edge, y of its back edge.
-DEPTH = [(60, -.56, -.40), (75, -.60, -.24), (90, -.62, -.04), (110, -.62, .10), (140, -.58, .22), (180, -.52, .30), (210, -.52, .30), (235, -.58, .20), (255, -.64, .04), (275, -.60, -.14)]  # fmt: skip
-
-
-def wrap(points, t, off=0.0):
-    """Front view points with the depth of the side view; t: 0 front edge of the frame sheet, 1 its back edge."""
-    out = []
-    for x, y in points:
-        rows = [(DEPTH[0], DEPTH[0])] + list(zip(DEPTH, DEPTH[1:]))
-        a, b = next(((p, q) for p, q in rows if y <= q[0]), rows[-1])
-        k = min(max((y - a[0]) / max(b[0] - a[0], 1e-6), 0), 1)
-        front, back = a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k
-        side = 1 if x > MID else -1
-        deep = front + (back - front) * t**1.6
-        out.append(clear([(x + 0.5 - MID) * 0.01 + side * off, deep - off * (1 - t), (GROUND - y) * 0.01]))
-    return out
+def around(p, q, t):
+    """Between two points on a round path about the head's axis, not straight through the head."""
+    (r0, t0), (r1, t1) = ((math.hypot(x, y - CENTER[1]), math.atan2(x, CENTER[1] - y)) for x, y, _ in (p, q))
+    r, w = r0 + (r1 - r0) * t, t0 + (t1 - t0) * t
+    return [r * math.sin(w), CENTER[1] - r * math.cos(w), p[2] + (q[2] - p[2]) * t]
 
 
 def mix(p, q, t):
     return [[a + (b - a) * t for a, b in zip(u, v)] for u, v in zip(p, q, strict=True)]
 
 
-def clump(tip, left=(), right=(), **shape):
-    return {"left": list(left), "right": list(right), "tip": tip, **shape}
+def along(points, count=7, lo=0.0, hi=1.0):
+    """Even points on a smooth curve between two shares of its length; a share above 1 runs on past the tip."""
+    p = [points[0], *points, points[-1]]
+    dense = []
+    for i in range(1, len(p) - 2):
+        for k in range(12):
+            t = k / 12
+            dense.append([.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t**3) for a, b, c, d in zip(*p[i - 1 : i + 3])])
+    dense.append(list(points[-1]))
+    s = [0.0]
+    for q, r in zip(dense, dense[1:]):
+        s.append(s[-1] + math.dist(q, r))
+    out = []
+    for i in range(count):
+        want = s[-1] * (lo + (hi - lo) * i / (count - 1))
+        j = min(max(1, next((k for k, v in enumerate(s) if v >= want), len(s) - 1)), len(s) - 1)
+        t = (want - s[j - 1]) / max(s[j] - s[j - 1], 1e-9)
+        out.append([u + (v - u) * t for u, v in zip(dense[j - 1], dense[j])])
+    return out
+
+
+def lay(points, off=0.0, sink=.10):
+    """A flow line drawn in the front view, laid over the forehead; the root starts `sink` lower, under the arches."""
+    p = along(points, 9)
+    return [list(f(x, y, off - sink * max(0, 1 - i / 2))) for i, (x, y) in enumerate(p)]
+
+
+BACK, RIGHT = 1262, 1782  # px of the center line in the back view and of y = 0 in her right side view
+
+
+def bk(px, py, off=0.0):
+    """A point of the back view laid on the outline; one that lies wider than the outline pushes it out."""
+    x, z = (BACK - px) * 0.01, (GROUND - py) * 0.01
+    w, _, d = shell(z)
+    w = max(w + off, abs(x) / 0.97)
+    return [x, CENTER[1] + (d + off) * math.sqrt(1 - (x / w) ** 2), z]
+
+
+def sd(px, py, side, off=0.0):
+    """A point of her right side view laid on the outline of one side: 1 her left, -1 her right."""
+    y, z = (RIGHT - px) * 0.01, (GROUND - py) * 0.01
+    w, front, back = shell(z)
+    d = (back if y > CENTER[1] else front) + off
+    return [side * (w + off) * math.sqrt(max(0.0, 1 - min(1, abs(y - CENTER[1]) / d) ** 2)), y, z]
 
 
 def fringe():
-    """前片: two wings and two center clumps, one mesh, roots hidden under the arches; one strand crosses on top."""
-    o = -0.05
-    tuck = -0.13
-    under = lambda name, dx: [[x + dx * min(i / 2, 1), y + 1] for i, (x, y) in enumerate(cut(name, 6, 0.06, 0.62))]  # noqa: E731
-    lines = [
-        on(under("arch.R", -5), tuck),
-        on([(261, 68), *cut("fringe.a", 5)], -.07, o),
-        on([(266, 68), (264, 90), (262, 120), (265, 155), (270, 188)], .0, .02),
-        on([(270, 68), *cut("fringe.d", 5), (301, 139)], -.07, o),
-        on(under("arch.L", 5), tuck),
+    """刘海: three pieces and a tuft. The wings sweep back to the outer corners of the eyes; the middle one lies on top and forks."""
+    tip = lambda width, length, flick=0, lift=0: {"width": width, "length": length, "flick": flick, "lift": lift}  # noqa: E731
+    wing_r = [
+        [(250, 71), (228, 80), (206, 101), (187, 132), (178, 165), (184, 196), (197, 207)],
+        [(256, 71), (236, 88), (217, 118), (206, 152), (202, 182), (200, 207)],
+        [(262, 73), (249, 93), (237, 127), (228, 158), (217, 184), (203, 207)],
     ]  # fmt: skip
-    clumps = [
-        clump(f(203, 204.5, -.12), on([(183, 180), (189, 196)], tuck), on(cut("fringe.a.left", 4, .2, .85), o, -.1)),
-        clump(f(265, 226, -.03), on(cut("fringe.a.right", 5, .15, .9), o, -.03), on([(271, 203), (270, 215)], o)),
-        clump(f(286, 225, -.0), on(cut("fringe.c", 3, .15, .85), o + .03, .0), on(cut("fringe.d.left", 5, .15, .92), o, -.01)),
-        clump(f(348, 201, -.12), on(cut("fringe.d.right", 4, .2, .88), o, -.1), on([(350, 178), (351, 190)], tuck)),
+    middle = [
+        [(256, 72), (242, 94), (231, 126), (228, 158), (233, 190), (248, 217)],
+        [(262, 71), (256, 96), (250, 128), (249, 160), (253, 194), (262, 225)],
+        [(269, 71), (274, 96), (277, 128), (278, 160), (279, 194), (280, 226)],
+        [(275, 72), (288, 95), (298, 126), (302, 156), (301, 188), (291, 218)],
     ]  # fmt: skip
-    b = cut("fringe.b", 7)
-    strand = {
-        "lines": [on([(258, 72), *b[:5]], -.12, .10), on([(261, 71), *[(x + 7 - i * .5, y - 2) for i, (x, y) in enumerate(b[:5])]], -.12, .10)],
-        "clumps": [clump(f(279, 195, .06), on(b[5:6], .09), on([(b[5][0] + 4, b[5][1] - 3)], .09))],
-    }  # fmt: skip
-    return {"sheets": [{"lines": lines, "clumps": clumps}, strand], "ridge": .09, "carve": .08, "sink": .04, "weld": False}
+    wing_l = [
+        [(270, 73), (283, 94), (295, 120), (303, 143), (322, 176), (349, 203)],
+        [(277, 71), (300, 90), (320, 120), (332, 152), (342, 180), (352, 203)],
+        [(284, 71), (306, 80), (328, 101), (347, 132), (357, 165), (360, 190), (355, 203)],
+    ]  # fmt: skip
+    # In the side view this tuft springs up from the parting before it lies down.
+    spring = lambda p: [list(f(x, y, o)) for (x, y), o in zip(along(p, 9), (-.10, .10, .20, .22, .19, .15, .12, .10, .08))]  # noqa: E731
+    tuft = [[(254, 76), (244, 104), (243, 138), (253, 170), (274, 195)], [(261, 76), (252, 104), (251, 138), (262, 170), (284, 200)]]
+    return {"panels": [
+        {"guides": [lay(p) for p in wing_r], "tips": [tip(1, 1, -.35)], "splits": [], "taper": 2.4},
+        {"guides": [lay(p) for p in wing_l], "tips": [tip(1, 1, .35)], "splits": [], "taper": 2.4},
+        {"guides": [lay(p, .04) for p in middle], "splits": [.82, .74, .84], "lift": .03, "curl": .06, "ridge": .07, "fade": .25, "depth": .025, "taper": 1.9,
+         "tips": [tip(.8, .93, -.2), tip(1.2, 1.0, .35, .5), tip(1.3, 1.0, .1, .3), tip(.75, .91, -.15)]},
+        {"guides": [spring(p) for p in tuft], "tips": [tip(.8, .9, -.3), tip(1.0, 1.0, .2, .6)], "splits": [.62], "thickness": .035, "ridge": .2},
+    ], "rows": 26, "ridge": .10, "crest": .5, "thickness": .045}  # fmt: skip
+
+
+# Back edge of the side fringe on her right: x and z off the front view (sheet.R), y off the side view (side.lock.back).
+TEMPLE = [(.012, -.30, 6.84), (-.24, -.20, 6.92), (-.55, -.05, 6.78), (-.91, .10, 6.39), (-1.10, .22, 6.05), (-1.22, .30, 5.70), (-1.27, .33, 5.35), (-1.26, .30, 5.06), (-1.19, .22, 4.84), (-1.08, .05, 4.65), (-.98, -.10, 4.54), (-.86, -.25, 4.50)]  # fmt: skip
 
 
 def middle():
-    """中片: the two broad sheets that frame the face, welded at the parting; their ends curl in to the cheeks."""
-    root = lambda y, z: [0.0, y, z]  # noqa: E731
-    roots = [root(-.50, 6.59), root(-.46, 6.64), root(-.41, 6.69), root(-.36, 6.74)]
-    o = .02
-    ra, rb = cut("arch.R", 9, .05, .72), cut("sheet.R", 9, .04, .76)
-    right = {
-        "lines": [[r, *wrap(mix(ra, rb, t), t, o)] for r, t in zip(roots, (0, .36, .7, 1))],
-        "clumps": [
-            clump(wrap([(206, 249)], 0.18)[0], wrap(cut("arch.R", 4, .78, .96), 0), wrap([(180, 222), (191, 241)], 0.36)),
-            clump(wrap([(213, 260)], 0.53)[0], wrap([(174, 222), (185, 245), (198, 257)], 0.36), wrap([(163, 226), (176, 252), (193, 262)], 0.7)),
-            clump(wrap([(203, 277)], 0.85)[0], wrap([(158, 226), (170, 252), (188, 268)], 0.7), wrap([(146, 226), *cut("lock.R.low", 4, 0, .8)], 1)),
-        ],
-    }  # fmt: skip
-    la = cut("arch.L", 9, .05, .92)
-    back = [*cut("sheet.L", 5, .04, 1), (360, 116), (368, 138), (374, 162), (377, 186)]
-    left = {
-        "lines": [[r, *wrap(mix(la, back, t), t, o)] for r, t in zip((roots[0], roots[1], roots[2], roots[3]), (0, .36, .7, 1))],
-        "clumps": [
-            clump(wrap([(328, 251)], 0.18)[0], wrap([(349, 210), *cut("lock.L.tip1", 3, .1, .8)], 0), wrap([(354, 212), (350, 232), (340, 247)], 0.36)),
-            clump(wrap([(330, 259)], 0.53)[0], wrap([(358, 212), (352, 236), (342, 251)], 0.36), wrap([(364, 214), (357, 240), (345, 257)], 0.7)),
-            clump(wrap([(331, 268)], 0.85)[0], wrap([(367, 214), (360, 242), (347, 260)], 0.7), wrap(cut("lock.L.back", 4, .3, .9), 1)),
-        ],
-    }  # fmt: skip
-    return {"sheets": [right, left], "rows": 22, "ridge": .05, "carve": 0, "sink": .02}
+    """侧刘海: one small group on each side. Its front edge stops at the corner of the eye, its back edge before the ear; three points curl forward."""
+    panels = []
+    for s, arch in ((-1, "arch.R"), (1, "arch.L")):
+        edge = [(x + (8 if s > 0 else -8) * min(1, max(0, (y - 90) / 60)), y) for x, y in cut(arch, 9, .03, .80 if s < 0 else .97)]
+        ends = [(176, 214), (181, 234), (194, 254)] if s < 0 else [(362, 214), (357, 234), (344, 254)]
+        inner = [[-.012 * s, -.46, 6.62], *[list(f(x, y, .065)) for x, y in edge[1:]], *[list(f(x, y, .04)) for x, y in ends]]
+        outer = [[-s * x, y, z] for x, y, z in TEMPLE]
+        p, q = along(inner, 11), along(outer, 11)
+        half = [around(u, v, .5) for u, v in zip(p, q)]
+        half[-3:] = [[s * 1.10, -.12, 4.99], [s * .99, -.27, 4.74], [s * .78, -.42, 4.57]]
+        guides = [p, half, q]
+        tips = [{"width": .75, "length": .96, "flick": -.5 * s}, {"width": 1.35, "length": 1.0, "flick": -.45 * s, "lift": .5}, {"width": .5, "length": .97, "flick": -.6 * s}]
+        splits = [.80, .85]
+        panels.append({"guides": guides[::s], "tips": tips[::s], "splits": splits[::s], "taper": 1.9, "thickness": .06, "fade": .2, "depth": .03})
+    return {"panels": panels, "rows": 28, "ridge": .08, "crest": .4}
+
+
+def scalp():
+    """贴头皮的一层: a plain cap up to the hairline, so no skin shows in any gap, and hair combed back over each ear."""
+    hem = [(0, 6.40), (25, 6.32), (48, 6.05), (66, 5.62), (80, 5.40), (95, 5.36), (110, 5.30), (120, 5.0), (132, 4.72), (156, 4.62), (180, 4.60)]
+    panels = []
+    for s in (-1, 1):
+        cap = [[skin(s * t, 6.78, .015), *[skin(s * t, 6.74 + (z - 6.74) * k, .02) for k in (.25, .5, .75, 1)]] for t, z in hem]
+        panels.append({"guides": cap[::s], "whole": True, "thickness": .03})
+        rows = [
+            [(74, 5.50), (84, 5.44), (94, 5.40), (104, 5.34), (113, 5.18), (120, 4.94), (126, 4.66)],
+            [(74, 5.78), (85, 5.71), (96, 5.62), (108, 5.48), (119, 5.24), (127, 4.96), (133, 4.66)],
+            [(74, 6.08), (87, 5.99), (100, 5.86), (113, 5.64), (125, 5.34), (134, 5.0), (140, 4.66)],
+        ]  # fmt: skip
+        comb = [[skin(s * t, z, (.02, .07, .10, .11, .10, .08, .05)[i]) for i, (t, z) in enumerate(row)] for row in rows]
+        panels.append({"guides": comb[::-s], "tips": [{"width": w} for w in (1, .8, 1.1, .8)], "splits": [.8, .8, .8], "seams": {"1": [.05, 1], "2": [.05, 1], "3": [.05, 1]}, "ridge": .14, "thickness": .04})
+    return {"panels": panels, "rows": 16, "crest": .5}
 
 
 def side():
-    """侧片: the layer behind the face frame, from the parting down to the long locks; her left ear stays free."""
-    sheets = []
+    """鬓发: one slim piece on each side, rooted under the face frame, falling in front of the ear and the shoulder."""
+    panels = []
     for s in (-1, 1):
-        ear = s > 0
-        t = lambda d: s * d  # noqa: E731
-        root = lambda y, z: [0.0, y, z]  # noqa: E731
-        part = [root(-.36, 6.74), root(-.10, 6.88), root(.20, 6.96), root(.42, 6.97)]
-        edge = [(x if s < 0 else 2 * MID - x, y) for x, y in mix(cut("arch.R", 7, .05, .72), cut("sheet.R", 7, .04, .76), .72)]
-        top = [(x if s < 0 else 2 * MID - x, y) for x, y in cut("outline.R", 8, .08, .78)]
-        high = lambda y, d=0: [[(x + .5 - MID) * .01, y, (GROUND - py) * .01 - d] for x, py in top]  # noqa: E731
-        lines = [
-            [part[0], *wrap(edge, .72, -.06)],
-            [part[1], *[[p[0] * .97, p[1], p[2]] for p in high(.06, .10)[:6]], a(t(96), 6.0, -.08), a(t(99 if ear else 96), 5.7, -.10), a(t(101 if ear else 95), 5.5 if ear else 5.0, -.10)],
-            [part[2], *high(.25, .015), a(t(104 if ear else 98), 5.6, -.01), a(t(119 if ear else 106), 5.0, -.01), a(t(118 if ear else 104), 4.1, .0), a(t(108 if ear else 99), 3.3, .04)],
-            [part[3], *[[p[0] * .86, p[1] + .33 * k / 7, p[2]] for k, p in enumerate(high(.52, .02))][:6], a(t(128), 6.1, -.01), a(t(137 if ear else 130), 5.0, -.01), a(t(133 if ear else 127), 4.1, .0), a(t(126 if ear else 121), 3.3, .04)],
+        flow = [
+            [(.98, .06, 5.4), (1.03, .06, 5.0), (1.05, .04, 4.7), (1.02, -.06, 4.35), (.97, -.18, 3.9), (.97, -.24, 3.5), (.92, -.20, 3.1), (.80, -.12, 2.84)],
+            [(1.03, .22, 5.4), (1.10, .24, 5.0), (1.13, .22, 4.7), (1.13, .12, 4.35), (1.12, -.02, 3.9), (1.15, -.10, 3.5), (1.10, -.08, 3.05), (.98, -.02, 2.72)],
         ]  # fmt: skip
-        sweep = [a(t(106), 5.36, -.02), a(t(114), 5.12, .0), a(t(117), 4.6, .02), a(t(110), 3.9, .04), a(t(98), 3.1, .05), a(t(91), 2.4, .05)] if ear else [
-            a(t(84), 4.5, .0), a(t(85), 3.8, .03), a(t(85), 3.1, .05), a(t(83), 2.4, .05)]  # fmt: skip
-        clumps = [
-            clump(a(t(50), 2.35, -.1), [a(t(80), 4.7, -.10), a(t(72), 3.7, .0), a(t(61), 2.9, .0)], [a(t(94), 5.0, -.08), a(t(83), 4.2, .0), a(t(76), 3.4, .05), a(t(65), 2.7, .0)]),
-            clump(a(t(76), 1.82, -.35), sweep + [a(t(84), 1.95, -.05)], [a(t(101 if ear else 95), 2.5, .10), a(t(93 if ear else 90), 1.98, .06), a(t(84), 1.78, -.12)]),
-            clump(a(t(98), 1.80, -.32), [a(t(103 if ear else 100), 2.6, .10), a(t(104), 2.05, .02)], [a(t(119), 2.5, .10), a(t(114), 1.98, .06), a(t(106), 1.78, -.1)]),
-        ]  # fmt: skip
-        sheets.append({"lines": lines, "clumps": clumps})
-    return {"sheets": sheets, "rows": 24, "ridge": .07, "carve": .1, "sink": .05}
+        panels.append({"guides": [[[s * x, y, z] for x, y, z in p] for p in flow][::s], "groups": [2, 1], "deep": .45, "shallow": .7, "uneven": .8, "flick": .3, "seed": 2, "thickness": .05, "ridge": .2})
+    return {"panels": panels, "rows": 28, "crest": .5}
 
 
-def fan(turns, z, off, drift, notches, tips, root, carve=None):
-    lines = []
-    for turn, notch in zip(turns, notches, strict=True):
-        pull = lambda k: 180 + (turn - 180) * (1 - drift * k)  # noqa: B023, E731
-        path = [root(turn)] + [a(turn, h, off) for h in z if h > notch + .3]
-        lines.append(path + [a(pull(1), notch, off + .03)])
-    clumps = []
-    for i, (turn, end, out) in enumerate(tips):
-        l, r = lines[i][-1], lines[i + 1][-1]
-        side = []
-        for p in (l, r):
-            at = math.degrees(math.atan2(p[0], CENTER[1] - p[1])) % 360
-            side.append([a(at + (turn - at) * k, p[2] + (end - p[2]) * h, off + .03 + (out + .06 - off) * g) for k, h, g in ((.1, .3, .4), (.3, .58, .8), (.66, .85, 1))])
-        clumps.append(clump(a(turn, end, out), *side, **({"carve": carve[i]} if carve else {})))
-    return lines, clumps
+# J ends set onto the back pieces, after Q.png: points above the traced branch, offset, tips. The root is sunk in the piece.
+JAYS = {
+    "B4a": ([(1330, 190), (1336, 245)], .09, 2), "B4b": ([(1346, 230), (1345, 285)], .05, 1),
+    "B3b": ([(1214, 210), (1216, 262)], .05, 1), "B2b": ([(1176, 215), (1167, 280)], .05, 2), "B5b": ([(1362, 215), (1373, 280)], .05, 2),
+}  # fmt: skip
+
+
+def jays():
+    out = []
+    for id, (head, off, tips) in JAYS.items():
+        k = LOCKS[id]
+        p = along([*head, *k["line"][1:]], 10)
+        path = [bk(x, y, off - .13 * max(0, 1 - i / 4) ** 1.5 - .16 * max(0, (i - 6) / 3) ** 1.5) for i, (x, y) in enumerate(p)]
+        out.append({"id": id, "path": path, "width": k["width"] * .0135, "ridge": .14, "crest": .6, "root": .45, "rise": .4, "taper": 2.2, "tips": tips, "fork": .72, "thickness": .05, "rows": 18})
+    return out
 
 
 def back():
-    """后片: the crown to the crossing ends, one mesh."""
-    turns = [114, 124, 145, 155, 180, 190, 214, 225, 246]
-    root = lambda t: [.24 * math.sin(math.radians(t)), .36 - .2 * math.cos(math.radians(t)), 6.95]  # noqa: E731
-    tips = [(118, 2.42, .18), (133, 2.62, .24), (150, 3.0, .16), (186, 3.12, .24), (174, 3.3, .14), (212, 3.0, .18), (229, 2.6, .24), (243, 2.38, .18)]
-    lines, clumps = fan(turns, (6.72, 6.2, 5.5, 4.8), .0, .16, [3.9, 4.0, 3.9, 4.5, 4.4, 4.6, 4.0, 4.1, 3.9], tips, root, [0, .4, 0, .3, 0, .4, 0, .3])
-    return {"lines": lines, "clumps": clumps, "rows": 22, "ridge": .08, "carve": .14}
+    """后发: two pieces from the parting to the hem; at the waist her right one crosses over the left one."""
+    def flow(root, up, down, off=0.0, end=-.30, tuck=.04):
+        """Root, then up to the waist, then the ends; `off` from the outline is reached at the waist, `end` at the tip."""
+        n, m = len(up), len(down) - 1
+        out = [root]
+        for i, q in enumerate(up):
+            o = off * (i + 1) / n
+            out.append(bk(*q, o) if len(q) == 2 else sd(*q, o - tuck * max(0, 1 - i / n)))
+        for i, q in enumerate(down):
+            o = off + (end - off) * max(0, (i - m + 2) / 2)
+            out.append(bk(*q, o) if len(q) == 2 else [(BACK - q[0]) * .01, q[2], (GROUND - q[1]) * .01])
+        return out
 
-
-def back_top():
-    """后片上层: a second short sheet over the middle whose ends cross into the V."""
-    root = lambda t: [.26 * math.sin(math.radians(t)), .40 - .2 * math.cos(math.radians(t)), 6.96]  # noqa: E731
-    tips = [(193, 2.72, .2), (199, 3.35, .3), (164, 3.2, .34), (166, 2.62, .24)]
-    lines, clumps = fan([133, 152, 178, 205, 229], (6.72, 6.2, 5.5, 4.9), .02, .3, [4.2, 4.3, 4.75, 4.2, 4.1], tips, root, [.3, 0, 0, .35])
-    return {"lines": lines, "clumps": clumps, "rows": 22, "ridge": .07, "carve": .12, "thickness": .07}
+    ear = [(1792, 62), (1782, 98), (1762, 140), (1743, 176), (1730, 212), (1724, 256)]
+    s1 = [(1778, 34), (1760, 60), (1738, 92), (1718, 140), (1703, 200), (1694, 270)]
+    near = lambda s, p: [(x, y, s) for x, y in p]  # noqa: E731
+    left = [
+        flow([-.012, -.16, 6.80], near(1, ear), [(1126, 330, 0.7), (1106, 385, 0.8), (1094, 433, 0.9), (1100, 471, 0.96), (1118, 492, 0.80)], tuck=.24),
+        flow([-.012, .05, 6.88], near(1, s1), [(1117, 335, 1.06), (1071, 405, 1.24), (1040, 469, 1.38), (1055, 519, 1.42), (1082, 540, 1.18)]),
+        flow([-.012, .30, 6.92], [(1240, 30), (1218, 47), (1200, 74), (1168, 125), (1158, 187), (1156, 250)], [(1151, 325), (1118, 392), (1106, 453), (1122, 501), (1152, 518)]),
+        flow([-.012, .44, 6.93], [(1251, 34), (1242, 62), (1227, 97), (1213, 145), (1207, 200), (1205, 270)], [(1198, 325), (1186, 390), (1188, 441), (1210, 477), (1242, 488)]),
+        flow([-.012, .49, 6.98], [(1262, 64), (1252, 95), (1247, 145), (1244, 200), (1242, 260)], [(1240, 315), (1250, 371), (1274, 415), (1306, 438)], -.02),
+        flow([-.012, .50, 6.98], [(1275, 62), (1282, 90), (1284, 130), (1284, 180), (1282, 240)], [(1286, 300), (1308, 353), (1334, 395), (1360, 414)], -.06),
+    ]  # fmt: skip
+    right = [
+        flow([.012, .50, 6.98], [(1267, 62), (1274, 90), (1276, 130), (1275, 180), (1272, 240)], [(1266, 300), (1252, 353), (1236, 399), (1214, 428)], .03, .07),
+        flow([.012, .49, 6.98], [(1282, 64), (1294, 95), (1304, 145), (1308, 200), (1308, 260)], [(1306, 315), (1296, 378), (1278, 427), (1250, 452)], .02, .04),
+        flow([.012, .44, 6.93], [(1273, 34), (1290, 62), (1318, 92), (1335, 140), (1341, 200), (1343, 270)], [(1348, 325), (1356, 390), (1350, 443), (1330, 481), (1302, 494)]),
+        flow([.012, .30, 6.92], [(1284, 30), (1308, 47), (1341, 78), (1368, 135), (1377, 207), (1378, 265)], [(1384, 325), (1414, 392), (1420, 453), (1404, 499), (1374, 514)]),
+        flow([.012, .05, 6.88], near(-1, s1), [(1407, 335, 1.06), (1450, 405, 1.24), (1480, 471, 1.38), (1470, 521, 1.42), (1441, 542, 1.18)]),
+        flow([.012, -.16, 6.80], near(-1, ear), [(1398, 330, 0.7), (1418, 385, 0.8), (1430, 433, 0.9), (1424, 471, 0.96), (1406, 492, 0.80)], tuck=.24),
+    ]  # fmt: skip
+    how = {"deep": .56, "shallow": .73, "uneven": .85, "thickness": .08, "curl": .10, "lift": .10, "taper": 2.1, "flick": .2}
+    return {"panels": [
+        {"guides": left, "groups": [2, 3, 3, 3], "seams": {"2": [.05, 1], "5": [.05, 1], "8": [.05, 1]}, "lean": .7, "seed": 5, **how},
+        {"guides": right, "groups": [3, 3, 3, 2], "seams": {"3": [.05, -1], "6": [.05, -1], "9": [.05, -1]}, "lean": -.7, "seed": 9, **how},
+    ], "locks": jays(), "rows": 44, "ridge": .11, "crest": .5}  # fmt: skip
 
 
 def under():
-    """后片下层: the long curled ends below the back piece."""
-    turns = [118, 125, 141, 149, 166, 176, 194, 202, 219, 227, 243, 251, 264]
-    tips = [(102, 1.72, .1), (116, 1.9, .2), (124, 2.12, .06), (138, 2.42, .16), (150, 2.85, .0), (166, 3.15, .1), (194, 3.12, .0), (208, 2.8, .1), (222, 2.4, .06), (235, 2.1, .18), (246, 1.86, .04), (268, 1.72, .1)]
-    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.1, .0, [3.2, 3.4, 3.1, 3.7, 3.6, 4.0, 4.1, 4.0, 3.6, 3.6, 3.1, 3.3, 3.2], tips, lambda t: a(t, 5.5, -.16), [.3, 0] * 6)
-    return {"lines": lines, "clumps": clumps, "rows": 18, "ridge": .2, "carve": .25}
-
-
-def inner():
-    """内片: closes the nape."""
-    turns = [122, 142, 161, 180, 208, 236, 264]
-    tips = [(128, 2.8, -.4), (150, 3.1, -.4), (166, 3.25, -.4), (194, 3.25, -.4), (222, 3.1, -.4), (252, 2.8, -.4)]
-    lines, clumps = fan(turns, (5.0, 4.3, 3.7), -.4, .0, [3.5] * 7, tips, lambda t: a(t, 5.6, -.4))
-    return {"lines": lines, "clumps": clumps, "rows": 12, "ridge": .06, "carve": 0}
+    """里层: a wide piece inside the long hair that fills the gaps between the ends, and one that closes the nape."""
+    hem = lambda t: 2.0 + .85 * max(0, 1 - abs(t - 180) / 58) ** 1.2  # noqa: E731
+    guides = []
+    for t in (103, 126, 152, 180, 208, 234, 257):
+        z, turn = hem(t), (180 - t) * .10
+        top = 5.2 if abs(t - 180) < 60 else 4.72  # the ear stays free
+        guides.append([a(t, top, -.22), a(t, 4.45, -.20), a(t, 3.7, -.17), *[a(t + turn * k, 3.7 + (z - 3.7) * h, o) for k, h, o in ((0, .45, -.12), (.3, .8, -.10), (1, 1, -.30))]])
+    nape = [[a(t, 5.2 if abs(t - 180) < 60 else 4.68, -.24), a(t, 4.5, -.36), a(t, 3.8, -.44), a(t, 3.0, -.5)] for t in (100, 138, 180, 222, 260)]
+    return {"panels": [
+        {"guides": guides[::1], "groups": [3, 4, 3, 4, 3], "deep": .55, "shallow": .74, "uneven": .7, "seed": 2, "flick": -.2, "thickness": .06},
+        {"guides": nape, "groups": [2, 2, 2], "deep": .85, "shallow": .9, "thickness": .05},
+    ], "rows": 26, "ridge": .13, "crest": .5}  # fmt: skip
 
 
 def loose():
-    """飘丝: a few rings at the sides, two sheets of slim clumps rooted under the middle piece."""
-    sheets = []
-    for s in (-1, 1):
-        t = lambda d, s=s: s * (d + 18 * (s > 0))  # noqa: E731
-        base = [a(t(101), 5.0, -.12), a(t(105), 5.05, -.12), a(t(110), 5.0, -.12)]
-        lines = [[base[0], a(t(96), 4.4, .06), a(t(90), 3.9, .22)], [base[1], a(t(101), 4.45, .05), a(t(98), 4.15, .1)], [base[2], a(t(108), 4.4, .06), a(t(107), 3.8, .2)]]
-        clumps = [
-            clump(a(t(76), 2.5, -.2), [a(t(82), 3.4, .32), a(t(80), 2.9, .28)], [a(t(86), 3.45, .36), a(t(85), 2.85, .34), a(t(81), 2.55, .1)]),
-            clump(a(t(90), 2.2, .0), [a(t(97), 3.5, .3), a(t(98), 2.8, .36), a(t(95), 2.4, .24)], [a(t(102), 3.4, .34), a(t(103), 2.8, .4), a(t(99), 2.3, .26)]),
-        ]
-        sheets.append({"lines": lines, "clumps": clumps})
-    return {"sheets": sheets, "rows": 18, "ridge": .3, "carve": 0, "thickness": .05, "weld": False}
+    """飘丝: a few thin strands, last. Beside the outline their depth cannot be read off the back view, so it is given: y at the root, y at the tip."""
+    out = []
+    for name, y0, y1 in (("W1", .95, 1.10), ("W2", 1.10, 1.20), ("W3", 1.15, 1.45), ("W4", 1.15, 1.45)):
+        k = LOCKS[name]
+        p = along(k["line"], 9)
+        path = [[(BACK - x) * .01 * (1 - .10 * max(0, 1 - i / 1.2)), y0 + (y1 - y0) * i / 8, (GROUND - y) * .01] for i, (x, y) in enumerate(p)]
+        out.append({"id": name, "path": path, "width": k["width"] * .0065, "ridge": .22, "thickness": .03, "root": .15, "rows": 14})
+    return {"locks": out}
 
 
 def pieces():
-    return {"Hair.Front": fringe(), "Hair.Middle": middle(), "Hair.Side": side(), "Hair.Back": back(), "Hair.BackTop": back_top(), "Hair.BackUnder": under(), "Hair.Inner": inner(), "Hair.Loose": loose()}
+    return {"Hair.Front": fringe(), "Hair.Middle": middle(), "Hair.Scalp": scalp(), "Hair.Side": side(), "Hair.Back": back(), "Hair.Under": under(), "Hair.Loose": loose()}
+
+
+if __name__ == "__main__":
+    out = Path(__file__).parents[2] / "src/mrelay/character/assets/hair/long_parted.json"
+    old = json.loads(out.read_text("utf-8"))
+    tidy = lambda x: round(x, 4) if isinstance(x, float) else [tidy(i) for i in x] if isinstance(x, (list, tuple)) else {k: tidy(v) for k, v in x.items()} if isinstance(x, dict) else x  # noqa: E731
+    style = {**old, "colors": {"Hair.Under": 0.6}, "pieces": tidy(pieces())}
+    out.write_text(json.dumps(style, ensure_ascii=False) + "\n", "utf-8")

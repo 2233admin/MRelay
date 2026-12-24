@@ -17,6 +17,7 @@ EXPECTED = {
     "animation-keyframes",
     "blender-scripting-guidelines",
     "character-modeling",
+    "hair-modeling",
     "computer-use",
     "create-agent-content",
     "create-command-set",
