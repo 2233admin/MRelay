@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
-import os, sys, hashlib, base64, tempfile
+import os, sys, hashlib, base64, tempfile, platform
 from pathlib import Path
 
 NAME = 'MRelay Rust 0.5.7'
 ROOT = Path(__file__).parent / 'native'
+MAC_ARM = sys.platform == 'darwin' and platform.machine() == 'arm64'
 EXE = ROOT / 'rust-blender-mcp.exe'
 bridge = None
 presets = [
@@ -43,15 +44,67 @@ def shortcuts(write, selected):
             {'op':'object','args':{'action':'create','kind':kind,'location':[x,0,1]}}
             for kind,x in [('cube',-2),('sphere',2)]]}
 
+
+def _mac_bridge():
+    # Blender owns this bridge. Never put it in our stop() slot.
+    for name in tuple(sys.modules):
+        if not (name.startswith('bl_ext.') and name.endswith('.rust_blender_mcp.bmcp_bridge')):
+            continue
+        mod = sys.modules.get(name)
+        if getattr(mod, '__version__', None) != '0.5.7':
+            continue
+        path = getattr(mod, '__file__', None)
+        connections = getattr(mod, 'connection_count', None)
+        if not path or not callable(connections):
+            continue
+        try:
+            if connections() is not None and Path(path).is_file():
+                return Path(path)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            # The extension may be unloading while the panel redraws.
+            continue
+    raise ValueError('请启用 Blender MCP (Rust) 0.5.7 扩展')
+
+
+def _components():
+    if MAC_ARM:
+        configured = os.environ.get('MRELAY_RUST_BIN', '').strip()
+        exe = Path(configured) if configured else (
+            Path.home() / 'Library/Application Support/rust-blender-mcp/bin/rust-blender-mcp')
+        if not exe.is_absolute() or not exe.is_file() or not os.access(exe, os.X_OK):
+            raise ValueError('请用 MRELAY_RUST_BIN 指定 Rust 0.5.7 可执行文件的绝对路径')
+        return exe, _mac_bridge()
+    if sys.platform != 'win32' or platform.machine().lower() not in ('amd64', 'x86_64'):
+        raise ValueError('Rust 支持 Windows x64 和 Apple 芯片 Mac')
+    native = ROOT / 'bmcp_bridge.pyd'
+    if not EXE.is_file() or not native.is_file():
+        raise ValueError('请检查 Windows Rust 组件是否完整')
+    return EXE, native
+
+
+def unavailable():
+    try:
+        _components()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return str(exc)
+    return ''
+
+
 def start(write=False, clean_worker=True):
     global bridge
     if os.getenv('BMCP_CONNECT') or os.getenv('BMCP_TCP_LISTEN'):
         raise ValueError('本地模式请移除 BMCP_CONNECT 和 BMCP_TCP_LISTEN')
-    for path,digest in [(EXE,'930f051db01f6a9ca9c04cab37e97afdbb63b0573db018dc5b7cc9d10f630f20'),
-                        (ROOT/'bmcp_bridge.pyd','8dc4bd4fcd042643af66e8e95b76f213fe3cfc8c289f692c26e7e013afe1b3bb')]:
+    exe, native = _components()
+    if MAC_ARM:
+        files = [(exe, 'a795d386dcef2c4686eb9d9bae0b7a82148cb8c3536dd2d26a5406dd7563f408'),
+                 (native, '522499ec6195a77603602be2ccb5da5af30df728cf915c9e34b06ebaea4efba3')]
+    else:
+        files = [(exe, '930f051db01f6a9ca9c04cab37e97afdbb63b0573db018dc5b7cc9d10f630f20'),
+                 (native, '8dc4bd4fcd042643af66e8e95b76f213fe3cfc8c289f692c26e7e013afe1b3bb')]
+    for path,digest in files:
         if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
             raise ValueError('Rust 组件校验失败 '+path.name)
-    if bridge is None:
+    if not MAC_ARM and bridge is None:
         if any(k.endswith('.bmcp_bridge') and getattr(v,'connection_count',lambda:None)() is not None
                for k,v in tuple(sys.modules.items())):
             raise ValueError('请先关闭独立 Blender MCP 扩展')
@@ -59,9 +112,12 @@ def start(write=False, clean_worker=True):
         bmcp_bridge.start()
         bridge = bmcp_bridge
     args = ('--pid',str(os.getpid()),'--exec','off')
+    if MAC_ARM:
+        import bpy
+        args += ('--blender', bpy.app.binary_path)
     if clean_worker:
         args+=('--factory-startup',)
-    return str(EXE), args if write else args+('--read-only',)
+    return str(exe), args if write else args+('--read-only',)
 
 def stop():
     global bridge

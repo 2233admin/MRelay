@@ -753,12 +753,20 @@ def controls(ui,ctx):
                 row.prop(cfg,'usd')
                 row.prop(cfg,'preview')
                 ui.prop(cfg,'isolated')
-                ui.prop(cfg,'use_rust')
                 client=native.mcp.servers.get(native.NAME)
-                if cfg.use_rust:
+                reason = '' if client else native.mcp.rust.unavailable()
+                if reason:
+                    ui.label(text=reason,icon='INFO')
+                    if cfg.use_rust and cfg.rust_launch:
+                        ui.prop(cfg,'rust_launch',text='取消勾选以改用本地制作')
+                    else:
+                        ui.label(text='使用 Blender 本地制作')
+                else:
+                    ui.prop(cfg,'use_rust')
+                if cfg.use_rust and not reason:
                     if client:
                         ui.label(text='Rust · '+('只读复核' if '--read-only' in client.args else '批量建模、四视图、后台预览'))
-                    elif native.mcp.rust.EXE.is_file():
+                    else:
                         ui.prop(cfg,'rust_launch')
                         if cfg.rust_launch:ui.prop(cfg,'clean_worker')
                     if (('--read-only' not in client.args) if client else cfg.rust_launch) and raw['model']['source']=='create':
