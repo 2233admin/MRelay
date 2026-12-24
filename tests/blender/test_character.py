@@ -252,7 +252,9 @@ def test_feet_have_five_toes_and_stand_on_the_floor(run):
 
 def test_the_base_passes_the_standard(run):
     run("character.base", height=6.84)
-    assert run("character.standard").outputs["short"] == []
+    assert run("character.standard", level="game").outputs["short"] == []
+    # the hand is summed up for a cel look, so it stays below the point count of the film level
+    assert run("character.standard", level="film").outputs["short"] == ["手"]
 
 
 def test_lids_shut_and_the_light_sits_over_a_small_pupil(run):
