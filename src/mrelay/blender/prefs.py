@@ -81,6 +81,12 @@ class MRelaySettings:
         default=False,
         description="合并小队交接后，把手工部件容器改为组，并把跑偏的原点移回部件中心；只改动本次合并的物体，可撤销",
     )
+    autosave_enabled: bpy.props.BoolProperty(
+        name="自动保存恢复副本",
+        default=True,
+        description="定时把当前场景写入项目目录的 .mrelay/autosave，供崩溃后恢复",
+    )
+    autosave_interval: bpy.props.IntProperty(name="自动保存间隔（秒）", default=120, min=30, max=3600)
     permission_tier: bpy.props.EnumProperty(
         name="Agent 权限",
         items=[
@@ -117,6 +123,8 @@ class MRelaySettings:
         col.prop(self, "mcp_port")
         col.prop(self, "permission_tier")
         col.prop(self, "infheart_standing_hosts")
+        col.prop(self, "autosave_enabled")
+        col.prop(self, "autosave_interval")
         col.label(text=f"联网：{'已开启' if bpy.app.online_access else '已关闭'}（系统偏好设置）")
 
 
@@ -162,6 +170,10 @@ def auto_tidy() -> bool:
 
 def permission_tier() -> str:
     return get().permission_tier
+
+
+def autosave_settings() -> tuple[bool, float]:
+    return bool(get().autosave_enabled), float(get().autosave_interval)
 
 
 def log_dir() -> Path:

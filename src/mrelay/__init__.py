@@ -29,6 +29,8 @@ from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
 from .notify import ops as _notify_ops  # noqa: F401  registers operations
+from .project import drop as _drop
+from .project import library_ops as _library_ops
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
 from .scene import space_map as _space_map
@@ -67,6 +69,8 @@ def register():
     interaction_ops.register()
     _geometry_tools.register()
     operators.register()
+    _drop.register()
+    _library_ops.register_timers()
     ui.register()
     _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
 
@@ -75,6 +79,8 @@ def unregister():
     global _infheart
     mcp_ops.shutdown()
     ui.unregister()
+    _library_ops.unregister_timers()
+    _drop.unregister()
     operators.unregister()
     _geometry_tools.unregister()
     interaction_ops.unregister()

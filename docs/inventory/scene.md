@@ -116,21 +116,21 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.drag_image 拖动图像平面 | 在视口拖动图像平面到新位置 | ops/drag_image.py:24 | 无 | ❌ | — |
-| bas.import_and_drag_image 导入并放置图像 | 把图像导入为平面并进入拖动 | ops/drag_image.py:61 | 无 | 🟡 | project.import_file（mrelay project/ops.py:243） |
-| bas.import_and_drag_model 导入并放置模型 | 导入模型文件后拖动放置 | ops/drag_model.py:25 | 无 | 🟡 | project.import_file |
-| bas.import_and_drag_video 导入并放置视频 | 导入视频为平面并拖动放置 | ops/drag_video.py:22 | 无 | 🟡 | project.import_file |
-| bas.import_and_drag_splat 放置高斯点云 | 点击放置 Gaussian Splat | ops/drag_splat.py:45 | 无 | ❌ | — |
+| bas.drag_image 拖动图像平面 | 在视口拖动图像平面到新位置 | ops/drag_image.py:24 | 无 | ❌ | 未移植：视口内拖动已放置的图像平面需要 modal 操作，M10 不含 |
+| bas.import_and_drag_image 导入并放置图像 | 把图像导入为平面并进入拖动 | ops/drag_image.py:61 | 无 | 🟡 | library.drop：拖入视口后放到指针射线命中的表面，无命中时落在 z=0 地面；没有跟随拖动 |
+| bas.import_and_drag_model 导入并放置模型 | 导入模型文件后拖动放置 | ops/drag_model.py:25 | 无 | 🟡 | library.drop：网格沿指针射线贴到命中表面（复用 place_on_surface）；没有跟随拖动 |
+| bas.import_and_drag_video 导入并放置视频 | 导入视频为平面并拖动放置 | ops/drag_video.py:22 | 无 | 🟡 | library.drop 只入库视频，不放入视口；封面需登记 ffmpeg（library.thumbnail） |
+| bas.import_and_drag_splat 放置高斯点云 | 点击放置 Gaussian Splat | ops/drag_splat.py:45 | 无 | ❌ | 未移植：高斯点云不在 M10 范围 |
 | bas.drop_asset 放置资产 | 把资产加入场景或替换兼容内容，一步撤销 | ops/asset_drop.py:792 | 无 | ✅ | project.place_asset（mrelay project/ops.py:200） |
-| bas.drop_external_assets 外部文件拖入 | 把系统拖入的文件送入资产库、场景、参考或 Agent 附件 | ops/external_asset_drop.py:119 | 无 | 🟡 | project.import_file |
-| BAS_FH_external_assets 文件处理器 | 原生文件拖放的 Blender 文件处理器入口 | ops/external_asset_drop.py:176 | 无 | 🟡 | project.import_file |
-| 外部拖放优先级 | 原生拖放在 Studio 内优先交给 Studio 导入器 | ops/external_drop_priority.py:1 | 无 | ❌ | — |
-| bas.replace_model 替换模型 | 用导入的模型替换选中对象 | ops/replace_model.py:32 | 无 | ❌ | — |
-| bas.replace_image 替换图像 | 用选中的图像替换图像 | ops/replace_image.py:9 | 无 | ❌ | — |
-| bas.replace_video 替换视频 | 用导入的视频平面替换选中对象 | ops/replace_video.py:9 | 无 | ❌ | — |
-| bas.canvas_from_clipboard 剪贴板建画布 | 用剪贴板图像新建画布并拖动放置 | ops/canvas_from_clipboard.py:12 | 无 | ❌ | — |
-| bas.merge_canvases 合并画布 | 按相对位置把选中画布合并成一个 | ops/canvas_merge.py:262 | 无 | ❌ | — |
-| bas.canvas_to_reference_images 画布送参考 | 把选中画布加入参考图列表 | ops/canvas_to_reference.py:26 | 无 | ❌ | — |
+| bas.drop_external_assets 外部文件拖入 | 把系统拖入的文件送入资产库、场景、参考或 Agent 附件 | ops/external_asset_drop.py:119 | 无 | ✅ | library.drop（视口拖入）；project.import_file（面板导入） |
+| BAS_FH_external_assets 文件处理器 | 原生文件拖放的 Blender 文件处理器入口 | ops/external_asset_drop.py:176 | 无 | ✅ | bpy FileHandler MRELAY_FH_asset_drop（project/drop.py） |
+| 外部拖放优先级 | 原生拖放在 Studio 内优先交给 Studio 导入器 | ops/external_drop_priority.py:1 | 无 | ❌ | 未移植：依赖原版 Studio 窗口结构，MRelay 无 Studio 内导入器 |
+| bas.replace_model 替换模型 | 用导入的模型替换选中对象 | ops/replace_model.py:32 | 无 | ❌ | 未移植：替换需要选中对象的资产绑定 |
+| bas.replace_image 替换图像 | 用选中的图像替换图像 | ops/replace_image.py:9 | 无 | ❌ | 未移植：替换需要选中对象的资产绑定 |
+| bas.replace_video 替换视频 | 用导入的视频平面替换选中对象 | ops/replace_video.py:9 | 无 | ❌ | 未移植：替换需要选中对象的资产绑定 |
+| bas.canvas_from_clipboard 剪贴板建画布 | 用剪贴板图像新建画布并拖动放置 | ops/canvas_from_clipboard.py:12 | 无 | ❌ | 未移植：剪贴板读取不在 M10 范围 |
+| bas.merge_canvases 合并画布 | 按相对位置把选中画布合并成一个 | ops/canvas_merge.py:262 | 无 | ❌ | 未移植：画布合并不在 M10 范围 |
+| bas.canvas_to_reference_images 画布送参考 | 把选中画布加入参考图列表 | ops/canvas_to_reference.py:26 | 无 | ❌ | 未移植：画布不在 M10 范围 |
 | bas.space_transfer 复制到空间 | 把可编辑资产副本复制到另一个空间，一步撤销 | ops/space_transfer.py:27 | 无 | 🟡 | scene.duplicate（mrelay scene/ops.py:329） |
 
 ### 5.2 图像编辑、蒙版与材质
@@ -182,16 +182,16 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.view_image 查看生成图 | 查看历史中的生成图像 | ops/history.py:67 | 无 | ❌ | — |
-| bas.restore_history 恢复 AI 编辑历史 | 把历史记录恢复为当前编辑状态 | ops/history.py:91 | 无 | ❌ | — |
-| bas.open_image_in_new_window 新窗口打开 | 在新窗口打开历史图像 | ops/history.py:117 | 无 | ❌ | — |
-| bas.remove_history 删除历史条目 | 删除一条历史记录 | ops/history.py:257 | 无 | ❌ | — |
-| bas.clear_history 清空历史 | 清空全部历史 | ops/history.py:273 | 无 | ❌ | — |
-| bas.add_fake_history 添加预览历史 | 为每种生成类型与任务状态添加预览历史（调试） | ops/fake_history.py:9 | 无 | ❌ | — |
-| bas.model_refinement_stage 准备精修版本 | 导入并对齐生成模型，保留原版本 | ops/model_refinement.py:16 | 无 | ❌ | — |
-| bas.model_refinement_version 切换精修版本 | 对比、采用或恢复精修版本 | ops/model_refinement.py:43 | 无 | ❌ | — |
+| bas.view_image 查看生成图 | 查看历史中的生成图像 | ops/history.py:67 | 无 | 🟡 | library.history 列出版本与缩略图；没有独立查看窗口 |
+| bas.restore_history 恢复 AI 编辑历史 | 把历史记录恢复为当前编辑状态 | ops/history.py:91 | 无 | ❌ | 未移植：恢复为当前编辑状态需要图像文档 |
+| bas.open_image_in_new_window 新窗口打开 | 在新窗口打开历史图像 | ops/history.py:117 | 无 | ❌ | 未移植：没有新窗口 |
+| bas.remove_history 删除历史条目 | 删除一条历史记录 | ops/history.py:257 | 无 | ✅ | library.remove（移入最近移除）；library.purge（彻底删除，需确认） |
+| bas.clear_history 清空历史 | 清空全部历史 | ops/history.py:273 | 无 | ❌ | 未移植：不提供一键清空，批量选中后移入最近移除 |
+| bas.add_fake_history 添加预览历史 | 为每种生成类型与任务状态添加预览历史（调试） | ops/fake_history.py:9 | 无 | ❌ | 调试操作，不移植 |
+| bas.model_refinement_stage 准备精修版本 | 导入并对齐生成模型，保留原版本 | ops/model_refinement.py:16 | 无 | 🟡 | library.save_version 建版本组；导入对齐未移植 |
+| bas.model_refinement_version 切换精修版本 | 对比、采用或恢复精修版本 | ops/model_refinement.py:43 | 无 | 🟡 | library.history / library.compare；切换未移植 |
 | bas.generate_model_from_object 物体图生 3D | 用物体材质图像按服务默认模型生成 3D，提交云端任务 | ops/generate_model_from_object.py:15 | 云端 | ✅ | generation.image_to_glb（mrelay generation/ops.py:506） |
-| bas.asset_focus_mutation 焦点变更 | 文件、资产或会话所属焦点的撤销集成 | ops/local_reference_focus.py:9 | 无 | ❌ | — |
+| bas.asset_focus_mutation 焦点变更 | 文件、资产或会话所属焦点的撤销集成 | ops/local_reference_focus.py:9 | 无 | ❌ | 未移植：焦点机制不在 M10 范围 |
 
 ### 5.5 视频与序列
 
@@ -367,28 +367,28 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 托管资产库存储 | 原子写入、锁与撤销日志的托管资产库 | studio/assets/store.py:45 | 无 | 🟡 | project.ingest_inbox（mrelay project/ops.py:253） |
-| 资产库根目录切换 | 切换资产库目录，支持迁移 | studio/assets/service.py:127, 176 | 本机 | ❌ | — |
-| 资产库迁移 | 把资产库搬到另一文件夹且不丢文件，可取消 | studio/assets/library_move.py:157 | 本机 | ❌ | — |
+| 托管资产库存储 | 原子写入、锁与撤销日志的托管资产库 | studio/assets/store.py:45 | 无 | ✅ | ledger 原子写入与 library.locked 锁；多记录改动在锁内完成，改名可整批撤销 |
+| 资产库根目录切换 | 切换资产库目录，支持迁移 | studio/assets/service.py:127, 176 | 本机 | ✅ | project.set_root 切换；库内容迁移见「资产库迁移」 |
+| 资产库迁移 | 把资产库搬到另一文件夹且不丢文件，可取消 | studio/assets/library_move.py:157 | 本机 | 🟡 | library.export（zip 含清单）+ library.bundle_import；无进度条，不原地移动 |
 | 导入 glTF/OBJ | 解析 glTF 与 OBJ 资源并保留相对布局，批量导入可取消 | studio/assets/import_service.py:166 | 本机 | ✅ | project.import_file（mrelay project/ops.py:243） |
-| 导入确认与进度 | 大批量导入需确认，显示进度 | studio/assets/import_service.py:54, 69 | 无 | 🟡 | project.import_file |
-| 资产浏览器投影 | 只读的资产浏览器投影，覆盖资产库与生成索引 | studio/assets/browser_model.py:50, 247 | 无 | ❌ | — |
-| 资产收藏、隐藏、分类 | 收藏、隐藏、分类与备注 | studio/assets/store.py:315-377 | 无 | ❌ | — |
+| 导入确认与进度 | 大批量导入需确认，显示进度 | studio/assets/import_service.py:54, 69 | 无 | 🟡 | 未移植：大批量导入的确认与进度对话框 |
+| 资产浏览器投影 | 只读的资产浏览器投影，覆盖资产库与生成索引 | studio/assets/browser_model.py:50, 247 | 无 | ✅ | 资产库面板（ui/library.py）：UIList，缩略图、类型与搜索筛选 |
+| 资产收藏、隐藏、分类 | 收藏、隐藏、分类与备注 | studio/assets/store.py:315-377 | 无 | ✅ | library.favorite；隐藏为最近移除；分类用集合（library.collection_*） |
 | 资产集合与文件夹 | 创建、重命名、删除集合，原子文件夹编辑 | studio/assets/store.py:456-493；studio/assets/folders.py:1 | 无 | ❌ | — |
-| 批量命名与撤销 | 可审阅的显示名称与可冲突检测的批量撤销 | studio/assets/naming.py:1 | 无 | ❌ | — |
-| 导出到文件夹或 ZIP | 把资产复制到文件夹或 ZIP 包 | studio/assets/export.py:85, 103 | 本机 | ❌ | — |
-| 模型预览封面 | 后台渲染模型与点云封面，绘制时不渲染 | studio/assets/model_previews.py:1；studio/assets/preview_prep.py:1 | 本机 | ❌ | — |
-| 显式模型代理 | 可取消的模型代理，工作进程不触碰打开的文档 | studio/assets/preview_proxy.py:1 | 本机 | ❌ | — |
-| AI 视觉标签 | 视觉标签建议，经模型返回，事务式追加与撤销 | studio/assets/tagging.py:91, 126, 147 | 云端 | ❌ | — |
-| 本地标签媒体 | 用 Blender 的图像与视频解码器准备标签媒体 | studio/assets/tagging_media.py:1 | 本机 | ❌ | — |
-| 标签编辑 | 显式标签增删，走资产存储事务与撤销 | studio/assets/tag_editing.py:1 | 无 | ❌ | — |
-| 焦点快照 | 资产所属焦点快照，先于资产库清单发布 | studio/assets/focuses.py:1 | 本机 | ❌ | — |
-| 资产组 | 资产库内的保存组与组成员 | studio/assets/group_ui.py:1；studio/assets/collections.py:1 | 无 | ❌ | — |
-| 资产所有权与绑定 | 返回拥有提示词列表项的最新有效库绑定 | studio/assets/bindings.py:1 | 无 | ❌ | — |
-| 资产解析器 | 解析托管与外部文件路径 | studio/assets/resolver.py:1；studio/assets/file_locations.py:1 | 本机 | ❌ | — |
-| 资产库生命周期 | 外部文件恢复与拥有内容的显式删除 | studio/assets/lifecycle.py:1 | 本机 | ❌ | — |
-| 提示词投影 | 提示词列表中的资产行投影 | studio/assets/prompt_projection.py:1 | 无 | ❌ | — |
-| 资产选择器过滤 | 为所有支持格式的资产库统一选择器过滤 | studio/assets/ui.py:1 | 无 | ❌ | — |
+| 批量命名与撤销 | 可审阅的显示名称与可冲突检测的批量撤销 | studio/assets/naming.py:1 | 无 | ✅ | library.rename（模板或查找替换，冲突不改）；library.rename_undo |
+| 导出到文件夹或 ZIP | 把资产复制到文件夹或 ZIP 包 | studio/assets/export.py:85, 103 | 本机 | ✅ | library.export：文件夹或 zip（含 manifest.json） |
+| 模型预览封面 | 后台渲染模型与点云封面，绘制时不渲染 | studio/assets/model_previews.py:1；studio/assets/preview_prep.py:1 | 本机 | ✅ | library.thumbnail：Workbench 本地渲染，不依赖 GPU 着色器 |
+| 显式模型代理 | 可取消的模型代理，工作进程不触碰打开的文档 | studio/assets/preview_proxy.py:1 | 本机 | ❌ | 未移植：缩略图直接本地渲染，不需要代理进程 |
+| AI 视觉标签 | 视觉标签建议，经模型返回，事务式追加与撤销 | studio/assets/tagging.py:91, 126, 147 | 云端 | ❌ | 未移植：云端视觉模型，M10 只做本地标签 |
+| 本地标签媒体 | 用 Blender 的图像与视频解码器准备标签媒体 | studio/assets/tagging_media.py:1 | 本机 | ❌ | 未移植：仅服务 AI 视觉标签 |
+| 标签编辑 | 显式标签增删，走资产存储事务与撤销 | studio/assets/tag_editing.py:1 | 无 | ✅ | library.tag（添加、移除、整体替换） |
+| 焦点快照 | 资产所属焦点快照，先于资产库清单发布 | studio/assets/focuses.py:1 | 本机 | ❌ | 未移植：焦点机制不在 M10 范围 |
+| 资产组 | 资产库内的保存组与组成员 | studio/assets/group_ui.py:1；studio/assets/collections.py:1 | 无 | ✅ | 集合（folder）与智能集合（library.collection_*） |
+| 资产所有权与绑定 | 返回拥有提示词列表项的最新有效库绑定 | studio/assets/bindings.py:1 | 无 | ❌ | 未移植：提示词列表绑定依赖原版提示词模块 |
+| 资产解析器 | 解析托管与外部文件路径 | studio/assets/resolver.py:1；studio/assets/file_locations.py:1 | 本机 | 🟡 | 丢失文件重连（library.relink）；外部引用模式未移植，资产只存在库内 |
+| 资产库生命周期 | 外部文件恢复与拥有内容的显式删除 | studio/assets/lifecycle.py:1 | 本机 | ✅ | 丢失文件恢复 library.relink（复制回库内）；显式删除 library.purge |
+| 提示词投影 | 提示词列表中的资产行投影 | studio/assets/prompt_projection.py:1 | 无 | 🟡 | library.prompt_refs 解析 @ 引用；列表投影未移植 |
+| 资产选择器过滤 | 为所有支持格式的资产库统一选择器过滤 | studio/assets/ui.py:1 | 无 | ✅ | 资产库面板的类型与搜索筛选 |
 
 ## 10. 空间 spaces（studio/spaces）
 
@@ -406,44 +406,44 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 本地站内信 | 私有的设备本地引导信，与账户网络无关 | studio/inbox/service.py:43 | 无 | ❌ | — |
-| 内置信模板 | 欢迎、工具说明、提示与完成通知等版本稳定的模板 | studio/inbox/catalog.py:7 | 无 | ❌ | — |
-| 里程碑投递 | 在提交成功边界投递信件 | studio/inbox/milestones.py:20 | 无 | ❌ | — |
-| 反馈缓存与草稿 | 反馈会话缓存与草稿，需要已配置连接 | studio/inbox/feedback_store.py:1 | 云端 | ❌ | — |
-| 信箱存储 | 原子写入的所有者隔离 JSON，存于插件与 .blend 之外 | studio/inbox/store.py:41 | 本机 | ❌ | — |
+| 本地站内信 | 私有的设备本地引导信，与账户网络无关 | studio/inbox/service.py:43 | 无 | ❌ | 不做：issue 约定收件箱只指本地素材收件箱 |
+| 内置信模板 | 欢迎、工具说明、提示与完成通知等版本稳定的模板 | studio/inbox/catalog.py:7 | 无 | ❌ | 不做：欢迎与提示信件不属于素材收件箱 |
+| 里程碑投递 | 在提交成功边界投递信件 | studio/inbox/milestones.py:20 | 无 | ❌ | 不做：同上 |
+| 反馈缓存与草稿 | 反馈会话缓存与草稿，需要已配置连接 | studio/inbox/feedback_store.py:1 | 云端 | ❌ | 不做：云端反馈 |
+| 信箱存储 | 原子写入的所有者隔离 JSON，存于插件与 .blend 之外 | studio/inbox/store.py:41 | 本机 | 🟡 | 素材收件箱：project/inbox + library.inbox_pending；没有 JSON 信箱存储 |
 
 ## 12. 主题集 theme_collections（studio/theme_collections）
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 主题集生产计划 | 可编辑的生产计划，路线为复用、参数化、生成或手动 | studio/theme_collections/plan.py:10-11 | 无 | ❌ | — |
-| 参数化基础件 | 按计划生成盒子、圆柱、栅栏、工作台、机械臂等参数化资产 | studio/theme_collections/blender_scene.py:56 | 无 | ❌ | — |
-| 生成路线 | 计划中的图像、模型、视频生成路线，经资产库提交 | studio/theme_collections/tool_scope.py:16 | 云端 | ❌ | — |
-| 主题场景装配 | 按计划在主线程装配场景并做差异比较，可灰盒 | studio/theme_collections/blender_scene.py:231 | 无 | ❌ | — |
-| 主题专用会话 | 专用主题会话只暴露计划工具或一个已批准的资产任务 | studio/theme_collections/tool_scope.py:14-15 | 云端 | ❌ | — |
-| 主题集服务与回执 | 计划与回执归属资产集合清单，冲突即报错 | studio/theme_collections/service.py:31 | 本机 | ❌ | — |
+| 主题集生产计划 | 可编辑的生产计划，路线为复用、参数化、生成或手动 | studio/theme_collections/plan.py:10-11 | 无 | ✅ | project/theme.py parse_plan：路线、依赖、无环校验；存于主题集合 |
+| 参数化基础件 | 按计划生成盒子、圆柱、栅栏、工作台、机械臂等参数化资产 | studio/theme_collections/blender_scene.py:56 | 无 | 🟡 | box、cylinder、fence、workbench 完整；mechanical_arm 为叠放的盒子，没有关节 |
+| 生成路线 | 计划中的图像、模型、视频生成路线，经资产库提交 | studio/theme_collections/tool_scope.py:16 | 云端 | ❌ | 未移植：生成路线经生成模块提交，M10 不接入 |
+| 主题场景装配 | 按计划在主线程装配场景并做差异比较，可灰盒 | studio/theme_collections/blender_scene.py:231 | 无 | 🟡 | library.theme_assemble 逐条装配；场景级差异比较未移植 |
+| 主题专用会话 | 专用主题会话只暴露计划工具或一个已批准的资产任务 | studio/theme_collections/tool_scope.py:14-15 | 云端 | ❌ | 未移植：依赖 Agent 会话模块 |
+| 主题集服务与回执 | 计划与回执归属资产集合清单，冲突即报错 | studio/theme_collections/service.py:31 | 本机 | 🟡 | 计划存于集合并校验；回执与冲突报告未移植 |
 
 ## 13. 描述符与提示词输入 descriptors（studio/descriptors）
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 提示词 @ 资源令牌 | 提示词中的原子引用令牌、@ 选择弹窗与拖放 | studio/descriptors/prompt_token.py:681 | 无 | ❌ | — |
-| 参考图格子与限制提示 | 参考图格子外观，超出限制时显示红色感叹号与说明 | studio/descriptors/reference_cell.py:1；studio/descriptors/reference_limits.py:38 | 无 | ❌ | — |
-| 参考视图（四个命名所有者） | 用原参考图队列与工具呈现四个命名所有者 | studio/descriptors/reference_views.py:1 | 无 | ❌ | — |
-| 生成器工具行 | 生成器的方形工具图标与工具行 | studio/descriptors/media_tool_ui.py:1；studio/descriptors/media_tools.py:1 | 无 | ❌ | — |
-| 图像媒体工具 | 工具栏的直接资产列表改动持久化 | studio/descriptors/image_media_tools.py:55 | 无 | ❌ | — |
+| 提示词 @ 资源令牌 | 提示词中的原子引用令牌、@ 选择弹窗与拖放 | studio/descriptors/prompt_token.py:681 | 无 | 🟡 | project/tokens.py 解析与解析到资产；没有 @ 选择弹窗与原子令牌编辑 |
+| 参考图格子与限制提示 | 参考图格子外观，超出限制时显示红色感叹号与说明 | studio/descriptors/reference_cell.py:1；studio/descriptors/reference_limits.py:38 | 无 | 🟡 | project/tokens.check_limit 数量上限；格子外观与提示未移植 |
+| 参考视图（四个命名所有者） | 用原参考图队列与工具呈现四个命名所有者 | studio/descriptors/reference_views.py:1 | 无 | ❌ | 未移植：参考视图依赖生成面板 |
+| 生成器工具行 | 生成器的方形工具图标与工具行 | studio/descriptors/media_tool_ui.py:1；studio/descriptors/media_tools.py:1 | 无 | ❌ | 未移植：生成面板 |
+| 图像媒体工具 | 工具栏的直接资产列表改动持久化 | studio/descriptors/image_media_tools.py:55 | 无 | ❌ | 未移植：生成面板 |
 | 生成模型适配 | 把配置的生成类别适配为生成器 | studio/descriptors/base.py:1；studio/descriptors/factory.py:1 | 云端 | 🟡 | generation.list_models（mrelay generation/ops.py:598） |
-| 渲染源配置弹窗 | 渲染源弹窗适配标签、留在安全区 | studio/descriptors/render_source_config.py:290 | 无 | ❌ | — |
-| 资产列表卡片 | 资产卡圆角随主题，并有几何上限 | studio/descriptors/asset_list.py:56 | 无 | ❌ | — |
-| 媒体悬停预览 | 悬停预览的放置与尺寸 | studio/descriptors/images.py:1 | 无 | ❌ | — |
+| 渲染源配置弹窗 | 渲染源弹窗适配标签、留在安全区 | studio/descriptors/render_source_config.py:290 | 无 | ❌ | 未移植：渲染源配置依赖生成面板 |
+| 资产列表卡片 | 资产卡圆角随主题，并有几何上限 | studio/descriptors/asset_list.py:56 | 无 | ✅ | UIList 带缩略图预览（Blender 原生） |
+| 媒体悬停预览 | 悬停预览的放置与尺寸 | studio/descriptors/images.py:1 | 无 | 🟡 | 列表预览为缩略图；悬停放大预览未移植 |
 
 ## 14. 自动保存 autosave（studio/autosave）
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 崩溃恢复自动保存 | Studio 打开期间定时写入恢复副本，每秒轮询 | studio/autosave/service.py:22, 82 | 本机 | 🟡 | checkpoint.create（mrelay ui/catalog.py:167） |
-| 自动保存时机规则 | 编辑、雕刻、粒子编辑等模式推迟自动保存 | studio/autosave/schedule.py:87-90 | 无 | ❌ | — |
-| 自动保存文件位置 | 按 .blend 路径与进程号生成恢复文件名，位于临时会话目录 | studio/autosave/schedule.py:103-116 | 本机 | ❌ | — |
+| 崩溃恢复自动保存 | Studio 打开期间定时写入恢复副本，每秒轮询 | studio/autosave/service.py:22, 82 | 本机 | ✅ | project/autosave.py 规则 + library_ops 定时写入 .mrelay/autosave |
+| 自动保存时机规则 | 编辑、雕刻、粒子编辑等模式推迟自动保存 | studio/autosave/schedule.py:87-90 | 无 | ✅ | project/autosave.py：编辑、雕刻、粒子编辑推迟保存（原版规则移植） |
+| 自动保存文件位置 | 按 .blend 路径与进程号生成恢复文件名，位于临时会话目录 | studio/autosave/schedule.py:103-116 | 本机 | ✅ | 写入项目目录 .mrelay/autosave，文件名含 .blend 名与进程号 |
 
 ## 15. 环境 environment（studio/environment）
 

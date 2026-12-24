@@ -368,6 +368,32 @@ def place_on_surface(
     return rotation, _scale(n, shift)
 
 
+def footprint_offset(center: Vec, hit: Vec, normal: Vec) -> Vec:
+    """The part of hit - center that lies in the plane through hit with the given normal.
+
+    Adding it to a translation puts center over the hit without changing its height above the plane.
+    """
+    n = _unit(_vector("normal", normal))
+    d = _sub(_vector("hit", hit), _vector("center", center))
+    return _sub(d, _scale(n, _dot(n, d)))
+
+
+def ray_plane_hit(origin: Sequence[float], direction: Sequence[float], height: float = 0.0):
+    """Where the ray from origin along direction meets the horizontal plane z = height, or None.
+
+    None when the ray runs parallel to the plane or points away from it.
+    """
+    o = _vector("origin", origin)
+    d = _vector("direction", direction)
+    level = _finite(height, "height")
+    if abs(d[2]) < 1e-12:
+        return None
+    t = (level - o[2]) / d[2]
+    if t < 0:
+        return None
+    return (o[0] + t * d[0], o[1] + t * d[1], level)
+
+
 def _rotation_z(yaw: float) -> Matrix3:
     c, s = math.cos(yaw), math.sin(yaw)
     return ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
