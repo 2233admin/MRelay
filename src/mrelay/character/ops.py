@@ -1040,16 +1040,21 @@ def _hair(ctx, v):
     }
     if set(shape) - allowed:
         raise ValueError(f"不认识的字段：{sorted(set(shape) - allowed)}；可用 {sorted(allowed)}")
-    if v["stage"] == "form" and (panels := spec.get("panels")):
-        sheets, locks, whole = [], [], panels
+    if v["stage"] == "form":
+        if not spec.get("panels"):
+            raise ValueError("form 只出整片的大形，要用 panels；单根的 locks 和手画的 lines 从 cut 开始")
+        sheets, locks, whole = [], [], spec["panels"]
     built = [
         hair.piece(s["lines"], s["clumps"], center=center, seams=s.get("seams"), **shape | s.get("shape", {}))
         for s in sheets
     ]
-    built += [hair.plate(p["guides"], center=center, thickness=p.get("thickness", 0.06)) for p in whole]
+    built += [
+        hair.plate(p["guides"], center=center, thickness=p.get("thickness", shape.get("thickness", 0.06)))
+        for p in whole
+    ]
     for k in locks:
         own = {"rows": 16, "ridge": 0.2, "sink": 0.12, "thickness": 0.05, "crest": 0.0}
-        own |= {n: k[n] for n in own if n in k}
+        own |= {n: x for n, x in (shape | k).items() if n in own}
         sheet = hair.lock(center, **{n: x for n, x in k.items() if n not in own and n != "id"})
         built.append(hair.piece(sheet["lines"], sheet["clumps"], center=center, **own))
     if not built:
@@ -1583,7 +1588,11 @@ def _hair_check(ctx, v):
     if not {"unit", "ground", "views"} <= set(sheet):
         raise ValueError("lines 要用 character.trace 写出的文件")
     ctx.view_layer.update()
-    pieces = [o for o in ctx.view_layer.objects if o.type == "MESH" and o.name.startswith("Hair.")]
+    pieces = [
+        o
+        for o in ctx.view_layer.objects
+        if o.type == "MESH" and o.name.startswith("Hair.") and not o.hide_render
+    ]
     skull = ctx.view_layer.objects.get(v["head"])
     if not pieces or skull is None:
         raise ValueError(f"场景里要有 Hair.* 和 {v['head']}")
@@ -1641,7 +1650,7 @@ def _hair_check(ctx, v):
     inside, wrong = {}, []
     for obj in pieces:
         deepest = 0.0
-        for corner in np.unique(_triangles([obj]).reshape(-1, 3).round(4), axis=0)[::3]:
+        for corner in np.unique(_triangles([obj]).reshape(-1, 3).round(4), axis=0):
             spot, out, _, far = tree.find_nearest(Vector(corner))
             if spot is not None and (Vector(corner) - spot).dot(out) < 0:
                 deepest = max(deepest, far)

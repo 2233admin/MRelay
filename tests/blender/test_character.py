@@ -46,6 +46,21 @@ def test_hair_form_then_cut_then_subdivision(run):
     assert report["passed"] and report["quads"] == 1.0
 
 
+def test_the_form_can_be_shown_before_it_is_subdivided(run):
+    from mrelay.asset import logic
+    from mrelay.asset import ops as asset
+
+    pieces = guides.pieces()
+    common = {"center": json.dumps(guides.CENTER), "stage": "form"}
+    assert run("character.hair", name="Hair.Back", piece=json.dumps(pieces["Hair.Back"]), **common).ok
+    made, step = [bpy.data.objects["Hair.Back"]], logic.step("character", "hair")
+    wrong, look = asset.check(step, made, [], final=False)
+    assert wrong == [] and any("细分" in x for x in look)
+    assert any("细分" in x for x in asset.check(step, made, [])[0])
+    refused = run("character.hair", name="Hair.Loose", piece=json.dumps(pieces["Hair.Loose"]), **common)
+    assert not refused.ok and "panels" in refused.message
+
+
 def test_hairstyle_builds_every_piece_closed_and_light(run):
     result = run("character.hairstyle", length=0.8, curl=0.2, uneven=0.5, seed=3)
     assert result.ok, result.message
@@ -81,7 +96,7 @@ def test_hair_check_lays_the_hair_over_the_sheet(run):
     for left_out in ("", "Hair.Back"):
         if left_out:
             bpy.data.objects.remove(bpy.data.objects["Hair.Back"])
-            bpy.data.objects.remove(bpy.data.objects["Hair.Scalp"])
+            bpy.data.objects["Hair.Scalp"].hide_render = True  # hidden hair covers nothing
         result = run("character.hair_check", sheet="Q.png", view="right", box="[640,100,800,300]", zoom=1)
         assert result.ok, result.message
         assert (prefs.project_root() / result.outputs["picture"]).is_file()

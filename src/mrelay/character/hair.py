@@ -253,7 +253,10 @@ def lock(
     heart = np.stack([np.full(61, center[0]), np.full(61, center[1]), np.minimum(c[:, 2], center[2])], axis=1)
     side = np.cross(way, _unit(c - heart))
     across = np.zeros_like(c)
-    across[0] = _unit(side[0])
+    first = side[0]
+    if np.linalg.norm(first) < 1e-3:  # it starts straight away from the head: any direction across will do
+        first = np.cross(way[0], np.eye(3)[np.argmin(np.abs(way[0]))])
+    across[0] = _unit(first)
     for i in range(1, len(c)):
         a = across[i - 1] - way[i] * (way[i] @ across[i - 1])
         want = side[i] * (1 if side[i] @ a >= 0 else -1)

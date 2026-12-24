@@ -164,7 +164,7 @@ def _in_skin(obj, bodies, size):
     return deep / max(1, len(points))
 
 
-def check(step, objects, bodies):
+def check(step, objects, bodies, final=True):
     """(what blocks publishing, what to look at)."""
     from fnmatch import fnmatchcase
 
@@ -189,7 +189,8 @@ def check(step, objects, bodies):
             else:
                 wrong.append(f"{obj.name}：{issue['code']} {issue['count']} 处，{issue['fix']}")
         if not report["has_modifier"]:
-            wrong.append(f"{obj.name}：没有细分修改器")
+            # The form is judged as a plain cage; subdivision comes with the last pass.
+            (wrong if final else look).append(f"{obj.name}：没有细分修改器")
         if step.id == "rig" and not (obj.parent_bone or any(m.type == "ARMATURE" for m in obj.modifiers)):
             wrong.append(f"{obj.name}：没有绑到骨骼")
         if bodies and obj not in bodies and (share := _in_skin(obj, bodies, size)) > SUNK:
@@ -251,7 +252,11 @@ def _publish(ctx, v):
     bodies = []
     if step.clear_of:
         bodies = [o for n in sheet["steps"][step.clear_of]["objects"] if (o := ctx.view_layer.objects.get(n))]
-    wrong, look = check(step, objects, bodies)
+    have = {}
+    if "parts" in sheet and logic.split(step):
+        now = {k: parts.prints(r) for k, r in parts.regions(step, objects).items()}
+        have = logic.progress(sheet, step, now)
+    wrong, look = check(step, objects, bodies, final=not have or min(have.values()) == len(logic.PASSES))
     if wrong:
         return Result(False, f"{step.label}没过检查，{len(wrong)} 处要改", {"wrong": wrong, "look": look})
     topology, shape = _prints(objects)
@@ -263,9 +268,7 @@ def _publish(ctx, v):
         "objects": names,
         "look": look,
     }
-    if "parts" in sheet and logic.split(step):
-        now = {k: parts.prints(r) for k, r in parts.regions(step, objects).items()}
-        have = logic.progress(sheet, step, now)
+    if have:
         record["passes"] = min(have.values())
         if not record["passes"]:
             left = [logic.part(step, k)["label"] for k, n in have.items() if not n]

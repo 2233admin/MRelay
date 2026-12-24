@@ -56,8 +56,9 @@ def main():
             if name != "Doll.Head":
                 dy[:] = np.interp(4.59, z, step)  # the mouth moves as one
             # the snout is broad, the bridge lies between the eyes; the rest of the face is not touched
-            wide = np.where(dy < 0, 0.34, 0.15)
-            dy *= np.exp(-((rest[:, 0] / wide) ** 2)) * (rest[:, 1] < -0.3)
+            if name == "Doll.Head":
+                wide = np.where(dy < 0, 0.34, 0.15)
+                dy *= np.exp(-((rest[:, 0] / wide) ** 2)) * (rest[:, 1] < -0.3)
             for block in [mesh.vertices, *blocks]:
                 p = np.array([v.co for v in block])
                 p[:, 1] += dy

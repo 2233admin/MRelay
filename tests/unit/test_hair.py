@@ -68,3 +68,10 @@ def test_restyle_keeps_what_is_above_the_pivot():
     new = short["Hair.Back"]["panels"][0]["guides"][1]
     assert new[2] == pytest.approx(old[2])
     assert new[-1][2] > old[-1][2] + 0.5
+
+
+def test_a_lock_pointing_straight_away_from_the_head_has_width():
+    sheet = hair.lock((0, 0, 0), [[1, 0, 0], [2, 0, 0], [3, 0, 0]], 0.2)
+    left, right = np.array(sheet["lines"])
+    assert np.linalg.norm(left - right, axis=1).min() > 0.05
+    assert closed(hair.piece(sheet["lines"], sheet["clumps"], center=(0, 0, 0))[1])
