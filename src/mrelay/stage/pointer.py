@@ -17,7 +17,7 @@ from typing import Any
 
 import bpy
 from bpy_extras.view3d_utils import location_3d_to_region_2d
-from mathutils import Vector
+from mathutils import Euler, Vector
 
 from ..builtin import logic
 from ..builtin import ops as builtin
@@ -196,6 +196,18 @@ def _frame_scene() -> None:
     view.view_distance += (distance - view.view_distance) * 0.6
 
 
+def follow() -> float | None:
+    """Preview: ease the watched view to the whole model after an edit."""
+    global _steps
+    if bpy.context.window_manager.windows and _area("VIEW_3D") is not None:
+        _frame_scene()
+        _steps += 1
+        if _steps < 6:
+            return 0.04
+    _steps = 0
+    return None
+
+
 def _editor(kind: str, x: float, y: float):
     area = _area(kind)
     if area is None:
@@ -280,8 +292,17 @@ def _status(kind: str, step: dict) -> None:
     bpy.context.workspace.status_text_set(f"{what}  {names}")
 
 
-def prepare() -> None:
-    """A bare black Blender: no Studio, sidebar or splash, and the redo panel open."""
+_clay = False
+_steps = 0
+
+
+def prepare(clay: bool = False) -> None:
+    """A bare black Blender: no Studio, sidebar or splash, and the redo panel open.
+
+    `clay` hides colors, so only form shows.
+    """
+    global _clay
+    _clay = clay
     theme = Path(__file__).parent / "themes" / "Studio_Dark.xml"
     bpy.ops.script.execute_preset(filepath=str(theme), menu_idname="USERPREF_MT_interface_theme_presets")
     bpy.context.preferences.view.show_splash = False
@@ -295,4 +316,6 @@ def _tidy_viewports() -> None:
             if area.type == "VIEW_3D":
                 space = area.spaces.active
                 space.show_region_ui = False
-                space.shading.type, space.shading.color_type = "SOLID", "MATERIAL"
+                space.shading.type, space.shading.color_type = "SOLID", "SINGLE" if _clay else "MATERIAL"
+                if _clay:  # characters face -Y: watch them from the front, a little to the side
+                    space.region_3d.view_rotation = Euler((1.4, 0, 0.4)).to_quaternion()

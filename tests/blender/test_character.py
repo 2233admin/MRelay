@@ -74,3 +74,47 @@ def test_dressed_character_rigs_and_moves(run):
     names = [o.name for o in bpy.data.objects if o.name.startswith("doll_dress.Skirt")]
     checked = run("model.subdiv_check", names=json.dumps(names))
     assert all(r["passed"] for r in checked.outputs["reports"]), checked.outputs
+
+
+def test_trace_a_drawing_and_match_it(run, tmp_path, monkeypatch):
+    import json
+
+    import bpy
+    import numpy as np
+
+    from mrelay.blender import prefs
+
+    monkeypatch.setattr(prefs, "session_root", tmp_path)
+    # A disc drawn as an ink outline, 30 px in radius; the model is a sphere of that size, then a smaller one.
+    y, x = np.mgrid[:100, :100]
+    ring = np.exp(-((np.hypot(x - 50, y - 50) - 30) ** 2) / 2)
+    rgba = np.ones((100, 100, 4), np.float32)
+    rgba[..., :3] -= ring[..., None]
+    image = bpy.data.images.new("sheet", 100, 100)
+    image.pixels.foreach_set(rgba[::-1].ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / "sheet.png"), "PNG"
+    image.save()
+    around = [[50 + 32 * np.cos(a), 50 + 32 * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 9)[:-1]]
+    disc = {"view": "front", "at": around, "closed": True}
+    lines = {"unit": 0.01, "ground": 90, "views": {"front": 50}, "lines": {"disc": disc}}
+    result = run("character.trace", path="sheet.png", lines=json.dumps(lines))
+    assert result.outputs["weak"] == []
+    points = np.array(json.loads((tmp_path / "lines.json").read_text())["lines"]["disc"]["points"])
+    assert abs(np.hypot(*(points - 50).T) - 30).max() < 1
+    for radius, low, high in ((0.3, 0, 1), (0.25, 4, 6)):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=64, ring_count=32, radius=radius, location=(0, 0, 0.4))
+        name = bpy.context.object.name
+        got = run("character.match", names=json.dumps([name])).outputs
+        assert low <= got["mean"] <= high
+        assert (tmp_path / got["picture"]).is_file()
+
+
+def test_mouth_opens_and_follows_the_height(run):
+    import bpy
+
+    run("character.base", height=1.0)
+    keys = bpy.data.objects["Doll.Head"].data.shape_keys.key_blocks
+    assert keys["MouthOpen"].value == 0
+    drop = max(a.co.z - b.co.z for a, b in zip(keys["Basis"].data, keys["MouthOpen"].data, strict=True))
+    assert 0.01 < drop < 0.03
+    assert max(p.co.z for p in keys["Basis"].data) < 1.05

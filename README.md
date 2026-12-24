@@ -55,7 +55,9 @@ MRelay 在 Blender 内提供只监听本机、带令牌的 MCP 服务。偏好�
 
 客户端配置指向扩展里的 `bin/<平台>/rust-blender-mcp`，环境变量 `MRELAY_PROJECT` 指向项目目录。Agent 自己启动一个没有窗口的 Blender，做完给你一张图。源码在 [rust/](rust/README.md)，耗时见 [evals/latency](evals/latency/README.md)。
 
-想看着光标一步步做：
+想在视窗里看它做：让 Agent 启动时开窗口（`session launch`，`headless=false`）。窗口里只有灰模，没有面板，镜头跟着模型走。
+
+想看着光标一步步点：
 
 ```
 blender --enable-event-simulate --python tools/headless.py -- --project <目录> --allow-edits --show

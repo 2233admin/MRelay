@@ -12,10 +12,11 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Euler, Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic
+from . import garment, hair, logic, trace
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -57,12 +58,15 @@ def _base(ctx, v):
     size = Matrix.Scale(v["height"] / DOLL_HEIGHT, 4)
     for obj in target.objects:
         collection.objects.link(obj)
-        obj.hide_render = obj.hide_viewport = False
+        obj.hide_render = obj.hide_viewport = obj.show_wire = obj.show_all_edges = False
         for modifier in obj.modifiers:
             if modifier.type == "MIRROR":
                 modifier.merge_threshold *= v["height"] / DOLL_HEIGHT
+            elif modifier.type == "SUBSURF":
+                modifier.levels = modifier.render_levels = 2
+                modifier.show_viewport = modifier.show_render = True
     for mesh in {obj.data for obj in target.objects}:  # left and right share meshes
-        mesh.transform(size)
+        mesh.transform(size, shape_keys=True)
         mesh.update()
     names = sorted(o.name for o in target.objects)
     return Result(True, f"娃娃素体：{len(names)} 件", {"objects": names, "height": v["height"]})
@@ -986,6 +990,169 @@ def _compare(ctx, v):
     )
 
 
+def _picture(rgb):
+    """Save rows of 0..1 rgb, top first, under .mrelay/renders and return the project path."""
+    relative = Path(".mrelay") / "renders" / f"lines-{uuid4().hex[:8]}.png"
+    target = prefs.project_root() / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    picture = bpy.data.images.new("mrelay_lines", rgb.shape[1], rgb.shape[0])
+    try:
+        rgba = np.concatenate([rgb, np.ones((*rgb.shape[:2], 1))], axis=2)[::-1]
+        picture.pixels.foreach_set(rgba.astype(np.float32).ravel())
+        picture.filepath_raw, picture.file_format = str(target), "PNG"
+        picture.save()
+    finally:
+        bpy.data.images.remove(picture)
+    return relative.as_posix()
+
+
+def _trace(ctx, v):
+    root = prefs.project_root()
+    try:
+        sheet = json.loads(v["lines"])
+        views, table = sheet["views"], sheet["lines"]
+        unit, ground = float(sheet["unit"]), float(sheet["ground"])
+        if not table or len(table) > 200 or not set(views) <= set(VIEWS) or unit <= 0:
+            raise ValueError
+        for line in table.values():
+            if line["view"] not in views or not 2 <= len(line["at"]) <= 200:
+                raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise ValueError(
+            'lines 是 {"unit": 每像素多长, "ground": 脚底那行, "views": {"front": 中线那列}, '
+            '"lines": {名字: {"view", "at": [[x,y], ...], "closed"?, "map"?: "ink|edge"}}}'
+        ) from None
+    image = bpy.data.images.load(str(project_path(v["path"], root)), check_existing=False)
+    try:
+        rgb = _pixels(image)[..., :3].astype(float)
+    finally:
+        bpy.data.images.remove(image)
+    lines, weak = trace.run(rgb, table)
+    out = project_path(v["out"], root)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    data = {"sheet": v["path"], "unit": unit, "ground": ground, "views": views, "lines": lines}
+    out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    drawn, (x0, y0) = trace.overlay(rgb, lines.values())
+    return Result(
+        True,
+        f"描了 {len(lines)} 条线，{len(weak)} 条要看一眼",
+        {
+            "out": v["out"],
+            "weak": weak,
+            "picture": _picture(drawn),
+            "picture_corner": [x0, y0],
+            "zoom": trace.ZOOM,
+        },
+    )
+
+
+def _seen(objects, view, sheet, box):
+    """What the camera sees at every pixel of the box: object number, depth and normal. Works without a GPU."""
+    axis, sign, depth, toward = {"front": (0, 1, 1, 1), "back": (0, -1, 1, -1), "right": (1, 1, 0, -1), "left": (1, -1, 0, 1)}[view]  # fmt: skip
+    parts = [_triangles([o]) for o in objects]
+    corners = np.concatenate(parts)
+    owner = np.repeat(np.arange(len(parts)), [len(p) for p in parts])
+    tree = BVHTree.FromPolygons(
+        [tuple(p) for p in corners.reshape(-1, 3)], [(i, i + 1, i + 2) for i in range(0, 3 * len(corners), 3)]
+    )
+    x0, y0, x1, y1 = box
+    unit, middle = sheet["unit"], sheet["views"][view]
+    start = (corners[..., depth] * toward).min() - 1
+    way = Vector((0, 0, 0))
+    way[depth] = toward
+    ids = np.full((y1 - y0, x1 - x0), -1)
+    deep = np.full(ids.shape, 1e3)
+    normal = np.zeros((*ids.shape, 3))
+    at = Vector((0, 0, 0))
+    at[depth] = start * toward
+    for row in range(y1 - y0):
+        at.z = (sheet["ground"] - y0 - row) * unit
+        for column in range(x1 - x0):
+            at[axis] = (x0 + column + 0.5 - middle) * unit * sign
+            _, n, index, far = tree.ray_cast(at, way)
+            if index is not None:
+                ids[row, column], deep[row, column] = owner[index], far
+                normal[row, column] = n if n[depth] * toward < 0 else -n
+    return ids, deep, normal
+
+
+def _match(ctx, v):
+    sheet = json.loads(project_path(v["lines"], prefs.project_root()).read_text(encoding="utf-8"))
+    if not {"unit", "ground", "views", "lines"} <= set(sheet):
+        raise ValueError("lines 要用 character.trace 写出的文件")
+    wanted = json.loads(v["names"])
+    ctx.view_layer.update()
+    objects = [
+        o for o in ctx.view_layer.objects
+        if o.type == "MESH" and not o.hide_render and (not wanted or o.name in wanted)
+    ]  # fmt: skip
+    if not objects:
+        raise ValueError("没有可以比较的网格")
+    report, panes = {}, []
+    for view in sheet["views"]:
+        lines = {k: x for k, x in sheet["lines"].items() if x["view"] == view}
+        if not lines:
+            continue
+        points = np.vstack([x["points"] for x in lines.values()])
+        box = [int(x) for x in (*(points.min(0) - 12), *(points.max(0) + 13))]
+        if (box[2] - box[0]) * (box[3] - box[1]) > 1_500_000:
+            raise ValueError(f"{view} 视图的描线范围太大，先把设定图缩小再描")
+        ids, deep, normal = _seen(objects, view, sheet, box)
+        edges, drawn = trace.model_lines(ids, deep / sheet["unit"], normal)
+        edges = edges + box[:2]
+        for name, line in lines.items():
+            off = trace.gap(trace.dense(line["points"], line.get("closed")), edges)
+            report[name] = {
+                "mean": round(float(off.mean()), 2),
+                "p90": round(float(np.quantile(off, 0.9)), 2),
+            }
+        shifted = [{**x, "points": (np.asarray(x["points"]) - box[:2]).tolist()} for x in lines.values()]
+        panes.append(trace.overlay(drawn, shifted, crop=False)[0])
+    order = sorted(report, key=lambda k: -report[k]["p90"])
+    tall = max(p.shape[0] for p in panes)
+    canvas = np.concatenate(
+        [np.pad(p, ((0, tall - p.shape[0]), (0, 0), (0, 0)), constant_values=1) for p in panes], axis=1
+    )
+    mean = float(np.mean([r["mean"] for r in report.values()]))
+    return Result(
+        True,
+        f"{len(report)} 条线平均差 {mean:.1f} 像素，最差 {order[0]}（{report[order[0]]['p90']} 像素）",
+        {"mean": round(mean, 2), "lines": {k: report[k] for k in order}, "picture": _picture(canvas)},
+    )
+
+
+REGISTRY.add(
+    Operation(
+        id="character.trace",
+        label="描线拆图",
+        description="Trace a character sheet part by part. Give 5-15 anchors per line in sheet pixels (read them off a "
+        "gridded close-up); the line snaps to the ink between them. Name lines by part: face.jaw, lash.L, fringe.a. "
+        "Look at the picture and at `weak` (left the ink or jumped to a neighbour line), fix those anchors, repeat. "
+        "Then build edges from the traced points instead of guessing them.",
+        params=(
+            Param("path", "path", "项目内的设定图", required=True),
+            Param("lines", "str", "单位、中线、脚底和每条线的锚点", required=True),
+            Param("out", "path", "写到哪", default="lines.json"),
+        ),
+        run=_trace,
+        effect="writes_files",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.match",
+        label="对图打分",
+        description="How far the model's visible lines are from the traced ones, per line, in sheet pixels, worst first, "
+        "with a clay picture under the lines. No GPU, no colors. The number is the distance to the nearest model line, so "
+        "check the picture too. Hide or leave out parts that cover the ones you compare.",
+        params=(
+            Param("lines", "path", "character.trace 写出的文件", default="lines.json"),
+            Param("names", "str", '只比较这些物体，如 ["Doll.Head"]', default="[]"),
+        ),
+        run=_match,
+        effect="readonly",
+    )
+)
 REGISTRY.add(
     Operation(
         id="character.base",
@@ -995,7 +1162,7 @@ REGISTRY.add(
         "Write the part breakdown before modeling anything on it (skill character-modeling).",
         params=(
             Param("height", "float", "不含头发的全高（米）", default=1.0, min=0.01, max=100),
-            Param("face", "bool", "带上眼睛、眉睫和嘴", default=True),
+            Param("face", "bool", "带上眼睛、眉睫和口腔", default=True),
         ),
         run=_base,
     )

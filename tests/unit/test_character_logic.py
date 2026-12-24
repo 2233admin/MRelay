@@ -44,7 +44,7 @@ def test_piece_is_one_closed_quad_mesh(sheet, shape):
 
 
 def test_neighbours_share_the_line_down_to_the_notch():
-    sheet = guides.pieces()["Hair.Front"]
+    sheet = guides.pieces()["Hair.Front"]["sheets"][0]
     edges, split = hair.outlines(sheet["lines"], sheet["clumps"], 16)
     for i in range(len(edges) - 1):
         r = split[i + 1]

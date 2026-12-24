@@ -2,7 +2,8 @@
 """The Rust channel (rust/): its bridge runs inside Blender and calls MRelay's operations in-process.
 
 An agent starts `bin/<platform>/rust-blender-mcp` and either reaches the Blender that is open or launches one
-without a window; that one loads the bridge itself and calls `attach` through sys._mrelay_attach.
+without a window; that one loads the bridge itself and calls `attach` through sys._mrelay_attach. If the agent
+launches one with a window to be watched (preview), MRelay serves from `register` and keeps its panels closed.
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ import bpy
 from ..blender import prefs
 from ..core.ingress import Gateway, Scope
 from ..core.ops import REGISTRY
+from ..stage import pointer
 from .observe import ops as observe_ops
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 SKILLS = Path(__file__).resolve().parent / "skills" / "bundled"
 _bridge = None
 _launched = False  # this Blender belongs to the agent that started it
+_preview = False  # it has a window, for the user to watch
 
 
 def folder() -> Path:
@@ -94,6 +97,8 @@ def _call(name: str | None, arguments: str, query: str | None, read_only: bool):
     text = "\n".join(c["text"] for c in reply["content"] if c["type"] == "text")
     images = [(c["mimeType"], base64.b64decode(c["data"])) for c in reply["content"] if c["type"] == "image"]
     changed = ok and bool(name) and REGISTRY.get(name).effect != "readonly"
+    if changed and _preview and not bpy.app.timers.is_registered(pointer.follow):
+        bpy.app.timers.register(pointer.follow, first_interval=0.05)
     return ok, text, changed, images
 
 
@@ -114,7 +119,7 @@ def attach(bridge, launched: bool = True) -> None:
     refresh()
 
 
-def start(headless: bool = False):
+def start(headless: bool = False, launched: bool = False):
     """Load the bridge into this Blender and serve. Returns the module."""
     if _bridge is not None:
         return _bridge
@@ -125,7 +130,7 @@ def start(headless: bool = False):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         sys.modules["bmcp_bridge"] = module
-    attach(module, launched=False)
+    attach(module, launched=launched)
     module.start(headless=headless)
     return module
 
@@ -133,14 +138,29 @@ def start(headless: bool = False):
 def stop() -> None:
     global _bridge
     module, _bridge = _bridge, None
+    sys.modules.pop(f"{__name__}.bmcp_bridge", None)
     if module is not None:
         module.stop()
         module.set_host(None)
 
 
+def _open_preview() -> None:
+    global _preview
+    module = start(launched=True)
+    sys.modules[f"{__name__}.bmcp_bridge"] = module  # tells the launching server not to bring its own
+    studio = sys.modules.get(__package__.rsplit(".", 1)[0] + ".infheart.native.production.studio")
+    if studio and bpy.app.timers.is_registered(studio._open_studio):
+        bpy.app.timers.unregister(studio._open_studio)
+    pointer.prepare(clay=True)
+    _preview = True
+
+
 def register() -> None:
     sys._mrelay_attach = attach
     prefs.tier_listeners.append(refresh)
+    # Only a Blender started by rust-blender-mcp inherits this variable.
+    if os.environ.get("MRELAY_PROJECT") and not bpy.app.background and available():
+        _open_preview()
 
 
 def unregister() -> None:
