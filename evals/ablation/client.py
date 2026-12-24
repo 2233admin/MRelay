@@ -26,7 +26,7 @@ class Client:
         self.sent, self.received = self.sent + len(text), self.received + len(reply)
         return json.loads(reply)
 
-    def call(self, name, **arguments):
+    def call(self, name, /, **arguments):
         result = self.request("tools/call", {"name": name, "arguments": arguments}).get("result", {})
         failed = result.get("isError", True)
         self.calls, self.errors = self.calls + 1, self.errors + bool(failed)

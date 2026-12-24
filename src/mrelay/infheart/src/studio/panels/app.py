@@ -392,7 +392,8 @@ class AIStudio(AppHud, Component):
 
         state = first_run_state(get_pref())
         namespace = bpy.app.driver_namespace
-        if state in {"first_run", "resume"} and not namespace.get("_infheart_customization_claimed", False):
+        # The guide would replace the Blender look; it stays in Settings instead of covering the viewport.
+        if state == "resume" and not namespace.get("_infheart_customization_claimed", False):
             namespace["_infheart_customization_claimed"] = True
             self.open_customization(first_run=True, resume=True)
         SoundManager.get_instance().play_ui_sound("button", "click", sound_key="panelopen")

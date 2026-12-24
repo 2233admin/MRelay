@@ -60,11 +60,11 @@ class FieldSpec:
         return value
 
 
-_THEME_IDS = ("tripo", "neon", "chili_quiet", "chili_mist", "chili_deepsea")
+_THEME_IDS = ("blender", "tripo", "neon", "chili_quiet", "chili_mist", "chili_deepsea")
 FIELDS: dict[str, FieldSpec] = {
-    "ui_theme": FieldSpec("tripo", "appearance", _THEME_IDS),
+    "ui_theme": FieldSpec("blender", "appearance", _THEME_IDS),
     "ui_corner_style": FieldSpec("THEME", "appearance", ("THEME", "SQUARE", "ROUND", "SOFT")),
-    "corner_smoothing": FieldSpec(45, "appearance", minimum=0, maximum=100),
+    "corner_smoothing": FieldSpec(0, "appearance", minimum=0, maximum=100),
     "corner_radius_scale": FieldSpec(1.0, "appearance", minimum=.5, maximum=2),
     "ui_scale_percent": FieldSpec(100, "appearance", minimum=60, maximum=400),
     "ui_pre_scale": FieldSpec(.5, "appearance", minimum=.3, maximum=2),
@@ -115,7 +115,7 @@ OPTIONS.update({
 # A direction sets look and tone. How present heroes, cards and commentary are
 # is its own choice (assistant_presence), so no starting point raises it.
 DIRECTION_PRESETS: dict[str, dict[str, Value]] = {
-    "GAME": {"ui_theme": "tripo", "card_presentation": "CARDS", "suggestion_policy": "AUTO", "settings_density": "STANDARD", "activity_celebration": "LIGHT", "activity_narration_tone": "LIVELY"},
+    "GAME": {"ui_theme": "blender", "card_presentation": "CARDS", "suggestion_policy": "AUTO", "settings_density": "STANDARD", "activity_celebration": "LIGHT", "activity_narration_tone": "LIVELY"},
     "QUIET": {"ui_theme": "chili_quiet", "card_presentation": "LIST", "suggestion_policy": "MANUAL", "settings_density": "COMFORTABLE", "activity_celebration": "OFF", "activity_narration_tone": "PROFESSIONAL"},
     "CREATE": {"ui_theme": "chili_mist", "card_presentation": "CARDS", "suggestion_policy": "AUTO", "settings_density": "COMFORTABLE", "activity_celebration": "LIGHT", "activity_narration_tone": "PROFESSIONAL"},
     "INFORMATION": {"ui_theme": "chili_deepsea", "card_presentation": "LIST", "suggestion_policy": "MANUAL", "settings_density": "COMPACT", "activity_celebration": "OFF", "activity_narration_tone": "PROFESSIONAL"},
@@ -434,7 +434,7 @@ def initialize_preferences(preferences: PreferenceHost, *, existing_user: bool |
             preferences.customization_status = "UPGRADE"
         else:
             # Only new installs start on the brand theme; upgrades keep theirs.
-            setattr(preferences, "ui_theme", "tripo")
+            setattr(preferences, "ui_theme", "blender")
             # New users start Efficient: silent, without commentary, heroes,
             # cards. The first Studio host hides the hero
             # bar and cards; a later choice of Simple still invites companions once.

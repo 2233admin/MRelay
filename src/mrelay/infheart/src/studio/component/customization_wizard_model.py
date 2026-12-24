@@ -111,7 +111,7 @@ STAGES.update({
 })
 QUICK_STEPS = ("customization_direction", "sound_enabled", "ui_effects_profile")
 DEEP_STEPS = ("customization_profession", "ui_theme", "sound_enabled", "ui_corner_style", "review")
-DIRECTION_THEMES = {"GAME": "tripo", "QUIET": "chili_quiet", "CREATE": "chili_mist", "INFORMATION": "chili_deepsea"}
+DIRECTION_THEMES = {"GAME": "blender", "QUIET": "chili_quiet", "CREATE": "chili_mist", "INFORMATION": "chili_deepsea"}
 CHAPTER_FIELDS = {
     "customization_profession": ("customization_profession", "customization_direction", "assistant_presence", "suggestion_policy", "card_presentation"),
     "ui_theme": ("ui_theme",),

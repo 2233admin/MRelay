@@ -7,7 +7,7 @@ from .scheme import StateColor, state
 
 CHILI_VARIANTS = frozenset({"chili_quiet", "chili_mist", "chili_deepsea"})
 # Neon keeps its authored artwork; these themes derive every surface from tokens.
-PALETTE_THEMES = CHILI_VARIANTS | {"tripo"}
+PALETTE_THEMES = CHILI_VARIANTS | {"tripo", "blender"}
 _theme: Theme | None = None
 _colors: dict[str, Color] = {}
 _AGENT_NAV_FILL = state(_rgb(128, 96, 208))

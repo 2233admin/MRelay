@@ -17,6 +17,8 @@ from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
 from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
+from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
+from .character import ops as _character_ops  # noqa: F401  registers operations
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
 from .core.ops import REGISTRY

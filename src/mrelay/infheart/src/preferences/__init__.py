@@ -1272,7 +1272,7 @@ class BlenderAIStudioPref(
             "0-100. 0 keeps circular corners; 45-75 is recommended; "
             "higher values increase the continuous-corner radius."
         ),
-        default=45,
+        default=0,
         min=0,
         max=100,
         update=_update_corner_smoothing,
@@ -1364,7 +1364,7 @@ class BlenderAIStudioPref(
         name="UI Theme",
         description="Select InfHeartOS panel theme",
         items=theme_manager.preference_items,
-        default="tripo",
+        default="blender",
         update=update_ui_theme,
         **translation_context,
     )

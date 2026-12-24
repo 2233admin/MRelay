@@ -1,5 +1,7 @@
 # Q 版角色 · 脸部建模交接
 
+> 2026-12-24：拆件表见 [parts.json](parts.json) 和 [parts.png](parts.png)，素体已进 `character.base`。头发按前片、中片、后片、后片下层、内片重做，每片一个网格，边线在 [hair.py](hair.py)，结果见 [hair.png](hair.png) 和 [Q-Hair.blend](Q-Hair.blend)。下一步是衣服，从内层裙开始。流程见技能 `character-modeling`。下文是脸部的记录，仍然有效。
+
 2026-12-17 · MRelay · feature/reference-character-pipeline · 基于 34f0485
 
 **下一步先做可张口的口周拓扑试件。** 现有小嘴是闭口造型基准。保留这一版供对照。在工程副本上试开口和拉宽，先验证网格，再考虑正式绑定。保持眉眼、耳朵和头部外轮廓不动，暂不推进头发和衣服。
