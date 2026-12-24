@@ -73,17 +73,52 @@ class Skin:
         return low - k * np.log(np.exp(-(a - low) / k) + np.exp(-(b - low) / k))
 
 
+class Plain:
+    """The head without its features: a thin plate through the skin that is left, y over x and z, even in x."""
+
+    def __init__(self, points):
+        n = DATA["plain"]["knots"]
+        low, high = points[:, [0, 2]].min(0), points[:, [0, 2]].max(0)
+        self.knots = np.stack(np.meshgrid(*np.linspace([0, low[1]], high, n).T), -1).reshape(-1, 2)
+        a = self._rows(points[:, 0], points[:, 2])
+        stiff = DATA["plain"]["stiff"] * np.diag(np.r_[np.ones(len(self.knots)), np.zeros(3)]) * len(points)
+        self.k = np.linalg.solve(a.T @ a + stiff + 1e-9 * np.eye(a.shape[1]), a.T @ points[:, 1])
+
+    def _rows(self, x, z):
+        x = np.abs(x)
+        out = 0.0
+        for sign in (1, -1):
+            d = (x[:, None] * sign - self.knots[:, 0]) ** 2 + (z[:, None] - self.knots[:, 1]) ** 2
+            out = out + d * np.log(d + 1e-9)
+        return np.c_[out, np.ones(len(x)), z, x**2]
+
+    def __call__(self, x, z):
+        return self._rows(np.atleast_1d(x), np.atleast_1d(z)) @ self.k
+
+
 def centre(points):
     """The eyeball is an exact sphere, so its middle can always be read back from its points."""
     q = np.asarray(points)
     return np.linalg.lstsq(np.c_[2 * q, np.ones(len(q))], (q**2).sum(1), rcond=None)[0][:3]
 
 
+def seat(before, after, c0, c):
+    """Shift the eyeball sideways until no point of the opening is further from its middle than one was before."""
+    far = lambda ring, c: np.linalg.norm((ring - c)[:, [0, 2]], axis=1).max()  # noqa: E731
+    most, c = far(before, c0), np.array(c, float)
+    middle = (after.min(0) + after.max(0)) / 2
+    for _ in range(100):
+        if far(after, c) <= most:
+            break
+        c[[0, 2]] += 0.05 * (middle - c)[[0, 2]]
+    return c
+
+
 def follow(ring, goal, c0):
     """The eyeball goes with its opening, and as far in or out as the face there."""
     middle = lambda r: (r.min(0) + r.max(0)) / 2  # noqa: E731
     side, up = middle(goal) - middle(ring)
-    c = c0 + [side, 0, up]
+    c = c0 + np.array([side, 0, up])
     was, now = Skin(c0, c0), Skin(c, c0)
     c[1] += np.mean(now.surface(goal[:, 0], goal[:, 1])) - np.mean(was.surface(ring[:, 0], ring[:, 1]))
     return c
@@ -188,46 +223,72 @@ def opening(ring, top, low):
     return goal
 
 
-def apart(rings, p, edges, parts):
-    """Keep the loops round the eye from running into each other where the lid was pressed flat.
+LOOPS = ("eye0", "eye1", "eye2", "eye3", "back")
 
-    Two more points outward from every loop point are taken along, so that the push fades into the skin."""
-    first = rings["eye0"][:, [0, 2]]
+
+def whole(edge, shift):
+    """The part of a move that takes the edge as one piece: where it goes and how much larger it gets."""
+    local = edge - edge.mean(0)
+    return shift.mean(0) + local * ((local * shift).sum(0) / np.maximum((local**2).sum(0), 1e-9))
+
+
+def bend(p, at, goes, hold):
+    """Skin as a thin plate, seen from the front: pinned to `goes` at `at`, still at `hold`, the same on both sides."""
+    keep = [0]
+    while len(keep) < min(DATA["plate"]["walls"], len(hold)):  # spread evenly over what stays
+        far = np.min(np.linalg.norm(hold[:, None] - hold[keep][None], axis=2), axis=1)
+        keep.append(int(far.argmax()))
+    pins = np.concatenate([at, hold[keep]])
+    move = np.concatenate([goes, np.zeros((len(keep), 2))])
+    pins, move = np.concatenate([pins, pins * [-1, 1]]), np.concatenate([move, move * [-1, 1]])
+
+    def kernel(a):
+        d = ((a[:, None] - pins[None]) ** 2).sum(2)
+        return d * np.log(d + 1e-12)
+
+    n = len(pins)
+    side = np.c_[np.ones(n), pins]
+    big = np.block([[kernel(pins) + DATA["plate"]["soft"] * np.eye(n), side], [side.T, np.zeros((3, 3))]])
+    k = np.linalg.lstsq(big, np.concatenate([move, np.zeros((3, 2))]), rcond=None)[0]
+    return np.c_[kernel(p), np.ones(len(p)), p] @ k
+
+
+def apart(p, edges, parts, shift):
+    """Move the loops round the eye with its opening, less and less outward, and never into each other.
+
+    shift: how far each point of the opening goes, x and z. Returns the points that are set, and where to."""
+    first = p[np.array(parts["eye0"])][:, [0, 2]] + shift
     way = np.roll(first, -1, 0) - np.roll(first, 1, 0)
     out = np.stack([way[:, 1], -way[:, 0]], 1)
     out /= np.linalg.norm(out, axis=1)[:, None]
-    names = ["eye0", "eye1", "eye2", "eye3"]
-    used = {i for n in names for i in parts[n]}
-    index = {n: list(parts[n]) for n in names}
+    index = [list(parts[n]) for n in ("eye0", "eye1", "eye2", "eye3")]
+    used = {i for row in index for i in row}
     beside = {}
     for a, b in edges:
         beside.setdefault(int(a), []).append(int(b))
         beside.setdefault(int(b), []).append(int(a))
-    for k in (4, 5):
+    while len(index) < len(DATA["rings_follow"]):  # further loops: the next point outward
         row = []
-        for i, w in zip(index[names[-1]], out, strict=True):
+        for i, w in zip(index[-1], out, strict=True):
             free = [j for j in beside.get(i, ()) if j not in used and p[j, 0] > 1e-6]
-            row.append(
-                max(free, key=lambda j: (p[j] - p[i])[[0, 2]] @ w / np.linalg.norm(p[j] - p[i]))
-                if free
-                else i
-            )
-        names.append(f"eye{k}")
-        index[names[-1]] = row
+            row.append(max(free, key=lambda j: (p[j] - p[i])[[0, 2]] @ w / np.linalg.norm(p[j] - p[i])) if free else i)
+        index.append(row)
         used |= set(row)
-        rings[names[-1]] = p[row].copy()
-    for inner, outer, least in zip(names, names[1:], DATA["rings_apart"], strict=False):
-        gap = ((rings[outer] - rings[inner])[:, [0, 2]] * out).sum(1)
-        same = np.array(index[outer]) == np.array(index[inner])
-        rings[outer][:, [0, 2]] += np.where(same, 0, np.maximum(least - gap, 0))[:, None] * out
-    where, at = [], []
-    for name in [*names, "back"]:
-        ids = index.get(name, parts[name] if name in parts else None)
-        for i, q in zip(ids, rings[name], strict=True):
+    where, at, last = {}, [], None
+    for row, much, least in zip(index, DATA["rings_follow"], (0, *DATA["rings_apart"]), strict=True):
+        now = p[row][:, [0, 2]] + much * shift
+        if last is not None:
+            gap = ((now - last) * out).sum(1)
+            now = now + np.maximum(least - gap, 0)[:, None] * out
+        for i, q in zip(row, now, strict=True):
             if i not in where:
-                where.append(i)
-                at.append(q)
-    return np.array(where), np.array(at)
+                where[i] = len(at)
+                at.append([q[0], p[i, 1], q[1]])
+        last = now
+    for i, d in zip(parts["back"], shift, strict=True):
+        where[i] = len(at)
+        at.append(p[i] + [d[0], 0, d[1]])
+    return np.array(list(where)), np.array(at)
 
 
 def width_at(p, edges, z):
@@ -241,22 +302,28 @@ def width_at(p, edges, z):
     return np.array(out)
 
 
-def jaw_to(p, edges, ears, line):
-    """Bring the lower outline to the traced jaw, at most `jaw_most`: a picture is not worth a broken cheek."""
+def jaw_to(p, edges, ears, line, most):
+    """Bring the lower outline to the traced jaw, by at most `most`: a picture is not worth a broken cheek."""
     left, right = line[line[:, 0] > 0], line[line[:, 0] < 0] * [-1, 1]
     top = min(left[:, 1].max(), right[:, 1].max())
     z = np.linspace(max(left[:, 1].min(), right[:, 1].min()) + 0.06, top, 12)
     want = np.mean([np.interp(z, *q[np.argsort(q[:, 1])][:, ::-1].T) for q in (left, right)], axis=0)
     have = width_at(p, edges[~ears[edges].any(1)], z)
-    ratio = np.clip(want / np.maximum(have, 1e-6), 1 - DATA["jaw_most"], 1 + DATA["jaw_most"])
+    ratio = np.clip(want / np.maximum(have, 1e-6), 1 - most, 1 + most)
     ratio = np.convolve(np.pad(ratio, 2, mode="edge"), np.ones(5) / 5, "valid")
     k = 1 + (np.interp(p[:, 2], z, ratio) - 1) * (1 - ease(p[:, 2], top, top + DATA["jaw_fade"]))
     out = p.copy()
     out[~ears, 0] *= k[~ears]
+    # the ear goes along in one piece with the skin it stands on
+    root = np.concatenate([edges[ears[edges[:, 0]] & ~ears[edges[:, 1]], 1], edges[ears[edges[:, 1]] & ~ears[edges[:, 0]], 0]])
+    if len(root):
+        far = np.linalg.norm(p[ears][:, None] - p[root][None], axis=2)
+        near = 1 / np.maximum(far, 1e-3) ** 2
+        out[ears, 0] += near @ (out[root, 0] - p[root, 0]) / near.sum(1)
     return out
 
 
-def move(p, edges, triangles, quads, parts, sheet, c0):
+def move(p, edges, triangles, quads, parts, sheet, c0, most):
     """Points of the half head after the fit, the new eyeball, how far the mouth moved, and what the solver says."""
     home = Skin(c0, c0)
     ears = np.zeros(len(p), bool)
@@ -265,19 +332,6 @@ def move(p, edges, triangles, quads, parts, sheet, c0):
     ring = np.array(parts["eye0"])
     goal = opening(p[ring][:, [0, 2]], sheet.need("lid.top"), sheet.need("lid.low"))
     shift = goal - p[ring][:, [0, 2]]
-    pins, goals = [], []
-    rings = {n: p[np.array(parts[n])].copy() for n in ("eye0", "eye1", "eye2", "eye3", "back")}
-    for name, much in (
-        ("eye0", 1),
-        ("eye1", 1),
-        ("back", 1),
-        ("eye2", DATA["rings_follow"][0]),
-        ("eye3", DATA["rings_follow"][1]),
-    ):
-        rings[name][:, [0, 2]] += much * shift
-    where, at = apart(rings, p, edges, parts)
-    pins.append(where)
-    goals.append(at)
     mouth = sheet.one("mouth")
     drop = 0.0
     lips = np.unique(
@@ -285,11 +339,37 @@ def move(p, edges, triangles, quads, parts, sheet, c0):
     )
     if mouth is not None:
         drop = float(np.clip(mouth[:, 1].mean() - DATA["mouth"], -DATA["mouth_most"], DATA["mouth_most"]))
-    pins.append(lips)
-    goals.append(p[lips] + [0, 0, drop])
-    pins, goals = np.concatenate(pins), np.concatenate(goals)
+    # the outline of the head, the nose and the mouth stay: only the skin round the eye goes with it
+    across = np.cross(p[quads[:, 2]] - p[quads[:, 0]], p[quads[:, 3]] - p[quads[:, 1]])
+    facing = np.zeros(len(p))
+    for k in range(4):
+        np.add.at(facing, quads[:, k], -across[:, 1] / np.maximum(np.linalg.norm(across, axis=1), 1e-12) / 4)
+    low, high = np.array(DATA["nose_box"], float).T
+    stay = (facing < DATA["outline_from"]) | ((p >= low) & (p <= high)).all(1)
+    stay[np.concatenate([parts[n] for n in LOOPS])] = False
+    stay[np.linalg.norm(p[:, None] - p[lips][None], axis=2).min(1) < DATA["plate"]["wall"]] = False  # folds of the lips
+    stay[lips] = True
+    # Each feature goes as one piece and the skin bends between them; only then does the lid take its own shape.
+    flat, eye0 = p[:, [0, 2]], p[ring][:, [0, 2]]
+    pins = np.concatenate([eye0, flat[lips]])
+    goes = np.concatenate([whole(eye0, shift), np.tile([0.0, drop], (len(lips), 1))])
+    still = np.flatnonzero(stay & ~np.isin(np.arange(len(p)), lips))
+    walls = still[facing[still] > -DATA["outline_from"]]  # not the back of the head, which lies behind the same spots
+    go = bend(flat, pins, goes, flat[walls])
+    go *= ease(np.min(np.linalg.norm(p[:, None] - p[still][None], axis=2), axis=1), 0, DATA["plate"]["wall"])[:, None]
+    go[lips] = [0, drop]
+    far = np.linalg.norm(p[:, None] - p[ring][None], axis=2)
+    share = 1 / np.maximum(far, 1e-4) ** 3
+    left = share @ (shift - go[ring]) / share.sum(1)[:, None]
+    go += (1 - ease(far.min(1), 0, DATA["reach"]))[:, None] * left
+    go[parts["back"]] = shift
+    q = p.copy()
+    q[:, [0, 2]] += go
+    q[seam, 0] = 0
+    # what is left to settle: loops that a flat lid pressed together
+    where, at = apart(q, edges, parts, np.zeros_like(shift))
     fit = solver()
-    q = fit._deform(p, edges, pins, goals, DATA["rings"], seam, triangles)
+    q = fit._deform(q, edges, where, at, DATA["rings"], seam, triangles)
     c = follow(p[ring][:, [0, 2]], goal, c0)
     now = Skin(c, c0)
     on_ball = np.zeros(len(p), bool)
@@ -299,12 +379,25 @@ def move(p, edges, triangles, quads, parts, sheet, c0):
     front = ~ears & ~inside & (ease(-p[:, 1], *DATA["front_from"]) > 0)
     much = np.where(front, ease(-p[:, 1], *DATA["front_from"]), 0.0)
     x, z, u, v = p[:, 0], p[:, 2], q[:, 0], q[:, 2]
-    q[:, 1] = p[:, 1] + much * (now.skin(u, v) - home.skin(x, z))
+    # The head itself never changes: a point keeps its height over the plain head (no eyes, no nose, no mouth) and only
+    # slides along it. Round the eye the skin goes in or out with the eyeball instead, fading into the head.
+    eye = np.min(np.linalg.norm(p[:, None, [0, 2]] - p[ring][None][:, :, [0, 2]], axis=2), axis=1)
+    near = 1 - ease(eye, *DATA["plain"]["eye"])
+    plain = Plain(p[front & (eye > DATA["plain"]["eye"][0]) & ~((p >= low) & (p <= high)).all(1)])
+    slide = plain(u, v) - plain(x, z)
+    # the eyeball goes with its opening, but never so that a corner looks onto a steeper side of it than before
+    now.c = seat(p[ring], q[ring], c0, now.c)
+    now.c[1] = c0[1]
+    now.c[1] += float(np.mean(slide[ring] + home.ball(*p[ring][:, [0, 2]].T) - now.ball(*q[ring][:, [0, 2]].T)))
+    rim = now.ball(*q[ring][:, [0, 2]].T) - home.ball(*p[ring][:, [0, 2]].T)
+    share = 1 / np.maximum(np.linalg.norm(p[:, None, [0, 2]] - p[ring][None][:, :, [0, 2]], axis=2), 1e-3) ** 2
+    pull = share @ rim / share.sum(1)
+    q[:, 1] = p[:, 1] + much * (near * pull + (1 - near) * slide)
     q[on_ball, 1] = now.ball(u, v)[on_ball] + (p[:, 1] - home.ball(x, z))[on_ball]
-    mid, lip = np.zeros(1), np.array([DATA["mouth"]])
-    q[inside, 1] = p[inside, 1] + (now.surface(mid, lip + drop) - home.surface(mid, lip))
+    lip = plain(np.zeros(1), np.array([DATA["mouth"] + drop])) - plain(np.zeros(1), np.array([DATA["mouth"]]))
+    q[inside, 1] = p[inside, 1] + lip
     if (jaw := sheet.one("face.jaw")) is not None:
-        q = jaw_to(q, edges, ears, jaw)
+        q = jaw_to(q, edges, ears, jaw, most)
     q[seam, 0] = 0
     _, hits = fit._diagnose(triangles, p.astype(np.float32), q.astype(np.float32))
     across = [np.cross(r[quads[:, 2]] - r[quads[:, 0]], r[quads[:, 3]] - r[quads[:, 1]]) for r in (p, q)]

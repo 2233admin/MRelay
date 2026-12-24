@@ -22,6 +22,7 @@ BREAKDOWN = json.loads((Path(__file__).parent / "breakdown.json").read_text(enco
 PASSES = [ident for ident, _ in BREAKDOWN["passes"]]
 PASS_LABELS = dict(BREAKDOWN["passes"])
 REGIONS = {"base": BREAKDOWN["base"]}  # parts of one mesh; other steps have one part per object
+PLAN = json.loads((Path(__file__).parent / "plan.json").read_text(encoding="utf-8"))
 MOVED = 0.05  # share of a part's size its box may shift before form and build are looked at again
 
 
@@ -68,6 +69,17 @@ def step(kind: str, ident: str) -> Step:
         if s.id == ident:
             return s
     raise ValueError(f"没有 {ident} 这一步，现有 {[s.id for s in steps(kind)]}")
+
+
+def unread(data: dict[str, Any]) -> list[str]:
+    """What a traced sheet still lacks before a face and a body can be fitted to it."""
+    marks, lines = data.get("marks", {}), data.get("lines", {})
+    out = [f"标记点 {m['id']}：{m['what']}" for m in PLAN["marks"] if m["need"] and m["id"] not in marks]
+    for row in PLAN["lines"]:
+        names = [f"{row['id']}.{side}" for side in "LR"] if row.get("sides") else [row["id"]]
+        if row["need"] and not any(n in lines for n in names):
+            out.append(f"线 {' 或 '.join(names)}：{row['what']}")
+    return out
 
 
 def owned(s: Step, names: list[str]) -> list[str]:

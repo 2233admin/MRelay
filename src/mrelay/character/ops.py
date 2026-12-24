@@ -310,8 +310,8 @@ def _fit(ctx, v):
     c0 = faces.centre(points["Doll.Sclera.L"])
     before = faces.Skin(c0, c0)
     ring = np.array(ids["eye0"])
-    q, skin, drop, report = faces.move(points["Doll.Head"], edges, triangles, quads, ids, sheet, c0)
-    if report["flipped"] or report["crossing"]:
+    q, skin, drop, report = faces.move(points["Doll.Head"], edges, triangles, quads, ids, sheet, c0, v["jaw"])
+    if report["flipped"] or report["crossing"] > faces.DATA["crossing_ok"]:  # a few cage faces may touch
         return Result(
             False,
             f"描线对不上这张脸：{report['flipped']} 个面翻了，{report['crossing']} 处穿插；先查 lid、mouth、face.jaw 的描线",
@@ -1692,6 +1692,24 @@ def _seen(objects, view, sheet, box):
     return ids, deep, normal
 
 
+def line_gaps(objects, sheet, view, lines):
+    """How far the model's visible lines are from traced ones, in pixels, per line; and the clay picture under them."""
+    points = np.vstack([x["points"] for x in lines.values()])
+    box = [int(x) for x in (*(points.min(0) - 12), *(points.max(0) + 13))]
+    if (box[2] - box[0]) * (box[3] - box[1]) > 1_500_000:
+        raise ValueError(f"{view} 视图的描线范围太大，先把设定图缩小再描")
+    ids, deep, normal = _seen(objects, view, sheet, box)
+    flat = [i for i, o in enumerate(objects) if any(f".{n}." in o.name for n in ON_THE_BALL)]
+    edges, drawn = trace.model_lines(ids, deep / sheet["unit"], normal, flat)
+    edges = edges + box[:2]
+    report = {}
+    for name, line in lines.items():
+        off = trace.gap(trace.dense(line["points"], line.get("closed")), edges)
+        report[name] = {"mean": round(float(off.mean()), 2), "p90": round(float(np.quantile(off, 0.9)), 2)}
+    shifted = [{**x, "points": (np.asarray(x["points"]) - box[:2]).tolist()} for x in lines.values()]
+    return report, trace.overlay(drawn, shifted, crop=False)[0]
+
+
 def _match(ctx, v):
     sheet = json.loads(project_path(v["lines"], prefs.project_root()).read_text(encoding="utf-8"))
     if not {"unit", "ground", "views", "lines"} <= set(sheet):
@@ -1712,22 +1730,9 @@ def _match(ctx, v):
         lines = {k: x for k, x in sheet["lines"].items() if x["view"] == view}
         if not lines:
             continue
-        points = np.vstack([x["points"] for x in lines.values()])
-        box = [int(x) for x in (*(points.min(0) - 12), *(points.max(0) + 13))]
-        if (box[2] - box[0]) * (box[3] - box[1]) > 1_500_000:
-            raise ValueError(f"{view} 视图的描线范围太大，先把设定图缩小再描")
-        ids, deep, normal = _seen(objects, view, sheet, box)
-        flat = [i for i, o in enumerate(objects) if any(f".{n}." in o.name for n in ON_THE_BALL)]
-        edges, drawn = trace.model_lines(ids, deep / sheet["unit"], normal, flat)
-        edges = edges + box[:2]
-        for name, line in lines.items():
-            off = trace.gap(trace.dense(line["points"], line.get("closed")), edges)
-            report[name] = {
-                "mean": round(float(off.mean()), 2),
-                "p90": round(float(np.quantile(off, 0.9)), 2),
-            }
-        shifted = [{**x, "points": (np.asarray(x["points"]) - box[:2]).tolist()} for x in lines.values()]
-        panes.append(trace.overlay(drawn, shifted, crop=False)[0])
+        rows, pane = line_gaps(objects, sheet, view, lines)
+        report |= rows
+        panes.append(pane)
     if not report:
         raise ValueError(f"{v['views']} 视图没有描线")
     order = sorted(report, key=lambda k: -report[k]["p90"])
@@ -1786,6 +1791,7 @@ REGISTRY.add(
         "Run it on a freshly loaded base; to correct, fix the traced lines and start from the base again.",
         params=(
             Param("lines", "path", "character.trace 写出的文件，带 marks", default="lines.json"),
+            Param("jaw", "float", "下颌最多改宽或改窄几分之一；脸被拉尖就调小", default=0.15, min=0, max=0.3),
             Param("label", "str", "角色名，直接搭的留空", default=""),
         ),
         run=_fit,

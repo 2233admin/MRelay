@@ -1,0 +1,33 @@
+{
+ "about": "从参考图上读哪些点和线。坐标是原图像素，左上角为原点。L 是角色自己的左边，也就是正面图的右边；某一侧被挡住就只描看得见的那侧。map：ink 贴墨线，edge 贴色块边，keep 照锚点原样连（小的、被挡住要猜的）",
+ "marks": [
+  {"id": "crown", "what": "头皮顶（不是头发顶）。被头发挡住就估：头发厚约头高的 5%–10%", "need": true},
+  {"id": "chin", "what": "下巴最低点", "need": true},
+  {"id": "cheek.L", "what": "头最宽处的左边缘（图的右边），不算耳朵和头发；被挡住就估", "need": true},
+  {"id": "cheek.R", "what": "头最宽处的右边缘（图的左边）", "need": true},
+  {"id": "ground", "what": "鞋底或脚底", "need": true},
+  {"id": "neck", "what": "脖子根，两锁骨之间", "need": false},
+  {"id": "crotch", "what": "裆；被裙子挡住就留空", "need": false}
+ ],
+ "lines": [
+  {"id": "lid.top", "sides": true, "map": "keep", "what": "上眼皮的边（睫毛下沿），从内眼角到外眼角；外眼角藏在睫毛翅下面也要连到", "need": true},
+  {"id": "lid.low", "sides": true, "map": "keep", "what": "下眼皮的边，起止点和 lid.top 相同", "need": true},
+  {"id": "iris", "sides": true, "map": "keep", "what": "虹膜外圈看得见的部分", "need": true},
+  {"id": "pupil", "sides": true, "closed": true, "map": "keep", "what": "瞳孔一圈", "need": false},
+  {"id": "light", "sides": true, "closed": true, "map": "keep", "what": "主高光一圈", "need": false},
+  {"id": "shade", "sides": true, "map": "keep", "what": "虹膜里上眼皮投下的暗带的下沿，横着一条", "need": false},
+  {"id": "glow", "sides": true, "map": "keep", "what": "虹膜底部亮区的上沿，横着一条", "need": false},
+  {"id": "tick.in", "sides": true, "closed": true, "map": "keep", "what": "虹膜内侧边上的小白点", "need": false},
+  {"id": "tick.out", "sides": true, "closed": true, "map": "keep", "what": "虹膜外侧边上的小白点", "need": false},
+  {"id": "lash.top", "sides": true, "map": "keep", "what": "睫毛上沿，从内端到外侧尖角，不含往上翘的小刺", "need": false},
+  {"id": "lash.low", "sides": true, "map": "keep", "what": "睫毛下沿，起止点和 lash.top 相同", "need": false},
+  {"id": "lash.wing", "sides": true, "map": "keep", "what": "眼尾往下的翅：从睫毛下沿一侧，过尖，回到另一侧", "need": false},
+  {"id": "lash.flick1", "sides": true, "map": "keep", "what": "往上翘的第一根小刺：一侧根、尖、另一侧根", "need": false},
+  {"id": "lash.flick2", "sides": true, "map": "keep", "what": "第二根小刺", "need": false},
+  {"id": "lash.flick3", "sides": true, "map": "keep", "what": "第三根小刺", "need": false},
+  {"id": "crease", "sides": true, "map": "ink", "what": "双眼皮线", "need": false},
+  {"id": "brow", "sides": true, "map": "ink", "what": "眉毛的中线", "need": false},
+  {"id": "mouth", "map": "keep", "what": "闭着的嘴缝，从左到右", "need": true},
+  {"id": "face.jaw", "map": "ink", "what": "脸的下轮廓，从一侧经下巴到另一侧，只描看得见的", "need": true}
+ ]
+}

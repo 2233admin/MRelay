@@ -314,8 +314,8 @@ def lids(obj, face, c):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from mrelay.character.face import apart
 
-    rings = {n: p[ids[n]].copy() for n in ("eye0", "eye1", "eye2", "eye3", "back")}
-    where, at = apart(rings, p, np.array([e.vertices[:] for e in obj.data.edges]), ids)
+    edges = np.array([e.vertices[:] for e in obj.data.edges])
+    where, at = apart(p, edges, ids, np.zeros((len(ring), 2)))
     old = p[where].copy()
     p[where[:, None], [0, 2]] = at[:, [0, 2]]
     p[where, 1] += face.skin(c, at[:, 0], at[:, 2]) - face.skin(c, old[:, 0], old[:, 2])
