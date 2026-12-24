@@ -16,7 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, plate, shape, trace
+from . import garment, hair, logic, plate, shape, survey, trace
 
 ASSETS = Path(__file__).parent / "assets"
 DOLL_HEIGHT = 6.84
@@ -225,6 +225,93 @@ def _proportion(ctx, v):
         True,
         f"比例已调，最大差 {worst:.1%}",
         {"before": first, "compare": rows, "ratios": _ratios(pair, rest)},
+    )
+
+
+def _survey(ctx, v):
+    path = project_path(v["file"], prefs.project_root())
+    if path.suffix.lower() != ".pmx":
+        raise ValueError("只读 .pmx；其他格式先用自己的软件转")
+    found = survey.survey(path, v["crown"], v["head_width"])
+    text = f"{found['points']} 点，{found['triangles']} 三角面，{len(found['ratios'])} 项比例"
+    return Result(True, text, found)
+
+
+def _limit(obj, ctx):
+    """The cage with mirror applied, every point moved onto the smooth surface, shape keys included."""
+    keys = obj.data.shape_keys.key_blocks[1:] if obj.data.shape_keys else []
+    smooth = [m for m in obj.modifiers if m.type == "SUBSURF"]
+    before = [(k, k.value) for k in keys], [(m, m.show_viewport, m.levels) for m in smooth]
+
+    def points(active, fine):
+        for k in keys:
+            k.value = float(k == active)
+        for m in smooth:
+            m.show_viewport, m.levels = fine, 2
+        ctx.view_layer.update()
+        graph = ctx.evaluated_depsgraph_get()
+        return bpy.data.meshes.new_from_object(obj.evaluated_get(graph), depsgraph=graph)
+
+    try:
+        cage = points(None, False)
+        spots = {}
+        for k in [None, *keys]:
+            fine = points(k, bool(smooth))
+            spots[k.name if k else ""] = _coords(fine.vertices)[: len(cage.vertices)]
+            bpy.data.meshes.remove(fine)
+    finally:
+        for k, value in before[0]:
+            k.value = value
+        for m, shown, levels in before[1]:
+            m.show_viewport, m.levels = shown, levels
+    cage.vertices.foreach_set("co", spots.pop("").ravel())
+    return cage, spots
+
+
+def _precision(ctx, v):
+    parts, start = _parts(ctx, v["label"])
+    parts = {n: o for n, o in parts.items() if not n.startswith("Game.")}
+    count = lambda mesh: sum(len(f.vertices) - 2 for f in mesh.polygons)  # noqa: E731
+    if v["level"] == "animation":
+        total = 0
+        for obj in parts.values():
+            for m in obj.modifiers:
+                if m.type == "SUBSURF":
+                    m.levels = m.render_levels = 2
+                    m.show_viewport = m.show_render = True
+            obj.hide_viewport = obj.hide_render = False
+        ctx.view_layer.update()
+        graph = ctx.evaluated_depsgraph_get()
+        for obj in parts.values():
+            total += count(obj.evaluated_get(graph).data)
+        return Result(
+            True, f"动画精度：细分 2 级，{total} 三角面", {"triangles": total, "objects": sorted(parts)}
+        )
+    collection = bpy.data.collections.get(f"{start}Game") or bpy.data.collections.new(f"{start}Game")
+    if collection.name not in ctx.scene.collection.children:
+        ctx.scene.collection.children.link(collection)
+    made, total = [], 0
+    for name, obj in sorted(parts.items()):
+        mesh, keys = _limit(obj, ctx)
+        title = f"{start}Game.{name}"
+        if old := bpy.data.objects.get(title):
+            bpy.data.objects.remove(old)
+        new = bpy.data.objects.new(title, mesh)
+        new.matrix_world = obj.matrix_world
+        collection.objects.link(new)
+        if keys:
+            new.shape_key_add(name="Basis", from_mix=False)
+            for key, spot in keys.items():
+                block = new.shape_key_add(name=key, from_mix=False)
+                block.data.foreach_set("co", spot.ravel())
+                block.value = 0
+        made.append(title)
+        total += count(mesh)
+    note = "" if total <= v["budget"] else f"，超出预算 {v['budget']}"
+    return Result(
+        True,
+        f"游戏精度：{len(made)} 件，{total} 三角面{note}",
+        {"triangles": total, "objects": made, "fits": total <= v["budget"]},
     )
 
 
@@ -1470,6 +1557,36 @@ REGISTRY.add(
             _LABEL,
         ),
         run=_proportion,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.survey",
+        label="量参考模型",
+        description="Read a finished character (.pmx with standard bones) in the project folder and return its body as numbers: "
+        "ratios for character.proportion and leg sections. Nothing of the model enters the scene or the project's output.",
+        params=(
+            Param("file", "path", "项目里的 .pmx", required=True),
+            Param("crown", "float", "颅顶高度占最高点的比例，戴帽或头发厚时填", default=0.0, min=0, max=1),
+            Param("head_width", "float", "头宽 ÷ 头高，0 按 1/1.2 估", default=0.0, min=0, max=2),
+        ),
+        run=_survey,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="character.precision",
+        label="动画或游戏精度",
+        description="One topology, two outputs. `animation`: the quad cage with two levels of subdivision. `game`: separate "
+        "Game.* meshes without modifiers, points moved onto the smooth surface so the shape does not shrink, shape keys kept. "
+        "Do it when the model is approved; edit the cage, never the game meshes.",
+        params=(
+            Param("level", "enum", "精度", default="game", choices=("animation", "game")),
+            Param("budget", "int", "游戏版三角面上限", default=20000, min=500, max=500000),
+            _LABEL,
+        ),
+        run=_precision,
     )
 )
 REGISTRY.add(

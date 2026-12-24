@@ -61,6 +61,10 @@ metadata:
 2. `character.base` 载入，`character.proportion` 写进这些比例。现成体型：Q 版 girl、boy、kid（GSC 官方尺寸），高挑 anime_teen_girl、anime_adult_woman、anime_teen_boy、anime_adult_man，可以只改其中几项。4 头身以上要带 `form=tall`，换成高挑的人体截面；直接拉长 Q 版会变成管子。
    **别人的模型只能看，不能拿。** 米哈游在模之屋等处放出的模型不许二次分发，也不许拆部件改别的模型。不把它们的网格、贴图、骨架放进仓库或产物，只记公开的比例数字并写出处。
 3. `character.measure` 逐项对比，差超过 4% 的继续调。再把轮廓叠到原图上看。不要凭眼睛说比例对了。
+
+手上有参考角色的 .pmx 时，用 `character.survey` 直接读出比例和腿部截面，再交给 `character.proportion`。只取数字，不把别人的网格放进项目。戴帽或头发厚要填 `crown`。
+
+模型点头以后用 `character.precision` 出两套：`animation` 是四边面笼加两级细分；`game` 是单独的 Game.* 网格，不带修改器，保留形态键，按 `budget` 核对三角面。只改笼，不改 Game.*，改完重出。
 4. 性别和年龄看比例和线条：女孩肩窄、腰细、四肢柔和，不要肌肉线；男孩肩宽、腰胯接近。先弄清角色是谁再做。
 5. 底下要有真实人体：腿的侧面大腿往前、小腿肚往后、膝收紧；背有脊柱的弧；锁骨、膝、踝这些骨点隐约可见。Q 版是把人体收短收柔，不是圆筒。
 6. 放下手臂再看一遍肩和身体，T 字姿势会骗人。
