@@ -1,6 +1,8 @@
 """素体脸型的候选：正面轮廓不变。脸只改前后深度，后脑修圆；眼、耳、嘴的形状不碰。
 
-blender -b src/mrelay/character/assets/doll.blend --python research/q-face/face.py -- 幅度 输出.blend
+blender -b src/mrelay/character/assets/doll.blend --python research/q-face/face.py -- 幅度|doll 输出.blend
+
+幅度只把嘴往回收；doll 按娃娃头的规律重定整张脸的前后：额头最靠前，眼眶贴在鼓起的脸面上，鼻子只有一个小尖。
 """
 
 import sys
@@ -10,7 +12,8 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-amount, out = float(sys.argv[-2]), sys.argv[-1]
+doll = sys.argv[-2] == "doll"
+amount, out = 1.0 if doll else float(sys.argv[-2]), sys.argv[-1]
 # Middle of the face, height: how far back (+) or forward (-) at amount 1.
 PROFILE = [(4.30, 0.0), (4.42, 0.055), (4.55, 0.115), (4.66, 0.145), (4.78, 0.14), (4.90, 0.09), (5.02, 0.02), (5.2, -0.03), (5.5, -0.06), (5.9, -0.05), (6.3, -0.015), (6.7, 0.0)]  # fmt: skip
 WIDTH = [(4.3, 0.5), (4.5, 0.7), (4.7, 0.85), (5.0, 0.95), (5.5, 1.0), (6.2, 0.95), (6.7, 0.5)]
@@ -50,7 +53,11 @@ def ridge(obj):
             faces[k] = faces.get(k, 0) + 1
     rim = [i for k, n in faces.items() if n == 1 for i in k if p[i, 0] > 0.2 and p[i, 1] < 0]
     far = np.sqrt(((p[:, None, ::2] - p[rim][None][:, :, ::2]) ** 2).sum(-1)).min(1)
-    free = np.clip((far - 0.05) / 0.12, 0, 1) * np.clip((0.1 - p[:, 1]) / 0.3, 0, 1) * np.clip((0.5 - p[:, 0]) / 0.25, 0, 1)
+    free = (
+        np.clip((far - 0.05) / 0.12, 0, 1)
+        * np.clip((0.1 - p[:, 1]) / 0.3, 0, 1)
+        * np.clip((0.5 - p[:, 0]) / 0.25, 0, 1)
+    )
     free *= np.clip((p[:, 2] - 4.88) / 0.22, 0, 1) * np.clip((6.0 - p[:, 2]) / 0.5, 0, 1)
     y = p[:, 1].copy()
     for _ in range(30):
@@ -101,8 +108,96 @@ def close_lids(head, ball):
             v.y = max(v.y, hit.y + 0.02)
 
 
+MIDDLE = [(4.36, -0.66), (4.44, -0.72), (4.52, -0.755), (4.6, -0.775), (4.72, -0.785), (4.86, -0.775), (5.0, -0.775), (5.15, -0.79), (5.35, -0.825), (5.6, -0.855), (5.85, -0.84), (6.1, -0.765), (6.35, -0.62)]  # fmt: skip
+SIDE = [
+    (4.42, 0.56),
+    (4.6, 0.74),
+    (4.8, 0.86),
+    (5.0, 0.92),
+    (5.3, 0.97),
+    (5.7, 1.0),
+    (6.1, 0.92),
+    (6.35, 0.8),
+]
+EDGE = [
+    (4.36, -0.5),
+    (4.5, -0.38),
+    (4.65, -0.22),
+    (4.85, -0.02),
+    (5.1, 0.15),
+    (6.35, 0.15),
+]  # depth where the front view's outline runs
+
+
+def curve(table, z):
+    fine = np.linspace(4.2, 6.6, 241)
+    v = np.interp(fine, *zip(*table, strict=True))
+    k = np.exp(-(np.linspace(-2, 2, 21) ** 2) / 2)
+    return np.interp(z, fine, np.convolve(np.pad(v, 10, mode="edge"), k / k.sum(), "valid"))
+
+
+def surface(x, z):
+    """The doll's face as one swelling surface."""
+    x = np.abs(x)
+    front = curve(MIDDLE, z)
+    r = np.clip(x / curve(SIDE, z), 0, 0.999)
+    y = front + (curve(EDGE, z) - front) * (1 - (1 - r**2) ** 0.62)
+    y -= 0.035 * np.exp(-(((x - 0.44) / 0.2) ** 2) - ((z - 4.74) / 0.14) ** 2)  # cheek
+    y -= 0.05 * np.exp(-((x / 0.05) ** 2) - ((z - 4.80) / 0.045) ** 2)  # nose
+    y -= 0.018 * np.exp(-((x / 0.09) ** 2) - ((z - 4.61) / 0.05) ** 2)  # mouth
+    return y
+
+
+def face(objects):
+    ease = lambda v, lo, hi: (lambda t: t * t * (3 - 2 * t))(np.clip((v - lo) / (hi - lo), 0, 1))  # noqa: E731
+    head = next(o for o in objects if o.name == "Doll.Head")
+    p = coords(head.data.vertices)
+    count = {}
+    for f in head.data.polygons:
+        for k in f.edge_keys:
+            count[k] = count.get(k, 0) + 1
+    rim = sorted({i for k, n in count.items() if n == 1 for i in k if p[i, 0] > 0.2 and p[i, 1] < 0})
+    far = np.sqrt(((p[:, None, ::2] - p[rim][None][:, :, ::2]) ** 2).sum(-1)).min(1)
+    goal = surface(p[:, 0], p[:, 2])
+    # The eye goes along as one piece: a plane through how far its lid has to move.
+    flat = np.stack([p[rim, 0], p[rim, 2], np.ones(len(rim))], 1)
+    lid = np.linalg.lstsq(flat, goal[rim] + 0.012 - p[rim, 1], rcond=None)[0]
+    shift = lambda q, k: np.abs(q[:, 0]) * k[0] + q[:, 2] * k[1] + k[2]  # noqa: E731
+    lips = np.hypot(p[:, 0] / 1.3, p[:, 2] - 4.6)
+    ring = (lips > 0.07) & (lips < 0.13) & (p[:, 1] < 0)
+    mouth = float((goal - p[:, 1])[ring].mean())
+    step = goal - p[:, 1]
+    m = ease(lips, 0.05, 0.14)
+    step = step * m + mouth * (1 - m)
+    e = ease(far, 0.0, 0.075)
+    step = step * e + shift(p, lid) * (1 - e)
+    r = np.abs(p[:, 0]) / curve(SIDE, p[:, 2])
+    step *= (
+        (1 - ease(r, 0.72, 0.99))
+        * ease(p[:, 2], 4.33, 4.72)
+        * (1 - ease(p[:, 2], 6.0, 6.4))
+        * ease(-p[:, 1], -0.12, 0.12)
+    )
+    p[:, 1] += step
+    head.data.vertices.foreach_set("co", p.ravel())
+    seen = {head.data}
+    for o in objects:
+        if o.data in seen or o.name in ("Doll.Head", "Doll.Body"):
+            continue
+        seen.add(o.data)
+        q = coords(o.data.vertices)
+        q[:, 1] += mouth if o.name == "Doll.Lip" else shift(q, lid)
+        o.data.vertices.foreach_set("co", q.ravel())
+
+
 done = set()
-for obj in [o for o in bpy.data.objects if o.name.startswith("Doll.") and o.type == "MESH" and o.name != "Doll.Body"]:
+parts = [
+    o for o in bpy.data.objects if o.name.startswith("Doll.") and o.type == "MESH" and o.name != "Doll.Body"
+]
+if doll:
+    skull(bpy.data.objects["Doll.Head"])
+    face(parts)
+for obj in [] if doll else parts:
     if obj.data in done:
         continue
     done.add(obj.data)
