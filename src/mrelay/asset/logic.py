@@ -4,13 +4,25 @@
 Each step owns its objects and is published as a numbered version that never changes. A step works on published
 versions of the steps it needs. A new version of a need sends the later steps back: `redo` if its topology changed
 (weights, shape keys and fitted parts are lost), `recheck` if only points moved.
+
+A modelled step is split twice: into parts (breakdown.json), and into passes over all of them: form, build, flow,
+detail. No part starts a pass before every part has finished the one before. Changing a part reopens that part only.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any
+
+BREAKDOWN = json.loads((Path(__file__).parent / "breakdown.json").read_text(encoding="utf-8"))
+PASSES = [ident for ident, _ in BREAKDOWN["passes"]]
+PASS_LABELS = dict(BREAKDOWN["passes"])
+REGIONS = {"base": BREAKDOWN["base"]}  # parts of one mesh; other steps have one part per object
+MOVED = 0.05  # share of a part's size its box may shift before form and build are looked at again
 
 
 @dataclass(frozen=True)
@@ -66,9 +78,74 @@ def owned(s: Step, names: list[str]) -> list[str]:
     ]
 
 
+def plain(name: str) -> str:
+    """Left and right are one part."""
+    return re.sub(r"\.[LR](?=\.|$)", "", name)
+
+
+def split(s: Step) -> bool:
+    return s.id in REGIONS or s.id in BREAKDOWN["each"]
+
+
+def part(s: Step, ident: str) -> dict[str, Any]:
+    """Label and what to look for in each pass."""
+    if s.id not in REGIONS:
+        return {"id": ident, "label": ident, **BREAKDOWN["each"][s.id]}
+    return next(p for p in REGIONS[s.id] if p["id"] == ident)
+
+
+def passed(marks: dict[str, Any], now: dict[str, Any]) -> int:
+    """How many passes of a part still hold for its present mesh."""
+    for count, ident in enumerate(PASSES):
+        mark = marks.get(ident)
+        if not mark:
+            return count
+        if ident == "detail":
+            holds = mark["exact"] == now["exact"]
+        elif ident == "flow":
+            holds = mark["flow"] == now["flow"]
+        else:
+            size = max(b - a for a, b in zip(mark["box"][:3], mark["box"][3:], strict=True))
+            holds = all(abs(a - b) <= MOVED * size for a, b in zip(mark["box"], now["box"], strict=True))
+        if not holds:
+            return count
+    return len(PASSES)
+
+
+def progress(sheet: dict[str, Any], s: Step, now: dict[str, dict[str, Any]]) -> dict[str, int]:
+    marks = sheet.get("parts", {}).get(s.id, {})
+    return {ident: passed(marks.get(ident, {}), p) for ident, p in now.items()}
+
+
+def mark(sheet: dict[str, Any], s: Step, now: dict[str, Any], ident: str, seen: str) -> str:
+    """Record the next pass of a part. The picture has to be of the mesh as it is."""
+    have = progress(sheet, s, now)
+    if have[ident] == len(PASSES):
+        raise ValueError(f"{part(s, ident)['label']}四遍都过了")
+    behind = [part(s, k)["label"] for k, n in have.items() if n < have[ident]]
+    if behind:
+        raise ValueError(f"先把{PASS_LABELS[PASSES[min(have.values())]]}这一遍做完：{'、'.join(behind)}")
+    mine = sheet.setdefault("parts", {}).setdefault(s.id, {}).setdefault(ident, {})
+    if mine.get("shown") != now[ident]["exact"]:
+        raise ValueError("先不带 seen 调一次，看过现在这个样子的图再记")
+    done = PASSES[have[ident]]
+    for later in PASSES[have[ident] :]:
+        mine.pop(later, None)
+    mine[done] = {**now[ident], "seen": seen.strip()}
+    return done
+
+
 def new(name: str, kind: str) -> dict[str, Any]:
     steps(kind)
-    return {"name": name, "kind": kind, "steps": {}}
+    return {"name": name, "kind": kind, "steps": {}, "parts": {}}
+
+
+def unfinished(sheet: dict[str, Any], s: Step) -> str:
+    """The pass a published step still needs, or nothing. Assets from before the split have no `parts`."""
+    record = sheet["steps"].get(s.id, {})
+    if "parts" not in sheet or not split(s) or not record.get("version"):
+        return ""
+    return next(iter(PASSES[record.get("passes", 0) :]), "")
 
 
 def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
@@ -78,6 +155,9 @@ def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
     if missing:
         labels = "、".join(step(sheet["kind"], n).label for n in missing)
         return "blocked", f"先发布{labels}"
+    rough = [step(sheet["kind"], n) for n in s.needs if unfinished(sheet, step(sheet["kind"], n))]
+    if rough:
+        return "blocked", "、".join(f"{r.label}还差{PASS_LABELS[unfinished(sheet, r)]}" for r in rough)
     mine = have.get(s.id, {})
     if not mine.get("version"):
         for need in (step(sheet["kind"], n) for n in s.needs):
@@ -99,6 +179,8 @@ def state(sheet: dict[str, Any], s: Step) -> tuple[str, str]:
         return "recheck", "，".join(moved)
     if s.signoff and mine.get("approved") != mine["version"]:
         return "review", f"v{mine['version']} 等用户看图点头"
+    if left := unfinished(sheet, s):
+        return "todo", f"v{mine['version']} 已认可，接着逐个部件做{PASS_LABELS[left]}，用 asset.part"
     return "done", f"v{mine['version']}"
 
 
@@ -123,9 +205,9 @@ def publish(sheet: dict[str, Any], s: Step, record: dict[str, Any]) -> int:
     have = sheet["steps"]
     last = have.get(s.id)
     if (
-        name in ("notes", "review", "done")
+        name in ("notes", "review", "done", "todo")
         and last
-        and all(last[k] == record[k] for k in ("topology", "shape"))
+        and all(last.get(k) == record.get(k) for k in ("topology", "shape", "passes"))
     ):
         raise ValueError(
             f"和 v{last['version']} 一模一样" + (f"，意见还没处理：{why}" if name == "notes" else "")

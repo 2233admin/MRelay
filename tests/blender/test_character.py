@@ -118,6 +118,10 @@ def test_pipeline_checks_publishes_and_loads(run, tmp_path, monkeypatch):
     monkeypatch.setattr(prefs, "session_root", tmp_path)
     (tmp_path / "lines.json").write_text("{}")
     run("asset.start", name="doll")
+    path = tmp_path / "assets/doll/asset.json"
+    sheet = json.loads(path.read_text())
+    del sheet["parts"]  # as before the split into parts
+    path.write_text(json.dumps(sheet))
     run("asset.publish", name="doll", step="plan", file="lines.json")
     run("character.base", height=1.0)
     head = bpy.data.objects["Doll.Head"]
@@ -140,6 +144,34 @@ def test_pipeline_checks_publishes_and_loads(run, tmp_path, monkeypatch):
     bpy.data.objects.remove(bpy.data.objects["Doll.Head"])
     assert run("asset.load", name="doll").outputs["loaded"] == {"base": 2, "face": 1}
     assert "Doll.Head" in bpy.context.view_layer.objects
+
+
+def test_base_is_worked_part_by_part(run, tmp_path, monkeypatch):
+    from mrelay.blender import prefs
+
+    monkeypatch.setattr(prefs, "session_root", tmp_path)
+    (tmp_path / "lines.json").write_text("{}")
+    run("asset.start", name="doll")
+    run("asset.publish", name="doll", step="plan", file="lines.json")
+    run("character.base", height=1.0)
+    base = {"name": "doll", "step": "base"}
+    assert "大形" in run("asset.publish", **base).message
+    first = run("asset.part", **base)
+    assert first.outputs["part"] == "skull" and (tmp_path / first.outputs["picture"]).is_file()
+    for ident in first.outputs["left"]:
+        assert run("asset.part", part=ident, **base).ok
+        assert run("asset.part", part=ident, seen="对过正视图", **base).ok
+    assert run("asset.publish", **base).outputs["next"]["state"] == "review"
+    assert run("asset.approve", words="可以", **base).outputs["next"]["step"] == "base"
+    body = bpy.data.objects["Doll.Body"]
+    for v in body.data.vertices:
+        if v.co.x > 0.32:
+            v.co.x += 0.05  # one hand grows: only the hand is looked at again, and it is lopsided
+    again = run("asset.part", part="fingers", **base)
+    assert again.outputs["pass"] == "form" and any("对称" in w for w in again.outputs["wrong"])
+    assert not run("asset.part", part="fingers", seen="好了", **base).ok
+    assert again.outputs["parts"]["knee"]["passed"] == ["form"]
+    assert set(again.outputs["left"]) <= {"fingers", "palm", "thumb"}
 
 
 ODD = '{"heads": 4, "waist": 0.42, "head_height": 1.2}'
