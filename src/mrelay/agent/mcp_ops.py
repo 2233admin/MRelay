@@ -17,6 +17,11 @@ from ..core.ops import REGISTRY, Operation, Result
 from .observe import ops as observe_ops
 
 SKILLS = Path(__file__).resolve().parent / "skills" / "bundled"
+CORE = (
+    "builtin.find", "builtin.describe", "builtin.run", "model.gate", "scene.context", "observe.objects",
+    "observe.object_detail", "observe.render", "lighting.three_point", "shots.create_shot",
+    "checkpoint.create", "delivery.usd_export", "delivery.exchange_export",
+)  # fmt: skip
 DRAIN_INTERVAL = 0.01
 CALL_TIMEOUT = 120.0
 
@@ -124,7 +129,9 @@ def _start(ctx, v):
     if status()["running"]:
         raise ValueError("MCP 服务已在运行")
     root = prefs.project_root()
-    gateway = Gateway(registry=REGISTRY, root=root, scope=scope, executor=_execute, skills_root=SKILLS)
+    gateway = Gateway(
+        registry=REGISTRY, root=root, scope=scope, executor=_execute, skills_root=SKILLS, core=CORE
+    )
     _ingress = Ingress(gateway)
     url = _ingress.start(port=settings.mcp_port)
     return Result(True, f"MCP 服务已启动：{url}", {"url": url})

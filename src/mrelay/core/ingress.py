@@ -74,6 +74,28 @@ def _error(status: int, text: str, headers: tuple[tuple[str, str], ...] = ()) ->
     return Reply(status, text.encode("utf-8"), (plain, *headers))
 
 
+def _finder(name: str, description: str, properties: dict, required: str) -> dict:
+    schema = {"type": "object", "properties": properties, "required": [required]}
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+FINDERS = (
+    _finder(
+        "tools.find",
+        "Find more MRelay tools by keyword (scatter, sandbox, library, usd...) and get their parameters. "
+        "Only common tools are listed up front; run the others through tools.call.",
+        {"query": {"type": "string"}},
+        "query",
+    ),
+    _finder(
+        "tools.call",
+        "Run any tool returned by tools.find. The same permissions apply.",
+        {"name": {"type": "string"}, "arguments": {"type": "object"}},
+        "name",
+    ),
+)
+
+
 class Gateway:
     """Auth, Host and Origin checks, body cap and JSON-RPC dispatch. Socket-free."""
 
@@ -86,6 +108,7 @@ class Gateway:
         executor: Callable[[Callable[[], Any]], Any],
         skills_root: Path | None = None,
         origins: frozenset[str] = frozenset(),
+        core: tuple[str, ...] | None = None,
     ):
         self.registry = registry
         self.root = root
@@ -93,6 +116,7 @@ class Gateway:
         self.executor = executor
         self.skills_root = skills_root
         self.origins = origins
+        self.core = core  # None lists every tool up front
         self.token = ""
         self.hosts: frozenset[str] = frozenset()
 
@@ -209,6 +233,32 @@ class Gateway:
         raise RpcError(METHOD_NOT_FOUND, f"method not found: {method}")
 
     def tool_list(self) -> list[dict]:
+        if self.core is None:
+            return self._schemas()
+        return [*FINDERS, *(t for t in self._schemas() if t["name"] in self.core)]
+
+    def _find(self, query: Any) -> dict:
+        """Schemas of the best matches, so a long tail of tools costs nothing until it is needed."""
+        terms = str(query).casefold().split()
+        ranked = []
+        for tool in self._schemas():
+            label = self.registry.get(tool["name"]).label
+            name, text = f"{tool['name']} {label}".casefold(), tool["description"].casefold()
+            score = sum(3 if t in name else 1 if t in text else 0 for t in terms)
+            if score:
+                ranked.append((-score, tool["name"], tool))
+        found = [tool for _score, _name, tool in sorted(ranked, key=lambda r: r[:2])[:8]]
+        payload = (
+            {"tools": found}
+            if found
+            else {"modules": sorted({t["name"].split(".")[0] for t in self._schemas()})}
+        )
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "isError": False,
+        }
+
+    def _schemas(self) -> list[dict]:
         tools = []
         for schema in self.registry.tool_schemas():
             effect = self.registry.get(schema["name"]).effect
@@ -221,6 +271,12 @@ class Gateway:
         arguments = params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(INVALID_PARAMS, "tools/call needs a name and object arguments")
+        if name == "tools.find":
+            return self._find(arguments.get("query", ""))
+        if name == "tools.call":
+            name, arguments = arguments.get("name"), arguments.get("arguments", {})
+            if not isinstance(name, str) or not isinstance(arguments, dict):
+                return _tool_text(False, "tools.call 需要 name 和对象形式的 arguments")
         if name not in {t["name"] for t in self.registry.tool_schemas()}:
             return _tool_text(False, f"unknown tool: {name}")
         try:
