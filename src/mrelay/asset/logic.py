@@ -46,7 +46,7 @@ KINDS: dict[str, tuple[Step, ...]] = {
         Step("base", "素体", ("plan",), "先从参考图量比例，character.proportion 调到位，character.measure 核对；只移动点，不改布线",
              ("Doll.Body", "Doll.Head"), open_ends=("Doll.Body", "Doll.Head"), signoff=True),
         Step("face", "眼睛和嘴", ("base",), "睫毛和眉用 character.plate，一件成形", ("Doll.*",),
-             ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Accent*", "Doll.Lip"), signoff=True),
+             ("Doll.Body", "Doll.Head", "*.Rig"), open_ends=("Doll.Sclera*", "Doll.Iris*", "Doll.Amber*", "Doll.Pupil*", "Doll.Shine*", "Doll.Spark*", "Doll.Shade*", "Doll.Accent*", "Doll.Lip"), signoff=True),
         Step("hair", "头发", ("base", "face"), "character.hair，几大片，先画边线", ("Hair.*",), clear_of="base", signoff=True),
         Step("clothes", "衣服", ("base",), "character.garment，从内到外", clear_of="base", signoff=True),
         Step("extras", "鞋和配饰", ("base", "hair", "clothes"), "重复件只做一次", clear_of="base", signoff=True),

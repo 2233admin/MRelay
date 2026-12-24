@@ -29,6 +29,7 @@ RATIOS = {
 }
 EAR = slice(373, 462)
 WRIST = 1.89  # on `rest`
+CROTCH = 2.27, 2.6  # on `rest`: the middle line in front of and behind it, not the underside
 
 
 def ease(v, lo, hi):
@@ -39,6 +40,10 @@ def ease(v, lo, hi):
 def _near(rest, z, wide=0.08, x=(0.0, 0.62)):
     away = np.abs(rest[:, 0])
     return (np.abs(rest[:, 2] - z) < wide) & (away >= x[0]) & (away <= x[1])
+
+
+def _middle(rest):
+    return (np.abs(rest[:, 0]) < 1e-3) & (rest[:, 2] > CROTCH[0]) & (rest[:, 2] < CROTCH[1])
 
 
 def _wrist(rest):
@@ -59,7 +64,7 @@ def measure(body, head, body_rest, head_rest):
     outer = skin & (np.abs(head_rest[:, 2] - 5.7) < 0.35)
     wide = 2 * float(head[outer, 0].max())
     tall = crown - chin
-    middle = (np.abs(body_rest[:, 0]) < 1e-3) & (body_rest[:, 2] < 2.6)
+    middle = _middle(body_rest)
     crotch = float(body[middle, 2].min())
     side = body_rest[:, 0] > 0
     joint = float(body[_near(body_rest, 3.95, 0.12, (0.4, 0.62)), 0].max())
@@ -77,7 +82,7 @@ def measure(body, head, body_rest, head_rest):
         "upper_arm": _span(body, limb(1.0), 2) / wide,
         "thigh": _span(body, side & _near(body_rest, 1.75), 0) / wide,
         "calf": _span(body, side & _near(body_rest, 0.95), 0) / wide,
-        "neck": _span(body, _near(body_rest, 4.52, 0.1, (0, 0.3)), 0) / wide,
+        "neck": _span(body, _near(body_rest, 4.52, 0.05, (0, 0.3)), 0) / wide,
         "hand": (float(body[:, 0].max()) - float(body[_wrist(body_rest), 0].mean())) / wide,
         "foot": _span(body, side & (body_rest[:, 2] < 0.2), 1) / wide,
     }
@@ -103,7 +108,7 @@ def move_body(p, rest, f):
     mark = lambda mask: float(z[mask].mean())  # noqa: E731
 
     if f["legs"] != 1:
-        low, crotch = mark(np.abs(rz - 0.35) < 0.06), float(z[(ax < 1e-3) & (rz < 2.6)].min())
+        low, crotch = mark(np.abs(rz - 0.35) < 0.06), float(z[_middle(rest)].min())
         top = mark(np.abs(rz - 4.45) < 0.08)
         want = ground + (crotch - ground) * f["legs"]
         old, new = (
@@ -187,7 +192,7 @@ def anatomy(p, rest, faces, form, wide, chin):
     ground = z.min()
     length = float(np.ptp(y[rz < 0.2]))
     low = float(z[np.abs(rz - 0.36) < 0.08].mean())
-    top = float(z[(ax < 1e-3) & (rz < 2.6)].min())
+    top = float(z[_middle(rest)].min())
     want = ground + form["foot"] * length
     nz = np.where(rz < 0.36, ground + (z - ground) * (want - ground) / (low - ground), z)
     up = (rz >= 0.36) & (rz < 2.3) & (z < top)

@@ -369,6 +369,8 @@ def blink(p, edge, only_upper=False):
     fine = np.linspace(left, right, 40)
     top, bottom = (np.interp(fine, e[:, 0], e[:, 2]) for e in (high, low))
     line = np.polyfit(fine, bottom + 0.3 * (top - bottom), 2)
+    if only_upper:  # a flat lid drops steeply at its inner end; the lash on it must stay one smooth stroke
+        top = np.polyval(np.polyfit(fine, top, 2), fine)
     x, z = np.abs(p[:, 0]), p[:, 2]
     at = np.clip(x, left, right)
     top, bottom, meet = np.interp(at, fine, top), np.interp(at, fine, bottom), np.polyval(line, at)
@@ -492,4 +494,5 @@ def main():
     save(out)
 
 
-main()
+if __name__ == "__main__":
+    main()
