@@ -186,7 +186,7 @@ def _proportion(ctx, v):
             head = _coords(skull.data.vertices)
             chin = head[rest[1][:, 2] < 4.6, 2].min()
             p, rise = shape.heads(p, chin, head[:, 2].max() - chin, want["heads"])
-            every(lambda q, rise=rise: q + [0, 0, rise])
+            every(lambda q, rise=rise: q + np.array([0, 0, rise]))
             body.data.vertices.foreach_set("co", (p - [0, 0, p[:, 2].min() - low]).ravel())
             have = _ratios(pair, rest)
             f |= {k: want[k] / have[k] for k in want if k not in ("heads", "head_height", "head_depth")}

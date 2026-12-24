@@ -1,7 +1,7 @@
 """女孩素体：头、耳、躯干、腿、手臂按参考的比例和人体的起伏重新定截面，再从手腕接出五指手。
 通用的比例调整是 character.proportion，这个脚本只负责做出原始素体。
 
-从还没有手指的无指素体开始（#52 合并后的 doll.blend）：
+从还没有手指的素体开始（#52 合并后的 doll.blend）：
 blender -b 那一版doll.blend --python research/q-face/form.py -- 输出.blend
 然后跑 lash.py 重贴睫毛，再跑 face.py 的 keys 重做形态键。
 """
