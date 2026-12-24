@@ -13,7 +13,7 @@
     "beyond_video": true
    },
    "learn": "正常比例的头型、脸、眼睛",
-   "state": "已量",
+   "state": "已转四边面，文件只在本地",
    "used_in": [
     "heads/anime"
    ]
@@ -30,7 +30,7 @@
     "beyond_video": true
    },
    "learn": "矮个体型的头身比、脸",
-   "state": "已量",
+   "state": "已转四边面，文件只在本地",
    "used_in": [
     "heads/anime"
    ]
