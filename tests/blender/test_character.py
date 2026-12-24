@@ -145,7 +145,16 @@ def test_pipeline_checks_publishes_and_loads(run, tmp_path, monkeypatch):
 ODD = '{"heads": 4, "waist": 0.42, "head_height": 1.2}'
 
 
-@pytest.mark.parametrize("want", [{"preset": "boy"}, {"preset": "kid"}, {"ratios": ODD}])
+@pytest.mark.parametrize(
+    "want",
+    [
+        {"preset": "boy"},
+        {"preset": "kid"},
+        {"preset": "anime_teen_girl"},
+        {"preset": "anime_adult_man"},
+        {"ratios": ODD},
+    ],
+)
 def test_one_base_reaches_other_proportions(run, want):
     run("character.base", height=1.0)
     body, head = bpy.data.objects["Doll.Body"], bpy.data.objects["Doll.Head"]

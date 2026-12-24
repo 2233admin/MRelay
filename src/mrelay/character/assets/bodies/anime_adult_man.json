@@ -1,0 +1,21 @@
+{
+ "label": "成男 7 头身",
+ "source": "米哈游类比例，用自己的素体变出来，不含米哈游的网格。头身比：https://www.bilibili.com/read/cv35814240/ ；躯干和腿 2:3：https://badbrain2077.github.io/10-草稿/原神素体学习/ ；其余按人体比例估计，没有出处",
+ "form": "tall",
+ "ratios": {
+  "heads": 7.0,
+  "head_height": 1.25,
+  "legs": 0.6,
+  "shoulder": 1.95,
+  "chest": 1.5,
+  "waist": 1.16,
+  "hip": 1.22,
+  "arm": 3.3,
+  "upper_arm": 0.42,
+  "thigh": 0.68,
+  "calf": 0.48,
+  "neck": 0.56,
+  "hand": 0.86,
+  "foot": 1.15
+ }
+}

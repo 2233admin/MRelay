@@ -108,6 +108,16 @@ def _ratios(pair, rest):
     return shape.measure(*(_coords(o.data.vertices) for o in pair), *rest)
 
 
+def _form(name):
+    """Sections of another kind of figure; empty: keep the chibi's own."""
+    if not name:
+        return None
+    path = ASSETS / "forms" / f"{name}.json"
+    if not path.is_file():
+        raise ValueError(f"没有人体截面 {name}，现有 {sorted(p.stem for p in path.parent.glob('*.json'))}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _targets(v):
     """Ratios to reach: a preset, with single values from `ratios` on top."""
     want = {}
@@ -151,6 +161,14 @@ def _proportion(ctx, v):
     want = _targets(v)
     if not want:
         raise ValueError("给 preset 或 ratios")
+    form = _form(
+        v["form"]
+        or (
+            json.loads(_bodies()[v["preset"]].read_text(encoding="utf-8")).get("form", "")
+            if v["preset"]
+            else ""
+        )
+    )
     body, skull = pair
     face = [o for n, o in parts.items() if n.startswith("Doll.") and n != "Doll.Body"]
     meshes = {o.data for o in face}
@@ -173,7 +191,7 @@ def _proportion(ctx, v):
     unit = tall() / DOLL_HEIGHT
     for mesh in meshes | {body.data}:
         mesh.transform(Matrix.Scale(1 / unit, 4), shape_keys=True)
-    for _ in range(6):
+    for turn in range(8):
         have = _ratios(pair, rest)
         f = {k: 1.0 if k not in want else want[k] / have[k] for k in shape.RATIOS}
         every(lambda p, f=f: shape.move_head(p, f))
@@ -191,7 +209,12 @@ def _proportion(ctx, v):
             have = _ratios(pair, rest)
             f |= {k: want[k] / have[k] for k in want if k not in ("heads", "head_height", "head_depth")}
             p = _coords(body.data.vertices)
-        body.data.vertices.foreach_set("co", shape.move_body(p, rest[0], f).ravel())
+        p = shape.move_body(p, rest[0], f)
+        if form and turn == 1:
+            faces = np.array([tuple(g.vertices) for g in body.data.polygons])
+            wide = 2 * float(_coords(skull.data.vertices)[np.abs(rest[1][:, 2] - 5.7) < 0.35, 0].max())
+            p = shape.anatomy(p, rest[0], faces, form, wide)
+        body.data.vertices.foreach_set("co", p.ravel())
     grow = Matrix.Scale(size / tall(), 4)
     for mesh in meshes | {body.data}:
         mesh.transform(grow, shape_keys=True)
@@ -1442,6 +1465,7 @@ REGISTRY.add(
         params=(
             _PRESET,
             _WANT,
+            Param("form", "str", "人体截面，如 tall；4 头身以上不要直接拉长 Q 版，要用它", default=""),
             Param("height", "float", "全高（米），0 是不变", default=0.0, min=0, max=100),
             _LABEL,
         ),

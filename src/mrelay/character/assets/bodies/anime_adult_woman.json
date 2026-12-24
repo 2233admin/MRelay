@@ -1,0 +1,21 @@
+{
+ "label": "成女 6.5 头身",
+ "source": "米哈游类比例，用自己的素体变出来，不含米哈游的网格。头身比：https://www.bilibili.com/read/cv35814240/ ；头肩比：https://www.zhihu.com/question/649927550/answer/3443271358 ；躯干和腿 2:3：https://badbrain2077.github.io/10-草稿/原神素体学习/ ；其余按人体比例估计，没有出处",
+ "form": "tall",
+ "ratios": {
+  "heads": 6.5,
+  "head_height": 1.22,
+  "legs": 0.61,
+  "shoulder": 1.23,
+  "chest": 1.0,
+  "waist": 0.76,
+  "hip": 1.13,
+  "arm": 3.05,
+  "upper_arm": 0.27,
+  "thigh": 0.56,
+  "calf": 0.36,
+  "neck": 0.38,
+  "hand": 0.73,
+  "foot": 1.0
+ }
+}
