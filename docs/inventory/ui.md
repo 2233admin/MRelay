@@ -164,20 +164,20 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 
 | 能力 | 说明 | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 视口顶部/侧边工具栏 | Studio 的工具按钮条 | src/studio/component/tool_bar.py:81 | 本机 | ❌ | 无 |
-| 视口可见性菜单 | 显示空物体、关系线等开关 | src/studio/component/viewport_display.py:20 | 本机 | ❌ | 无 |
-| 快捷键提示条 | 视口中当前工具可用的按键提示 | src/studio/gui/components/shortcut_strip.py:1 | 本机 | ❌ | 无 |
-| 对象浮动动作（Master Move） | 选中对象旁的八个快捷移动与 AI 建议 | src/studio/component/master_move.py:131 | 云端 | 🟡 | 添加修改器与贴附表面，无快捷移动面板；`geometry.add_modifier` (catalog.py:55)、`geometry.place_on_surface` (mrelay_ops.tsv:41，未绘制) |
-| 选择工具栏 | 选中对象旁的浮动工具条 | src/studio/gui/selection_toolbar.py:10 | 本机 | ❌ | 无 |
+| 视口顶部/侧边工具栏 | Studio 的工具按钮条 | src/studio/component/tool_bar.py:81 | 本机 | ✅ | 左侧工具栏 `mrelay.transform`、`mrelay.scatter`；侧栏 制作 › 视口工具（ui/viewport.py MRELAY_PT_production_viewport） |
+| 视口可见性菜单 | 显示空物体、关系线等开关 | src/studio/component/viewport_display.py:20 | 本机 | ✅ | MRELAY_PT_viewport_display（关系线、空物体、骨骼、选中轮廓、图片平面标注、变换手柄） |
+| 快捷键提示条 | 视口中当前工具可用的按键提示 | src/studio/gui/components/shortcut_strip.py:1 | 本机 | ✅ | 拖动与笔刷期间状态栏按键提示（geometry/modal.py hud_show、scatter_brush.py publish） |
+| 对象浮动动作（Master Move） | 选中对象旁的八个快捷移动与 AI 建议 | src/studio/component/master_move.py:131 | 云端 | 🟡 | 快捷移动由 `mrelay.transform` 的环/箭头/拉伸手柄与 `geometry.move|rotate|scale|stretch|place_on_surface` 覆盖；AI 建议（云端）不在本模块 |
+| 选择工具栏 | 选中对象旁的浮动工具条 | src/studio/gui/selection_toolbar.py:10 | 本机 | 🟡 | 工具头设置栏（对齐菜单、锁定、复制方式等）代替浮动工具条；无贴在选区旁的浮动条 |
 | 空间地图与画板门户 | 空间与画板之间的入口，刷新地图 | src/studio/component/space_map.py:54 | 本机 | ✅ | 空间地图已绘制；`scene.open_map` (catalog.py:37)、`scene.sync_map` (catalog.py:38) |
 | 空间导航小地图 | 画板模式下的小地图与视口框 | src/studio/component/board_navigation.py:481 | 本机 | ❌ | 无 |
 | 聚焦发现 | 一次性扫描，结果标在源图上 | src/studio/component/focus_discovery.py:47 | 云端 | ❌ | 无 |
 | 部件详情面板 | 单个标记的裁剪图、识别结果与动作 | src/studio/component/focus_detail.py:184 | 本机 | ❌ | 无 |
 | 局部参考审阅 | 单层局部参考的检查面板 | src/studio/component/local_reference_review.py:32 | 本机 | ❌ | 无 |
 | 场景构建进度 | 场景构建的顶部状态行与各路线计数 | src/studio/gui/scene_build_hud.py:169 | 本机 | ❌ | 无 |
-| 锁定对象悬停提示 | 悬停被锁定的对象或组时显示虚线框 | src/studio/gui/scene_lock_hover.py:1 | 本机 | ❌ | 无 |
+| 锁定对象悬停提示 | 悬停被锁定的对象或组时显示虚线框 | src/studio/gui/scene_lock_hover.py:1 | 本机 | ✅ | MRELAY_GGT_hover：悬停锁定物体/组时虚线框与说明（geometry/gizmos.py） |
 | 世界环境面板 | 环境亮度与世界环境设置 | src/studio/component/world_env_panel.py:65 | 本机 | ✅ | 环境亮度；修缝并设为环境；`lighting.set_world_strength` (catalog.py:76)、`lookdev.make_environment` (catalog.py:98) |
-| 视口场景聚焦 | 框选与定位到选择，不改变场景对象 | src/studio/gui/scene_focus.py:274 | 本机 | ❌ | 无 |
+| 视口场景聚焦 | 框选与定位到选择，不改变场景对象 | src/studio/gui/scene_focus.py:274 | 本机 | ✅ | Blender 原生 视图 › 框显所选（小键盘 .）与框显全部（Home） |
 | 浮动面板 | 可拖拽、停靠、记忆位置的面板 | src/studio/gui/components/floating_panel.py:1 | 本机 | ✅ | Blender 原生面板可停靠与拖动（ui/ 原生面板） |
 | 窗口最大化与焦点模式 | 最大化浮动窗口并进入焦点模式 | src/studio/panels/window_focus.py:24 | 本机 | ✅ | Blender 原生区域最大化 |
 
@@ -216,8 +216,8 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 | 渲染按钮菜单 | 渲染入口的下拉菜单 | src/ui/menu.py:23 | 本机 | ✅ | 渲染当前相机；`project.snapshot` (catalog.py:43) |
 | 白板菜单 | 画板相关的菜单动作 | src/ui/menu.py:40 | 本机 | 🟡 | 画板面板，无菜单；`sheet.new` (catalog.py:49)、`sheet.arrange` (catalog.py:51) |
 | 发送当前帧菜单 | 把当前帧发送到其他目标 | src/ui/menu.py:61 | 本机 | 🟡 | 相机出图，无发送目标；`shots.still` (catalog.py:79) |
-| Transform Pro 场景属性 | 变换工具的场景级属性 | src/property/transform_tool_props.py:31 | 本机 | ❌ | 无 |
-| 图片平面 HUD | 物体顶边上的文字与图标标注 | src/gizmo/__init__.py:2 | 本机 | ❌ | 无 |
+| Transform Pro 场景属性 | 变换工具的场景级属性 | src/property/transform_tool_props.py:31 | 本机 | ✅ | Scene.mrelay_place（geometry/props.py） |
+| 图片平面 HUD | 物体顶边上的文字与图标标注 | src/gizmo/__init__.py:2 | 本机 | ✅ | geometry/hud.py：图片平面与白板顶边的名称与像素尺寸 |
 
 ### 十三、输入与交互基础
 
@@ -233,6 +233,8 @@ MRelay 状态：✅ 有对应的可绘制入口（catalog 中有按钮，或 Ble
 
 合计 158 行。
 
-- ✅ 26
-- 🟡 39
-- ❌ 93
+- ✅ 33
+- 🟡 40
+- ❌ 85
+
+（M9 视口交互工具移植后；移植前 ✅ 26 / 🟡 39 / ❌ 93。）

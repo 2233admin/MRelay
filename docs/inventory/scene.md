@@ -15,100 +15,100 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| 放置工具入口 | 注册 BAS Place 工作区工具，设置项在工具头展示 | place_tool/tool.py:110 | 无 | 🟡 | geometry.place_on_surface（geometry/ops.py:408） |
-| bas.move_object 移动（滑动） | 按当前高度拖动选中物体，Shift 复制，Alt 设置轴，Ctrl 落到指针下表面 | place_tool/op.py:600 | 无 | ❌ | — |
-| 移动轴向约束 | 移动可选 X/Y/Z 轴，可反向，默认 Z | place_tool/op.py:608-609 | 无 | ❌ | — |
-| bas.rotate_object 旋转 | 绕轴旋转选中物体，Shift 复制，Alt 设置轴 | place_tool/op.py:998 | 无 | ❌ | — |
-| bas.scale_object 缩放 | 按鼠标缩放选中物体，Shift 复制，Alt 设置轴 | place_tool/op.py:1136 | 无 | ❌ | — |
-| bas.stretch_object 拉伸手柄 | 选中物体包围盒的面、边、角手柄拉伸，角默认等比，Alt 以中心缩放 | place_tool/stretch.py:66 | 无 | ❌ | — |
-| 拉伸手柄绘制 | 包围盒与拉伸手柄的 gizmo 组 | place_tool/stretch_gzg.py:50 | 无 | ❌ | — |
-| 放置控件 | 放置工具的环形 gizmo 与抬升箭头，在屏幕上可拖 | place_tool/gzg.py:40 | 无 | ❌ | — |
-| bas.set_place_axis 设置放置轴 | 把放置轴设为 X/Y/Z 并可反向 | place_tool/tool.py:196 | 无 | ❌ | — |
-| bas.show_place_axis 显示放置轴 | 切换放置轴的可见性 | place_tool/tool.py:145 | 无 | ❌ | — |
-| BAS_PT_PlaceTool 放置工具面板 | 放置工具的工具头设置面板 | place_tool/tool.py:111 | 无 | ❌ | — |
-| 放置与拉伸 gizmo | BAS_GT_raise_arrow（抬升箭头）、BAS_GT_stretch_handle（拉伸手柄）、BAS_GT_box_outline（包围盒线框）、BAS_GT_custom_rotate_z_3d（绕 Z 旋转环）；gizmo 组 BAS_GZG_stretch | place_tool/custom_gizmo.py:102、122、158、171；place_tool/stretch_gzg.py:50 | 无 | ❌ | — |
-| 按物体轴对齐 | 使用每个物体自己的上轴而非场景轴 | place_tool/tool.py:58-62 | 无 | ❌ | — |
-| 落地限制 | 禁止物体穿过地面 Z=0 | place_tool/tool.py:66 | 无 | ❌ | — |
-| 碰撞停止 | 相交时停止移动 | place_tool/tool.py:65 | 无 | ❌ | — |
-| 复制方式 | 拖动复制为实例或完整副本 | place_tool/tool.py:73-77 | 无 | ❌ | — |
-| 包围盒计算方式 | 当前物体与其他物体分别可选 Final（精确）或 Base（快速） | place_tool/tool.py:83-97 | 无 | ❌ | — |
-| 几何实例包围盒 | 是否纳入几何节点实例的包围盒 | place_tool/tool.py:102-103 | 无 | ❌ | — |
-| 光线投射排除 | 拾取时排除正在移动的物体 | place_tool/op.py:59 | 无 | ❌ | — |
+| 放置工具入口 | 注册 BAS Place 工作区工具，设置项在工具头展示 | place_tool/tool.py:110 | 无 | ✅ | 工作区工具 `mrelay.transform`（左侧工具栏，ui/viewport.py MRELAY_TL_transform）；`geometry.place_on_surface` |
+| bas.move_object 移动（滑动） | 按当前高度拖动选中物体，Shift 复制，Alt 设置轴，Ctrl 落到指针下表面 | place_tool/op.py:600 | 无 | ✅ | `mrelay.tool_move`（geometry/modal.py MoveDrag：滑动/Ctrl 放置、Shift/Alt 复制、Alt 点选设轴）；`geometry.move` |
+| 移动轴向约束 | 移动可选 X/Y/Z 轴，可反向，默认 Z | place_tool/op.py:608-609 | 无 | ✅ | 上轴 X/Y/Z 与反向（Scene.mrelay_place.axis、Object.mrelay_place_axis）；`geometry.set_place_axis` |
+| bas.rotate_object 旋转 | 绕轴旋转选中物体，Shift 复制，Alt 设置轴 | place_tool/op.py:998 | 无 | ✅ | 旋转环 → `mrelay.tool_rotate`（Ctrl 吸附、Shift 微调、Alt 加快、Shift 复制）；`geometry.rotate` |
+| bas.scale_object 缩放 | 按鼠标缩放选中物体，Shift 复制，Alt 设置轴 | place_tool/op.py:1136 | 无 | ✅ | `mrelay.tool_scale`（离底部中心的径向距离，Ctrl 吸附 0.1）；`geometry.scale` |
+| bas.stretch_object 拉伸手柄 | 选中物体包围盒的面、边、角手柄拉伸，角默认等比，Alt 以中心缩放 | place_tool/stretch.py:66 | 无 | ✅ | `mrelay.tool_stretch`（角默认等比、Shift 切换、Alt 以中心、Ctrl 吸附）；`geometry.stretch` |
+| 拉伸手柄绘制 | 包围盒与拉伸手柄的 gizmo 组 | place_tool/stretch_gzg.py:50 | 无 | ✅ | gizmo 组 MRELAY_GGT_stretch（geometry/gizmos.py；布局算法 geometry/handles.py） |
+| 放置控件 | 放置工具的环形 gizmo 与抬升箭头，在屏幕上可拖 | place_tool/gzg.py:40 | 无 | ✅ | gizmo 组 MRELAY_GGT_place：旋转环、抬升箭头（geometry/gizmos.py） |
+| bas.set_place_axis 设置放置轴 | 把放置轴设为 X/Y/Z 并可反向 | place_tool/tool.py:196 | 无 | ✅ | `geometry.set_place_axis`（六向箭头 gizmo 直接调用） |
+| bas.show_place_axis 显示放置轴 | 切换放置轴的可见性 | place_tool/tool.py:145 | 无 | ✅ | `mrelay.tool_axis`（Alt+点击，状态栏提示，右键/Esc 取消） |
+| BAS_PT_PlaceTool 放置工具面板 | 放置工具的工具头设置面板 | place_tool/tool.py:111 | 无 | ✅ | 工具头弹出面板 MRELAY_PT_place_settings（ui/viewport.py） |
+| 放置与拉伸 gizmo | BAS_GT_raise_arrow（抬升箭头）、BAS_GT_stretch_handle（拉伸手柄）、BAS_GT_box_outline（包围盒线框）、BAS_GT_custom_rotate_z_3d（绕 Z 旋转环）；gizmo 组 BAS_GZG_stretch | place_tool/custom_gizmo.py:102、122、158、171；place_tool/stretch_gzg.py:50 | 无 | ✅ | MRELAY_GT_raise_arrow、MRELAY_GT_stretch_handle、MRELAY_GT_box_outline、MRELAY_GT_rotate_ring；组 MRELAY_GGT_stretch（geometry/gizmos.py） |
+| 按物体轴对齐 | 使用每个物体自己的上轴而非场景轴 | place_tool/tool.py:58-62 | 无 | ✅ | Scene.mrelay_place.use_object_axis + Object.mrelay_place_axis |
+| 落地限制 | 禁止物体穿过地面 Z=0 | place_tool/tool.py:66 | 无 | ✅ | Scene.mrelay_place.ground_place（拖动中 G 切换）；`geometry.move` ground |
+| 碰撞停止 | 相交时停止移动 | place_tool/tool.py:65 | 无 | ✅ | Scene.mrelay_place.coll_stop（包围盒 BVH 相交即停，geometry/scene.py overlaps） |
+| 复制方式 | 拖动复制为实例或完整副本 | place_tool/tool.py:73-77 | 无 | ✅ | Scene.mrelay_place.duplicate（实例/物体）；`geometry.move|rotate|scale` duplicate |
+| 包围盒计算方式 | 当前物体与其他物体分别可选 Final（精确）或 Base（快速） | place_tool/tool.py:83-97 | 无 | ✅ | Scene.mrelay_place.other_bbox_calc_mode（精确/快速；活动物体按原版恒为精确） |
+| 几何实例包围盒 | 是否纳入几何节点实例的包围盒 | place_tool/tool.py:102-103 | 无 | ✅ | Scene.mrelay_place.build_other_inst（geometry/scene.py AlignObject） |
+| 光线投射排除 | 拾取时排除正在移动的物体 | place_tool/op.py:59 | 无 | ✅ | geometry/scene.py hidden()：拾取时隐藏正在移动的物体 |
 
 ## 2. 变换工具 transform_tool
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.transform_pro 统一变换工具 | 工作区唯一的物体工具：拖动在当前高度滑动，Ctrl 放到指针下表面 | transform_tool/tool.py:12 | 无 | ❌ | — |
-| bas.transform_pro_translate 变换平移操作符 | 沿 X/Y/Z 或视图方向平移，可锁定该轴移动 | transform_tool/op.py:15 | 无 | ❌ | — |
-| BAS_GZG_transform_pro 变换 gizmo | 平移与轴向 gizmo（工具的可视手柄） | transform_tool/gzg.py:228 | 无 | ❌ | — |
-| BAS_GT_custom_move_plane_3d 移动平面 gizmo | 变换工具的自定义移动平面 | transform_tool/custom_gizmos/__init__.py:20 | 无 | ❌ | — |
-| 平移约束轴 | 平移轴可选 X/Y/Z/视图，并可沿上轴 | transform_tool/op.py:19-33 | 无 | ❌ | — |
-| bas.transform_pro_clear_mesh 清空网格 | 编辑模式下对网格做精确布尔切分，清除自相交 | transform_tool/op.py:155 | 无 | ❌ | — |
-| bas.transform_pro_lmb_click / bas.transform_pro_lmb_drag 左键点击与拖动 | 变换 Pro 的左键点击与拖动，模态处理 | transform_tool/mouse_modal.py:110、124 | 无 | ❌ | — |
-| bas.transform_pro_mode_watcher 模式监视 | 监视工具模式是否仍生效，不再有模态时退出 | transform_tool/mouse_modal.py:267 | 无 | ❌ | — |
-| bas.transform_pro_mode_doubleclick 双击进入 | 双击进入编组或画板模式 | transform_tool/mouse_modal.py:324 | 无 | ❌ | — |
-| 视口拾取 | 深度加射线拾取，锁定物体可穿透，像 Blender 原生点选 | transform_tool/pick.py:1 | 无 | ❌ | — |
-| 框选键位合并 | 把默认框选键位展开为工具键位，自定义 LMB 绑定前置 | transform_tool/keymap_merge.py:1 | 无 | ❌ | — |
-| bas.board_snap_move 画板移动 | 画板模式下按吸附与参考线拖动画板，指针旁显示说明 | transform_tool/board_drag.py:289 | 无 | ❌ | — |
-| bas.board_snap_stretch 画板拉伸 | 按吸附拉伸画板的边与角 | transform_tool/board_drag.py:387 | 无 | ❌ | — |
-| bas.board_nudge 画板微移 | 方向键微移画板，Shift 为大步进 | transform_tool/board_drag.py:484 | 无 | ❌ | — |
-| BAS_GZG_board_stretch 画板缩放手柄 | 画板选区上的角方块与边条手柄，Alt 可从中心缩放 | transform_tool/board_stretch_gzg.py:43 | 无 | ❌ | — |
-| bas.lock_objects 锁定物体 | 锁定后不可点选、框选、移动或删除，但仍可接收拖放与放置 | transform_tool/object_lock.py:66 | 无 | ❌ | — |
-| BAS_PT_locked_objects 锁定列表 | 工具头 🔒 列表与右键菜单，可锁定、解锁、全部解锁 | transform_tool/object_lock.py:72-76、156 | 无 | ❌ | — |
-| bas.lock_pointer_probe 锁定探针 | 右键锁定命中测试，供菜单使用 | transform_tool/object_lock.py:46 | 无 | ❌ | — |
-| bas.group_objects 编组 | 把选中物体组为 Empty（bas_group），放在底部中心，点击选组、双击进入 | transform_tool/object_group.py:128 | 无 | ❌ | — |
-| bas.ungroup_objects 解组 | 解组后各部件留在原处并单独选中 | transform_tool/object_group.py:157 | 无 | ❌ | — |
-| bas.group_exit 退出编组 | 离开当前组 | transform_tool/object_group.py:198 | 无 | ❌ | — |
-| bas.group_rename 重命名编组 | 重命名选中组，组内 F2 仍重命名部件 | transform_tool/object_group.py:223 | 无 | ❌ | — |
-| 视口拾取键位与模态 | 变换工具的键位已在上文 keymap 行覆盖 | transform_tool/keymap_merge.py:18-54 | 无 | ❌ | — |
+| bas.transform_pro 统一变换工具 | 工作区唯一的物体工具：拖动在当前高度滑动，Ctrl 放到指针下表面 | transform_tool/tool.py:12 | 无 | ✅ | 工作区工具 `mrelay.transform`（ui/viewport.py） |
+| bas.transform_pro_translate 变换平移操作符 | 沿 X/Y/Z 或视图方向平移，可锁定该轴移动 | transform_tool/op.py:15 | 无 | ✅ | `mrelay.tool_translate`（geometry/modal.py） |
+| BAS_GZG_transform_pro 变换 gizmo | 平移与轴向 gizmo（工具的可视手柄） | transform_tool/gzg.py:228 | 无 | ✅ | gizmo 组 MRELAY_GGT_transform（工具头开关“显示变换手柄”） |
+| BAS_GT_custom_move_plane_3d 移动平面 gizmo | 变换工具的自定义移动平面 | transform_tool/custom_gizmos/__init__.py:20 | 无 | ✅ | MRELAY_GT_move_plane（geometry/gizmos.py） |
+| 平移约束轴 | 平移轴可选 X/Y/Z/视图，并可沿上轴 | transform_tool/op.py:19-33 | 无 | ✅ | `mrelay.tool_translate` axis X/Y/Z/VIEW、plane、along_up |
+| bas.transform_pro_clear_mesh 清空网格 | 编辑模式下对网格做精确布尔切分，清除自相交 | transform_tool/op.py:155 | 无 | ✅ | `geometry.clear_mesh`（编辑模式，F3 可搜） |
+| bas.transform_pro_lmb_click / bas.transform_pro_lmb_drag 左键点击与拖动 | 变换 Pro 的左键点击与拖动，模态处理 | transform_tool/mouse_modal.py:110、124 | 无 | ✅ | `mrelay.tool_click`、`mrelay.tool_drag` |
+| bas.transform_pro_mode_watcher 模式监视 | 监视工具模式是否仍生效，不再有模态时退出 | transform_tool/mouse_modal.py:267 | 无 | ✅ | `mrelay.tool_mode_watcher`（双击空白回物体模式） |
+| bas.transform_pro_mode_doubleclick 双击进入 | 双击进入编组或画板模式 | transform_tool/mouse_modal.py:324 | 无 | ✅ | `mrelay.tool_double`（进组；编辑/雕刻/纹理绘制；图片平面进纹理绘制） |
+| 视口拾取 | 深度加射线拾取，锁定物体可穿透，像 Blender 原生点选 | transform_tool/pick.py:1 | 无 | ✅ | geometry/scene.py sweep()：锁定物体可穿透 |
+| 框选键位合并 | 把默认框选键位展开为工具键位，自定义 LMB 绑定前置 | transform_tool/keymap_merge.py:1 | 无 | ✅ | ui/viewport.py transform_keymap()；空白处拖动框选（Shift 加选、Ctrl 减选） |
+| bas.board_snap_move 画板移动 | 画板模式下按吸附与参考线拖动画板，指针旁显示说明 | transform_tool/board_drag.py:289 | 无 | ❌ | 未移植：MRelay 没有画板模式（正视正交下的竖立画板）；画板吸附依赖这一模式 |
+| bas.board_snap_stretch 画板拉伸 | 按吸附拉伸画板的边与角 | transform_tool/board_drag.py:387 | 无 | ❌ | 未移植：同上，依赖画板模式 |
+| bas.board_nudge 画板微移 | 方向键微移画板，Shift 为大步进 | transform_tool/board_drag.py:484 | 无 | ❌ | 未移植：同上，依赖画板模式 |
+| BAS_GZG_board_stretch 画板缩放手柄 | 画板选区上的角方块与边条手柄，Alt 可从中心缩放 | transform_tool/board_stretch_gzg.py:43 | 无 | ❌ | 未移植：同上，依赖画板模式 |
+| bas.lock_objects 锁定物体 | 锁定后不可点选、框选、移动或删除，但仍可接收拖放与放置 | transform_tool/object_lock.py:66 | 无 | ✅ | `geometry.lock`（LOCK/UNLOCK/UNLOCK_ALL） |
+| BAS_PT_locked_objects 锁定列表 | 工具头 🔒 列表与右键菜单，可锁定、解锁、全部解锁 | transform_tool/object_lock.py:72-76、156 | 无 | ✅ | 工具头 🔒 弹出面板 MRELAY_PT_locked；右键菜单（ui/viewport.py draw_context_menu） |
+| bas.lock_pointer_probe 锁定探针 | 右键锁定命中测试，供菜单使用 | transform_tool/object_lock.py:46 | 无 | ✅ | `mrelay.lock_probe` |
+| bas.group_objects 编组 | 把选中物体组为 Empty（bas_group），放在底部中心，点击选组、双击进入 | transform_tool/object_group.py:128 | 无 | ✅ | `geometry.group`（Ctrl+G） |
+| bas.ungroup_objects 解组 | 解组后各部件留在原处并单独选中 | transform_tool/object_group.py:157 | 无 | ✅ | `geometry.ungroup`（Ctrl+Shift+G） |
+| bas.group_exit 退出编组 | 离开当前组 | transform_tool/object_group.py:198 | 无 | ✅ | `geometry.group_exit`（Esc） |
+| bas.group_rename 重命名编组 | 重命名选中组，组内 F2 仍重命名部件 | transform_tool/object_group.py:223 | 无 | ✅ | `geometry.group_rename`；F2 → `mrelay.tool_group_rename` |
+| 视口拾取键位与模态 | 变换工具的键位已在上文 keymap 行覆盖 | transform_tool/keymap_merge.py:18-54 | 无 | ✅ | ui/viewport.py transform_keymap() |
 
 ## 3. 散布工具 scatter_tool
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.scatter_tool 散布工具入口 | 工作区散布工具，设置项在工具头 | scatter_tool/tool.py:143 | 无 | 🟡 | geometry.scatter（geometry/ops.py:424） |
-| bas.scatter_brush 散布画笔 | 在表面上按画笔刷入源物体副本 | scatter_tool/op.py:291 | 无 | 🟡 | geometry.scatter（geometry/ops.py:424，计数式非画笔） |
-| 散布弹出面板 | BAS_PT_ScatterPressureRadius（压感半径）、BAS_PT_ScatterRandRadius（随机半径）、BAS_PT_ScatterPressure（压感密度）、BAS_PT_ScatterRandDensity（随机密度）、BAS_PT_ScatterRandDist（随机间距）、BAS_PT_ScatterScale（缩放）、BAS_PT_ScatterRandHeight（随机高度）、BAS_PT_ScatterSource（源物体）、BAS_PT_ScatterTool（工具设置）、BAS_PT_Scatter 面板总体 | scatter_tool/tool.py:218、232、245、259、272、286、299、312、335 | 无 | ❌ | — |
-| 半径与随机半径 | 画笔半径，可随机并设最大半径 | scatter_tool/tool.py:13-19 | 无 | ❌ | — |
-| 压感半径 | 用压感控制半径区间 | scatter_tool/tool.py:21-29 | 无 | ❌ | — |
-| 密度与随机密度 | 每单位面积数量，可随机并设上限 | scatter_tool/tool.py:31-40 | 无 | ❌ | — |
-| 压感密度 | 用压感控制密度区间 | scatter_tool/tool.py:42-51 | 无 | ❌ | — |
-| 最小间距 | 副本之间的最小距离，可随机 | scatter_tool/tool.py:53-62 | 无 | ❌ | — |
-| 堆叠 | 允许副本堆叠 | scatter_tool/tool.py:63-68 | 无 | ❌ | — |
-| 避免重叠 | 按重叠系数保持间距 | scatter_tool/tool.py:69-75 | 无 | ❌ | — |
-| 缩放范围 | 最小与最大缩放，可随机、可按压感、可按轴随机 | scatter_tool/tool.py:77-89 | 无 | ❌ | — |
-| 高度与随机高度 | 离表面的偏移，可随机到最大高度 | scatter_tool/tool.py:91-98 | 无 | ❌ | — |
-| 对齐法线 | 副本朝向表面法线 | scatter_tool/tool.py:100-101 | 无 | ❌ | — |
-| 随机旋转与倾斜 | 随机绕轴旋转与最大倾斜 | scatter_tool/tool.py:103-108 | 无 | ❌ | — |
-| 表面限制 | 只在表面上散布 | scatter_tool/tool.py:111-115 | 无 | ❌ | — |
-| 坡度限制 | 按最大坡度过滤 | scatter_tool/tool.py:116-121 | 无 | ❌ | — |
-| 高度范围限制 | 限定最小与最大高度 | scatter_tool/tool.py:122-126 | 无 | ❌ | — |
-| 密度蒙版 | 用图像蒙版控制密度，可反相 | scatter_tool/tool.py:129-135 | 无 | ❌ | — |
-| 副本方式 | 实例（共享网格）或完整副本 | scatter_tool/tool.py:136-139 | 无 | ❌ | — |
-| bas.scatter_random_weights 随机权重 | 为选中的源物体随机设置散布权重 | scatter_tool/op.py:1338 | 无 | ❌ | — |
-| bas.scatter_apply 应用散布 | 把散布集合中的副本移出集合，成为永久物体 | scatter_tool/op.py:1305 | 无 | ❌ | — |
-| bas.scatter_clear 清除散布 | 删除散布集合中全部副本 | scatter_tool/op.py:1281 | 无 | ❌ | — |
-| bas.scatter_exit 退出散布 | Esc 交还给 Studio 为选区选定的工具 | scatter_tool/op.py:1267 | 无 | ❌ | — |
-| 源物体设置面板 | 选择散布源物体的弹出面板 | scatter_tool/tool.py:312 | 无 | ❌ | — |
+| bas.scatter_tool 散布工具入口 | 工作区散布工具，设置项在工具头 | scatter_tool/tool.py:143 | 无 | ✅ | 工作区工具 `mrelay.scatter`（ui/viewport.py MRELAY_TL_scatter） |
+| bas.scatter_brush 散布画笔 | 在表面上按画笔刷入源物体副本 | scatter_tool/op.py:291 | 无 | ✅ | `mrelay.scatter_brush`（geometry/scatter_brush.py）；`geometry.scatter_stamp`、`geometry.scatter_erase`、`geometry.scatter_replace` |
+| 散布弹出面板 | BAS_PT_ScatterPressureRadius（压感半径）、BAS_PT_ScatterRandRadius（随机半径）、BAS_PT_ScatterPressure（压感密度）、BAS_PT_ScatterRandDensity（随机密度）、BAS_PT_ScatterRandDist（随机间距）、BAS_PT_ScatterScale（缩放）、BAS_PT_ScatterRandHeight（随机高度）、BAS_PT_ScatterSource（源物体）、BAS_PT_ScatterTool（工具设置）、BAS_PT_Scatter 面板总体 | scatter_tool/tool.py:218、232、245、259、272、286、299、312、335 | 无 | ✅ | MRELAY_PT_scatter_pressure_radius / random_radius / pressure_density / random_density / random_spacing / scale / random_height / sources / settings（ui/viewport.py） |
+| 半径与随机半径 | 画笔半径，可随机并设最大半径 | scatter_tool/tool.py:13-19 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 压感半径 | 用压感控制半径区间 | scatter_tool/tool.py:21-29 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 密度与随机密度 | 每单位面积数量，可随机并设上限 | scatter_tool/tool.py:31-40 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 压感密度 | 用压感控制密度区间 | scatter_tool/tool.py:42-51 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 最小间距 | 副本之间的最小距离，可随机 | scatter_tool/tool.py:53-62 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 堆叠 | 允许副本堆叠 | scatter_tool/tool.py:63-68 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 避免重叠 | 按重叠系数保持间距 | scatter_tool/tool.py:69-75 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 缩放范围 | 最小与最大缩放，可随机、可按压感、可按轴随机 | scatter_tool/tool.py:77-89 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 高度与随机高度 | 离表面的偏移，可随机到最大高度 | scatter_tool/tool.py:91-98 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 对齐法线 | 副本朝向表面法线 | scatter_tool/tool.py:100-101 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 随机旋转与倾斜 | 随机绕轴旋转与最大倾斜 | scatter_tool/tool.py:103-108 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 表面限制 | 只在表面上散布 | scatter_tool/tool.py:111-115 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 坡度限制 | 按最大坡度过滤 | scatter_tool/tool.py:116-121 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 高度范围限制 | 限定最小与最大高度 | scatter_tool/tool.py:122-126 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 密度蒙版 | 用图像蒙版控制密度，可反相 | scatter_tool/tool.py:129-135 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| 副本方式 | 实例（共享网格）或完整副本 | scatter_tool/tool.py:136-139 | 无 | ✅ | Scene.mrelay_scatter（geometry/props.py；计算 geometry/brush.py） |
+| bas.scatter_random_weights 随机权重 | 为选中的源物体随机设置散布权重 | scatter_tool/op.py:1338 | 无 | ✅ | `geometry.scatter_weights` |
+| bas.scatter_apply 应用散布 | 把散布集合中的副本移出集合，成为永久物体 | scatter_tool/op.py:1305 | 无 | ✅ | `geometry.scatter_apply` |
+| bas.scatter_clear 清除散布 | 删除散布集合中全部副本 | scatter_tool/op.py:1281 | 无 | ✅ | `geometry.scatter_clear`（destructive） |
+| bas.scatter_exit 退出散布 | Esc 交还给 Studio 为选区选定的工具 | scatter_tool/op.py:1267 | 无 | ✅ | Esc → `wm.tool_set_by_id`（回到 `mrelay.transform`） |
+| 源物体设置面板 | 选择散布源物体的弹出面板 | scatter_tool/tool.py:312 | 无 | ✅ | MRELAY_PT_scatter_sources（每个源的 Object.mrelay_scatter_weight） |
 
 ## 4. 对齐与排列 align_object
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.align_object 物体对齐 | 按包围盒对齐位置、旋转或缩放，可选轴，对齐到世界原点、活动物体或游标 | align_object/align_internal.py:24 | 无 | 🟡 | geometry.layout（geometry/ops.py:251） |
-| 对齐模式 | 对齐 ALIGN 或等距分布 DISTRIBUTION | align_object/align_internal.py:28-35 | 无 | 🟡 | geometry.layout |
-| 对齐开关与轴 | 位置、旋转、缩放独立开关，逐轴设 Min/Center/Max 方式 | align_object/align_internal.py:41-51 | 无 | 🟡 | geometry.layout |
-| 等距分布 | 沿轴均匀间距，可固定总范围或按活动物体间距调整 | align_object/align_internal.py:53-65；align_object/to_distribution.py:1 | 无 | 🟡 | geometry.layout |
-| bas.object_align_by_view 按视图对齐 | 按屏幕视图方向对齐选中物体的包围盒 | align_object/align_object_by_view.py:12 | 无 | ❌ | — |
-| 按视图居中与分布预设 | 按视图方向预设居中对齐与分布参数，供工具栏调用 | align_object/center_align_by_view.py:9；align_object/distribute_by_view.py:20 | 无 | ❌ | — |
-| bas.pack_object 按视图紧凑排布 | 按屏幕水平、竖直或网格无间隔排布，可设跨轴对齐 | align_object/pack_by_view.py:138 | 无 | 🟡 | geometry.layout |
-| bas.match_asset_size 同尺寸匹配 | 把选中资产等比缩放到活动资产的长、宽或整体尺寸 | align_object/match_size.py:80 | 无 | ❌ | — |
-| bas.arrange_assets 排列选中资产 | 排为网格、行或列，平面可为地面或画板，播放缓动 | align_object/arrange_operator.py:25 | 无 | 🟡 | geometry.layout |
-| bas.adjust_arrangement 调整排列 | 排列后再调整网格、行、列与平面，撤销为一步 | align_object/arrange_operator.py:119 | 无 | 🟡 | geometry.layout |
-| BAS_MT_object_align_more 物体对齐菜单 | 对齐与分布的更多菜单入口 | align_object/align_menu.py:9 | 无 | ❌ | — |
-| 排列缓动 | 排列结果以缓出三次曲线动画到位 | align_object/arrangement_motion.py:35 | 无 | ❌ | — |
-| 对齐菜单 | 物体对齐的更多菜单 | align_object/align_menu.py:9 | 无 | ❌ | — |
+| bas.align_object 物体对齐 | 按包围盒对齐位置、旋转或缩放，可选轴，对齐到世界原点、活动物体或游标 | align_object/align_internal.py:24 | 无 | ✅ | `geometry.align`（ALIGN/DISTRIBUTION/ORIGINAL/ACTIVE/CURSOR） |
+| 对齐模式 | 对齐 ALIGN 或等距分布 DISTRIBUTION | align_object/align_internal.py:28-35 | 无 | ✅ | `geometry.align` mode |
+| 对齐开关与轴 | 位置、旋转、缩放独立开关，逐轴设 Min/Center/Max 方式 | align_object/align_internal.py:41-51 | 无 | ✅ | `geometry.align` location/rotation/scale 与逐轴开关、method_x/y/z |
+| 等距分布 | 沿轴均匀间距，可固定总范围或按活动物体间距调整 | align_object/align_internal.py:53-65；align_object/to_distribution.py:1 | 无 | ✅ | `geometry.align` mode=DISTRIBUTION（FIXED/ADJUSTMENT、spacing）；`geometry.distribute_view` |
+| bas.object_align_by_view 按视图对齐 | 按屏幕视图方向对齐选中物体的包围盒 | align_object/align_object_by_view.py:12 | 无 | ✅ | `geometry.align_view`（九宫格） |
+| 按视图居中与分布预设 | 按视图方向预设居中对齐与分布参数，供工具栏调用 | align_object/center_align_by_view.py:9；align_object/distribute_by_view.py:20 | 无 | ✅ | `geometry.center_view`、`geometry.distribute_view` |
+| bas.pack_object 按视图紧凑排布 | 按屏幕水平、竖直或网格无间隔排布，可设跨轴对齐 | align_object/pack_by_view.py:138 | 无 | ✅ | `geometry.pack`（ROW/COLUMN/GRID，跨轴对齐） |
+| bas.match_asset_size 同尺寸匹配 | 把选中资产等比缩放到活动资产的长、宽或整体尺寸 | align_object/match_size.py:80 | 无 | ✅ | `geometry.match_size`（LENGTH/WIDTH/OVERALL） |
+| bas.arrange_assets 排列选中资产 | 排为网格、行或列，平面可为地面或画板，播放缓动 | align_object/arrange_operator.py:25 | 无 | ✅ | `mrelay.arrange`（缓动到位）→ `geometry.layout`（GRID/ROW/COLUMN，plane=GROUND/WALL） |
+| bas.adjust_arrangement 调整排列 | 排列后再调整网格、行、列与平面，撤销为一步 | align_object/arrange_operator.py:119 | 无 | ✅ | `mrelay.arrange` 的“调整上一步操作”面板（列数、间距、方式、平面，撤销为一步） |
+| BAS_MT_object_align_more 物体对齐菜单 | 对齐与分布的更多菜单入口 | align_object/align_menu.py:9 | 无 | ✅ | MRELAY_MT_align（工具头与视口工具面板） |
+| 排列缓动 | 排列结果以缓出三次曲线动画到位 | align_object/arrangement_motion.py:35 | 无 | ✅ | geometry/arrange.py ease()；geometry/modal.py motion_begin/step/land |
+| 对齐菜单 | 物体对齐的更多菜单 | align_object/align_menu.py:9 | 无 | ✅ | MRELAY_MT_align |
 
 ## 5. 操作符 src/ops（逐个）
 
@@ -211,9 +211,9 @@ MRelay 路径基准：`src/mrelay/`。
 
 | 能力 | 说明（一句话） | 原版位置 | 外发 | MRelay 状态 | MRelay 对应 |
 |---|---|---|---|---|---|
-| bas.add_whiteboard 添加白板 | 加入预设比例的白板平面 | ops/whiteboard.py:64 | 无 | ❌ | — |
-| bas.convert_to_rigify 转为 Rigify | 把自动双足绑骨替换为 Rigify 控制绑骨 | ops/rigify_convert.py:20 | 无 | ❌ | — |
-| bas.clear_window_data 清除窗口数据 | 把面板与窗口恢复默认位置（开发设置） | ops/window_data.py:67 | 无 | ❌ | — |
+| bas.add_whiteboard 添加白板 | 加入预设比例的白板平面 | ops/whiteboard.py:64 | 无 | ✅ | `geometry.add_whiteboard`（六种比例；放在游标处，随后用变换工具拖动） |
+| bas.convert_to_rigify 转为 Rigify | 把自动双足绑骨替换为 Rigify 控制绑骨 | ops/rigify_convert.py:20 | 无 | ❌ | 未移植：依赖 Tripo 自动绑骨（云端生成）的骨架命名，不属于视口工具 |
+| bas.clear_window_data 清除窗口数据 | 把面板与窗口恢复默认位置（开发设置） | ops/window_data.py:67 | 无 | ❌ | 不适用：MRelay 使用 Blender 原生面板，没有自绘浮窗位置可清除 |
 
 ### 5.7 卡牌与场景动作的操作符
 
@@ -474,7 +474,7 @@ MRelay 路径基准：`src/mrelay/`。
 ## 17. 计数
 
 - 能力行合计：330（第 1–15 节，六列行）。
-  - MRelay 状态：✅ 16 / 🟡 64 / ❌ 250。
+  - MRelay 状态：✅ 92 / 🟡 54 / ❌ 184（M9 视口交互工具移植后；移植前 ✅ 16 / 🟡 64 / ❌ 250）。
   - 外发：无 235 / 本机 47 / 云端 48。
 - 各节行数：1 放置 19；2 变换 23；3 散布 24；4 对齐 13；5 操作符 111；6 卡牌 32；7 场景动作 30；8 局部参考 23；9 资产库 22；10 空间 7；11 收件箱 5；12 主题集 6；13 描述符 9；14 自动保存 3；15 环境 3。
 - src/ops 内 bl_idname 唯一 110 个（另有文件处理器 BAS_FH_external_assets），全部在第 5 节成行。

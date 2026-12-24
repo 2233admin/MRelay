@@ -8,7 +8,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import logic
+from . import arrange_ops, group_ops, logic, placement, scatter_ops, transform_ops
 
 _NAMES = {"box": "长方体", "sphere": "球体", "cylinder": "圆柱", "cone": "圆锥", "torus": "圆环"}
 _MODIFIER_LABELS = {
@@ -183,10 +183,12 @@ def _layout(context, values):
             jitter=values["jitter"],
             seed=values["seed"],
             active=active,
+            plane=values["plane"],
         )
         for ob in objects:
             before[ob] = ob.location.copy()
             ob.location += Vector(moves[ob.name])
+        context.view_layer.update()
     except (ValueError, TypeError, RuntimeError, AttributeError, OverflowError):
         for ob, value in before.items():
             ob.location = value
@@ -257,6 +259,9 @@ REGISTRY.add(
             Param("gap", "float", "间距", default=0.2, min=0, max=1e6, subtype="DISTANCE"),
             Param("jitter", "float", "偏移范围", default=0.5, min=0, max=1e6, subtype="DISTANCE"),
             Param("seed", "int", "随机种子", default=1, min=0, max=2**31 - 1),
+            Param(
+                "plane", "enum", "平面：地面或正面（像一面墙）", default="GROUND", choices=("GROUND", "WALL")
+            ),
         ),
         run=_layout,
     )
@@ -330,6 +335,10 @@ def _place_on_surface(context, values):
                 raise ValueError(f"{ob.name} 沿方向没有找到表面")
             location, normal = found
             pivot = tuple(ob.matrix_world.translation)
+            up = ob.matrix_world.to_quaternion().to_matrix() @ Vector(
+                placement.axis_vector(values["axis"], values["invert_axis"])
+            )
+            turn = placement.axis_angle(tuple(normal), math.radians(values["turn"]))
             rotation, move = logic.place_on_surface(
                 world_points(ob, graph),
                 pivot,
@@ -337,6 +346,7 @@ def _place_on_surface(context, values):
                 tuple(normal),
                 offset=values["offset"],
                 align=values["align"],
+                rotation=logic._matmul(turn, placement.rotation_between(tuple(up), tuple(normal))),
             )
             rot4 = Matrix(rotation).to_4x4()
             ob.matrix_world = (
@@ -382,7 +392,7 @@ def _scatter(context, values):
         min_distance=values["min_distance"],
         align=values["align"],
     )
-    collection = source.users_collection[0] if source.users_collection else context.scene.collection
+    collection = scatter_ops.scatter_collection(context)
     created = []
     try:
         for inst in instances:
@@ -407,13 +417,16 @@ REGISTRY.add(
     Operation(
         id="geometry.place_on_surface",
         label="贴附到表面",
-        description="沿方向向选中物体下方射线求交，把物体最低点放到交点上；可选对齐法线、偏移距离",
+        description="沿方向向选中物体下方射线求交，把物体最低点放到交点上；可选按物体上轴对齐法线、绕法线旋转、偏移距离",
         params=(
             Param("dir_x", "float", "方向 X", default=0.0, **_COORD),
             Param("dir_y", "float", "方向 Y", default=0.0, **_COORD),
             Param("dir_z", "float", "方向 Z（默认向下）", default=-1.0, **_COORD),
             Param("offset", "float", "离开表面的距离", default=0.0, min=-1e3, max=1e3, subtype="DISTANCE"),
             Param("align", "bool", "对齐到表面法线", default=False),
+            Param("axis", "enum", "物体上轴", default="Z", choices=placement.AXES),
+            Param("invert_axis", "bool", "反转上轴", default=False),
+            Param("turn", "float", "绕法线旋转（度）", default=0.0, min=-360.0, max=360.0),
         ),
         run=_place_on_surface,
     )
