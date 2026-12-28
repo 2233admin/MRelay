@@ -113,7 +113,9 @@ def distribute_moves(
 ) -> dict[str, Vec]:
     """DISTRIBUTION: even spacing along the selected axes, ordered by the centres on ``sort_axis``.
 
-    FIXED keeps the overall extent and evens the gaps; ADJUSTMENT keeps the active unit and puts
+    FIXED puts the first unit at the extent's start and the last at its end, with even gaps between.
+    Units too big for the extent get a negative gap, and one smaller than that overlap can push others
+    past the extent, as in the original tool. ADJUSTMENT keeps the active unit and puts
     ``spacing`` between neighbours on both sides of it.
     """
     if len(measures) < 2:
