@@ -1,8 +1,10 @@
 """What a fresh clone must contain for the Studio to load."""
 
 import csv
+import hashlib
 import importlib.util
 import json
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,8 +63,25 @@ def test_backend_and_operations_do_not_share_blender_names():
 
 def test_manifest_fits_blenders_limits():
     """`blender --command extension build` rejects longer texts."""
-    import tomllib
-
     manifest = tomllib.loads((ROOT / "src/mrelay/blender_manifest.toml").read_text(encoding="utf-8"))
     for text in (manifest["tagline"], *manifest["permissions"].values()):
         assert len(text) <= 64 and text[-1].isalnum(), text
+
+
+def test_shipped_wheels_match_manifest_and_checksums():
+    package = ROOT / "src" / "mrelay"
+    manifest = tomllib.loads((package / "blender_manifest.toml").read_text(encoding="utf-8"))
+    listed = {Path(wheel).name for wheel in manifest["wheels"]}
+    lines = (package / "wheels" / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    sums = {name: digest for digest, name in (line.split() for line in lines)}
+    actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (package / "wheels").glob("*.whl")}
+    assert listed == set(actual)
+    assert sums == actual
+
+
+def test_timezone_database_ships_for_windows():
+    """Blender 5.3's Windows Python has neither system zone files nor `tzdata`."""
+    from importlib import resources
+
+    zone = resources.files("tzdata") / "zoneinfo" / "Asia" / "Shanghai"
+    assert "wheels" in str(zone) and zone.read_bytes()[:4] == b"TZif"

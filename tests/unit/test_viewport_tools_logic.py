@@ -408,7 +408,8 @@ def test_fixed_distribution_keeps_extent_and_evens_gaps():
         axis = RNG.randrange(3)
         name = arrange.AXIS_NAMES[axis]
         moves = arrange.distribute_moves(ms, sort_axis=axis, axes={name})
-        after = sorted((moved(m, moves[m.key]) for m in ms), key=lambda m: m.min[axis])
+        # Order by the original centres: overlapping units get a negative gap, which can swap their minimums.
+        after = [moved(m, moves[m.key]) for m in sorted(ms, key=lambda m: m.center[axis])]
         whole = arrange.total(ms)
         assert after[0].min[axis] == pytest.approx(whole.min[axis])
         assert after[-1].max[axis] == pytest.approx(whole.max[axis])

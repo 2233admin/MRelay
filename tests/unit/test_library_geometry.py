@@ -4,6 +4,7 @@ Geometry and rules are checked by properties over seeded random inputs.
 """
 
 import random
+from pathlib import Path
 
 import pytest
 
@@ -159,7 +160,7 @@ def test_modes_and_filenames():
     assert autosave_filename("", 42) == "42_autosave.blend"
     assert autosave_filename("/x/y/shot.blend", 7) == "shot_7_autosave.blend"
     located = autosave_location("/proj", "/x/shot.blend", 7)
-    assert located.endswith("/proj/.mrelay/autosave/shot_7_autosave.blend")
+    assert Path(located) == Path("/proj/.mrelay/autosave/shot_7_autosave.blend")
 
 
 def test_ray_plane_hit_lies_on_plane_and_on_ray():

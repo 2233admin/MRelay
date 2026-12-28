@@ -27,6 +27,7 @@ ACCEPTED_VERSIONS = (PROTOCOL_VERSION, "2026-07-28")
 SERVER_VERSION = "0.2.0"
 ENDPOINT = "/mcp"
 MAX_BODY = 1 << 20
+DRAIN_SECONDS = 1.0
 MAX_RESOURCE = 256 * 1024
 DESCRIPTOR = Path(".mrelay") / "mcp.json"
 LOG = Path(".mrelay") / "ingress.jsonl"
@@ -401,7 +402,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve(self) -> None:
         gateway: Gateway = self.server.gateway  # type: ignore[attr-defined]
 
+        body_read = False
+
         def read_body(size: int) -> bytes:
+            nonlocal body_read
+            body_read = True
             return self.rfile.read(size)
 
         reply = gateway.handle(self.command, self.path, self.headers, read_body)
@@ -412,6 +417,22 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if reply.body:
             self.wfile.write(reply.body)
+        if not body_read:
+            self._drain()
+
+    def _drain(self) -> None:
+        """Discard what a refused client is still sending, within a size and time limit.
+
+        Closing with unread data resets the connection, and the client loses the reply.
+        """
+        deadline, left = time.monotonic() + DRAIN_SECONDS, MAX_BODY
+        with contextlib.suppress(OSError):
+            while left > 0 and (wait := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                chunk = self.connection.recv(min(left, 1 << 16))
+                if not chunk:
+                    return
+                left -= len(chunk)
 
     do_POST = _serve
     do_GET = _serve

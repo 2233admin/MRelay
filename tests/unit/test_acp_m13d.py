@@ -64,7 +64,7 @@ def test_status_reports_missing_unregistered_and_registered(tmp_path):
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    program = bin_dir / "opencode"
+    program = bin_dir / ("opencode.exe" if sys.platform == "win32" else "opencode")
     program.write_text("#!/bin/sh\n", encoding="utf-8")
     program.chmod(0o755)
     row = acp_profiles.status(preset, frozenset(), search_path=str(bin_dir))

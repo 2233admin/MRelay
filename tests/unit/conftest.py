@@ -9,6 +9,8 @@ REPO = Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "src" / "mrelay"
 # Import `core` as a top-level package so tests never touch bpy.
 sys.path.insert(0, str(PACKAGE))
+# Blender's Windows Python has no timezone database; use the wheel the extension ships, as Blender does.
+sys.path.insert(0, str(next((PACKAGE / "wheels").glob("tzdata-*.whl"))))
 # Expose src/mrelay as a namespace package so relative imports (generation -> core) resolve
 # without running mrelay/__init__.py, which imports bpy.
 _namespace = types.ModuleType("mrelay")
