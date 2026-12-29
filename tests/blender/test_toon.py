@@ -9,7 +9,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 import pytest
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import toon, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_ops
@@ -168,6 +168,71 @@ def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
     before, after = looks
     assert after[86, 48] < before[86, 48] * 0.8  # lit, but away from the spot
     assert after.max() > before.max() * 1.2
+
+
+def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
+    head = _ball("Head", color=(0.8, 0.8, 0.8, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.3, location=(0, -1.05, 0))
+    head.select_set(True)
+    bpy.context.view_layer.objects.active = head
+    bpy.ops.object.join()
+    bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0.45, -1.5, 0.55))
+    bpy.context.object.scale.y = 0.1
+    _camera()
+    _run("lookdev.toon_apply", objects="Head", part="cloth", style="pbr", outline=0.0)
+    _run("lookdev.toon_light")
+    sun = bpy.data.objects[toon_ops.SUN]
+    sun.matrix_world = Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    core = toon_ops.npr_node(head.material_slots[0].material)
+    for name in ("Contact", "Edge Light"):
+        core.inputs[name].default_value = 0.0
+
+    def look(name, **params):
+        _run("lookdev.toon_shadows", objects="Head", **params)
+        image = _render(tmp_path / f"{name}.exr")[..., :3].mean(axis=2)
+        # Beside the nose, under the plate, and in the open.
+        return image[40, 41], image[55, 60], image[62, 28]
+
+    nose, plate, bare = look("all")
+    assert nose < bare * 0.7 and plate < bare * 0.7
+    freed, still, _ = look("own", self_shadow=0.0)
+    assert freed > nose * 1.3 and abs(still - plate) < 0.03
+    # Without the shadow map, only what is close enough still throws one.
+    core.inputs["Cast Shadow"].default_value = 1.0
+    sun.data.use_shadow = False
+    nose, plate, bare = look("near", near=1.0, length=0.3)
+    assert nose < bare * 0.7 and plate > bare * 0.9
+
+
+def test_a_lamp_can_be_kept_for_some_objects(enabled, tmp_path):
+    for name, x in (("Hair", -0.55), ("Coat", 0.55)):
+        _ball(name, (x, 0, 0), (0.3, 0.3, 0.3, 1)).scale = (0.45,) * 3
+    _camera()
+    _run("lookdev.toon_apply", objects="Hair,Coat", part="cloth", outline=0.0)
+    _run("lookdev.toon_light")
+    lamp = bpy.data.objects.new("Rim", bpy.data.lights.new("Rim", "SUN"))
+    lamp.data.energy = 6.0
+    lamp.matrix_world = Vector((0, -0.4, -1)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+
+    def look(name):
+        image = _render(tmp_path / f"{name}.exr")[..., :3].mean(axis=2)
+        return image[32:38, 20:28].mean(), image[32:38, 68:76].mean()
+
+    dark = look("none")
+    bpy.context.scene.collection.objects.link(lamp)
+    both = look("both")
+    assert both[0] > dark[0] * 1.2 and both[1] > dark[1] * 1.2
+    _run("lookdev.toon_light_group", lamps="Rim", objects="Hair")
+    hair = look("hair")
+    assert abs(hair[0] - both[0]) < 0.02 and abs(hair[1] - dark[1]) < 0.02
+    # Kept for both, then the other one alone: the groups split without touching the first lamp.
+    _run("lookdev.toon_light_group", lamps="Rim", objects="Hair,Coat")
+    assert np.allclose(look("again"), both, atol=0.02)
+    _run("lookdev.toon_light_group", lamps="Rim", objects="Coat")
+    coat = look("coat")
+    assert abs(coat[0] - dark[0]) < 0.02 and abs(coat[1] - both[1]) < 0.02
+    _run("lookdev.toon_light_group", lamps="Rim", objects="all")
+    assert np.allclose(look("all"), both, atol=0.02)
 
 
 def _line(obj):

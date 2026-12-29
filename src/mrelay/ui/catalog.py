@@ -178,6 +178,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_pack", "换上材质包", "PACKAGE"),
         _e("lookdev.toon_ramp", "色带和阴影配色", "COLORSET_02_VEC"),
         _e("lookdev.toon_metal", "按颜色认金属", "EYEDROPPER"),
+        _e("lookdev.toon_shadows", "自身阴影和近处阴影", "MOD_OPACITY"),
+        _e("lookdev.toon_light_group", "灯只照选中的物体", "OUTLINER_OB_LIGHT"),
         _e("lookdev.toon_ambient", "暗部跟随环境色", "WORLD"),
         _e("lookdev.toon_head", "明暗跟着头转", "BONE_DATA"),
         _e("lookdev.toon_color", "设色彩管理", "COLOR"),

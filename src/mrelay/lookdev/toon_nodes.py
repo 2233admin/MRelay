@@ -13,6 +13,7 @@ from mathutils import Color
 from . import shader_nodes, toon_shaders
 
 LIGHT = "MRelay NPR 主光"
+LAMP_GROUPS = "mrelay_light_groups"  # on a lamp: the groups it lights, one bit each; none is everything
 CORE = "MRelay NPR 着色"
 THROUGH = "MRelay 透刘海"
 FUR = "MRelay 毛发壳层"
@@ -26,7 +27,7 @@ LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from th
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 7  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 8  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -91,6 +92,10 @@ _FLOATS = (
     ("World Tint", 0.0, 0.0, 1.0),
     ("Metal Range", 0.0, 0.0, 1.0),
     ("Metal Shine", 0.0, 0.0, 1.0),
+    ("Self Shadow", 1.0, 0.0, 1.0),
+    ("Near Shadow", 0.0, 0.0, 1.0),
+    ("Near Shadow Length", 0.02, 0.0, 100.0),
+    ("Light Group", 0.0, 0.0, 20.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -426,6 +431,15 @@ def _each_light(t, i, s, aim, floor, keep):
     arrives = t.node("ShaderNodeLightEvaluation", {"Normal": toward}).outputs["Factor"]
     # Never more than full light: a lamp held close would burn the colour out.
     arrives = t.math("MULTIPLY", t.math("MULTIPLY", arrives, lamp["Power"], clamp=True), i["Fill"])
+    # A lamp kept for some groups leaves the others alone: bit n of its number is group n + 1.
+    kept = t.node("ShaderNodeAttribute", attribute_type="LIGHT", attribute_name=LAMP_GROUPS).outputs["Factor"]
+    bit = t.math("POWER", 2.0, t.math("SUBTRACT", i["Light Group"], 1.0))
+    mine = t.math("MODULO", t.math("FLOOR", t.math("DIVIDE", t.math("ADD", kept, 0.5), bit)), 2.0)
+    mine = t.math(
+        "MULTIPLY", t.math("GREATER_THAN", mine, 0.5), t.math("GREATER_THAN", i["Light Group"], 0.5)
+    )
+    mine = t.math("MAXIMUM", mine, t.math("LESS_THAN", kept, 0.5))
+    arrives = t.math("MULTIPLY", arrives, mine)
     is_key = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", toward, aim), 0.99999)
 
     squash = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Round"], 0.7))
@@ -446,8 +460,21 @@ def _each_light(t, i, s, aim, floor, keep):
         t.put(pick.inputs[k], v)
     half = t.math("ADD", pick.outputs[0], s.wobble)
     reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
-    blocked = t.math("SUBTRACT", 1.0, t.step(reached, 0.35, 0.65))
+    # The blur round its own shadow would stay behind as a faint line: ask for more of the light to be gone.
+    slack = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Self Shadow"]), 0.3)
+    blocked = t.step(reached, t.math("SUBTRACT", 0.35, slack), t.math("SUBTRACT", 0.65, slack))
+    blocked = t.math("SUBTRACT", 1.0, blocked)
+    # What the object throws on itself, told apart from what others throw on it.
+    own = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": 1000.0}, only_local=True)
+    own = t.math("MULTIPLY", own.outputs["Is Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
+    blocked = t.math("MULTIPLY", blocked, t.math("SUBTRACT", 1.0, own))
+    # Lids, bangs and collars lie so close that the shadow map loses them: look for those directly.
+    near = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": i["Near Shadow Length"]})
+    own = t.math("MULTIPLY", near.outputs["Self Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
+    near = t.math("MULTIPLY", near.outputs["Is Hit"], t.math("SUBTRACT", 1.0, own))
+    blocked = t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"]))
     cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
+    cast = t.math("MULTIPLY", cast, mine)
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])

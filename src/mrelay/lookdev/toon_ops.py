@@ -1188,6 +1188,80 @@ def _ambient(ctx, v):
     )
 
 
+def _shadows(ctx, v):
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    length = v["length"] or max(o.dimensions.z for o in objects) * 0.03
+    for name, value in (
+        ("Self Shadow", v["self_shadow"]),
+        ("Near Shadow", v["near"]),
+        ("Near Shadow Length", length),
+    ):
+        _set_input(objects, name, value)
+    return Result(
+        True, f"{len(objects)} 个物体的投影已调整", {"objects": [o.name for o in objects], "length": length}
+    )
+
+
+def _lamps(ctx, names):
+    lamps = []
+    for name in filter(None, (n.strip() for n in names.split(","))):
+        lamp = ctx.scene.objects.get(name)
+        if lamp is None or lamp.type != "LIGHT":
+            raise ValueError(f"场景里没有叫 {name} 的灯")
+        lamps.append(lamp)
+    if not lamps:
+        raise ValueError("请在 lamps 里写灯的物体名")
+    return lamps
+
+
+def _light_group(ctx, v):
+    """Keeps lamps for some objects. Every material has one group; a lamp lists its groups as bits."""
+    lamps = _lamps(ctx, v["lamps"])
+    if v["objects"].strip().lower() == "all":
+        for lamp in lamps:
+            lamp.pop(toon_nodes.LAMP_GROUPS, None)
+        return Result(True, f"{len(lamps)} 盏灯照所有物体", {"lamps": [o.name for o in lamps], "groups": []})
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    toon = {m for m in bpy.data.materials if npr_node(m)}
+    for mat in toon:
+        _upgrade(mat.node_tree, npr_node(mat))
+    chosen = set(_own_materials(objects, lambda c: True))
+
+    def group(mat):
+        return round(npr_node(mat).inputs["Light Group"].default_value)
+
+    rest = {m for m in bpy.data.materials if npr_node(m)} - chosen
+    taken = {group(m) for m in rest | chosen}
+    moves = {}
+    for number in sorted({group(m) for m in chosen}):
+        if number and number not in {group(m) for m in rest}:
+            moves[number] = number  # the group is chosen as a whole: it stays as it is
+            continue
+        free = next((n for n in range(1, 21) if n not in taken), None)
+        if free is None:
+            raise ValueError("灯光分组最多 20 组，先用 objects=all 放开一些灯")
+        taken.add(free)
+        moves[number] = free
+    for lamp in bpy.data.objects:  # lamps already kept for a group follow the part of it that moves
+        bits = int(lamp.get(toon_nodes.LAMP_GROUPS, 0))
+        for old, new in moves.items():
+            if old and bits >> (old - 1) & 1:
+                bits |= 1 << (new - 1)
+        if bits:
+            lamp[toon_nodes.LAMP_GROUPS] = bits
+    for mat in chosen:
+        npr_node(mat).inputs["Light Group"].default_value = moves[group(mat)]
+    bits = sum(1 << (n - 1) for n in set(moves.values()))
+    for lamp in lamps:
+        lamp[toon_nodes.LAMP_GROUPS] = bits
+        lamp.update_tag()
+    return Result(
+        True,
+        f"{len(lamps)} 盏灯只照这 {len(objects)} 个物体",
+        {"lamps": [o.name for o in lamps], "groups": sorted(set(moves.values()))},
+    )
+
+
 def _maps(ctx, v):
     wanted = [(k, v[k].strip()) for k in ("face_map", "matcap") if v[k].strip()]
     if not wanted:
@@ -1671,6 +1745,8 @@ def _export(ctx, v):
             "World Tint",
             "Metal Range",
             "Metal Shine",
+            "Near Shadow",
+            "Light Group",
         )
         if any(m["extra"][n] > 0 for m in materials)
     ]
@@ -2325,6 +2401,36 @@ for _op in (
             Param("range", "float", "认多宽；0 为关掉", default=0.25, min=0.0, max=1.0),
         ),
         run=_metal,
+    ),
+    Operation(
+        id="lookdev.toon_shadows",
+        label="自身阴影和近处阴影",
+        description="分开管三种投影：物体投在自己身上的（鼻子投在脸上）可以减弱，别的物体投来的（头发投在脸上）不变；"
+        "眼皮、刘海、领口这类贴得很近的东西可以补一道窄阴影",
+        params=(
+            OBJECTS,
+            Param("self_shadow", "float", "自己投在自己身上的阴影；0 为没有", default=1.0, min=0.0, max=1.0),
+            Param("near", "float", "近处阴影的强度；0 为关掉", default=0.0, min=0.0, max=1.0),
+            Param(
+                "length",
+                "float",
+                "多近才算近处（米）；0 为按物体高度估算",
+                default=0.0,
+                min=0.0,
+                max=100.0,
+            ),
+        ),
+        run=_shadows,
+    ),
+    Operation(
+        id="lookdev.toon_light_group",
+        label="灯只照选中的物体",
+        description="让几盏灯只照指定的卡通材质物体，例如只给头发打一盏轮廓光；别的灯和别的物体不受影响",
+        params=(
+            Param("lamps", "str", "灯的物体名，逗号分隔", required=True),
+            Param("objects", "str", "只照这些物体，逗号分隔；写 all 恢复成照所有物体", required=True),
+        ),
+        run=_light_group,
     ),
     Operation(
         id="lookdev.toon_ambient",

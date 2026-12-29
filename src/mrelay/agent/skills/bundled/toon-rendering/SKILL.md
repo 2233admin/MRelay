@@ -30,6 +30,8 @@ metadata:
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod` 要改成 `texture`。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
+   - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子不受影响；眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
+   - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
 9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
@@ -41,7 +43,7 @@ metadata:
 ## 哪里不对调哪里
 在材质的“MRelay NPR”节点上改：
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。
-- 脸上有脏阴影：`Round` 调高；鼻梁或刘海投影不要：`Cast Shadow` 调低。
+- 脸上有脏阴影：`Round` 调高；只是不要鼻梁投影：`Self Shadow` 调低；连刘海的投影也不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
 - 高光带里的细线：`Strand Lines` 是深浅，`Line Scale` 是疏密。

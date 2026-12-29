@@ -116,6 +116,10 @@ EXTRAS = {
     "World Tint": 0.0,
     "Metal Range": 0.0,
     "Metal Shine": 0.0,
+    "Self Shadow": 1.0,
+    "Near Shadow": 0.0,
+    "Near Shadow Length": 0.02,
+    "Light Group": 0.0,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
