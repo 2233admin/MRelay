@@ -24,7 +24,7 @@ def test_part_from_names(names, part):
 def test_presets_set_only_known_sockets():
     known = {*toon_mtlx.COLORS, *toon_mtlx.FLOATS}
     assert set(toon.PRESETS) == set(toon.PARTS)
-    assert all(set(p) <= known for p in toon.PRESETS.values())
+    assert all(set(toon.preset(p, s)) <= known for p in toon.PARTS for s in toon.STYLES)
 
 
 def test_linear_rejects_other_spellings():

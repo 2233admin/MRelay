@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import bpy
 
@@ -18,11 +19,20 @@ SEEN_ATTR = "mrelay_through_seen"
 SHELL_ATTR = "mrelay_shell"
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
+HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
+CORE_VERSION = 2  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
     ("Softness", 0.03, 0.001, 0.5),
     ("Deep Shade", 0.25, 0.0, 1.0),
+    ("Deep Step", 0.3, 0.0, 1.0),
+    ("Wobble", 0.0, 0.0, 1.0),
+    ("Wobble Scale", 8.0, 0.0, 1000.0),
+    ("Hatch", 0.0, 0.0, 1.0),
+    ("Hatch Scale", 60.0, 0.0, 10000.0),
+    ("Contact", 0.0, 0.0, 1.0),
+    ("Contact Distance", 0.05, 0.0, 100.0),
     ("Cast Shadow", 1.0, 0.0, 1.0),
     ("Edge Glow", 0.0, 0.0, 1.0),
     ("Specular", 0.0, 0.0, 4.0),
@@ -32,6 +42,9 @@ _FLOATS = (
     ("Metal", 0.0, 0.0, 1.0),
     ("Rim", 0.25, 0.0, 4.0),
     ("Rim Width", 0.25, 0.0, 1.0),
+    ("Rim Reach", 0.0, 0.0, 100.0),
+    ("Reflection", 0.0, 0.0, 1.0),
+    ("Roughness", 0.3, 0.0, 1.0),
     ("Round", 0.0, 0.0, 1.0),
     ("Flat", 0.0, 0.0, 1.0),
     ("Fill", 1.0, 0.0, 10.0),
@@ -76,6 +89,15 @@ class _Tree:
             self.put(n.inputs[key], v)
         return n.outputs[0]
 
+    def turn(self, value, kind, source, target):
+        return self.node(
+            "ShaderNodeVectorTransform",
+            {"Vector": value},
+            vector_type=kind,
+            convert_from=source,
+            convert_to=target,
+        ).outputs[0]
+
     def mix(self, factor, a, b, blend="MIX"):
         n = self.node("ShaderNodeMix", data_type="RGBA", blend_type=blend)
         for i, v in ((0, factor), (6, a), (7, b)):
@@ -83,15 +105,15 @@ class _Tree:
         return n.outputs[2]
 
 
-def _group(name, kind):
+def _group(name, kind, version=VERSION):
     """The current group of that name, or a new empty one. An older version is left to its users."""
     found = bpy.data.node_groups.get(name)
-    if found is not None and found.get("mrelay_npr") == VERSION:
+    if found is not None and found.get("mrelay_npr") == version:
         return found, False
     if found is not None:
         found.name = name + " 旧"
     group = bpy.data.node_groups.new(name, kind)
-    group["mrelay_npr"] = VERSION
+    group["mrelay_npr"] = version
     return group, True
 
 
@@ -138,8 +160,183 @@ def light_group(sun):
     return group
 
 
+def _surface(t, i):
+    """What a surface point is before any light is asked: directions, tones, creases, rim."""
+    s = SimpleNamespace()
+    s.coords = t.node("ShaderNodeTexCoord").outputs["Object"]
+    place = t.node("ShaderNodeNewGeometry").outputs
+    s.view = place["Incoming"]
+    s.normal = t.vec("NORMALIZE", i["Normal"])
+
+    # Face: normals of a ball round the head and a flatter light, so nose and cheeks cast no dirty shading.
+    s.from_head = t.vec("NORMALIZE", t.vec("SUBTRACT", s.coords, i["Head Center"]))
+    ball = t.turn(s.from_head, "NORMAL", "OBJECT", "WORLD")
+    ball = t.vec("SCALE", t.vec("NORMALIZE", ball), i["Round"])
+    own = t.vec("SCALE", s.normal, t.math("SUBTRACT", 1.0, i["Round"]))
+    s.smooth = t.vec("NORMALIZE", t.vec("ADD", own, ball))
+
+    # Hatching lies in the shade only. It hangs on the object, so it does not swim when the camera moves.
+    s.base = i["Base Color"]
+    stripe = t.math("FRACT", t.math("MULTIPLY", t.vec("DOT_PRODUCT", s.coords, HATCH), i["Hatch Scale"]))
+    stripe = t.math("ABSOLUTE", t.math("MULTIPLY_ADD", stripe, 2.0, -1.0))
+    stripe = t.math("MULTIPLY", t.step(stripe, 0.55, 0.7), i["Hatch"])
+
+    def darker(color):
+        return t.mix(1.0, color, i["Shade Tint"], "MULTIPLY")
+
+    shade = darker(s.base)
+    s.shade = t.mix(stripe, shade, darker(shade))
+    s.deeper = t.mix(i["Deep Shade"], s.shade, darker(s.shade))
+    s.warm = t.mix(1.0, s.base, (1.0, 0.5, 0.38, 1), "MULTIPLY")
+    s.pale = t.mix(0.5, s.base, (1, 1, 1, 1))
+
+    # Metal: a hard sky and ground, giving way to the real surroundings as Reflection goes up.
+    mirrored = t.vec("REFLECT", t.vec("SCALE", s.view, -1.0), s.normal)
+    sky = t.step(t.node("ShaderNodeSeparateXYZ", {0: mirrored}).outputs[2], -0.12, 0.3)
+    metal = t.mix(1.0, s.base, t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1)), "MULTIPLY")
+    s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
+    s.dull = darker(s.metal)
+
+    noise = t.node("ShaderNodeTexNoise", {"Vector": s.coords, "Scale": i["Wobble Scale"]}).outputs[0]
+    s.wobble = t.math("MULTIPLY", t.math("SUBTRACT", noise, 0.5), i["Wobble"])
+    creases = t.node("ShaderNodeAmbientOcclusion", {"Distance": i["Contact Distance"]}).outputs["AO"]
+    creases = t.math("MULTIPLY", t.step(t.math("SUBTRACT", 1.0, creases), 0.25, 0.5), i["Contact"])
+    s.open = t.math("SUBTRACT", 1.0, creases)
+
+    # Rim of one width all round: a step sideways in the picture, is there still something just behind?
+    sideways = t.vec("MULTIPLY", t.turn(s.normal, "NORMAL", "WORLD", "CAMERA"), (1.0, 1.0, 0.0))
+    sideways = t.turn(t.vec("NORMALIZE", sideways), "VECTOR", "CAMERA", "WORLD")
+    reach = i["Rim Reach"]
+    start = t.vec("ADD", place["Position"], t.vec("SCALE", sideways, reach))
+    start = t.vec("ADD", start, t.vec("SCALE", s.view, t.math("MULTIPLY", reach, 8.0)))
+    hit = t.node(
+        "ShaderNodeRaycast",
+        {
+            "Position": start,
+            "Direction": t.vec("SCALE", s.view, -1.0),
+            "Length": t.math("MULTIPLY", reach, 14.0),
+        },
+    ).outputs["Is Hit"]
+    away = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", s.normal, s.view))
+    begin = t.math("SUBTRACT", 1.0, i["Rim Width"])
+    slope = t.step(away, begin, t.math("ADD", begin, 0.08))
+    even = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, t.math("GREATER_THAN", reach, 0.0)), (2, slope), (3, t.math("SUBTRACT", 1.0, hit))):
+        t.put(even.inputs[k], v)
+    s.rim = t.math("MULTIPLY", even.outputs[0], i["Rim"])
+
+    # Hair: strands running down the head.
+    up = t.turn((0, 0, 1), "NORMAL", "OBJECT", "WORLD")
+    along = t.vec("SCALE", s.normal, t.vec("DOT_PRODUCT", up, s.normal))
+    s.strand = t.vec("NORMALIZE", t.vec("SUBTRACT", up, along))
+    around = t.vec("MULTIPLY", t.vec("NORMALIZE", s.coords), (1, 1, 0))
+    jag = t.node("ShaderNodeTexNoise", {"Vector": around, "Scale": 14.0}).outputs[0]
+    s.jag = t.math("MULTIPLY", t.math("SUBTRACT", jag, 0.5), 0.25)
+    # Only on the crown: flared ends face the same way and would shine too.
+    s.crown = t.step(t.node("ShaderNodeSeparateXYZ", {0: s.from_head}).outputs[2], 0.1, 0.35)
+    return s
+
+
+def _floor(t, i, s, color):
+    """The darkest the key light can leave a point. Shown with no light at all; lights only add to it."""
+    low = t.vec("MINIMUM", s.deeper, t.mix(1.0, s.base, color, "MULTIPLY"))
+    low = t.vec("MINIMUM", low, t.mix(i["Edge Glow"], low, s.warm))
+    return t.mix(i["Metal"], low, s.dull)
+
+
+def _each_light(t, i, s, aim, floor, keep):
+    """Runs once per light: every lamp has its own hard edge, its own traced shadow and its own shine.
+
+    The key light swaps shade for lit colour. The others add theirs on top, by how strongly they arrive.
+    """
+    lamp = t.node("ShaderNodeLightInfo").outputs
+    toward = t.node("ShaderNodeLightEvaluation").outputs["Direction"]
+    # A surface facing the lamp squarely gets all there is: strength without the angle.
+    arrives = t.node("ShaderNodeLightEvaluation", {"Normal": toward}).outputs["Factor"]
+    # Never more than full light: a lamp held close would burn the colour out.
+    arrives = t.math("MULTIPLY", t.math("MULTIPLY", arrives, lamp["Power"], clamp=True), i["Fill"])
+    is_key = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", toward, aim), 0.99999)
+
+    squash = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Round"], 0.7))
+    flat = t.node("ShaderNodeCombineXYZ", {0: 1.0, 1: 1.0, 2: squash}).outputs[0]
+    low_aim = t.vec("NORMALIZE", t.vec("MULTIPLY", toward, flat))
+    half = t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", s.smooth, low_aim), 0.5, 0.5)
+    half = t.math("ADD", half, s.wobble)
+    reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
+    blocked = t.math("SUBTRACT", 1.0, t.step(reached, 0.35, 0.65))
+    cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
+
+    low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
+    high = t.math("ADD", i["Threshold"], i["Softness"])
+    lit = t.math("MULTIPLY", t.math("MULTIPLY", t.step(half, low, high), cast), s.open)
+    deep = t.step(half, t.math("SUBTRACT", low, i["Deep Step"]), t.math("SUBTRACT", high, i["Deep Step"]))
+    deep = t.math("MULTIPLY", deep, s.open)
+
+    lamp_base = t.mix(1.0, s.base, lamp["Color"], "MULTIPLY")
+    color = t.mix(lit, t.mix(deep, s.deeper, s.shade), lamp_base)
+    # Light bleeding through skin: a warm band only where light turns into shade.
+    band = t.math("MULTIPLY", lit, t.math("SUBTRACT", 1.0, lit))
+    color = t.mix(t.math("MULTIPLY", band, t.math("MULTIPLY", i["Edge Glow"], 4.0)), color, s.warm)
+    color = t.mix(i["Metal"], color, t.mix(lit, s.dull, s.metal))
+    color = t.vec("SUBTRACT", color, floor)
+
+    halfway = t.vec("NORMALIZE", t.vec("ADD", toward, s.view))
+    edge = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Specular Size"], 0.15))
+    gloss = t.step(t.vec("DOT_PRODUCT", s.normal, halfway), edge, t.math("ADD", edge, 0.01))
+    gloss = t.math("MULTIPLY", t.math("MULTIPLY", gloss, i["Specular"]), lit)
+    # The ring sits where strands turn square to the half vector.
+    off = t.math("ABSOLUTE", t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), s.jag))
+    ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
+    ring = t.math("MULTIPLY", t.math("MULTIPLY", ring, s.crown), i["Hair Ring"])
+    ring = t.math("MULTIPLY", ring, t.math("MULTIPLY_ADD", lit, 0.8, 0.2), clamp=True)
+    rim = t.math("MULTIPLY", s.rim, t.math("MULTIPLY_ADD", lit, 0.75, 0.25), clamp=True)
+    rim = t.math("SUBTRACT", rim, t.math("MULTIPLY", s.rim, 0.25, clamp=True))
+    shine = t.vec("ADD", t.vec("SCALE", s.pale, ring), t.vec("SCALE", s.pale, rim))
+    shine = t.vec("ADD", shine, t.vec("SCALE", lamp["Color"], t.math("MINIMUM", gloss, 1.0)))
+
+    # Second lights live in the shade. On top of the key they would bleach the colour.
+    room = t.step(t.vec("DOT_PRODUCT", s.smooth, aim), -0.1, 0.1)
+    room = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", room, 0.8))
+    other = t.vec("SCALE", lamp_base, t.math("MULTIPLY", t.math("MULTIPLY", lit, arrives), room))
+    glint = t.math("ADD", t.math("MULTIPLY", s.rim, lit), gloss)
+    glint = t.vec("SCALE", lamp["Color"], t.math("MULTIPLY", glint, arrives))
+    return t.node(
+        "ShaderNodeLightAccumulation",
+        {
+            "Diffuse Light": t.vec("SCALE", t.mix(is_key, other, color), keep),
+            "Diffuse Color": (1, 1, 1, 1),
+            "Glossy Light": t.vec("SCALE", t.mix(is_key, glint, shine), keep),
+            "Glossy Color": (1, 1, 1, 1),
+        },
+    ).outputs[0]
+
+
+def _see_through(t, i, view):
+    """How much shows of the eyes' copy in front of the bangs: see-through and without a shadow of its own."""
+    through = t.math(
+        "GREATER_THAN", t.node("ShaderNodeAttribute", attribute_name=THROUGH_ATTR).outputs["Factor"], 0.5
+    )
+    shadow = t.node("ShaderNodeLightPath").outputs["Is Shadow Ray"]
+    seen = t.step(t.node("ShaderNodeAttribute", attribute_name=SEEN_ATTR).outputs["Factor"], 0.4, 0.6)
+    # A screen door, not a blend: the white, iris and shine of one ray show or hide together, or each layer
+    # would fade the one in front of it. The jitter of the render samples evens the pattern out.
+    # The pattern hangs on the ray, not on the pixel, for that jitter to reach it.
+    spot = t.node("ShaderNodeSeparateXYZ", {0: t.node("ShaderNodeTexCoord").outputs["Camera"]}).outputs
+    ray = t.turn(view, "VECTOR", "WORLD", "CAMERA")
+    sideways = t.vec("LENGTH", t.vec("MULTIPLY", ray, (1.0, 1.0, 0.0)))
+    # Rays of an orthographic camera all run straight ahead: there the place itself tells them apart.
+    depth = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, t.math("LESS_THAN", sideways, 0.00001)), (2, spot[2]), (3, 1.0)):
+        t.put(depth.inputs[k], v)
+    place = t.math("MULTIPLY_ADD", spot[0], 10007.0, t.math("MULTIPLY", spot[1], 8111.0))
+    door = t.math("FRACT", t.math("DIVIDE", place, depth.outputs[0]))
+    door = t.math("LESS_THAN", door, i["Through Alpha"])
+    ghost = t.math("MULTIPLY", t.math("MULTIPLY", door, seen), t.math("SUBTRACT", 1.0, shadow))
+    return t.math("SUBTRACT", 1.0, t.math("MULTIPLY", through, t.math("SUBTRACT", 1.0, ghost)))
+
+
 def core_group():
-    group, new = _group(CORE, "ShaderNodeTree")
+    group, new = _group(CORE, "ShaderNodeTree", CORE_VERSION)
     if not new:
         return group
     _socket(group, "Base Color", "NodeSocketColor", default=(0.8, 0.8, 0.8, 1))
@@ -154,165 +351,37 @@ def core_group():
     t = _Tree(group)
     i = t.node("NodeGroupInput").outputs
     key = t.node("ShaderNodeGroup", node_tree=bpy.data.node_groups[LIGHT]).outputs
-    aim, coords = key["Direction"], t.node("ShaderNodeTexCoord").outputs["Object"]
-    view = t.node("ShaderNodeNewGeometry").outputs["Incoming"]
-    normal = t.vec("NORMALIZE", i["Normal"])
-
-    # Face: normals of a ball round the head and a flatter light, so nose and cheeks cast no dirty shading.
-    from_head = t.vec("NORMALIZE", t.vec("SUBTRACT", coords, i["Head Center"]))
-    ball = t.node(
-        "ShaderNodeVectorTransform",
-        {"Vector": from_head},
-        vector_type="NORMAL",
-        convert_from="OBJECT",
-        convert_to="WORLD",
-    ).outputs[0]
-    ball = t.vec("SCALE", t.vec("NORMALIZE", ball), i["Round"])
-    smooth = t.vec(
-        "NORMALIZE", t.vec("ADD", t.vec("SCALE", normal, t.math("SUBTRACT", 1.0, i["Round"])), ball)
-    )
-    flat_z = t.node(
-        "ShaderNodeCombineXYZ",
-        {0: 1.0, 1: 1.0, 2: t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Round"], 0.7))},
-    )
-    low_aim = t.vec("NORMALIZE", t.vec("MULTIPLY", aim, flat_z.outputs[0]))
-    half = t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", smooth, low_aim), 0.5, 0.5)
-
-    # Lighting a surface that faces the light everywhere leaves only the cast shadow.
-    diffuse = t.node("ShaderNodeBsdfDiffuse", {"Color": (1, 1, 1, 1), "Normal": aim}).outputs[0]
-    seen = t.node(
-        "ShaderNodeSeparateColor", {0: t.node("ShaderNodeShaderToRGB", {0: diffuse}).outputs[0]}
-    ).outputs
-    tint = t.node("ShaderNodeSeparateColor", {0: key["Color"]}).outputs
-    # The channel other lights add least to tells best whether the key light arrives. A channel the key
-    # light hardly has says nothing.
-    open_ = 1.0
-    for got, given in zip(seen[:3], tint[:3], strict=True):
-        share = t.math("DIVIDE", got, t.math("MAXIMUM", t.math("MULTIPLY", given, key["Key"]), 0.0001))
-        absent = t.math("MULTIPLY", t.math("LESS_THAN", given, 0.05), 1000.0)
-        open_ = t.math("MINIMUM", open_, t.math("ADD", share, absent))
-    cast = t.math(
-        "SUBTRACT",
-        1.0,
-        t.math("MULTIPLY", i["Cast Shadow"], t.math("SUBTRACT", 1.0, t.step(open_, 0.35, 0.65))),
-    )
-
-    low, high = (
-        t.math("SUBTRACT", i["Threshold"], i["Softness"]),
-        t.math("ADD", i["Threshold"], i["Softness"]),
-    )
-    lit = t.math("MULTIPLY", t.step(half, low, high), cast)
-    deep = t.step(half, t.math("SUBTRACT", low, 0.3), t.math("SUBTRACT", high, 0.3))
-    shade = t.mix(1.0, i["Base Color"], i["Shade Tint"], "MULTIPLY")
-    deeper = t.mix(i["Deep Shade"], shade, t.mix(1.0, shade, i["Shade Tint"], "MULTIPLY"))
-    color = t.mix(lit, t.mix(deep, deeper, shade), t.mix(1.0, i["Base Color"], key["Color"], "MULTIPLY"))
-    # Light bleeding through skin: a warm band only where light turns into shade.
-    band = t.math(
-        "MULTIPLY",
-        t.math("MULTIPLY", lit, t.math("SUBTRACT", 1.0, lit)),
-        t.math("MULTIPLY", i["Edge Glow"], 4.0),
-    )
-    color = t.mix(band, color, t.mix(1.0, i["Base Color"], (1.0, 0.5, 0.38, 1), "MULTIPLY"))
-
-    # Metal: a hard sky and ground reflection instead of an environment map.
-    mirrored = t.vec("REFLECT", t.vec("SCALE", view, -1.0), normal)
-    sky = t.step(t.node("ShaderNodeSeparateXYZ", {0: mirrored}).outputs[2], -0.12, 0.3)
-    metal = t.mix(1.0, i["Base Color"], t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1)), "MULTIPLY")
-    metal = t.mix(t.math("MULTIPLY", t.math("SUBTRACT", 1.0, lit), 0.5), metal, shade)
-    color = t.mix(i["Metal"], color, metal)
-
-    # Every other light: what reaches the surface less the key light's part. The margin eats sampling noise.
-    whole = t.node("ShaderNodeBsdfDiffuse", {"Color": (1, 1, 1, 1), "Normal": smooth}).outputs[0]
-    whole = t.node("ShaderNodeShaderToRGB", {0: whole}).outputs[0]
-    facing = t.math("MAXIMUM", t.vec("DOT_PRODUCT", smooth, aim), 0.0)
-    own = t.vec("SCALE", key["Color"], t.math("MULTIPLY", t.math("MULTIPLY", facing, open_), key["Key"]))
-    rest = t.vec("SUBTRACT", t.vec("SUBTRACT", whole, own), (0.02, 0.02, 0.02))
-    rest = t.vec("SCALE", t.vec("MAXIMUM", rest, (0.0, 0.0, 0.0)), i["Fill"])
-    color = t.vec("ADD", color, t.vec("MULTIPLY", i["Base Color"], rest))
-
-    halfway = t.vec("NORMALIZE", t.vec("ADD", aim, view))
-    edge = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Specular Size"], 0.15))
-    gloss = t.step(t.vec("DOT_PRODUCT", normal, halfway), edge, t.math("ADD", edge, 0.01))
-    gloss = t.math("MULTIPLY", t.math("MULTIPLY", gloss, i["Specular"]), lit)
-
-    # Hair: the ring sits where strands running down the head turn square to the half vector.
-    up = t.node(
-        "ShaderNodeVectorTransform",
-        {"Vector": (0, 0, 1)},
-        vector_type="NORMAL",
-        convert_from="OBJECT",
-        convert_to="WORLD",
-    ).outputs[0]
-    strand = t.vec(
-        "NORMALIZE", t.vec("SUBTRACT", up, t.vec("SCALE", normal, t.vec("DOT_PRODUCT", up, normal)))
-    )
-    jag = t.node(
-        "ShaderNodeTexNoise",
-        {"Vector": t.vec("MULTIPLY", t.vec("NORMALIZE", coords), (1, 1, 0)), "Scale": 14.0},
-    )
-    jag = t.math("MULTIPLY", t.math("SUBTRACT", jag.outputs[0], 0.5), 0.25)
-    off = t.math("ABSOLUTE", t.math("ADD", t.vec("DOT_PRODUCT", strand, halfway), jag))
-    ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
-    # Only on the crown: flared ends face the same way and would shine too.
-    ring = t.math(
-        "MULTIPLY", ring, t.step(t.node("ShaderNodeSeparateXYZ", {0: from_head}).outputs[2], 0.1, 0.35)
-    )
-    ring = t.math("MULTIPLY", ring, t.math("MULTIPLY", i["Hair Ring"], t.math("MULTIPLY_ADD", lit, 0.8, 0.2)))
-
-    away = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", normal, view))
-    start = t.math("SUBTRACT", 1.0, i["Rim Width"])
-    rim = t.math("MULTIPLY", t.step(away, start, t.math("ADD", start, 0.08)), i["Rim"])
-    rim = t.math("MULTIPLY", rim, t.math("MULTIPLY_ADD", lit, 0.75, 0.25))
-
-    pale = t.mix(0.5, i["Base Color"], (1, 1, 1, 1))
-    color = t.mix(ring, color, pale, "ADD")
-    color = t.mix(rim, color, pale, "ADD")
-    color = t.mix(gloss, color, key["Color"], "ADD")
-    color = t.mix(i["Flat"], color, i["Base Color"])
+    s = _surface(t, i)
 
     # Fur shells: strands thin out towards the tip and are darker at the root.
     shell = t.node("ShaderNodeAttribute", attribute_name=SHELL_ATTR).outputs["Factor"]
     is_shell = t.math("GREATER_THAN", shell, 0.0)
-    cells = t.node("ShaderNodeTexVoronoi", {"Vector": coords, "Scale": i["Fur Density"]}).outputs["Distance"]
+    cells = t.node("ShaderNodeTexVoronoi", {"Vector": s.coords, "Scale": i["Fur Density"]}).outputs[
+        "Distance"
+    ]
     strands = t.math("LESS_THAN", cells, t.math("MULTIPLY", t.math("SUBTRACT", 1.02, shell), 0.55))
     fur = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", is_shell, t.math("SUBTRACT", 1.0, strands)))
     dark = t.math("MULTIPLY", t.math("MULTIPLY", is_shell, t.math("SUBTRACT", 1.0, shell)), 0.35)
-    color = t.mix(dark, color, shade)
+
+    floor = _floor(t, i, s, key["Color"])
+    keep = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Flat"]), t.math("SUBTRACT", 1.0, dark))
+    lights = _each_light(t, i, s, key["Direction"], floor, keep)
+    color = t.vec("ADD", floor, t.vec("SCALE", s.pale, t.math("MULTIPLY", s.rim, 0.25, clamp=True)))
+    color = t.mix(dark, t.mix(i["Flat"], color, s.base), s.shade)
     color = t.mix(1.0, color, i["Emission"], "ADD")
-
-    # The copy of the eyes in front of the bangs: see-through and without a shadow of its own.
-    through = t.math(
-        "GREATER_THAN", t.node("ShaderNodeAttribute", attribute_name=THROUGH_ATTR).outputs["Factor"], 0.5
-    )
-    shadow = t.node("ShaderNodeLightPath").outputs["Is Shadow Ray"]
-    seen = t.step(t.node("ShaderNodeAttribute", attribute_name=SEEN_ATTR).outputs["Factor"], 0.4, 0.6)
-    # A screen door, not a blend: the white, iris and shine of one ray show or hide together, or each layer
-    # would fade the one in front of it. The jitter of the render samples evens the pattern out.
-    # The pattern hangs on the ray, not on the pixel, for that jitter to reach it.
-    spot = t.node("ShaderNodeSeparateXYZ", {0: t.node("ShaderNodeTexCoord").outputs["Camera"]}).outputs
-    ray = t.node(
-        "ShaderNodeVectorTransform",
-        {"Vector": view},
-        vector_type="VECTOR",
-        convert_from="WORLD",
-        convert_to="CAMERA",
-    ).outputs[0]
-    sideways = t.vec("LENGTH", t.vec("MULTIPLY", ray, (1.0, 1.0, 0.0)))
-    # Rays of an orthographic camera all run straight ahead: there the place itself tells them apart.
-    depth = t.node("ShaderNodeMix", data_type="FLOAT")
-    for k, v in ((0, t.math("LESS_THAN", sideways, 0.00001)), (2, spot[2]), (3, 1.0)):
-        t.put(depth.inputs[k], v)
-    place = t.math("MULTIPLY_ADD", spot[0], 10007.0, t.math("MULTIPLY", spot[1], 8111.0))
-    door = t.math("FRACT", t.math("DIVIDE", place, depth.outputs[0]))
-    door = t.math("LESS_THAN", door, i["Through Alpha"])
-    ghost = t.math("MULTIPLY", t.math("MULTIPLY", door, seen), t.math("SUBTRACT", 1.0, shadow))
-    ghost = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", through, t.math("SUBTRACT", 1.0, ghost)))
-    alpha = t.math("MULTIPLY", t.math("MULTIPLY", i["Alpha"], fur), ghost)
-
     glow = t.node("ShaderNodeEmission", {"Color": color}).outputs[0]
+
+    # The surroundings and lamps as a real mirror would show them.
+    mirror = t.vec("SCALE", t.mix(i["Metal"], (0.04, 0.04, 0.04, 1), s.base), i["Reflection"])
+    mirror = t.node(
+        "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": i["Roughness"], "Normal": s.normal}
+    ).outputs[0]
+    shader = t.node("ShaderNodeAddShader", {0: glow, 1: lights}).outputs[0]
+    shader = t.node("ShaderNodeAddShader", {0: shader, 1: mirror}).outputs[0]
+
+    alpha = t.math("MULTIPLY", t.math("MULTIPLY", i["Alpha"], fur), _see_through(t, i, s.view))
     clear = t.node("ShaderNodeBsdfTransparent").outputs[0]
-    shader = t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: glow}).outputs[0]
-    t.node("NodeGroupOutput", {0: shader})
+    t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: shader}).outputs[0]})
     return group
 
 

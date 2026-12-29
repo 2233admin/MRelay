@@ -210,11 +210,12 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_apply",
                 "lookdev.toon_light",
                 "lookdev.toon_outline",
+                "lookdev.toon_lines",
                 "lookdev.toon_through",
                 "lookdev.toon_fur",
                 "lookdev.toon_post",
             ),
-            ("lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
+            ("lookdev.toon_balls", "lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
         ):
             col = layout.column(align=True)
             for key in keys:

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import toon, toon_mtlx, toon_nodes, toon_ops
+from mrelay.lookdev import toon, toon_lines, toon_mtlx, toon_nodes, toon_ops
 
 
 def _run(op, **params):
@@ -189,6 +189,134 @@ def test_other_lights_reach_the_material(enabled, tmp_path):
     change = (_render(tmp_path / "b.exr") - before)[48, :, :3].max(axis=1)
     assert change[12:20].min() > 0.05  # the side it stands on
     assert abs(change[70:80]).max() < 0.02  # and not the other
+
+
+def test_every_light_has_its_own_hard_edge_and_leaves_the_key_shadow(enabled, tmp_path):
+    ball = _ball("Shirt")
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    core = toon_ops.npr_node(ball.data.materials[0])
+    for name in ("Rim", "Specular", "Contact"):
+        core.inputs[name].default_value = 0.0
+    before = _render(tmp_path / "a.exr")[48, :, 0]
+    lamp = bpy.data.objects.new("lamp", bpy.data.lights.new("lamp", "SUN"))
+    lamp.data.energy, lamp.rotation_euler = (
+        math.pi,
+        (0, -math.pi / 2, 0),
+    )  # from the left, as strong as the key
+    bpy.context.scene.collection.objects.link(lamp)
+    after = _render(tmp_path / "b.exr")[48, :, 0]
+    change = after - before
+    # In the shade the new light arrives with one step, not a gradient.
+    assert change[6:10].min() > 0.3
+    assert abs(change[60:88]).max() < 0.01
+    core.inputs["Fill"].default_value = 0.0
+    assert np.abs(_render(tmp_path / "c.exr")[48, 4:92, 0] - before[4:92]).max() < 0.02
+
+
+def test_hatching_stays_in_the_shade(enabled, tmp_path):
+    ball = _ball("Shirt")
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    core = toon_ops.npr_node(ball.data.materials[0])
+    before = _render(tmp_path / "a.exr")[..., :3]
+    core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 1.0, 6.0
+    change = np.abs(_render(tmp_path / "b.exr")[..., :3] - before).max(axis=2)
+    assert change[10:30, 20:45].max() > 0.05  # low on the ball, away from the light
+    assert change[60:80, 50:70].max() < 0.01
+
+
+def test_apply_moves_an_older_material_to_the_new_core(enabled):
+    ball = _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    mat = ball.data.materials[0]
+    core = toon_ops.npr_node(mat)
+    core.node_tree["mrelay_npr"] = 1
+    core.node_tree.interface.remove(core.node_tree.interface.items_tree["Contact"])
+    old = core.node_tree
+    _run("lookdev.toon_apply", objects="Shirt")
+    core = toon_ops.npr_node(ball.data.materials[0])
+    assert ball.data.materials[0] == mat and core.node_tree != old
+    assert core.inputs["Contact"].default_value == pytest.approx(toon.PRESETS["cloth"]["Contact"])
+    assert tuple(core.inputs["Base Color"].default_value)[:3] == pytest.approx((0.8, 0.3, 0.1))
+    assert core.inputs["Normal"].is_linked and mat.node_tree.get_output_node("EEVEE").inputs[0].is_linked
+
+
+def _strokes(line):
+    data = line.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    return {layer.name: layer.frames[0].drawing.strokes for layer in data.layers}
+
+
+def test_lines_are_sorted_by_pen_and_replace_the_hull(enabled):
+    _camera()
+    ball = _ball("Shirt")
+    bpy.ops.mesh.primitive_cube_add(size=0.8, location=(0.6, -0.9, 0), rotation=(0.4, 0, 0.6))
+    box = bpy.context.object
+    box.name = "Buckle"
+    _run("lookdev.toon_apply", objects="Shirt,Buckle")
+    line = bpy.context.scene.objects[_run("lookdev.toon_lines").outputs["line"]]
+    assert not ball.modifiers and not box.modifiers
+    bpy.context.view_layer.update()
+    found = _strokes(line)
+    assert all(len(found[pen]) for pen in ("外轮廓", "内轮廓", "结构线"))
+    # Pressure: thinner at the ends than in the middle.
+    radii = [p.radius for p in max(found["结构线"], key=lambda s: len(s.points)).points]
+    assert radii[0] < 0.6 * max(radii)
+    _run("lookdev.toon_lines", hidden=True)
+    line = bpy.context.scene.objects[toon_lines.NAME]
+    bpy.context.view_layer.update()
+    assert len(_strokes(line)["隐藏线"])
+
+    file = Path(_run("lookdev.toon_export").outputs["folder"]) / "look.json"
+    _run("lookdev.toon_remove")
+    assert toon_lines.NAME not in bpy.data.objects and toon_lines.SOURCE not in bpy.data.collections
+    _run("lookdev.toon_import", file=str(file))
+    assert "隐藏线" in bpy.data.objects[toon_lines.NAME].data.layers
+
+
+def test_pbr_style_takes_metal_and_roughness_from_the_source(enabled):
+    armour, belt = _ball("Shirt"), _ball("Belt")
+    tree = armour.data.materials[0].node_tree
+    old = tree.nodes["Principled BSDF"]
+    maps = {}
+    for name, socket in (("metal map", "Metallic"), ("rough map", "Roughness")):
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = maps[socket] = bpy.data.images.new(name, 4, 4)
+        tree.links.new(node.outputs["Color"], old.inputs[socket])
+    belt.data.materials[0].node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.71
+    _run("lookdev.toon_apply", objects="Shirt,Belt", style="pbr")
+    core = toon_ops.npr_node(armour.data.materials[0])
+    assert core.inputs["Metal"].links[0].from_node.image == maps["Metallic"]
+    assert toon_ops.npr_node(belt.data.materials[0]).inputs["Roughness"].default_value == pytest.approx(0.71)
+
+    result = _run("lookdev.toon_export")
+    assert not result.outputs["not_exported"]
+    folder = Path(result.outputs["folder"])
+    _run("lookdev.toon_remove")
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    core = toon_ops.npr_node(armour.data.materials[0])
+    for name in ("Metal", "Roughness"):
+        image = core.inputs[name].links[0].from_node.image
+        assert Path(image.filepath).parent == folder / "textures"
+        assert image.colorspace_settings.name == "Non-Color"
+    assert armour.data.materials[0][toon_ops.STYLE] == "pbr"
+    # Back to cel: the preset rules again.
+    _run("lookdev.toon_apply", objects="Shirt", style="cel")
+    assert not toon_ops.npr_node(armour.data.materials[0]).inputs["Metal"].is_linked
+
+
+def test_ball_sheet_leaves_the_file_as_it_was(enabled):
+    _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    kinds = ("scenes", "objects", "meshes", "materials", "lights", "cameras", "worlds")
+    before = {k: sorted(x.name for x in getattr(bpy.data, k)) for k in kinds}
+    for names in ("", "Shirt"):
+        file = Path(_run("lookdev.toon_balls", objects=names).outputs["file"])
+        image = bpy.data.images.load(str(file))
+        pixels = np.array(image.pixels[:]).reshape(-1, 4)[:, :3]
+        bpy.data.images.remove(image)
+        assert len(np.unique((pixels * 15).round(), axis=0)) > 5
+    assert {k: sorted(x.name for x in getattr(bpy.data, k)) for k in kinds} == before
 
 
 def test_curves_take_the_material_and_say_there_is_no_line(enabled):
@@ -377,7 +505,12 @@ def _evaluate(text, name, normal, position, view):
         "position": lambda a: position,
         "viewdirection": lambda a: -view,
         "transformnormal": lambda a: a["in"],  # the ball stands unturned at the origin
-        "surface_unlit": lambda a: a["emission"] * a["emission_color"],
+        "floor": lambda a: np.floor(a["in"]),
+        "ifgreater": lambda a: np.where(a["value1"] > a["value2"], a["in1"], a["in2"]),
+        "roughness_anisotropy": lambda a: a["roughness"],
+        "generalized_schlick_bsdf": lambda a: 0 * a["weight"],  # the test turns it off
+        "uniform_edf": lambda a: a["color"],
+        "surface": lambda a: a["edf"],
     }
 
     def value(ref):
@@ -396,15 +529,18 @@ def _evaluate(text, name, normal, position, view):
     return value(graph.find("output").get("nodename"))
 
 
+@pytest.mark.parametrize("style", toon.STYLES)
 @pytest.mark.parametrize("part", toon.PARTS)
-def test_materialx_graph_matches_the_render(enabled, tmp_path, part):
+def test_materialx_graph_matches_the_render(enabled, tmp_path, part, style):
     ball = _ball("Thing")
     _camera()
-    _run("lookdev.toon_apply", objects="Thing", part=part, outline=0.0)
+    _run("lookdev.toon_apply", objects="Thing", part=part, style=style, outline=0.0)
     _run("lookdev.toon_light", azimuth=0.7, elevation=0.6, color="#FFD0A0")
     core = toon_ops.npr_node(ball.data.materials[0])
     core.inputs["Hair Ring"].default_value = 0.0  # its noise differs between the two by nature
-    core.inputs["Cast Shadow"].default_value = 0.0  # the host's to supply
+    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection"):
+        core.inputs[name].default_value = 0.0  # the host's to supply
+    core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 0.8, 2.0
     core.inputs["Head Center"].default_value = (0, 0, 0)
     # Wide enough to be measured.
     core.inputs["Rim Width"].default_value = 0.6

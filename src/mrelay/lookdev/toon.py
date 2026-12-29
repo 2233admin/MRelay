@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Toon looks: which part a name means and the shading values of each part. No bpy here.
 
-The feature list follows TalosShader (nekochan1122); nodes and values are our own.
+The first features follow TalosShader (nekochan1122); lines and hatching follow what PSOFT Pencil+ offers,
+light handling what Goo Engine does in its own build. Nodes and values are our own.
 """
 
 from __future__ import annotations
@@ -51,6 +52,12 @@ _BASE = {
     "Threshold": 0.5,
     "Softness": 0.03,
     "Deep Shade": 0.25,
+    "Deep Step": 0.3,
+    "Wobble": 0.0,
+    "Wobble Scale": 8.0,
+    "Hatch": 0.0,
+    "Hatch Scale": 60.0,
+    "Contact": 0.6,
     "Cast Shadow": 1.0,
     "Edge Glow": 0.0,
     "Specular": 0.0,
@@ -58,8 +65,10 @@ _BASE = {
     "Hair Ring": 0.0,
     "Ring Width": 0.12,
     "Metal": 0.0,
-    "Rim": 0.25,
+    "Rim": 0.15,
     "Rim Width": 0.25,
+    "Reflection": 0.0,
+    "Roughness": 0.3,
     "Round": 0.0,
     "Flat": 0.0,
     "Fill": 1.0,
@@ -75,13 +84,41 @@ PRESETS: dict[str, dict] = {
         "Deep Shade": 0.0,
         "Round": 0.85,
         "Rim": 0.0,
+        "Contact": 0.0,
     },
-    "hair": _BASE | {"Hair Ring": 0.45, "Rim": 0.3},
+    "hair": _BASE | {"Hair Ring": 0.45, "Rim": 0.18},
     "cloth": _BASE | {"Specular": 0.08, "Specular Size": 0.45},
-    "metal": _BASE | {"Metal": 1.0, "Specular": 0.9, "Specular Size": 0.2, "Rim": 0.4},
-    "eye": _BASE | {"Flat": 0.85, "Rim": 0.0, "Cast Shadow": 0.5},
-    "brow": _BASE | {"Flat": 1.0, "Rim": 0.0},
+    "metal": _BASE
+    | {
+        "Metal": 1.0,
+        "Specular": 0.9,
+        "Specular Size": 0.2,
+        "Rim": 0.4,
+        "Reflection": 0.6,
+        "Roughness": 0.22,
+    },
+    "eye": _BASE | {"Flat": 0.85, "Rim": 0.0, "Cast Shadow": 0.5, "Contact": 0.0},
+    "brow": _BASE | {"Flat": 1.0, "Rim": 0.0, "Contact": 0.0},
 }
+# Two house styles. "cel" is the flat anime cel above. "pbr" is what Arknights: Endfield stands for: the same
+# drawn shade colours over softer edges, with the metalness and roughness of the source and real reflections.
+STYLES = ("cel", "pbr")
+_PBR = {"Softness": 0.12, "Specular": 0.0, "Reflection": 1.0, "Roughness": 0.5, "Contact": 0.8, "Rim": 0.1}
+_PBR_PARTS: dict[str, dict] = {
+    "skin": {"Softness": 0.16, "Edge Glow": 0.5, "Reflection": 0.6, "Roughness": 0.45},
+    "face": {"Softness": 0.1, "Edge Glow": 0.45, "Reflection": 0.3, "Contact": 0.0, "Rim": 0.0},
+    "hair": {"Hair Ring": 0.3, "Reflection": 0.6, "Roughness": 0.35},
+    "cloth": {},
+    "metal": {"Roughness": 0.25, "Rim": 0.2},
+    "eye": {"Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
+    "brow": {"Reflection": 0.0, "Contact": 0.0, "Rim": 0.0},
+}
+
+
+def preset(part: str, style: str = "cel") -> dict:
+    return PRESETS[part] | (_PBR | _PBR_PARTS[part] if style == "pbr" else {})
+
+
 # These draw their own lines or sit flush on the face, where a hull would show as a dark blob.
 NO_OUTLINE = frozenset({"eye", "brow"})
 

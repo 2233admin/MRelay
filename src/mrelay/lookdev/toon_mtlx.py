@@ -4,9 +4,9 @@
 No bpy and no MaterialX library here (Blender's Python has none). The graph must stay the same sum as
 toon_nodes.core_group; tests/blender/test_toon.py evaluates it against a Blender render.
 
-Vectors are Blender's: right-handed, Z up, metres. What is not a surface (cast shadow, outline, shells,
-post) stays outside. A host feeds the key light, its `shadow`, and `fill_light`, the sum of its other lights;
-the rest is in the JSON next to the file.
+Vectors are Blender's: right-handed, Z up, metres. What is not a surface (outline, shells, post) is
+in the JSON next to the file. What needs the scene comes from the host: the key light, its `shadow`,
+`fill_light` (the sum of the other lights), `occlusion` (1 is open) and `rim_line`, the rim of even width.
 """
 
 from __future__ import annotations
@@ -17,11 +17,14 @@ import xml.etree.ElementTree as ET
 VERSION = "1.39"
 NODE = "mrelay_toon"
 SCENE = "NG_toon_scene"
+HATCH = (0.6, 0.5, 0.62)  # as in toon_nodes
 SCENE_INPUTS = {
     "light_direction": ("vector3", (0.0, -0.7071, 0.7071)),
     "light_color": ("color3", (1.0, 1.0, 1.0)),
     "shadow": ("float", 1.0),
     "fill_light": ("color3", (0.0, 0.0, 0.0)),
+    "occlusion": ("float", 1.0),
+    "rim_line": ("float", 0.0),
     "up_direction": ("vector3", (0.0, 0.0, 1.0)),
 }
 COLORS = {"Base Color": (0.8, 0.8, 0.8), "Shade Tint": (0.62, 0.58, 0.74), "Emission": (0.0, 0.0, 0.0)}
@@ -29,6 +32,13 @@ FLOATS = {
     "Threshold": 0.5,
     "Softness": 0.03,
     "Deep Shade": 0.25,
+    "Deep Step": 0.3,
+    "Wobble": 0.0,
+    "Wobble Scale": 8.0,
+    "Hatch": 0.0,
+    "Hatch Scale": 60.0,
+    "Contact": 0.0,
+    "Contact Distance": 0.05,
     "Cast Shadow": 1.0,
     "Edge Glow": 0.0,
     "Specular": 0.0,
@@ -38,6 +48,9 @@ FLOATS = {
     "Metal": 0.0,
     "Rim": 0.25,
     "Rim Width": 0.25,
+    "Rim Reach": 0.0,
+    "Reflection": 0.0,
+    "Roughness": 0.3,
     "Round": 0.0,
     "Flat": 0.0,
     "Fill": 1.0,
@@ -169,18 +182,30 @@ def _definition(root):
     # viewdirection points from the eye to the surface.
     view = g.mul(g.add("viewdirection", "vector3", space="world"), -1)
 
-    from_head = g.unit(g.minus(g.add("position", "vector3", space="object"), i["head_center"]))
+    place = g.add("position", "vector3", space="object")
+    from_head = g.unit(g.minus(place, i["head_center"]))
     ball = g.unit(g.add("transformnormal", "vector3", in_=from_head, fromspace="object", tospace="world"))
     smooth = g.unit(g.plus(g.mul(normal, g.minus(1, i["round"])), g.mul(ball, i["round"])))
     # Take 0.7 of the light's upward part away on a face.
     drop = g.mul(up, g.mul(g.dot(aim, up), g.mul(i["round"], 0.7)))
     half = g.plus(g.mul(g.dot(smooth, g.unit(g.minus(aim, drop))), 0.5), 0.5)
+    noise = g.add(
+        "noise3d", "float", amplitude=(0.5,), pivot=(0.0,), position=g.mul(place, i["wobble_scale"])
+    )
+    half = g.plus(half, g.mul(noise, i["wobble"]))
     cast = g.minus(1, g.mul(i["cast_shadow"], g.minus(1, i["shadow"])))
 
     low, high = g.minus(i["threshold"], i["softness"]), g.plus(i["threshold"], i["softness"])
-    lit = g.mul(g.step(half, low, high), cast)
-    deep = g.step(half, g.minus(low, 0.3), g.minus(high, 0.3))
+    crease = g.step(g.minus(1, i["occlusion"]), 0.25, 0.5)
+    clear = g.minus(1, g.mul(crease, i["contact"]))
+    lit = g.mul(g.mul(g.step(half, low, high), cast), clear)
+    deep = g.mul(g.step(half, g.minus(low, i["deep_step"]), g.minus(high, i["deep_step"])), clear)
+    stripe = g.mul(g.add("dotproduct", "float", in1=place, in2=("vector3", HATCH)), i["hatch_scale"])
+    stripe = g.minus(stripe, g.add("floor", "float", in_=stripe))
+    stripe = g.add("absval", "float", in_=g.minus(g.mul(stripe, 2), 1))
+    stripe = g.mul(g.step(stripe, 0.55, 0.7), i["hatch"])
     shade = g.mul(base, i["shade_tint"])
+    shade = g.mix(stripe, shade, g.mul(shade, i["shade_tint"]))
     deeper = g.mix(i["deep_shade"], shade, g.mul(shade, i["shade_tint"]))
     color = g.mix(lit, g.mix(deep, deeper, shade), g.mul(base, i["light_color"]))
     band = g.mul(g.mul(lit, g.minus(1, lit)), g.mul(i["edge_glow"], 4))
@@ -189,10 +214,12 @@ def _definition(root):
     mirrored = g.add("reflect", "vector3", in_=g.mul(view, -1), normal=normal)
     sky = g.step(g.dot(mirrored, up), -0.12, 0.3)
     metal = g.mul(base, g.mix(sky, (0.22, 0.2, 0.28), (1.45, 1.45, 1.5)))
-    metal = g.mix(g.mul(g.minus(1, lit), 0.5), metal, shade)
+    metal = g.mul(metal, g.minus(1, g.mul(i["reflection"], 0.6)))
+    metal = g.mix(lit, g.mul(metal, i["shade_tint"]), metal)
     color = g.mix(i["metal"], color, metal)
 
-    color = g.plus(color, g.mul(base, g.mul(i["fill_light"], i["fill"])))
+    room = g.mul(clear, g.minus(1, g.mul(g.step(g.dot(smooth, aim), -0.1, 0.1), 0.8)))
+    color = g.plus(color, g.mul(base, g.mul(g.mul(i["fill_light"], i["fill"]), room)))
 
     halfway = g.unit(g.plus(aim, view))
     edge = g.minus(1, g.mul(i["specular_size"], 0.15))
@@ -218,7 +245,9 @@ def _definition(root):
     ring = g.mul(ring, g.mul(i["hair_ring"], g.plus(g.mul(lit, 0.8), 0.2)))
 
     start = g.minus(1, i["rim_width"])
-    rim = g.mul(g.step(g.minus(1, g.dot(normal, view)), start, g.plus(start, 0.08)), i["rim"])
+    slope = g.step(g.minus(1, g.dot(normal, view)), start, g.plus(start, 0.08))
+    even = g.add("ifgreater", "float", value1=i["rim_reach"], value2=(0.0,), in1=i["rim_line"], in2=slope)
+    rim = g.mul(even, i["rim"])
     rim = g.mul(rim, g.plus(g.mul(lit, 0.75), 0.25))
 
     # Blender's Add blend with a factor over 1 is held at 1.
@@ -230,9 +259,17 @@ def _definition(root):
     color = g.plus(color, g.mul(pale, capped(rim)))
     color = g.plus(color, g.mul(i["light_color"], capped(gloss)))
     color = g.plus(g.mix(i["flat"], color, base), i["emission"])
-    shader = g.add(
-        "surface_unlit", "surfaceshader", emission=(1.0,), emission_color=color, opacity=i["alpha"]
+    mirror = g.add(
+        "generalized_schlick_bsdf",
+        "BSDF",
+        weight=i["reflection"],
+        color0=g.mix(i["metal"], (0.04, 0.04, 0.04), base),
+        color90=g.mix(i["metal"], (0.04, 0.04, 0.04), base),
+        roughness=g.add("roughness_anisotropy", "vector2", roughness=i["roughness"]),
+        normal=normal,
     )
+    glow = g.add("uniform_edf", "EDF", color=color)
+    shader = g.add("surface", "surfaceshader", bsdf=mirror, edf=glow, opacity=i["alpha"])
     ET.SubElement(graph, "output", name="out", type="surfaceshader", nodename=shader)
 
 
@@ -251,8 +288,9 @@ def build(materials: list[dict], scene: dict, assign: list[tuple[str, str]]) -> 
         for socket, file in m.get("textures", {}).items():
             ref = f"{name}_{key(socket)}"
             color = socket != "Normal"
-            image = ET.SubElement(root, "image", name=f"{ref}_image", type="color3" if color else "vector3")
-            extra = {"colorspace": "srgb_texture"} if color else {}
+            kind = "float" if socket in FLOATS else "color3" if color else "vector3"
+            image = ET.SubElement(root, "image", name=f"{ref}_image", type=kind)
+            extra = {"colorspace": "srgb_texture"} if kind == "color3" else {}
             ET.SubElement(image, "input", {"name": "file", "type": "filename", "value": file, **extra})
             wired[socket] = f"{ref}_image"
             if not color:
@@ -273,7 +311,7 @@ def build(materials: list[dict], scene: dict, assign: list[tuple[str, str]]) -> 
         put(toon, "normal", "vector3", None, "Normal")
         put(toon, "head_center", "vector3", tuple(values["Head Center"]))
         for socket in FLOATS:
-            put(toon, key(socket), "float", values[socket])
+            put(toon, key(socket), "float", values[socket], socket)
         for scene_input, (kind, _) in SCENE_INPUTS.items():
             ET.SubElement(toon, "input", name=scene_input, type=kind, nodegraph=SCENE, output=scene_input)
         surface = ET.SubElement(root, "surfacematerial", name=name, type="material")
@@ -285,7 +323,13 @@ def build(materials: list[dict], scene: dict, assign: list[tuple[str, str]]) -> 
         put(pbr, "geometry_normal", "vector3", None, "Normal")
         put(pbr, "geometry_opacity", "float", values["Alpha"])
         for target, value in m.get("pbr", {}).items():
-            put(pbr, target, "float", value)
+            put(
+                pbr,
+                target,
+                "float",
+                value,
+                {"base_metalness": "Metal", "specular_roughness": "Roughness"}[target],
+            )
         surface = ET.SubElement(root, "surfacematerial", name=f"{name}_pbr", type="material")
         ET.SubElement(
             surface, "input", name="surfaceshader", type="surfaceshader", nodename=f"{name}_pbr_shader"
