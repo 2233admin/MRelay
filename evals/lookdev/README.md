@@ -21,10 +21,26 @@ python evals/lookdev/run.py phone   --out D:/tmp/look --reference 参考图.png 
 
 每行输出：`places` 是 12 处左右测量点和目标颜色平均差多少（0 到 255）；`touches` 是这一项动了多少比例的画面；`changes` 是平均改变多少。
 
+## 自动判定
+
+```
+python evals/lookdev/run.py all --out D:/tmp/look --check     # 和存好的图比
+python evals/lookdev/run.py all --out D:/tmp/look --accept    # 变化是有意的，存成新基准
+```
+
+画面分成约 40 列的格子，逐格看三件事：颜色有没有变、细节有没有少、噪点有没有多；再看测量点是不是离参考颜色更远了。退出码：0 通过，1 变坏，2 没跑完（多半是内存不够）。
+
+判定线是量出来的：同一份代码跑两次，最大的一格颜色差 0.003；画面效果里最轻的一项（投影边的手绘感）关掉，最大的一格差 0.010；线定在 0.006。上面消融表里动了画面的每一项，关掉都会报；没动画面的都不报。换显卡或 Blender 版本后底噪会变，先在旧代码上 `--accept` 一次。
+
+它只说“变了”，好坏还要人放大看图。
+
+和参考图比时另有一项**细节**：参考里画得细、渲染里却空着的格子占多少，超过 12% 就报。整张图的平均值看不出这个问题：GPT 复刻的井盖浮雕，平均细节量和参考差不多，但有 17% 的格子是空的，我们的是 9%。这条线只用这一对图定过。
+
 ## 数据
 
 - `data/phone.json`、`data/manhole.json`：`lookdev.picture_camera` 同样的办法反推的相机。
 - `data/manhole_outline.json`：`manhole_outline.py` 生成的浮雕和石板轮廓。石板逐块照原图描，没有随机。
+- `phone.webp`、`manhole.webp`、`data/baseline.json`：判定用的基准图和数字，由 `--accept` 写。
 - `data/targets.json`：避开漏光的地方量的颜色，每项是 `x, y, R, G, B`。
 
 ## 消融

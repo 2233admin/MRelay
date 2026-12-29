@@ -1,0 +1,37 @@
+{
+ "phone": {
+  "places_off": 10.5,
+  "places": {
+   "lid": 5.5,
+   "lid_near": 11.6,
+   "lid_right": 7.2,
+   "lid_rosy": 5.2,
+   "lamp": 4.3,
+   "lamp_stain": 17.9,
+   "lid_shade": 9.7,
+   "lid_shade_blue": 21.9,
+   "lid_shade_left": 14.0,
+   "near_end": 3.9,
+   "side_lit": 4.9,
+   "glass": 12.3,
+   "table_lit": 10.7,
+   "table_near_shade": 16.5,
+   "table_shade": 11.5
+  }
+ },
+ "manhole": {
+  "places_off": 11.3,
+  "places": {
+   "field": 9.7,
+   "field_low": 5.4,
+   "band_bottom": 12.0,
+   "brick": 3.9,
+   "rusty_brick": 12.6,
+   "stone": 23.1,
+   "stone_near": 9.5,
+   "stone_sunk": 6.5,
+   "mortar": 23.8,
+   "corner_shade": 6.5
+  }
+ }
+}
