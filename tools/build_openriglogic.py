@@ -63,9 +63,9 @@ def build(work: Path, out: Path, extra: list[str]):
     for name in ("dna", "riglogic"):
         folder = made / "python" / name
         shutil.copy2(folder / f"{name}.py", pack)
-        library = next(
-            p for p in folder.glob(f"_py3{name}*") if p.suffix in (".pyd", ".so") and not p.is_symlink()
-        )
+        # On Linux and macOS this name is a link to the versioned file; copying follows it.
+        module = f"_py3{name}{VERSION.replace('.', '_')}"
+        library = next(p for p in folder.glob(f"{module}.*") if p.name in (f"{module}.pyd", f"{module}.so"))
         shutil.copy2(library, pack)
     shutil.copy2(source / "LICENSE", info)
     system = {"win32": "win_amd64", "darwin": "macosx_11_0_arm64"}.get(sys.platform, "manylinux_2_35_x86_64")

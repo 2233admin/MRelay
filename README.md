@@ -83,6 +83,6 @@ python tests/native/test_pipeline_tool.py                                       
 uvx ruff check . && uvx ruff format --check .
 ```
 
-绑定按 MetaHuman 的标准做，见 [绑定规范](docs/绑定规范.md)。DNA 读写和表情求解来自 Epic Games 的 [OpenRigLogic](https://github.com/EpicGames/OpenRigLogic)（MIT），感谢开源。
+绑定按 MetaHuman 的标准做，见 [绑定规范](docs/绑定规范.md)。绑好的角色可以交付成 FBX、USD、GLB 和 DNA。DNA 读写和表情求解来自 Epic Games 的 [OpenRigLogic](https://github.com/EpicGames/OpenRigLogic)（MIT），感谢开源。
 
 许可：GPL-3.0-only，见 `LICENSE` 与 `src/mrelay/infheart/THIRD_PARTY_NOTICES.md`。

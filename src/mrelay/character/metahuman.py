@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 # The doll's own bone -> the MetaHuman joints that share its length, from its head to its tail.
 JOINTS = {
     "hips": ("pelvis",),
@@ -57,3 +59,17 @@ def skeleton(bones):
 def controls(key: str) -> tuple[tuple[str, int], ...]:
     """Raw controls that drive one shape key. A key outside the standard gets a control of its own name."""
     return tuple((PREFIX + name, side) for name, side in CONTROLS.get(key, ((key, 0),)))
+
+
+def split(key: str, across, offset):
+    """(control, offsets) for each control of a shape key; across is the X of every point at rest.
+
+    The middle belongs half to each side, so both sides together give the whole key.
+    """
+    for control, side in controls(key):
+        share = np.ones(len(across))
+        if side:
+            share = np.where(across * side > 1e-6, 1.0, np.where(np.abs(across) <= 1e-6, 0.5, 0.0))
+        moved = offset * share[:, None]
+        if np.abs(moved).max(initial=0) > 1e-7:
+            yield control, moved

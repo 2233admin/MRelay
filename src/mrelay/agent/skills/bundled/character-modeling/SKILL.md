@@ -123,7 +123,7 @@ metadata:
 花、蝴蝶结、流苏各做一个母件再复制，合并成一件。垂带要顺着裙面往外斜，不然会埋进去。
 
 ## 7 收尾
-`character.rig` 绑定（骨骼按 MetaHuman 命名），`character.pose` 摆 A 姿，`character.dna_export` 导出给 Unreal 的 DNA。`model.subdiv_check` 查四边面、极点和封闭。
+`character.rig` 绑定（骨骼按 MetaHuman 命名），`character.pose` 摆 A 姿，`character.deliver` 导出带骨架的 FBX、USD 或 GLB，`character.dna_export` 导出 MetaHuman 的 DNA。`model.subdiv_check` 查四边面、极点和封闭。
 做好的角色存成配方（`recipe.save`），换参数就能出变体。
 
 ## 怎么看结果

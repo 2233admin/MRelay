@@ -163,19 +163,8 @@ def _export(ctx, v):
             out.setSkinWeightsValues(m, i, [w for _, w in influences[i]])
         target = 0
         for key, offset in offsets.items():
-            for control, side in metahuman.controls(key):
-                # The middle belongs half to each side, so both together give the whole key.
-                share = (
-                    1.0
-                    if side == 0
-                    else np.where(
-                        rest[:, 0] * side > 1e-6, 1.0, np.where(np.abs(rest[:, 0]) <= 1e-6, 0.5, 0.0)
-                    )
-                )
-                moved = offset * np.reshape(share, (-1, 1))
-                used = np.nonzero(np.linalg.norm(moved, axis=1) > 1e-7)[0]
-                if not len(used):
-                    continue
+            for control, moved in metahuman.split(key, rest[:, 0], offset):
+                used = np.nonzero(np.abs(moved).max(axis=1) > 1e-7)[0]
                 if control not in controls:
                     controls.append(control)
                 channel = controls.index(control)

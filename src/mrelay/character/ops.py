@@ -801,6 +801,20 @@ def _rig(ctx, v):
             allowed = ("head",) if middle[2] > 4.35 * scale else (near,)
         if standard:
             allowed = tuple(j for a in allowed for j in metahuman.joints(a))
+        if len(allowed) == 1 and standard:
+            # A weight instead of a bone parent: USD and game engines only move what is skinned.
+            if obj.data.users > 1:  # weights live in the mesh, and its twin may follow another bone
+                obj.data = obj.data.copy()
+            group = obj.vertex_groups.get(allowed[0]) or obj.vertex_groups.new(name=allowed[0])
+            group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
+            obj.modifiers.new(
+                "Rig", "ARMATURE"
+            ).object = rig  # last: a stiff part moves after its other modifiers
+            matrix = obj.matrix_world.copy()
+            obj.parent = rig
+            obj.matrix_world = matrix
+            report[obj.name] = allowed[0]
+            continue
         if len(allowed) == 1:
             matrix = obj.matrix_world.copy()
             obj.parent, obj.parent_type, obj.parent_bone = rig, "BONE", allowed[0]
