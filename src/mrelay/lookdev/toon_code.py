@@ -91,6 +91,7 @@ class _Code(toon_mtlx._Graph):
     CALL: ClassVar = {
         "dotproduct": "dot({in1}, {in2})",
         "max": "max({in1}, {in2})",
+        "min": "min({in1}, {in2})",
         "normalize": "normalize({in})",
         "smoothstep": "smoothstep({low}, {high}, {in})",
         "mix": "mix({bg}, {fg}, {mix})",

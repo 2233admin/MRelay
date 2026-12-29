@@ -27,6 +27,7 @@ metadata:
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
 7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。
+   - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
 9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
@@ -58,6 +59,36 @@ metadata:
 - 缝隙、贴合处的暗部：`Contact`，范围是 `Contact Distance`。
 - 手绘感：`Wobble` 让明暗边缘起伏；`Hatch` 在暗部画排线，`Hatch Scale` 是疏密。
 
+- `pbr` 整体太亮或太暗：`Lit Gain` 是亮部提亮的倍数。换材质时按贴图画得多亮自动定，贴图越亮提得越少。
+- 发丝走向：`Strand UV` 为 1 时顺着 UV 的竖向，-1 为反向，0 为顺着头往下。换材质时按 UV 自动判断。
+
+## 材质包
+一个文件夹：贴图加一份 **pack.json**。贴图的尺寸、位深不限，PNG、EXR 都行，不绑定某个游戏的规范。
+
+```json
+{
+  "format": "mrelay-toon-pack", "version": 1,
+  "materials": [
+    {
+      "match": "*hair*", "part": "hair",
+      "maps": {"base": "hair.png", "shine_normal": "hair_n.png:ba", "occlusion": "mask.png:b", "shine_mask": "mask.png:g"},
+      "tile": {"lines": [7, 1]},
+      "linear": ["ramp"],
+      "values": {"Lit Gain": 2.2, "Shine Color": "#C8D8FF"}
+    }
+  ]
+}
+```
+- `match` 对原材质名或物体名，`*` 为任意；`part` 是部位。两个至少写一个，取第一条对得上的。
+- `文件:通道`：遮罩写一个通道（`mask.png:b`），前面加 `-` 为反转（`mask.png:-g`）；法线写两个通道（`n.png:rg`），整张法线图不写。
+- `maps` 的用途：
+  - 颜色 `base`、`emission`；法线 `normal`，高光单独用的 `shine_normal`
+  - 遮罩 `metal`、`roughness`、`smoothness`、`occlusion`、`alpha`；头发的 `shine_mask`（哪里有高光）、`strand_uv`（1 顺着 UV，0 顺着头）、`lines`（细线图，亮处是线）
+  - 色带 `ramp`、`shine_ramp`，暗部配色表 `table`，反射图 `matcap`
+  - 脸部阴影图 `face_map`（两个通道取平均），`face_mask` 是它在哪里生效（1 生效）
+- `linear` 列出按数值读、不做 sRGB 转换的色带。`values` 可写材质节点上的任何参数，颜色写 #RRGGBB。
+- 先运行 `toon_apply`，再换材质包；重跑 `toon_apply` 会恢复预设参数，要再换一次包。
+
 ## 带去别的软件
 `lookdev.toon_export` 写出一个文件夹：
 - **look.mtlx**：MaterialX 1.39。卡通着色是用标准节点拼成的 `mrelay_toon`，每个材质另有一份 `_pbr`（OpenPBR）给自己算光照的渲染器用。
@@ -67,7 +98,7 @@ metadata:
 - **view.cube**：Blender 当前的画面显示（含 ACES 和曝光），65 格，输入为 ACEScct。
 - `textures/`：用到的贴图。
 
-三个软件要看起来一样，得同时满足：用同一套公式、同一套颜色空间、同一张 **view.cube**。虚幻默认的色调映射和 Blender 的 ACES 不同，要关掉它，在后处理材质里用 `mrelay_view_point` 查 **view.cube**；显示是 Standard 时直接用 `mrelay_standard`，更准。
+三个软件要看起来一样，得同时满足：用同一套公式、同一套颜色空间、同一张 **view.cube**。虚幻默认的色调映射和 Blender 的 ACES 不同，要关掉它，在后处理材质里用 `mrelay_view_point` 查 **view.cube**；显示是 sRGB、视图是 Standard、Look 为 None、曝光 0、伽马 1，五项都满足时可以直接用 `mrelay_standard`，更准；改过任何一项都要查 **view.cube**。
 
 对方软件要自己给 `shadow`（0 为阴影里，1 为照亮）、`light_direction` 、`fill_light`（其他灯照到表面的总和）、`occlusion`（1 为没有遮挡）、`rim_line`（等宽边光的遮罩）和 `ridge`（棱边遮罩），并自己做描边和毛发。天使环的锯齿用的是 MaterialX 自带噪声，边缘形状和 Blender 略有不同。
 

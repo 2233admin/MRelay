@@ -44,6 +44,17 @@ CASES = {
             for (int i = 0; i < 4; i++) { add(sum, sin(a * float(i + 1)) * amp, last); amp *= GAIN; }
             return sum + last;
         }""",
+    "whole numbers and lanes": """
+        float told = 0.0;
+        float note(float x) { told += x; return x; }
+        float leaves(float x) { if (x > 0.0) return 1.0; note(5.0); return 2.0; }
+        vec3 f(vec3 a, vec3 b, float k) {
+            float r = leaves(a.x) + leaves(a.y);
+            bool both = a.x > 1.0 && note(10.0) > 0.0;
+            float p = a.y < 0.0 ? note(0.25) : note(20.0);
+            int n = int(a.x * 10.0) / 2;
+            return vec3(told, r + p + float(both), float(n) + float(a.x == b.x) + float(bool(k)));
+        }""",
     "hlsl": """
         float3 f(float3 a, float3 b, half k) : SV_Target {
             float3 c = lerp(a, b, saturate(k * 1.5f)); c = frac(c) + (float3)k;
@@ -70,6 +81,54 @@ def test_nodes_agree_with_the_code(enabled, tmp_path, code):
     glow = t.node("ShaderNodeEmission", {"Color": shifted})
     t.node("ShaderNodeOutputMaterial", {0: glow.outputs[0]})
     assert _shot(mat, tmp_path) - 20.0 == pytest.approx(np.array(want), abs=0.02)
+
+
+LOOPS = "".join(f"for (int {i} = 0; {i} < 100; {i}++) " for i in "abcd")
+
+
+def _number(code, **given):
+    t = toon_nodes._Tree(bpy.data.node_groups.new("shader", "ShaderNodeTree"))
+    return next(iter(shader_nodes.draw(t, code, **given).values()))
+
+
+@pytest.mark.parametrize(
+    "code, want",
+    [
+        ("float f() { return 1 / 2; }", 0.0),
+        ("float f() { return 1 / 2.0; }", 0.5),
+        ("float f() { return float(int(1.9)) + float(bool(2.0)); }", 2.0),
+        ("float f() { int i = 7; i /= 2; return i; }", 3.0),
+        ("float f() { return fmod(-0.5, 1.0); }", -0.5),
+        ("float f() { return mod(-0.5, 1.0); }", 0.5),
+        ("float f() { return 0.0000005 == 0.0 ? 1.0 : 0.0; }", 0.0),
+        ("/*\n#define F(x) x\n*/\nfloat f() { return 1.0; }", 1.0),
+        ("#define A A + 1.0\nfloat f() { float A = 2.0; return A; }", None),
+        ("float g = 0.0; float h() { for (int i = 0; i < 3; i++) { g += 1.0; return 1.0; } return 2.0; }"
+         " float main() { h(); return g; }", 1.0),
+        ("float g = 0.0; bool t() { g += 1.0; return true; }"
+         " float main() { bool a = false && t(); bool b = true || t(); return g; }", 0.0),
+        ("float g = 0.0; float t() { g += 1.0; return g; }"
+         " float main() { float a = saturate(true ? 0.5 : t()); return g; }", 1.0),
+        ("void f(out float Result) { Result = 0.25; }", 0.25),
+    ],
+)  # fmt: skip
+def test_the_rules_of_the_language(enabled, code, want):
+    if want is None:
+        with pytest.raises(shader_lang.ShaderError):
+            _number(code)
+    else:
+        assert _number(code) == pytest.approx(want)
+
+
+def test_a_global_and_a_parameter_may_share_a_name(enabled):
+    code = "uniform float x; float g() { return x; } float f(float x) { return x + 10.0 * g(); }"
+    takes = shader_nodes.interface(shader_lang.parse(code), shader_lang.parse(code).entry("f"))[0]
+    names = {p.source: p.name for p in takes}
+    assert names["param"] == "x" != names["global"]
+    assert _number(code, **{"x": 0.25, names["global"]: 0.5}) == pytest.approx(5.25)
+    code = "float f(out float Result) { Result = 0.25; return 0.5; }"
+    t = toon_nodes._Tree(bpy.data.node_groups.new("shader", "ShaderNodeTree"))
+    assert sorted(shader_nodes.draw(t, code).values()) == [0.25, 0.5]
 
 
 def _shot(mat, folder):
@@ -100,11 +159,31 @@ def _shot(mat, folder):
         ("float f(float x) {\n vec3 v = vec3(x, x); return v.x; }", 2, "分量"),
         ("float f(float x) {\n return x + ; }", 2, "不该是 ;"),
         ("float f(float x) { return shine(x); }", 1, "没有函数 shine"),
+        ("float f(float x) {\n vec3 a = vec3(x);\n a[-1] = 9.0; return a.x; }", 3, "下标"),
+        ("float f(float x) {\n return vec3(x)[1.5]; }", 2, "下标"),
+        (
+            "#define A "
+            + "A2 " * 60
+            + "\n#define A2 "
+            + "A3 " * 60
+            + "\n#define A3 "
+            + "A4 " * 60
+            + "\nfloat f(float x) { return A; }",
+            4,
+            "太长",
+        ),
+        (
+            "float f(float x) { float s = 0.0;\n" + LOOPS + "s += 1.0;\n return s; }",
+            2,
+            "步数太多",
+        ),
+        ("float f(sampler2D x) {\n return textureLod(x, vec2(0.0), 4.0).r; }", 2, "层级"),
     ],
 )
 def test_mistakes_name_their_line(enabled, code, line, says):
     t = toon_nodes._Tree(bpy.data.node_groups.new("shader", "ShaderNodeTree"))
     x = t.node("ShaderNodeValue").outputs[0]
+    x = shader_nodes.picture(None) if "sampler2D" in code else x
     with pytest.raises(shader_lang.ShaderError, match=f"第 {line} 行.*{says}"):
         shader_nodes.draw(t, code, x=x)
 
@@ -139,6 +218,17 @@ def test_code_becomes_a_group_and_a_material(enabled, tmp_path):
     assert core.inputs["gain"].default_value == pytest.approx(0.5)
     assert core.inputs["color"].type == "RGBA" and core.outputs["Result Alpha"].type == "VALUE"
     assert {"color", "tex"} <= set(out["unconnected"])
+
+
+def test_defaults_and_the_light_are_filled_in(enabled):
+    bpy.ops.mesh.primitive_uv_sphere_add()
+    ball = bpy.context.object
+    code = "float4 f(float3 normal, float3 lightDir, float4 tint = float4(0.1, 0.2, 0.3, 0.4)) {"
+    result = _run(code=code + " return tint * dot(normal, lightDir); }", objects=ball.name)
+    assert result.ok and result.outputs["unconnected"] == [], result.message
+    core = next(n for n in ball.data.materials[0].node_tree.nodes if n.type == "GROUP" and "tint" in n.inputs)
+    assert core.inputs["lightDir"].is_linked
+    assert core.inputs["tint Alpha"].default_value == pytest.approx(0.4)
 
 
 def test_code_with_a_mistake_leaves_nothing_behind(enabled, tmp_path):

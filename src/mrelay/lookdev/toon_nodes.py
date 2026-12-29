@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from th
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 5  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 6  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -60,11 +61,16 @@ _FLOATS = (
     ("Face Map Use", 0.0, 0.0, 1.0),
     ("Face Map", 0.5, 0.0, 1.0),
     ("Face Map Flipped", 0.5, 0.0, 1.0),
-    ("Lit Gain", 1.0, 1.0, 4.0),
+    ("Lit Gain", 1.0, 0.0, 4.0),
     ("Keep Hue", 0.0, 0.0, 1.0),
     ("Shade Table Use", 0.0, 0.0, 1.0),
     ("Ramp Use", 0.0, 0.0, 1.0),
     ("Ramp Alpha", 0.0, 0.0, 1.0),
+    ("Occlusion", 1.0, 0.0, 1.0),
+    ("Shine Mask", 1.0, 0.0, 1.0),
+    ("Strand UV", 0.0, -1.0, 1.0),
+    ("Line Map", 0.0, 0.0, 1.0),
+    ("Line Map Use", 0.0, 0.0, 1.0),
     ("Shine Shift", 0.0, -1.0, 1.0),
     ("Second Shift", 0.2, -1.0, 1.0),
     ("Shine Fade", 0.0, 0.0, 1.0),
@@ -235,15 +241,25 @@ def _patterns(t, i, s, away, base):
     """What lies on the base colour itself: strands, the depth of an eye, a film that turns with the view."""
     # Strands run down from the crown, so they are the same all along one meridian of the head.
     line = t.vec("NORMALIZE", t.vec("MULTIPLY", s.from_head, (1, 1, 0)))
+    # Where locks are unwrapped along their length, across the picture is across the strands.
+    s.by_uv = t.math("ABSOLUTE", i["Strand UV"])
+    unwrapped = t.math("GREATER_THAN", s.by_uv, 0.5)
+    across = t.vec("MULTIPLY", t.node("ShaderNodeTexCoord").outputs["UV"], (6.0, 0.02, 0.0))
+    line = t.either(unwrapped, line, across)
     streak = t.node(
         "ShaderNodeTexNoise", {"Vector": line, "Scale": i["Strand Scale"], "Detail": 3.0}
     ).outputs[0]
     # Below the crown locks curl away from the meridians, where the pattern would swirl.
     crown = t.step(t.node("ShaderNodeSeparateXYZ", {0: s.from_head}).outputs[2], -0.35, 0.25)
+    crown = t.math("MAXIMUM", crown, unwrapped)
     streak = t.math("MULTIPLY", t.math("SUBTRACT", streak, 0.5), crown)
     s.streak = t.math("MULTIPLY", streak, i["Strand Detail"])
     pen = t.node("ShaderNodeTexNoise", {"Vector": line, "Scale": i["Line Scale"], "Detail": 0.0}).outputs[0]
-    s.bars = t.math("MULTIPLY", t.step(pen, 0.56, 0.64), crown)
+    pen = t.math("MULTIPLY", t.step(pen, 0.56, 0.64), crown)
+    s.bars = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, i["Line Map Use"]), (2, pen), (3, i["Line Map"])):
+        t.put(s.bars.inputs[k], v)
+    s.bars = s.bars.outputs[0]
     base = t.vec("SCALE", base, t.math("ADD", 1.0, s.streak))
 
     # An iris lies deep: the lid shades its top, and light gathers at the bottom.
@@ -353,8 +369,18 @@ def _surface(t, i):
     # Hair: strands running down the head.
     up = s.up = t.headward(i, (0, 0, 1))
     s.right, s.front = (t.headward(i, v) for v in ((1, 0, 0), (0, -1, 0)))
-    along = t.vec("SCALE", s.normal, t.vec("DOT_PRODUCT", up, s.normal))
-    s.strand = t.vec("NORMALIZE", t.vec("SUBTRACT", up, along))
+    # Shine may have a normal of its own, with the grooves between strands; the shading stays calm.
+    own = t.math("GREATER_THAN", t.vec("LENGTH", i["Shine Normal"]), 0.5)
+    s.shine_normal = t.vec("NORMALIZE", t.either(own, s.normal, i["Shine Normal"]))
+    down = t.node("ShaderNodeNormalMap", {"Color": (0.5, 1.0, 0.5, 1.0)}).outputs[0]
+    s.strand = shader_nodes.draw(
+        t,
+        toon_shaders.STRAND,
+        normal=s.shine_normal,
+        up=up,
+        along=t.vec("SCALE", down, t.math("SIGN", i["Strand UV"])),
+        by_uv=s.by_uv,
+    )["Result"]
     around = t.vec("MULTIPLY", t.vec("NORMALIZE", s.coords), (1, 1, 0))
     jag = t.node("ShaderNodeTexNoise", {"Vector": around, "Scale": 14.0}).outputs[0]
     s.jag = t.math("MULTIPLY", t.math("SUBTRACT", jag, 0.5), 0.25)
@@ -398,8 +424,8 @@ def _each_light(t, i, s, aim, floor, keep):
     left = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", flat_light, s.right), 0.0)
     for k, v in ((0, left), (2, i["Face Map Flipped"]), (3, i["Face Map"])):
         t.put(side.inputs[k], v)
-    ahead = t.math("MULTIPLY", t.vec("DOT_PRODUCT", flat_light, s.front), 0.5)
-    painted = t.math("ADD", side.outputs[0], ahead)
+    ahead = t.vec("DOT_PRODUCT", flat_light, s.front)
+    painted = shader_nodes.draw(t, toon_shaders.FACE, painted=side.outputs[0], ahead=ahead)["Result"]
     pick = t.node("ShaderNodeMix", data_type="FLOAT")
     for k, v in ((0, i["Face Map Use"]), (2, half), (3, painted)):
         t.put(pick.inputs[k], v)
@@ -410,7 +436,7 @@ def _each_light(t, i, s, aim, floor, keep):
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])
-    gate = t.math("MULTIPLY", cast, s.open)
+    gate = t.math("MINIMUM", t.math("MULTIPLY", cast, s.open), i["Occlusion"])
     lit = t.math("MULTIPLY", t.step(half, low, high), gate)
     deep = t.step(half, t.math("SUBTRACT", low, i["Deep Step"]), t.math("SUBTRACT", high, i["Deep Step"]))
     deep = t.math("MULTIPLY", deep, s.open)
@@ -444,8 +470,9 @@ def _each_light(t, i, s, aim, floor, keep):
     hair = shader_nodes.draw(
         t,
         toon_shaders.HAIR,
-        normal=s.normal,
+        normal=s.shine_normal,
         strand=s.strand,
+        mask=i["Shine Mask"],
         halfway=halfway,
         view=s.view,
         up=s.up,
@@ -535,6 +562,7 @@ def core_group():
     _socket(group, "Base Color", "NodeSocketColor", default=(0.8, 0.8, 0.8, 1))
     _socket(group, "Shade Tint", "NodeSocketColor", default=(0.62, 0.58, 0.74, 1))
     _socket(group, "Normal", "NodeSocketVector")
+    _socket(group, "Shine Normal", "NodeSocketVector")
     _socket(group, "Head Center", "NodeSocketVector")
     _socket(group, "Head Turn", "NodeSocketVector")
     _socket(group, "Emission", "NodeSocketColor", default=(0, 0, 0, 1))
@@ -625,6 +653,8 @@ def feed_ramp(tree, socket, source, extension="EXTEND"):
         stops = read.color_ramp.elements
         while len(stops) < len(source):
             stops.new(1.0)
+        while len(stops) > len(source):
+            stops.remove(stops[-1])
         for stop, (place, color) in zip(stops, source, strict=True):
             stop.position, stop.color = place, scene_color(color)
     for name in ("Color", "Alpha"):
@@ -652,37 +682,59 @@ def ramp_source(socket):
 
 
 def clear_ramp(tree, socket):
+    """Takes a ramp away with the nodes that served it alone."""
     if not socket.is_linked:
         return
-    todo, gone = [socket.links[0].from_node], []
-    while todo:  # the closure and all that feeds it; it feeds nothing else
-        node = todo.pop()
-        if node not in gone:
-            gone.append(node)
-            todo += [link.from_node for s in node.inputs for link in s.links]
-    for node in gone:
+    todo = [socket.links[0].from_node.name]
+    tree.links.remove(socket.links[0])
+    while todo:
+        node = tree.nodes.get(todo.pop())
+        if node is None or any(out.is_linked for out in node.outputs):
+            continue
+        todo += [link.from_node.name for s in node.inputs for link in s.links]
         tree.nodes.remove(node)
 
 
 def table_group(image, rows, size, upward):
     """Looks a colour up in a strip of size squares. rows: from the scene's colours to Rec.709."""
-    group, new = _group(f"MRelay 阴影表 {image.name}", "ShaderNodeTree")
+    setup = json.dumps([[round(float(x), 6) for row in rows for x in row], size, bool(upward)])
+    for group in bpy.data.node_groups:
+        if group.get("mrelay_table") == setup and any(
+            n.type == "TEX_IMAGE" and n.image == image and n.interpolation == "Closest" for n in group.nodes
+        ):
+            return group
+    group = bpy.data.node_groups.new(f"MRelay 阴影表 {image.name}", "ShaderNodeTree")
+    group["mrelay_table"] = setup
+    _socket(group, "Color", "NodeSocketColor")
+    _socket(group, "Color", "NodeSocketColor", "OUTPUT")
+    t = _Tree(group)
+    color = t.node("NodeGroupInput").outputs[0]
+    given = {f"row{k}": tuple(row) for k, row in enumerate(rows)}
+    found = shader_nodes.draw(
+        t,
+        toon_shaders.TABLE,
+        color=color,
+        table=shader_nodes.picture(image, interpolation="Closest"),
+        n=float(size),
+        upward=float(upward),
+        **given,
+    )
+    t.node("NodeGroupOutput", {0: found["result"]})
+    shader_nodes.tidy(group)
+    return group
+
+
+def pair_group():
+    """A normal kept in two channels, as the colour a normal map node reads."""
+    group, new = _group("MRelay 双通道法线", "ShaderNodeTree")
     if new:
-        _socket(group, "Color", "NodeSocketColor")
+        for name in ("X", "Y"):
+            _socket(group, name, "NodeSocketFloat", default=0.5)
         _socket(group, "Color", "NodeSocketColor", "OUTPUT")
         t = _Tree(group)
-        color = t.node("NodeGroupInput").outputs[0]
-        given = {f"row{k}": tuple(row) for k, row in enumerate(rows)}
-        found = shader_nodes.draw(
-            t,
-            toon_shaders.TABLE,
-            color=color,
-            table=shader_nodes.picture(image),
-            n=float(size),
-            upward=float(upward),
-            **given,
-        )
-        t.node("NodeGroupOutput", {0: found["result"]})
+        i = t.node("NodeGroupInput").outputs
+        found = shader_nodes.draw(t, toon_shaders.PAIR, x=i["X"], y=i["Y"])
+        t.node("NodeGroupOutput", {0: found["Result"]})
         shader_nodes.tidy(group)
     return group
 

@@ -15,7 +15,7 @@ from mathutils import Color, Matrix, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes
+from . import toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_pack
 
 SUN = "MRelay · NPR 主光"
 WORLD = "MRelay · NPR 背景"
@@ -31,6 +31,7 @@ VIEW = "mrelay_npr_view"  # the scene's colour management was set by toon_color
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
 MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
+LUMA = np.array((0.2126, 0.7152, 0.0722))  # how bright linear Rec.709 looks
 HEAD = "mrelay_npr_head"  # an empty that turns with this bone
 HEAD_BONES = ("head", "頭", "头", "j_bip_c_head", "bip001 head")
 RESTED = "mrelay_npr_rested"  # had the object its rest positions before toon_apply
@@ -184,6 +185,8 @@ def _preset(mat, part, style):
         _source_surface(mat, core)
     if style == "pbr" and part in toon.PART_RAMPS and not core.inputs["Ramp"].is_linked:
         toon_nodes.feed_ramp(mat.node_tree, core.inputs["Ramp"], _stops(toon.PART_RAMPS[part]))
+    if style == "pbr" and part == "hair" and not core.inputs["Shine Ramp"].is_linked:
+        toon_nodes.feed_ramp(mat.node_tree, core.inputs["Shine Ramp"], _stops("shine"))
 
 
 def _stops(name):
@@ -216,6 +219,84 @@ def _face(scene, objects=()):
         if obj.type == "MESH" and toon.detect_part(obj.name) == "face":
             return obj
     return None
+
+
+def _brightest(obj, index, mat):
+    """How bright the pale parts of the base colour are where the mesh uses it, 0 to 1; None if unknown."""
+    socket = npr_node(mat).inputs["Base Color"]
+    if not socket.is_linked:
+        return float(np.array(socket.default_value[:3]) @ LUMA)
+    node = _image_node(socket)
+    # Reading the pixels also loads a picture that was never shown.
+    if node is None or obj.type != "MESH" or not obj.data.uv_layers or not len(node.image.pixels):
+        return None
+    image, mesh = node.image, obj.data
+    wide, high = image.size
+    pixels = np.empty(wide * high * image.channels, np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(high, wide, -1)
+    first, slot = np.empty(len(mesh.polygons), np.int32), np.empty(len(mesh.polygons), np.int32)
+    mesh.polygons.foreach_get("loop_start", first)
+    mesh.polygons.foreach_get("material_index", slot)
+    uv = np.empty(len(mesh.loops) * 2, np.float32)
+    layer = next((u for u in mesh.uv_layers if u.active_render), mesh.uv_layers[0])
+    layer.uv.foreach_get("vector", uv)
+    mine = first[slot == index] if len(mesh.materials) > 1 else first
+    at = np.nan_to_num(uv.reshape(-1, 2)[mine]) % 1.0
+    if not len(at) or image.channels < 3:
+        return None
+    seen = pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int), :3]
+    if not image.is_float and image.colorspace_settings.name == "sRGB":
+        seen = np.where(seen <= 0.04045, seen / 12.92, ((seen + 0.055) / 1.055) ** 2.4)
+    return float(np.percentile(seen @ LUMA, 90))
+
+
+def _set_levels(objects, mats):
+    """Pictures painted dark leave room for the light; ones painted bright are nearly lit already."""
+    bright = {}
+    for obj in objects:
+        for index, mat in enumerate(_materials(obj)):
+            if mat in mats and npr_node(mat).inputs["Lit Gain"].default_value > 1.1:
+                found = _brightest(obj, index, mat)
+                if found is not None:  # one material may dress a white coat and black gloves
+                    bright[mat] = max(found, bright.get(mat, 0.0))
+    for mat, level in bright.items():
+        gain = npr_node(mat).inputs["Lit Gain"]
+        gain.default_value = float(np.interp(level, (0.5, 0.85), (gain.default_value, 1.1)))
+
+
+def _strand_uv(obj, index):
+    """1 or -1 where the locks are unwrapped along their length, roots up or down the picture; 0 if not."""
+    if obj.type != "MESH" or not obj.data.uv_layers:
+        return 0.0
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    count = len(mesh.loop_triangles)
+    corner, slot = np.empty(count * 3, np.int32), np.empty(count, np.int32)
+    mesh.loop_triangles.foreach_get("loops", corner)
+    mesh.loop_triangles.foreach_get("material_index", slot)
+    corner = corner.reshape(-1, 3)[slot == index if len(mesh.materials) > 1 else slice(None)]
+    point = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.vertices.foreach_get("co", point)
+    vertex = np.empty(len(mesh.loops), np.int32)
+    mesh.loops.foreach_get("vertex_index", vertex)
+    uv = np.empty(len(mesh.loops) * 2, np.float32)
+    layer = next((u for u in mesh.uv_layers if u.active_render), mesh.uv_layers[0])
+    layer.uv.foreach_get("vector", uv)
+    p, uv = point.reshape(-1, 3)[vertex[corner]], uv.reshape(-1, 2)[corner]
+    a, b, d, e = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
+    area = d[:, 0] * e[:, 1] - d[:, 1] * e[:, 0]
+    along = (b * d[:, :1] - a * e[:, :1]) * np.sign(area)[:, None]  # where v grows on the surface
+    normal = np.cross(a, b)
+    size = np.linalg.norm(normal, axis=1)
+    flat = normal / np.maximum(size, 1e-12)[:, None]
+    up = np.array([0, 0, 1.0]) - flat * flat[:, 2:]
+    scale = np.linalg.norm(along, axis=1) * np.linalg.norm(up, axis=1)
+    good = (scale > 1e-12) & (area != 0)
+    if not good.any():
+        return 0.0
+    agree = np.average((along * up).sum(1)[good] / scale[good], weights=size[good])
+    return float(np.sign(agree)) if abs(agree) > 0.6 else 0.0
 
 
 def _hair_center(obj, head):
@@ -307,7 +388,8 @@ def _head(ctx, v):
     return Result(True, f"{count} 个材质的明暗会跟着头转", {"materials": count})
 
 
-def _outline_material(color, local=False):
+def _outline_material(color, painted=None):
+    """painted: the mesh attribute that holds the colours, instead of the one colour."""
     mat = bpy.data.materials.new(OUTLINE)
     mat.use_backface_culling = True
     mat.use_transparent_shadow = True
@@ -316,9 +398,9 @@ def _outline_material(color, local=False):
     glow = tree.nodes.new("ShaderNodeEmission")
     glow.name = "color"
     glow.inputs["Color"].default_value = color
-    if local:
+    if painted:
         own = tree.nodes.new("ShaderNodeAttribute")
-        own.attribute_name = toon_nodes.LINE_ATTR
+        own.name, own.attribute_name = "painted", painted
         tree.links.new(own.outputs["Color"], glow.inputs["Color"])
     clear = tree.nodes.new("ShaderNodeBsdfTransparent")
     path = tree.nodes.new("ShaderNodeLightPath")
@@ -336,12 +418,18 @@ def _strip_outline(obj):
     old = _modifier_values(obj, OUTLINE)
     if old is None:
         return
-    obj.modifiers.remove(obj.modifiers[OUTLINE])
-    colors = obj.data.attributes.get(toon_nodes.LINE_ATTR)
-    if colors and obj.data.users == 1:
-        obj.data.attributes.remove(colors)
-    if old["Material"] and not old["Material"].users:
-        bpy.data.materials.remove(old["Material"])
+    mod, ink = obj.modifiers[OUTLINE], old["Material"]
+    # Emptied first: Blender keeps counting a removed modifier as a user of the material.
+    for socket in mod.node_group.interface.items_tree:
+        if socket.in_out == "INPUT" and socket.name == "Material":
+            getattr(mod.properties.inputs, socket.identifier).value = None
+    obj.modifiers.remove(mod)
+    if ink and not ink.users:
+        own = ink.node_tree.nodes.get("painted")
+        colors = obj.data.attributes.get(own.attribute_name if own else toon_nodes.LINE_ATTR)
+        if colors and (own or obj.data.users == 1):
+            obj.data.attributes.remove(colors)
+        bpy.data.materials.remove(ink)
 
 
 def _small_picture(image, size=256):
@@ -361,14 +449,18 @@ def _small_picture(image, size=256):
 
 
 def _paint_lines(obj):
-    """Colours the line like what it goes round, dark rose round pink hair. False without a picture."""
+    """Colours the line like what it goes round, dark rose round pink hair.
+
+    Returns the attribute with the colours, None without a picture. Each object has its own: two on one mesh
+    may show different pictures.
+    """
     mesh = obj.data
     if obj.type != "MESH" or not mesh.uv_layers.active or not mesh.polygons:
-        return False
+        return None
     cores = [npr_node(m) for m in _materials(obj)]
     nodes = [_image_node(c.inputs["Base Color"]) if c else None for c in cores]
     if not any(nodes):
-        return False
+        return None
     corner, uv = np.empty(len(mesh.loops), int), np.empty(len(mesh.loops) * 2, np.float32)
     mesh.loops.foreach_get("vertex_index", corner)
     mesh.uv_layers.active.uv.foreach_get("vector", uv)
@@ -393,12 +485,9 @@ def _paint_lines(obj):
     np.add.at(points, corner, np.c_[colors, np.ones(len(corner))])
     rgb = points[:, :3] / np.maximum(points[:, 3:], 1)
     rgb = 0.14 * rgb * rgb / np.maximum(rgb.max(axis=1, keepdims=True), 1e-4)  # darker and stronger in hue
-    old = mesh.attributes.get(toon_nodes.LINE_ATTR)
-    if old:
-        mesh.attributes.remove(old)
-    layer = mesh.attributes.new(toon_nodes.LINE_ATTR, "FLOAT_COLOR", "POINT")
+    layer = mesh.attributes.new(toon_nodes.LINE_ATTR, "FLOAT_COLOR", "POINT")  # numbered if the name is taken
     layer.data.foreach_set("color", np.c_[rgb, np.ones(len(rgb))].astype(np.float32).ravel())
-    return True
+    return layer.name
 
 
 def _scale(obj):
@@ -416,7 +505,7 @@ def _outline_width(scene, objects, share):
 
 def _add_outline(scene, obj, width, color=None, **style):
     """style: taper, light and distance; `reference` is the camera distance the width is meant for."""
-    local = color is None and _paint_lines(obj)
+    painted = _paint_lines(obj) if color is None else None
     if color is None:
         core = next(filter(None, map(npr_node, _materials(obj))))
         base = core.inputs["Base Color"]
@@ -431,7 +520,7 @@ def _add_outline(scene, obj, width, color=None, **style):
         obj,
         toon_nodes.outline_group(),
         Length=width / _scale(obj),
-        Material=_outline_material(color, local),
+        Material=_outline_material(color, painted),
         Sun=bpy.data.objects.get(SUN),
         Taper=style["taper"],
         Light=style["light"],
@@ -579,10 +668,17 @@ def _part_of(obj, source, asked):
     return part or "cloth", part is not None
 
 
+def check_slots(objects):
+    """Raises, before anything changes, where a material could not be put on."""
+    for obj in objects:
+        if not obj.is_editable or not (obj.data.is_editable or obj.data.materials):
+            raise ValueError(f"{obj.name} 是从别的文件链接来的，改不了材质；请先做库重写")
+
+
 def _show(obj, index, mat):
     """Puts a material in a slot of this object alone: on a mesh others use too, the slot leaves the mesh."""
     slot = obj.material_slots[index]
-    if slot.link == "DATA" and obj.data.users > 1:
+    if slot.link == "DATA" and (obj.data.users > 1 or not obj.data.is_editable):
         slot.link = "OBJECT"
         obj[UNLINKED] = sorted({*obj.get(UNLINKED, ()), index})
     slot.material = mat
@@ -617,8 +713,9 @@ def _used_by_others(mat, objects):
 def _toon_slot(obj, index, part, style, made, head, height, all_):
     """Puts the toon material on one slot. Returns the name of a source whose base colour was unreadable."""
     current, unread = obj.material_slots[index].material, None
-    # A head centre belongs to one object, so faces and hair do not share.
-    key = (current, part, obj if part in ("face", "hair", "eye") else None)
+    # A head centre and the bone it turns with belong to one object, the height of an eye to one slot.
+    own = {"eye": (obj, index)}.get(part, obj if part in ("face", "hair", "brow") else None)
+    key = (current, part, own)
     if key not in made:
         if npr_node(current):
             made[key] = (
@@ -638,6 +735,8 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
         npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
     elif part == "hair":
         npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
+        if not core.inputs["Strand UV"].is_linked:
+            core.inputs["Strand UV"].default_value = _strand_uv(obj, index)
     elif part == "eye":
         for name, value in toon.eye_layer(source).items():
             core.inputs[name].default_value = value
@@ -656,6 +755,7 @@ def _keep_rest(obj):
 
 def _apply(ctx, v):
     objects = _targets(ctx, v["objects"], SHAPES)
+    check_slots(objects)
     color = _hex(v["outline_color"]) if v["outline_color"] else None
     _ensure_light(ctx)
     toon_nodes.core_group()
@@ -685,6 +785,7 @@ def _apply(ctx, v):
                 _add_outline(ctx.scene, obj, width, color)
             else:
                 plain.append(obj.name)
+    _set_levels(objects, list(made.values()))
     _follow_head(ctx, objects)
     message = f"{len(objects)} 个物体已换成卡通材质"
     if guessed:
@@ -837,6 +938,144 @@ def _ramp(ctx, v):
         if v["keep_hue"] >= 0:
             core.inputs["Keep Hue"].default_value = v["keep_hue"]
     return Result(True, f"{len(mats)} 个材质的色带和阴影配色已更新", {"materials": len(mats)})
+
+
+def _pack_image(path, data):
+    """The picture, read as numbers or as colours. One file may serve both ways, as two images."""
+    for image in bpy.data.images:
+        same = image.filepath and Path(bpy.path.abspath(image.filepath)).resolve() == path.resolve()
+        if same and data == (image.colorspace_settings.name == "Non-Color"):
+            return image
+    image = bpy.data.images.load(str(path), check_existing=False)
+    if data:
+        image.colorspace_settings.name = "Non-Color"
+        image.alpha_mode = "CHANNEL_PACKED"  # the four channels are four masks
+    return image
+
+
+def _pack_map(mat, role, picture, tile, made):
+    tree, core = mat.node_tree, npr_node(mat)
+    path, channels = picture
+    data = role in toon_pack.NORMALS or role in toon_pack.FLOATS
+    key = (path, tuple(tile or ()), data)
+    if key not in made:
+        node = made[key] = tree.nodes.new("ShaderNodeTexImage")
+        node.image = _pack_image(path, data)
+        node.location = (core.location.x - 900, core.location.y - 300 * len(made))
+        if tile:
+            place = tree.nodes.new("ShaderNodeMapping")
+            place.inputs["Scale"].default_value = (*tile, 1.0)
+            place.location = (node.location.x - 220, node.location.y)
+            tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["UV"], place.inputs["Vector"])
+            tree.links.new(place.outputs["Vector"], node.inputs["Vector"])
+    node = made[key]
+
+    def channel(name):
+        if name == "a":
+            return node.outputs["Alpha"]
+        parts = tree.nodes.new("ShaderNodeSeparateColor")
+        tree.links.new(node.outputs["Color"], parts.inputs[0])
+        return parts.outputs["rgb".index(name)]
+
+    if role in toon_pack.COLORS:
+        tree.links.new(node.outputs["Color"], core.inputs[toon_pack.COLORS[role]])
+    elif role in toon_pack.NORMALS:
+        color = node.outputs["Color"]
+        if channels:
+            pair = tree.nodes.new("ShaderNodeGroup")
+            pair.node_tree = toon_nodes.pair_group()
+            for socket, name in zip(pair.inputs, channels, strict=True):
+                tree.links.new(channel(name), socket)
+            color = pair.outputs[0]
+        bump = tree.nodes.new("ShaderNodeNormalMap")
+        tree.links.new(color, bump.inputs["Color"])
+        tree.links.new(bump.outputs["Normal"], core.inputs[toon_pack.NORMALS[role]])
+    else:
+        name, use = toon_pack.FLOATS[role]
+        value = channel(channels[-1])
+        if (role == "smoothness") != channels.startswith("-"):
+            turn = tree.nodes.new("ShaderNodeMath")
+            turn.operation = "SUBTRACT"
+            turn.inputs[0].default_value = 1.0
+            tree.links.new(value, turn.inputs[1])
+            value = turn.outputs[0]
+        tree.links.new(value, core.inputs[name])
+        if use:
+            core.inputs[use].default_value = 1.0
+
+
+def _pack(ctx, v):
+    """Dresses toon materials with the pictures and values of a pack."""
+    entries = toon_pack.read(Path(bpy.path.abspath(v["folder"])).expanduser())
+    for entry in entries:  # everything that can be wrong, before anything changes
+        if "table" in entry["maps"]:
+            _strip(_pack_image(entry["maps"]["table"][0], False))
+    objects = (
+        _npr_objects(ctx, v["objects"], SHAPES) if v["objects"].strip() else _all_toon(ctx.scene, SHAPES)
+    )
+    fits = {}
+    for obj in objects:
+        for mat in _materials(obj):
+            if npr_node(mat) and mat not in fits:
+                source = mat.get(SOURCE)
+                names = [n for n in (source.name if source else None, mat.name, obj.name) if n]
+                fits[mat] = toon_pack.pick(entries, mat[PART], names)
+    if not any(fits.values()):
+        raise ValueError("材质包里没有一项对得上这些材质，检查 match 和 part")
+    left = sorted(m.name for m, entry in fits.items() if entry is None)
+    done = 0
+    for mat, entry in [(m, e) for m, e in fits.items() if e]:
+        mine = _own_materials([o for o in objects if mat in _materials(o)], lambda c, m=mat: c == npr_node(m))
+        for own in mine:
+            _dress(own, entry)
+            done += 1
+    message = f"{done} 个材质已换上材质包"
+    if left:
+        message += f"；包里没有对应项，没有改：{'、'.join(left[:8])}"
+    return Result(True, message, {"materials": done, "left": left})
+
+
+def _mean(tree, socket, channels):
+    node = socket.links[0].from_node
+    parts = tree.nodes.new("ShaderNodeSeparateColor")
+    tree.links.new(node.outputs["Color"], parts.inputs[0])
+    outs = [node.outputs["Alpha"] if c == "a" else parts.outputs["rgb".index(c)] for c in channels]
+    mix = tree.nodes.new("ShaderNodeMix")  # half and half; the same channel twice if there is one
+    mix.inputs[0].default_value = 0.5
+    tree.links.new(outs[0], mix.inputs[2])
+    tree.links.new(outs[-1], mix.inputs[3])
+    tree.links.new(mix.outputs[0], socket)
+
+
+def _dress(mat, entry):
+    _upgrade(mat.node_tree, npr_node(mat))
+    core, tree, made = npr_node(mat), mat.node_tree, {}
+    order = sorted(entry["maps"], key=lambda r: (r not in toon_pack.COLORS, r))  # the table reads the base
+    for role in order:
+        picture = entry["maps"][role]
+        if role not in toon_pack.OTHERS:
+            _pack_map(mat, role, picture, entry["tile"].get(role), made)
+            continue
+        image = _pack_image(picture[0], role == "face_map" or role in entry["linear"])
+        if role in ("ramp", "shine_ramp"):
+            name = "Ramp" if role == "ramp" else "Shine Ramp"
+            toon_nodes.feed_ramp(tree, core.inputs[name], image)
+            core.inputs[f"{name} Use"].default_value = 1.0
+        elif role == "table":
+            _feed_table(mat, image)
+            core.inputs["Shade Table Use"].default_value = 1.0
+        elif role == "matcap":
+            _feed_map(mat, "Matcap", image)
+            core.inputs["Matcap Strength"].default_value = 1.0
+        else:
+            for name in MAPS[1:]:
+                _feed_map(mat, name, image)
+                if picture[1]:  # each channel holds a part of the turn: their mean is the whole
+                    _mean(tree, core.inputs[name], picture[1])
+            core.inputs["Face Map Use"].default_value = 1.0
+    for name, value in entry["values"].items():
+        socket = core.inputs[name]
+        socket.default_value = toon_nodes.scene_color(toon.linear(value)) if socket.type == "RGBA" else value
 
 
 def _metal(ctx, v):
@@ -1104,6 +1343,52 @@ def _image_node(socket):
     return node if node.type == "TEX_IMAGE" and node.image else None
 
 
+def _is_mask(node, output):
+    """Whether the file read as plain numbers gives what this output feeds a single value with."""
+    image = node.image
+    if output != "Color" or image.colorspace_settings.name != "Non-Color":
+        return False
+    if image.channels < 3 or not len(image.pixels):
+        return True
+    pixels = np.empty(len(image.pixels), np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(-1, image.channels)
+    return bool(np.abs(pixels[:, :3] - pixels[:, :1]).max() < 1e-3)
+
+
+def _save_mask(node, output, folder, done):
+    """Writes what a single value reads from the picture: its alpha, or how bright its colour is."""
+    image = node.image
+    if _is_mask(node, output):
+        return _save_image(image, folder, done)
+    if (image.name, output) in done:
+        return done[image.name, output]
+    space = image.colorspace_settings.name
+    if not image.pixels or (output == "Color" and space not in ("sRGB", "Non-Color", "Linear Rec.709")):
+        return None
+    pixels = np.empty(len(image.pixels), np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(-1, image.channels)
+    if output == "Alpha":
+        grey = pixels[:, 3] if image.channels == 4 else np.ones(len(pixels), np.float32)
+    else:
+        rgb, luma = pixels[:, :3] if image.channels > 2 else pixels[:, :1].repeat(3, 1), LUMA
+        if space == "sRGB" and not image.is_float:
+            rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        elif space == "Non-Color":  # taken for colours of the scene
+            luma = LUMA @ _to_rec709()
+        grey = rgb @ luma
+    name = f"{len(done):02d}_{toon_mtlx.ident(Path(image.name).stem)}_{output.lower()}.exr"
+    (folder / "textures").mkdir(exist_ok=True)
+    copy = bpy.data.images.new(name, *image.size, float_buffer=True, is_data=True)
+    copy.pixels.foreach_set(np.c_[grey, grey, grey, np.ones(len(grey))].astype(np.float32).ravel())
+    copy.file_format = "OPEN_EXR"
+    copy.save(filepath=str(folder / "textures" / name))
+    bpy.data.images.remove(copy)
+    done[image.name, output] = f"textures/{name}"
+    return done[image.name, output]
+
+
 def _save_image(image, folder, done):
     if image.name in done:
         return done[image.name]
@@ -1128,6 +1413,12 @@ def _export_material(mat, name, folder, images, lost):
     core = npr_node(mat)
     _upgrade(mat.node_tree, core)
     values, textures, procedural = {}, {}, []
+
+    def saved(node, socket):
+        if socket.type != "VALUE":
+            return _save_image(node.image, folder, images)
+        return _save_mask(node, socket.links[0].from_socket.name, folder, images)
+
     for socket in (*toon_mtlx.COLORS, *toon_mtlx.FLOATS, "Head Center"):
         value = core.inputs[socket].default_value
         values[socket] = value if isinstance(value, float) else tuple(value)[:3]
@@ -1135,20 +1426,25 @@ def _export_material(mat, name, folder, images, lost):
         if not _is_painted(core.inputs[socket]):
             continue
         node = _image_node(core.inputs[socket]) if socket not in ("Emission", "Alpha") else None
-        if node is None:
+        file = node and saved(node, core.inputs[socket])
+        if not file:
             procedural.append(socket)
             lost.append(f"{mat.name}：{socket}")
             continue
-        textures[socket] = _save_image(node.image, folder, images)
+        textures[socket] = file
         if node.inputs["Vector"].is_linked and node.inputs["Vector"].links[0].from_node.type == "MAPPING":
             lost.append(f"{mat.name}：{socket} 贴图的缩放和位移")
     for socket in MAPS:
         if core.inputs[socket].is_linked:
             node = _image_node(core.inputs[socket])
-            if node is None:
-                lost.append(f"{mat.name}：{socket}")
+            file = node and saved(node, core.inputs[socket])
+            if file:
+                textures[socket] = file
             else:
-                textures[socket] = _save_image(node.image, folder, images)
+                lost.append(f"{mat.name}：{socket}")
+    for socket in ("Shine Normal", *toon.EXTRAS):  # masks only this Blender file has
+        if core.inputs[socket].is_linked:
+            lost.append(f"{mat.name}：{socket}")
     pbr = {}
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf:
@@ -1160,7 +1456,10 @@ def _export_material(mat, name, folder, images, lost):
     for socket in toon.RAMP_SOCKETS:
         source = toon_nodes.ramp_source(core.inputs[socket])
         if isinstance(source, bpy.types.Image):
-            ramps[socket] = _save_image(source, folder, images)
+            ramps[socket] = {
+                "file": _save_image(source, folder, images),
+                "linear": source.colorspace_settings.name == "Non-Color",
+            }
         elif source:
             ramps[socket] = source
         elif core.inputs[socket].is_linked:
@@ -1328,15 +1627,16 @@ def _load_textures(mat, textures, procedural, folder):
                 if name == "Normal":
                     tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Normal"], socket)
             continue
-        image = bpy.data.images.load(str(inside(folder / textures[name], folder)), check_existing=True)
-        if name != "Base Color":
-            image.colorspace_settings.name = "Non-Color"
-        node = _image_node(socket)
-        if node:  # keeps the UV map and mapping the node has
-            node.image = image
+        image = _pack_image(inside(folder / textures[name], folder), name != "Base Color")
+        old = _image_node(socket)
+        used = [link for out in old.outputs for link in out.links] if old else []
+        if len(used) == 1 and used[0].from_socket.name == "Color":  # keeps the UV map and mapping it has
+            old.image = image
             continue
         node = tree.nodes.new("ShaderNodeTexImage")
         node.image = image
+        if old and old.inputs["Vector"].is_linked:  # another input reads the old one as well
+            tree.links.new(old.inputs["Vector"].links[0].from_socket, node.inputs["Vector"])
         out = node.outputs["Color"]
         if name == "Normal":
             bump = tree.nodes.new("ShaderNodeNormalMap")
@@ -1349,9 +1649,7 @@ def _load_maps(mat, textures, folder):
     for name in MAPS:
         image = None
         if name in textures:
-            image = bpy.data.images.load(str(inside(folder / textures[name], folder)), check_existing=True)
-            if name != "Matcap":
-                image.colorspace_settings.name = "Non-Color"
+            image = _pack_image(inside(folder / textures[name], folder), name != "Matcap")
         _feed_map(mat, name, image)
 
 
@@ -1457,9 +1755,12 @@ def _read_look(path, scene):
             for name, source in ramps.items():
                 if name not in (*toon.RAMP_SOCKETS, "Shade Table"):
                     raise ValueError(f"不认识的色带 {name}")
-                if isinstance(source, str):
-                    if not inside(folder / source, folder).is_file():
-                        raise ValueError(f"缺少贴图 {source}")
+                if isinstance(source, (str, dict)):
+                    file = source if isinstance(source, str) else source["file"]
+                    if not inside(folder / file, folder).is_file():
+                        raise ValueError(f"缺少贴图 {file}")
+                    if name == "Shade Table":
+                        _strip(_pack_image(inside(folder / file, folder), False))
                 elif not 1 <= len(source) <= 32:  # Blender's own limit
                     raise ValueError(f"{name} 的色标数不对：{len(source)}")
                 else:
@@ -1518,16 +1819,17 @@ def _restore_material(current, slot, surface, procedural, extra, ramps, folder):
     _load_textures(mat, surface["textures"], procedural, folder)
     _load_maps(mat, surface["textures"], folder)
 
-    def loaded(file):
-        return bpy.data.images.load(str(inside(folder / file, folder)), check_existing=True)
-
     for name in toon.RAMP_SOCKETS:
         toon_nodes.clear_ramp(mat.node_tree, core.inputs[name])
         if name in ramps:
             source = ramps[name]
-            source = loaded(source) if isinstance(source, str) else source
+            if isinstance(source, (str, dict)):  # a name alone is how the first files said it
+                linear = isinstance(source, dict) and bool(source["linear"])
+                file = source["file"] if isinstance(source, dict) else source
+                source = _pack_image(inside(folder / file, folder), linear)
             toon_nodes.feed_ramp(mat.node_tree, core.inputs[name], source)
-    _feed_table(mat, loaded(ramps["Shade Table"]) if "Shade Table" in ramps else None)
+    table = ramps.get("Shade Table")
+    _feed_table(mat, _pack_image(inside(folder / table, folder), False) if table else None)
     return mat
 
 
@@ -1584,14 +1886,20 @@ def _import(ctx, v):
     else:
         _drop_post(ctx.scene)
     lines = settings.get("lines")
+    here = [
+        o.name
+        for o in map(ctx.scene.objects.get, lines["objects"].split(",") if lines else ())
+        if o is not None and o.type == "MESH"
+    ]
     if not lines:
         toon_lines.remove(ctx.scene)
-    if lines and ctx.scene.camera:
-        here = [n for n in lines["objects"].split(",") if n in ctx.scene.objects]
+    if here and ctx.scene.camera:
         _draw_lines(ctx, lines | {"objects": ",".join(here)})
     message = f"已还原 {len(todo)} 个物体、{len(made)} 个材质"
     if lines and not ctx.scene.camera:
         message += "；场景里没有相机，勾线没有还原"
+    elif lines and not here:
+        message += "；要勾线的物体都不在场景里，勾线没有还原"
     if missing:
         message += f"；场景里没有：{'、'.join(missing[:8])}"
     return Result(True, message, {"objects": [o.name for o in todo], "missing": missing})
@@ -1875,6 +2183,7 @@ for _op in (
             Param("strength", "float", "强度", default=1.0, min=0.0, max=1.0),
         ),
         run=_maps,
+        ask=True,
     ),
     Operation(
         id="lookdev.toon_ramp",
@@ -1898,6 +2207,18 @@ for _op in (
             ),
         ),
         run=_ramp,
+        ask=True,
+    ),
+    Operation(
+        id="lookdev.toon_pack",
+        label="换上材质包",
+        description="材质包是一个文件夹：贴图加一份 pack.json，写明哪个部位用哪张图的哪个通道，以及材质参数。"
+        "贴图尺寸和位深不限，换自己的图只改 pack.json",
+        params=(
+            Param("folder", "path", "材质包文件夹，或里面的 pack.json"),
+            Param("objects", "str", "给哪些物体，逗号分隔；留空为所有卡通材质的物体", default=""),
+        ),
+        run=_pack,
     ),
     Operation(
         id="lookdev.toon_metal",
@@ -1932,6 +2253,7 @@ for _op in (
             Param("bone", "str", "头部骨骼名", default=""),
         ),
         run=_head,
+        ask=True,
     ),
     Operation(
         id="lookdev.toon_color",

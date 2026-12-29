@@ -808,11 +808,278 @@ def test_hair_shines_twice_and_lines_darken_it(enabled, tmp_path):
     shiny = _render(tmp_path / "b.exr", 64)[..., :3] - dull
     first, second = (np.argwhere(shiny[..., k] > 0.5 * shiny[..., k].max()).mean(axis=0)[0] for k in (1, 2))
     assert min(shiny[..., 1].max(), shiny[..., 2].max()) > 0.1
-    assert second > first + 2  # rows run upwards: the coloured one lies nearer to the roots
+    assert first > second + 1  # rows run upwards: the coloured one lies a little lower
     core.inputs["Strand Shine"].default_value = 0.0
     core.inputs["Strand Lines"].default_value = 1.0
     lined = _render(tmp_path / "c.exr", 64)[..., :3] - dull
     assert lined.min() < -0.03 and lined.max() < 0.01
+
+
+def _strip_of_hair(name, turned=False):
+    """A curved sheet whose picture runs along its length; turned: across it."""
+    rows, columns = 24, 6
+    points = [
+        (0.5 * (c / (columns - 1) - 0.5), -math.sin(r / (rows - 1) * 1.5), 1.0 - 1.5 * r / (rows - 1))
+        for r in range(rows)
+        for c in range(columns)
+    ]
+    faces = [
+        (r * columns + c, (r + 1) * columns + c, (r + 1) * columns + c + 1, r * columns + c + 1)
+        for r in range(rows - 1)
+        for c in range(columns - 1)
+    ]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(points, [], faces)
+    layer = mesh.uv_layers.new().data
+    for loop in mesh.loops:
+        r, c = divmod(loop.vertex_index, columns)
+        uv = (c / (columns - 1), 1 - r / (rows - 1))
+        layer[loop.index].uv = uv[::-1] if turned else uv
+    mesh.materials.append(bpy.data.materials.new(name))
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def test_hair_follows_the_picture_only_where_locks_are_unwrapped_lengthwise(enabled):
+    _strip_of_hair("Hair")
+    _strip_of_hair("Hair2", turned=True)
+    _run("lookdev.toon_apply", objects="Hair,Hair2", part="hair", style="pbr", outline=0.0)
+    along, across = (_core(bpy.data.objects[n]).inputs["Strand UV"].default_value for n in ("Hair", "Hair2"))
+    assert along == 1.0 and across == 0.0
+
+
+def test_light_level_follows_how_bright_the_picture_is_painted(enabled, tmp_path):
+    level = {}
+    for name, value in (("Dark", 0.3), ("Pale", 0.95)):
+        ball = _ball(name)
+        _textured(ball, _picture(tmp_path / f"{name}.png", lambda u, v, k=value: (0 * u + k,) * 3))
+    glove = _ball("Glove", color=(0.02, 0.02, 0.02, 1))
+    shared = _ball("Coat")
+    shared.data.materials[0] = glove.data.materials[0]
+    _run("lookdev.toon_apply", objects="Dark,Pale,Glove,Coat", part="cloth", style="pbr", outline=0.0)
+    for name in ("Dark", "Pale", "Glove"):
+        level[name] = _core(bpy.data.objects[name]).inputs["Lit Gain"].default_value
+    assert level["Dark"] == level["Glove"] == pytest.approx(toon.preset("cloth", "pbr")["Lit Gain"])
+    assert level["Pale"] == pytest.approx(1.1)
+
+
+def _write_pack(folder, *materials, **more):
+    data = {"format": "mrelay-toon-pack", "version": 1, "materials": list(materials)} | more
+    (folder / "pack.json").write_text(json.dumps(data), encoding="utf-8")
+    return str(folder)
+
+
+def test_pack_feeds_each_channel_to_its_input(enabled, tmp_path):
+    coat, hair = _ball("Coat"), _ball("Hair")
+    _camera()
+    _picture(tmp_path / "masks.png", lambda u, v: (0 * u + 1.0, 0 * u + 0.5, 0 * u))
+    _picture(tmp_path / "red.png", lambda u, v: (0 * u + 0.6, 0 * u, 0 * u))
+    _run("lookdev.toon_apply", objects="Coat,Hair", style="pbr", outline=0.0)
+    maps = {
+        "base": "red.png",
+        "normal": "masks.png:gg",
+        "occlusion": "masks.png:b",
+        "metal": "masks.png:-r",
+        "shine_mask": "masks.png:g",
+        "ramp": "red.png",
+    }
+    values = {"Lit Gain": 1.5, "Shine Color": "#FF0000"}
+    folder = _write_pack(tmp_path, {"match": "coat*", "part": "cloth", "maps": maps, "values": values})
+    result = _run("lookdev.toon_pack", folder=folder)
+    assert result.outputs["materials"] == 1 and len(result.outputs["left"]) == 1
+    core = _core(coat)
+    for name in ("Base Color", "Normal", "Occlusion", "Metal", "Shine Mask", "Ramp"):
+        assert core.inputs[name].is_linked, name
+    assert core.inputs["Lit Gain"].default_value == pytest.approx(1.5)
+    assert core.inputs["Shine Color"].default_value[1] == pytest.approx(0.0, abs=1e-6)
+    assert not _core(hair).inputs["Occlusion"].is_linked
+    hair.hide_render = True
+    # No light gets where the mask is black, though the lamp stands in front.
+    _run("lookdev.toon_light", azimuth=0.0, elevation=0.0)
+    _neutral(core)
+    shut = _render(tmp_path / "a.exr", 64)[32, 32, 0]
+    core.id_data.links.remove(core.inputs["Occlusion"].links[0])
+    assert _render(tmp_path / "b.exr", 64)[32, 32, 0] > 1.5 * shut
+    lost = _run("lookdev.toon_export").outputs["not_exported"]
+    assert any("Shine Mask" in x for x in lost)
+
+
+@pytest.mark.parametrize(
+    ("entry", "says"),
+    [
+        ({"part": "cloth", "maps": {"base": "none.png"}}, "none.png"),
+        ({"part": "cloth", "maps": {"occlusion": "a.png"}}, "通道"),
+        ({"part": "cloth", "maps": {"normal": "a.png:r"}}, "两个通道"),
+        ({"part": "cloth", "maps": {"glitter": "a.png"}}, "glitter"),
+        ({"part": "cloth", "maps": {"table": "a.png"}}, "配色表"),
+        ({"part": "cloth", "maps": {"base": "../a.png"}}, ""),
+        ({"part": "cloth", "values": {"Nope": 1}}, "Nope"),
+        ({"part": "wing"}, "部位"),
+        ({"part": "hair"}, "对得上"),
+    ],
+)
+def test_a_bad_pack_changes_nothing(enabled, tmp_path, entry, says):
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat", style="pbr", outline=0.0)
+    (tmp_path / "pack").mkdir()
+    for at in (tmp_path, tmp_path / "pack"):
+        _picture(at / "a.png", lambda u, v: (u, v, u))
+    folder = _write_pack(tmp_path / "pack", {"part": "cloth", "values": {"Lit Gain": 3.0}} | entry)
+    if entry != {"part": "hair"}:
+        _write_pack(tmp_path / "pack", {"part": "cloth", "values": {"Lit Gain": 3.0}}, entry)
+    before = _core(coat).inputs["Lit Gain"].default_value
+    result = REGISTRY.invoke("lookdev.toon_pack", {"folder": folder}, bpy.context, actor="human")
+    assert not result.ok and says in result.message
+    assert _core(coat).inputs["Lit Gain"].default_value == before
+
+
+def test_table_squares_do_not_run_into_each_other(enabled, tmp_path):
+    """Where blue steps to the next square the place read jumps; a shrunk picture would mix in neighbours."""
+    coat = _ball("Coat")
+    _camera()
+    _textured(coat, _picture(tmp_path / "a.png", lambda u, v: (0 * u + 0.2, 0 * u + 0.2, u), 256))
+    _run("lookdev.toon_apply", objects="Coat", style="cel", outline=0.0)
+    size = 16
+    row, column = np.mgrid[0:size, 0 : size * size]
+    pixels = np.ones((size, size * size, 4), np.float32)
+    pixels[..., 0], pixels[..., 1], pixels[..., 2] = column % size / 15, row / 15, column // size / 15
+    image = bpy.data.images.new("same", size * size, size)
+    image.pixels.foreach_set(pixels.ravel())
+    image.file_format, file = "PNG", str(tmp_path / "same.png")
+    image.save(filepath=file)
+    _run("lookdev.toon_ramp", objects="Coat", table=file)
+    tree = coat.data.materials[0].node_tree
+    core = _core(coat)
+    glow = tree.nodes.new("ShaderNodeEmission")
+    tree.links.new(core.inputs["Shade Table"].links[0].from_socket, glow.inputs[0])
+    out = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
+    tree.links.new(glow.outputs[0], out.inputs["Surface"])
+    red = _render(tmp_path / "b.exr", 96)[48, 12:84, 0]
+    assert red == pytest.approx(0.0331, abs=0.01)  # 0.2 as painted, in linear light
+
+
+def test_each_brow_and_eye_layer_keeps_what_is_its_own(enabled):
+    brows = [_ball("Brow1"), _ball("Brow2")]
+    brows[1].data.materials[0] = brows[0].data.materials[0]
+    eye = _ball("Eye")
+    eye.data.materials.append(eye.data.materials[0])
+    eye.data.polygons.foreach_set("material_index", [p.center.z > 0 for p in eye.data.polygons])
+    _run("lookdev.toon_apply", objects="Brow1,Brow2", part="brow", outline=0.0)
+    _run("lookdev.toon_apply", objects="Eye", part="eye", outline=0.0)
+    assert brows[0].material_slots[0].material != brows[1].material_slots[0].material
+    low, high = (
+        toon_ops.npr_node(s.material).inputs["Head Center"].default_value[2] for s in eye.material_slots
+    )
+    assert high > low + 0.5
+
+
+def test_objects_on_one_mesh_keep_their_line_colours(enabled, tmp_path):
+    red = _ball("Red")
+    _textured(red, _picture(tmp_path / "r.png", lambda u, v: (0 * u + 1.0, 0 * u, 0 * u)))
+    blue = red.copy()
+    blue.name = "Blue"
+    bpy.context.scene.collection.objects.link(blue)
+    blue.material_slots[0].link = "OBJECT"
+    blue.material_slots[0].material = red.data.materials[0].copy()
+    image = bpy.data.images.load(_picture(tmp_path / "b.png", lambda u, v: (0 * u, 0 * u, 0 * u + 1.0)))
+    next(n for n in blue.material_slots[0].material.node_tree.nodes if n.type == "TEX_IMAGE").image = image
+    _run("lookdev.toon_apply", objects="Red,Blue", part="cloth", outline=5.0)
+
+    def line(obj):
+        ink = toon_ops._modifier_values(obj, toon_ops.OUTLINE)["Material"]
+        name = ink.node_tree.nodes["painted"].attribute_name
+        return obj.data.attributes[name].data[0].color[:3]
+
+    assert red.data == blue.data and line(red)[0] > line(red)[2] and line(blue)[2] > line(blue)[0]
+    _run("lookdev.toon_remove")
+    assert not [a for a in red.data.attributes if a.name.startswith(toon_nodes.LINE_ATTR)]
+    assert not [m for m in bpy.data.materials if m.name.startswith(toon_ops.OUTLINE)]
+
+
+def _table(file, size=4):
+    image = bpy.data.images.new("t", size * size, size)
+    image.file_format = "PNG"
+    image.save(filepath=str(file))
+    return str(file)
+
+
+def test_ramps_and_tables_are_swapped_without_side_effects(enabled, tmp_path):
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr", outline=0.0)
+    core, tree = _core(coat), coat.data.materials[0].node_tree
+    _run("lookdev.toon_ramp", objects="Coat", ramp=_picture(tmp_path / "a.png", lambda u, v: (u, u, u)))
+    read = core.inputs["Ramp"].links[0].from_node.inputs["Color"].links[0].from_node
+    tree.links.new(read.outputs["Color"], core.inputs["Base Color"])
+    _run("lookdev.toon_ramp", objects="Coat", ramp="none")
+    assert not core.inputs["Ramp"].is_linked and core.inputs["Base Color"].links[0].from_node == read
+    toon_nodes.feed_ramp(tree, core.inputs["Ramp"], [(0.5, (1.0, 0.0, 0.0))])
+    assert len(toon_nodes.ramp_source(core.inputs["Ramp"])) == 1
+
+    image = bpy.data.images.load(_table(tmp_path / "t.png"))
+    one = toon_nodes.table_group(image, np.eye(3), 4, True)
+    assert toon_nodes.table_group(image, np.eye(3), 4, True) == one
+    assert toon_nodes.table_group(image, np.eye(3) * 0.5, 4, True) != one
+    assert toon_nodes.table_group(image, np.eye(3), 4, False) != one
+
+
+def test_masks_read_from_alpha_or_colour_are_exported_as_they_look(enabled, tmp_path):
+    coat = _ball("Coat")
+    file = _picture(tmp_path / "a.png", lambda u, v: (0 * u + 0.8, 0 * u + 0.2, 0 * u))
+    _textured(coat, file)
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr", outline=0.0)
+    core, tree = _core(coat), coat.data.materials[0].node_tree
+    picture = core.inputs["Base Color"].links[0].from_node
+    tree.links.new(picture.outputs["Alpha"], core.inputs["Roughness"])
+    tree.links.new(picture.outputs["Color"], core.inputs["Metal"])
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    core = _core(coat)
+    base, rough, metal = (
+        core.inputs[n].links[0].from_node.image for n in ("Base Color", "Roughness", "Metal")
+    )
+    assert base.colorspace_settings.name == "sRGB" and base != rough
+    assert rough.pixels[0] == pytest.approx(1.0) and rough.colorspace_settings.name == "Non-Color"
+    assert metal.pixels[0] == pytest.approx(0.2126 * 0.604 + 0.7152 * 0.0331, abs=0.01)
+
+
+def test_import_checks_the_table_and_line_targets_first(enabled, tmp_path):
+    coat, other = _ball("Coat"), _ball("Other")
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat,Other", part="cloth", outline=0.0)
+    _run("lookdev.toon_ramp", objects="Coat", table=_table(tmp_path / "t.png"))
+    _run("lookdev.toon_lines", objects="Other")
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    look = json.loads((folder / "look.json").read_text(encoding="utf-8"))
+    _run("lookdev.toon_remove")
+    bpy.data.objects.remove(other)
+    result = _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert "勾线没有还原" in result.message and toon_lines.find(bpy.context.scene) is None
+
+    table = next(r["Shade Table"] for r in look["ramps"].values() if "Shade Table" in r)
+    _picture(folder / table, lambda u, v: (u, u, u))
+    for image in list(bpy.data.images):
+        bpy.data.images.remove(image)
+    before = coat.data.materials[0]
+    result = REGISTRY.invoke(
+        "lookdev.toon_import", {"file": str(folder / "look.json")}, bpy.context, actor="human"
+    )
+    assert not result.ok and "阴影配色表" in result.message and coat.data.materials[0] == before
+
+
+def test_lines_shared_by_two_scenes_leave_one_at_a_time(enabled):
+    _ball("Coat")
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
+    _run("lookdev.toon_lines")
+    here = bpy.context.scene
+    line = toon_lines.find(here)
+    there = bpy.data.scenes.new("there")
+    there.collection.objects.link(line)
+    toon_lines.remove(there)
+    assert toon_lines.find(there) is None and toon_lines.find(here) == line
+    toon_lines.remove(here)
+    assert toon_lines.find(here) is None
 
 
 def test_ramps_and_table_come_back_and_bad_ones_are_refused(enabled, tmp_path):
@@ -1147,6 +1414,7 @@ def _evaluate(text, name, normal, position, view):
         "transformnormal": lambda a: a["in"],  # the ball stands unturned at the origin
         "floor": lambda a: np.floor(a["in"]),
         "max": lambda a: np.maximum(a["in1"], a["in2"]),
+        "min": lambda a: np.minimum(a["in1"], a["in2"]),
         "divide": lambda a: a["in1"] / a["in2"],
         "exp": lambda a: np.exp(a["in"]),
         "ifgreater": lambda a: np.where(a["value1"] > a["value2"], a["in1"], a["in2"]),

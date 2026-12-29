@@ -26,7 +26,7 @@ def _plain(name):
 
 
 def _is_color(param):
-    return param.type == "vec4" or (param.type == "vec3" and any(w in _plain(param.name) for w in _COLOR))
+    return param.size == 4 or (param.size == 3 and any(w in _plain(param.name) for w in _COLOR))
 
 
 def build_group(name, code, entry=""):
@@ -39,33 +39,34 @@ def build_group(name, code, entry=""):
         t = toon_nodes._Tree(group)
         socket = group.interface.new_socket
         for p in takes:
-            kind = {"sampler": "Closure", "float": "Float"}.get(p.type) or (
-                "Color" if _is_color(p) else "Vector"
-            )
+            kind = {0: "Closure", 1: "Float"}.get(p.size) or ("Color" if _is_color(p) else "Vector")
             socket(p.name, in_out="INPUT", socket_type=f"NodeSocket{kind}")
-            if p.type == "vec4":
+            if p.size == 4:
                 socket(f"{p.name} Alpha", in_out="INPUT", socket_type="NodeSocketFloat").default_value = 1.0
         for p in gives:
-            kind = "Float" if p.type == "float" else "Color" if _is_color(p) else "Vector"
+            kind = "Float" if p.size == 1 else "Color" if _is_color(p) else "Vector"
             socket(p.name, in_out="OUTPUT", socket_type=f"NodeSocket{kind}")
-            if p.type == "vec4":
+            if p.size == 4:
                 socket(f"{p.name} Alpha", in_out="OUTPUT", socket_type="NodeSocketFloat")
         begin = t.node("NodeGroupInput").outputs
         given = {}
         for p in takes:
-            given[p.name] = shader_nodes.ramp(begin[p.name]) if p.type == "sampler" else begin[p.name]
-            if p.type == "vec4":
+            given[p.name] = shader_nodes.ramp(begin[p.name]) if not p.size else begin[p.name]
+            if p.size == 4:
                 given[p.name] = shader_nodes.Value(4, whole=begin[p.name], last=begin[f"{p.name} Alpha"])
         out = shader_nodes.draw(t, program, entry, **given)
         end = t.node("NodeGroupOutput")
         for p in gives:
-            color, alpha = out[p.name] if p.type == "vec4" else (out[p.name], None)
+            color, alpha = out[p.name] if p.size == 4 else (out[p.name], None)
             target = end.inputs[p.name]
             t.put(target, (*color, 1.0) if target.type == "RGBA" and isinstance(color, tuple) else color)
             if alpha is not None:
                 t.put(end.inputs[f"{p.name} Alpha"], alpha)
         shader_nodes.tidy(group)
         defaults = shader_nodes.constants(program, fn, takes)
+        defaults |= {
+            f"{p.name} Alpha": defaults[p.name][3] for p in takes if p.size == 4 and p.name in defaults
+        }
         for item in group.interface.items_tree:
             if item.in_out == "INPUT" and item.name in defaults:
                 value = defaults[item.name]
@@ -99,9 +100,9 @@ def _material(group, takes, gives, source):
     empty = []
     for p in takes:
         found = next((ready[k] for k, names in _KNOWN.items() if _plain(p.name) in names), None)
-        if p.type == "sampler" and pictures:
+        if not p.size and pictures:
             toon_nodes.feed_ramp(tree, core.inputs[p.name], pictures[0], extension="REPEAT")
-        elif found is not None and p.type in ("vec2", "vec3"):
+        elif found is not None and p.size in (2, 3):
             t.put(core.inputs[p.name], found)
         elif p.default is None:
             empty.append(p.name)
@@ -126,9 +127,12 @@ def _shader(ctx, v):
     if not code.strip():
         raise ValueError("请写着色器代码，或选一个代码文件")
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES) if v["objects"].strip() else []
+    toon_ops.check_slots(objects)
     group, takes, gives = build_group(name, code, v["function"].strip())
     empty = []
     if objects:
+        if any(_plain(p.name) in _KNOWN["light"] and p.size == 3 for p in takes):
+            toon_ops._ensure_light(ctx)
         source = next((m for m in toon_ops._materials(objects[0]) if m), None)
         mat, empty = _material(group, takes, gives, source)
         for obj in objects:
@@ -167,5 +171,6 @@ REGISTRY.add(
             Param("objects", "str", "做成材质给这些物体，逗号分隔；留空只生成节点组", default=""),
         ),
         run=_shader,
+        ask=True,
     )
 )

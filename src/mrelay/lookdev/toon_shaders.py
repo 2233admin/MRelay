@@ -29,8 +29,8 @@ void main(vec3 base, vec3 raw, vec3 tint, float keep, vec3 table, float use, out
 )
 
 # The picture says which hue the edge of the light has. Its grey stretches change nothing, and the brightness
-# stays what it was, so a red band warms skin without a dark ring. The gain lifts what is lit, less the
-# brighter it is, so skin glows and never burns out.
+# stays what it was, so a red band warms skin without a dark ring. The gain lifts what is lit and
+# eases off above white, so skin glows and pale cloth does not burn out.
 BAND = (
     COMMON
     + """
@@ -39,7 +39,9 @@ void main(sampler2D ramp, float use, float alpha, float at, float gate, float li
 {
     vec4 band = texture(ramp, vec2(clamp(at, 0.002, 0.998), 0.5));
     reached = mix(lit, band.a * gate, use * alpha);
-    lit_color *= gain / (1.0 + (gain - 1.0) * most(lit_color));
+    float before = most(lit_color), after = before * gain, knee = max(0.8, before);
+    float held = knee + 0.7 * (1.0 - exp(-max(after - knee, 0.0) / 0.7));
+    lit_color *= mix(after, held, step(knee, after)) / max(before, 0.001);
     vec3 plain = mix(shade, lit_color, reached);
     vec3 tinted = plain * mix(vec3(1.0), band.rgb, (most(band.rgb) - least(band.rgb)) * use);
     color = tinted * clamp(light(plain) / max(light(tinted), 0.001), 0.0, 1.5);
@@ -47,46 +49,96 @@ void main(sampler2D ramp, float use, float alpha, float at, float gate, float li
 """
 )
 
+# A painted face: a point falls into shade once the light has gone further round than its grey says. Soft
+# while the light stands at the side, and brighter all over while it stands in front.
+FACE = """
+float main(float painted, float ahead)
+{
+    float round = clamp(0.5 - 0.5 * ahead, 0.001, 0.999);
+    float low = max(2.0 * round - 1.0, 0.0), high = min(2.0 * round, 1.0);
+    return smoothstep(low, high, painted) + 0.5 * max(ahead, 0.0);
+}
+"""
+
+PAIR = """
+vec3 main(float x, float y)
+{
+    float a = x * 2.0 - 1.0, b = y * 2.0 - 1.0;
+    return vec3(x, y, 0.5 + 0.5 * sqrt(max(1.0 - a * a - b * b, 0.0)));
+}
+"""
+
+# Which way the strands run: down the head, or along the picture where locks are unwrapped along their length.
+STRAND = """
+vec3 main(vec3 normal, vec3 up, vec3 along, float by_uv)
+{
+    vec3 fall = normalize(up - normal * dot(up, normal));
+    vec3 drawn = normalize(along - normal * dot(along, normal));
+    return normalize(mix(fall, drawn, by_uv));
+}
+"""
+
 # Kajiya and Kay's strands with two lobes. The first is pale and dies away towards the outline of the head,
 # the second is coloured, lies nearer to the roots and shows only where the first does not. Fine dark lines
-# run through the band between them, as if drawn with a pen.
+# run through a wide band round both, as if drawn with a pen, and make way where the shine is bright.
 HAIR = """
 float lobe(float lean, float width) { return exp(-lean * lean / (width * width)); }
+float tilt(float along, float facing, float shift)
+{
+    return (along + shift * facing) * inversesqrt(1.0 + shift * shift);
+}
 
-void main(vec3 normal, vec3 strand, vec3 halfway, vec3 view, vec3 up, float streak, float bars,
+void main(vec3 normal, vec3 strand, float mask, vec3 halfway, vec3 view, vec3 up, float streak, float bars,
           float width, float shift, float shift2, float fade, float gap, float lines,
           sampler2D ramp, float use, vec3 pale, vec3 base, vec3 tint, vec3 tint2,
           out vec3 shine, out float dark)
 {
-    float lean = dot(strand, halfway) + streak;
+    float along = dot(strand, halfway) + streak, facing = dot(normal, halfway);
     vec3 out_flat = normalize(normal - up * dot(normal, up));
     vec3 eye_flat = normalize(view - up * dot(view, up));
-    float ahead = max(dot(out_flat, eye_flat), 0.0);
-    float first = lobe(lean + shift, width) * mix(1.0, ahead * ahead, fade);
-    float second = lobe(lean + shift2, width) * (1.0 - gap * first) * mix(1.0, ahead, fade);
-    vec3 color = mix(pale * tint * 0.5, texture(ramp, vec2(first, ahead)).rgb, use);
-    shine = color * first + base * tint2 * (0.6 * second);
-    dark = lines * bars * lobe(lean + (shift + shift2) * 0.5, width * 2.0) * (1.0 - first);
+    float ahead = mix(1.0, max(dot(out_flat, eye_flat), 0.0), fade);
+    float first = lobe(tilt(along, facing, shift), width) * mask;
+    vec3 band = texture(ramp, vec2(clamp(first, 0.002, 0.998), clamp(ahead * ahead, 0.002, 0.998))).rgb;
+    vec3 color = mix(pale * tint * 0.5, band * tint, use) * first * ahead;
+    float bright = max(color.x, max(color.y, color.z));
+    first *= ahead;
+    float hidden = gap * mix(first, min(bright * 4.0, 1.0), use);
+    float second = lobe(tilt(along, facing, shift2), width) * (1.0 - hidden) * ahead;
+    shine = color + base * tint2 * (0.6 * second);
+    float third = tilt(along, facing, -0.16 * step(0.001, lines));
+    float wide = max(1.0 - third * third, 0.0);
+    dark = lines * bars * mask * wide * wide * (1.0 - min(bright * 2.0, 1.0));
 }
 """
 
-# A table of colours laid out as a strip: blue picks the square, red runs across it, green up.
+# A table of colours laid out as a strip: blue picks the square, red runs across it, green up. Read texel by
+# texel and mixed here: left to itself the renderer takes a shrunk copy of the picture wherever the place read
+# jumps from square to square, and the colours of the neighbours run in.
 TABLE = """
 vec3 coded(vec3 c)
 {
     vec3 low = c * 12.92, high = 1.055 * pow(max(c, vec3(0.0)), vec3(0.4167)) - 0.055;
     return clamp(mix(low, high, step(vec3(0.0031308), c)), 0.0, 1.0);
 }
+vec3 texel(sampler2D table, float n, float upward, float square, float x, float y)
+{
+    float high = (y + 0.5) / n;
+    high = mix(1.0 - high, high, upward);
+    return texture(table, vec2((square * n + x + 0.5) / (n * n), high)).rgb;
+}
+vec3 square(sampler2D table, float n, float upward, float at, float x, float y)
+{
+    float left = floor(x), low = floor(y), right = min(left + 1.0, n - 1.0), up = min(low + 1.0, n - 1.0);
+    vec3 a = texel(table, n, upward, at, left, low), b = texel(table, n, upward, at, right, low);
+    vec3 c = texel(table, n, upward, at, left, up), d = texel(table, n, upward, at, right, up);
+    return mix(mix(a, b, x - left), mix(c, d, x - left), y - low);
+}
 void main(vec3 color, vec3 row0, vec3 row1, vec3 row2,
           sampler2D table, float n, float upward, out vec3 result)
 {
-    vec3 c = coded(vec3(dot(row0, color), dot(row1, color), dot(row2, color)));
-    float slice = c.b * (n - 1.0), low = floor(slice);
-    float across = (c.r * (n - 1.0) + 0.5) / n;
-    float high = (c.g * (n - 1.0) + 0.5) / n;
-    if (upward < 0.5) high = 1.0 - high;
-    vec3 a = texture(table, vec2((low + across) / n, high)).rgb;
-    vec3 b = texture(table, vec2((min(low + 1.0, n - 1.0) + across) / n, high)).rgb;
-    result = mix(a, b, slice - low);
+    vec3 c = coded(vec3(dot(row0, color), dot(row1, color), dot(row2, color))) * (n - 1.0);
+    float first = floor(c.b), second = min(first + 1.0, n - 1.0);
+    result = mix(square(table, n, upward, first, c.r, c.g), square(table, n, upward, second, c.r, c.g),
+                 c.b - first);
 }
 """

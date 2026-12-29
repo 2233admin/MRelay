@@ -14,6 +14,7 @@ picture mirrored left to right.
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 
@@ -208,7 +209,12 @@ def key_light(g, i):
         in1=i["face_map"],
         in2=i["face_map_flipped"],
     )
-    painted = g.plus(side, g.mul(g.dot(level, axis(0.0, -1.0, 0.0)), 0.5))
+    ahead = g.dot(level, axis(0.0, -1.0, 0.0))
+    turned = g.two("max", g.minus(0.5, g.mul(ahead, 0.5)), 0.001, "float")
+    turned = g.two("min", turned, 0.999, "float")
+    twice = g.mul(turned, 2)
+    painted = g.step(side, g.two("max", g.minus(twice, 1), 0, "float"), g.two("min", twice, 1, "float"))
+    painted = g.plus(painted, g.mul(g.two("max", ahead, 0, "float"), 0.5))
     half = g.add("mix", "float", bg=half, fg=painted, mix=i["face_map_use"])
     noise = g.add(
         "noise3d", "float", amplitude=(0.5,), pivot=(0.0,), position=g.mul(place, i["wobble_scale"])
@@ -261,7 +267,8 @@ def key_light(g, i):
     square = g.two("divide", -1, g.mul(i["strand_width"], i["strand_width"]), "float")
 
     def gleam(shift):
-        lean = g.plus(g.dot(strand, halfway), shift)
+        lean = g.plus(g.dot(strand, halfway), g.mul(g.dot(normal, halfway), shift))
+        lean = g.mul(lean, 1 / math.sqrt(1 + shift * shift))
         lean = g.add("exp", "float", in_=g.mul(g.mul(lean, lean), square))
         return g.mul(lean, g.mul(i["strand_shine"], lit))
 

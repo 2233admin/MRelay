@@ -28,8 +28,14 @@ def find(scene):
 
 
 def remove(scene):
+    """Takes the lines out of this scene. Other scenes that show the same ones keep them."""
     obj = find(scene)
-    if obj is not None:
+    if obj is not None and len(obj.users_scene) > 1:
+        rest = [s for s in obj.users_scene if s != scene]
+        for group in obj.users_collection:
+            if not any(group in (s.collection, *s.collection.children_recursive) for s in rest):
+                group.objects.unlink(obj)
+    elif obj is not None:
         data, inks = obj.data, [m for m in obj.data.materials if m]
         groups = {m.source_collection for m in obj.modifiers if m.type == "LINEART"} - {None}
         bpy.data.objects.remove(obj)

@@ -175,6 +175,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_fur", "加毛发壳层", "CURVES"),
         _e("lookdev.toon_post", "整帧后处理", "NODE_COMPOSITING"),
         _e("lookdev.toon_maps", "贴脸部阴影图和反射图", "TEXTURE"),
+        _e("lookdev.toon_pack", "换上材质包", "PACKAGE"),
         _e("lookdev.toon_ramp", "色带和阴影配色", "COLORSET_02_VEC"),
         _e("lookdev.toon_metal", "按颜色认金属", "EYEDROPPER"),
         _e("lookdev.toon_ambient", "暗部跟随环境色", "WORLD"),

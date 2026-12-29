@@ -7,12 +7,14 @@ What is constant is worked out here and gets no node. `t` is a toon_nodes._Tree.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import bpy
 
-from .shader_lang import SIZES, ShaderError, parse
+from .shader_lang import KINDS, SIZES, Param, ShaderError, parse
 
 _LOOPS = 128
+_WORK, _NODES = 200_000, 10_000  # steps and nodes one shader may take
 
 
 def _safe(fn, other=0.0):
@@ -56,19 +58,25 @@ _PLAIN = {
     "trunc": ("TRUNC", math.trunc, None),
     "round": ("ROUND", lambda a: math.floor(a + 0.5), None),
     "mod": ("FLOORED_MODULO", _safe(lambda a, b: a - b * math.floor(a / b)), None),
+    "fmod": ("MODULO", _safe(math.fmod), None),  # keeps the sign of the first
     "less": ("LESS_THAN", lambda a, b: a < b, None),
     "more": ("GREATER_THAN", lambda a, b: a > b, None),
 }
-_ALIAS = {"frac": "fract", "fmod": "mod", "rsqrt": "inversesqrt", "lerp": "mix"}
-_BIN = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "<": "less", ">": "more"}
+_ALIAS = {"frac": "fract", "rsqrt": "inversesqrt", "lerp": "mix"}
+_BIN = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "fmod", "<": "less", ">": "more"}
+_WHOLE = {"add", "sub", "mul", "min", "max", "abs", "sign", "fmod"}  # of whole numbers gives one
+_SAMPLE = ("texture", "texture2D", "tex2D", "textureLod", "tex2Dlod")
 _LETTERS = {c: i for letters in ("xyzw", "rgba", "stpq") for i, c in enumerate(letters)}
 
 
 class Value:
-    """One to four numbers, each a constant or a socket; `whole` is a socket that carries the first three."""
+    """One to four numbers, each a constant or a socket; `whole` is a socket that carries the first three.
 
-    def __init__(self, size, parts=None, whole=None, last=None):
-        self.size, self._parts, self.whole, self.last = size, parts, whole, last
+    kind is what the code says they are: float, int or bool.
+    """
+
+    def __init__(self, size, parts=None, whole=None, last=None, kind="float"):
+        self.size, self._parts, self.whole, self.last, self.kind = size, parts, whole, last, kind
 
     def fixed(self):
         return self._parts is not None and all(isinstance(p, float) for p in self._parts)
@@ -79,7 +87,7 @@ class _Builder:
         self.t, self.program = t, program
         self.made = {}
         self.scopes = [{}]
-        self.depth = 0
+        self.depth = self.work = 0
 
     # Numbers and nodes
 
@@ -130,6 +138,14 @@ class _Builder:
         return self.node("ShaderNodeMath", tuple(enumerate(a)), operation=node)
 
     def each(self, op, *values):
+        out = self._each(op, *values)
+        if op in ("less", "more"):
+            out.kind = "bool"
+        elif op in _WHOLE and all(v.kind != "float" for v in values):
+            out.kind = "int"
+        return out
+
+    def _each(self, op, *values):
         size = max(v.size for v in values)
         node = _PLAIN[op][2]
         if size == 1 or node is None or size == 2 or all(v.fixed() for v in values):
@@ -150,18 +166,19 @@ class _Builder:
         """yes where test is 1, no where it is 0."""
         if yes is no:
             return yes
+        kind = yes.kind if yes.kind == no.kind else "float" if "float" in (yes.kind, no.kind) else "int"
         if isinstance(test, float):
-            return yes if test else no
+            return self.turn(yes if test else no, kind)
         if yes.size != no.size:
             raise ValueError("两边的分量数不一样")
         if yes.size < 3:
             pairs = zip(self.parts(yes), self.parts(no), strict=True)
-            return Value(yes.size, [self._mix(test, n, y) for y, n in pairs])
+            return Value(yes.size, [self._mix(test, n, y) for y, n in pairs], kind=kind)
         whole = self.node(
             "ShaderNodeMix", ((0, test), (4, self.three(no)), (5, self.three(yes))), out=1, data_type="VECTOR"
         )
         last = self._mix(test, self.parts(no)[3], self.parts(yes)[3]) if yes.size == 4 else None
-        return Value(yes.size, whole=whole, last=last)
+        return Value(yes.size, whole=whole, last=last, kind=kind)
 
     def _mix(self, k, a, b):
         if isinstance(a, float) and isinstance(b, float) and a == b:
@@ -174,23 +191,31 @@ class _Builder:
         name = _ALIAS.get(name, name)
         num = lambda x: Value(1, [float(x)])  # noqa: E731
         if name in SIZES:
-            size = SIZES[name]
+            size, kind = SIZES[name], KINDS[name]
+            args = [self.turn(a, kind) for a in args]
             if len(args) == 1 and args[0].size >= size:
                 return self.swizzle(args[0], range(size))
             flat = [p for a in args for p in self.parts(a)]
             flat = flat * size if len(flat) == 1 else flat
             if len(flat) != size:
                 raise ShaderError(line, f"{name} 要 {size} 个分量，给了 {len(flat)} 个")
-            return Value(size, flat)
+            return Value(size, flat, kind=kind)
+        if name not in ("min", "max", "abs", "sign", "clamp"):  # the others work on fractions
+            args = [a if callable(a) else self.turn(a, "float") for a in args]
         if name == "atan" and len(args) == 2:
             name = "atan2"
         if name in ("less", "more", "add", "sub", "mul", "div"):
             raise ShaderError(line, f"没有函数 {name}")
         if name in _PLAIN:
             return self.each(name, *args)
-        if name in ("texture", "texture2D", "tex2D", "textureLod", "tex2Dlod"):
+        if name in _SAMPLE:
             if not callable(args[0]):
                 raise ShaderError(line, "第一个参数应该是贴图")
+            level = args[2:]
+            if name == "tex2Dlod":
+                level = [self.swizzle(args[1], [3])]
+            if (name == "textureLod" and not level) or any(not v.fixed() or v._parts[0] for v in level):
+                raise ShaderError(line, "贴图只能读原图，缩小层级要写常数 0")
             return args[0](self, args[1])
         if name == "saturate":
             return self.each("min", self.each("max", args[0], num(0)), num(1))
@@ -250,9 +275,9 @@ class _Builder:
     def swizzle(self, v, places):
         places = list(places)
         if places == [0, 1, 2] and v.whole is not None:
-            return Value(3, whole=v.whole)
+            return Value(3, whole=v.whole, kind=v.kind)
         parts = self.parts(v)
-        return Value(len(places), [parts[p] for p in places])
+        return Value(len(places), [parts[p] for p in places], kind=v.kind)
 
     # Statements
 
@@ -262,11 +287,18 @@ class _Builder:
                 return scope, scope[name]
         raise ShaderError(line, f"没有定义 {name}")
 
+    def spend(self, line):
+        """Loops inside loops add up: one budget for the whole shader."""
+        self.work += 1
+        if self.work > _WORK or len(self.made) > _NODES:
+            raise ShaderError(line, "要算的步数太多，请减少循环次数")
+
     def eval(self, e):
         kind, line = e[0], e[1]
+        self.spend(line)
         try:
             if kind == "num":
-                return Value(1, [e[2]])
+                return Value(1, [e[2]], kind=e[3])
             if kind == "var":
                 value = self.find(e[2], line)[1]
                 if value is None:
@@ -275,12 +307,20 @@ class _Builder:
             if kind == "un":
                 a = self.eval(e[3])
                 if e[2] == "-":
-                    return self.each("mul", a, Value(1, [-1.0]))
-                return a if e[2] == "+" else self.each("sub", Value(1, [1.0]), a)
+                    return self.each("mul", a, Value(1, [-1.0], kind="float" if a.kind == "float" else "int"))
+                return a if e[2] == "+" else self.opposite(self.turn(a, "bool"))
             if kind == "bin":
+                if e[2] in ("&&", "||"):
+                    return self.logic(e[2], e[3], e[4], line)
                 return self.binary(e[2], self.eval(e[3]), self.eval(e[4]))
             if kind == "pick":
-                return self.pick(self.parts(self.eval(e[2]))[0], self.eval(e[3]), self.eval(e[4]))
+                test = self.truth(self.eval(e[2]), line)
+                yes, no = (lambda k=k: self.eval(e[k]) for k in (3, 4))
+                if self.program.hlsl:
+                    return self.pick(test, yes(), no())
+                if isinstance(test, float):
+                    return yes() if test else no()
+                return self.pick(test, *self.either(test, yes, no, line))
             if kind == "part":
                 v = self.eval(e[2])
                 places = [_LETTERS.get(c, 9) for c in e[3]]
@@ -288,10 +328,8 @@ class _Builder:
                     raise ShaderError(line, f"没有分量 .{e[3]}")
                 return self.swizzle(v, places)
             if kind == "at":
-                v, k = self.eval(e[2]), self.eval(e[3])
-                if not k.fixed() or not 0 <= k._parts[0] < v.size:
-                    raise ShaderError(line, "下标必须是范围内的常数")
-                return self.swizzle(v, [int(k._parts[0])])
+                v = self.eval(e[2])
+                return self.swizzle(v, [self.index(e[3], v.size, line)])
             if e[2] in self.program.functions:
                 return self.run(self.program.functions[e[2]], e[3], line)
             return self.call(e[2], [self.eval(a) for a in e[3]], line)
@@ -300,20 +338,68 @@ class _Builder:
         except (IndexError, TypeError, ValueError, AttributeError) as err:
             raise ShaderError(line, f"这个算式算不了：参数个数或类型不对（{err}）") from err
 
+    def index(self, e, size, line):
+        k = self.eval(e)
+        at = k._parts[0] if k.size == 1 and k.fixed() and k.kind != "float" else -1
+        if not 0 <= at < size:
+            raise ShaderError(line, "下标必须是范围内的整数常数")
+        return int(at)
+
+    def turn(self, v, kind):
+        """The numbers as another kind: whole ones lose their fraction, true and false are 1 and 0."""
+        if v.kind == kind:
+            return v
+        if kind == "int" and v.kind == "float":
+            v = self.each("trunc", v)
+        elif kind == "bool":
+            v = self.differs(v, Value(1, [0.0]))
+        return Value(v.size, v._parts, v.whole, v.last, kind)
+
+    def truth(self, v, line):
+        if v.size != 1:
+            raise ShaderError(line, f"条件要一个数，得到 {v.size} 个")
+        return self.parts(self.turn(v, "bool"))[0]
+
+    def opposite(self, v):
+        out = self.each("sub", Value(1, [1.0]), v)
+        out.kind = "bool"
+        return out
+
+    def differs(self, a, b):
+        return self.each("max", self.each("less", a, b), self.each("more", a, b))
+
+    def logic(self, op, left, right, line):
+        a = self.truth(self.eval(left), line)
+        stop = float(op == "||")  # what the left has to be for the right not to matter
+        later = lambda: self.truth(self.eval(right), line)  # noqa: E731
+        if self.program.hlsl:
+            b = later()
+        elif isinstance(a, float):
+            b = a if a == stop else later()
+        else:
+            pair = (later, lambda: None) if op == "&&" else (lambda: None, later)
+            b = next(x for x in self.either(a, *pair, line) if x is not None)
+        return Value(1, [self.one("max" if stop else "mul", a, b)], kind="bool")
+
     def binary(self, op, a, b):
+        if 1 not in (a.size, b.size) and a.size != b.size:
+            raise ValueError(f"{a.size} 个分量和 {b.size} 个分量不能一起算")
         if op in _BIN:
-            if 1 not in (a.size, b.size) and a.size != b.size:
-                raise ValueError(f"{a.size} 个分量和 {b.size} 个分量不能一起算")
-            return self.each(_BIN[op], a, b)
-        if op in ("&&", "||"):
-            return self.each("mul" if op == "&&" else "max", a, b)
+            out = self.each(_BIN[op], a, b)
+            return self.turn(out, "int") if op == "/" and "float" not in (a.kind, b.kind) else out
         if op in ("<=", ">="):
-            return self.each("sub", Value(1, [1.0]), self.each("more" if op == "<=" else "less", a, b))
+            return self.opposite(self.each("more" if op == "<=" else "less", a, b))
         off = 0.0
-        for p in self.parts(self.each("abs", self.each("sub", a, b))):
+        for p in self.parts(self.differs(a, b)):
             off = self.one("max", off, p)
-        same = self.one("less", off, 1e-6)
-        return Value(1, [same if op == "==" else self.one("sub", 1.0, same)])
+        off = Value(1, [off], kind="bool")
+        return self.opposite(off) if op == "==" else off
+
+    def gone(self):
+        """1 where the running function, or one that called it, has returned already."""
+        frame = self.scopes[1] if len(self.scopes) > 1 else {"$done": 0.0, "$gone": 0.0}
+        done, before = frame["$done"], frame["$gone"]
+        return done if before == 0.0 else before if done == 0.0 else self.one("max", done, before)
 
     def run(self, fn, args, line, ready=None):
         """Lays a function out. args are expressions; ready gives values by name instead."""
@@ -335,8 +421,9 @@ class _Builder:
             else:
                 raise ShaderError(line, f"{fn.name} 少了参数 {p.name}")
             if inner[p.name] is not None and not callable(inner[p.name]) and p.type != "sampler":
-                inner[p.name] = self.fit(inner[p.name], SIZES[p.type], line)
-        outer, self.scopes = self.scopes, [self.scopes[0], inner | {"$ret": None, "$done": 0.0}]
+                inner[p.name] = self.typed(inner[p.name], p.type, line)
+        inner |= {"$ret": None, "$done": 0.0, "$gone": self.gone(), "$type": fn.type}
+        outer, self.scopes = self.scopes, [self.scopes[0], inner]
         self.block(fn.body)
         inner, self.scopes = self.scopes[1], outer
         self.depth -= 1
@@ -344,28 +431,39 @@ class _Builder:
             return inner
         for k, p in enumerate(fn.params[: len(args)]):
             if p.way != "in":
+                if inner[p.name] is None:
+                    raise ShaderError(line, f"{fn.name} 没有给 {p.name} 赋值")
                 self.store(args[k], inner[p.name], line)
         if inner["$ret"] is None and fn.type != "void":
             raise ShaderError(fn.line, f"{fn.name} 没有返回值")
-        return inner["$ret"] and self.fit(inner["$ret"], SIZES[fn.type], line)
+        return inner["$ret"]
 
-    def fit(self, v, size, line):
-        if v.size == size:
-            return v
-        if v.size == 1:
-            return Value(size, self.parts(v) * size)
-        raise ShaderError(line, f"要 {size} 个分量，得到 {v.size} 个")
+    def typed(self, v, type_, line):
+        return self.fit(v, SIZES[type_], line, KINDS[type_])
+
+    def fit(self, v, size, line, kind="float"):
+        if v.size not in (1, size):
+            raise ShaderError(line, f"要 {size} 个分量，得到 {v.size} 个")
+        v = self.turn(v, kind)
+        return v if v.size == size else Value(size, self.parts(v) * size, kind=kind)
 
     def store(self, place, value, line):
-        done = (
-            next(s["$done"] for s in reversed(self.scopes) if "$done" in s) if len(self.scopes) > 1 else 0.0
-        )
         if place[0] == "var":
             scope, old = self.find(place[2], line)
+            if callable(old):
+                raise ShaderError(line, f"{place[2]} 是贴图，不能赋值")
+            # After a return only what outlives the function must stay as it was.
+            gone = 0.0
+            if scope is self.scopes[0]:
+                gone = self.gone()
+            elif scope is self.scopes[1]:
+                gone = scope["$done"]
+            if gone == 1.0:
+                return
             if old is not None:
-                value = self.fit(value, old.size, line)
-            keep = isinstance(done, float) or old is None
-            scope[place[2]] = value if keep else self.pick(done, old, value)
+                value = self.fit(value, old.size, line, old.kind)
+            keep = isinstance(gone, float) or old is None
+            scope[place[2]] = value if keep else self.pick(gone, old, value)
             return
         if place[0] not in ("part", "at"):
             raise ShaderError(line, "等号左边必须是变量")
@@ -373,30 +471,43 @@ class _Builder:
         if place[0] == "part":
             places = [_LETTERS.get(c, 9) for c in place[3]]
         else:
-            places = [int(self.eval(place[3])._parts[0])]
+            places = [self.index(place[3], old.size, line)]
         if max(places) >= old.size:
             raise ShaderError(line, "没有这个分量")
         parts = list(self.parts(old))
-        for k, p in zip(places, self.parts(self.fit(value, len(places), line)), strict=True):
+        for k, p in zip(places, self.parts(self.fit(value, len(places), line, old.kind)), strict=True):
             parts[k] = p
-        self.store(place[2], Value(old.size, parts), line)
+        self.store(place[2], Value(old.size, parts, kind=old.kind), line)
 
     def block(self, body):
         self.scopes.append({})
         for s in body:
             self.statement(s)
-            if len(self.scopes) > 1 and self.scopes[1].get("$done") == 1.0:
+            if self.scopes[1].get("$done") == 1.0:
                 break  # nothing after a return counts
         self.scopes.pop()
 
+    def either(self, test, yes, no, line):
+        """Runs two callables, each on its own copy of the variables, then keeps what test picks."""
+        before, found, after = self.scopes, [], []
+        for side in (yes, no):
+            self.scopes = [dict(d) for d in before]
+            found.append(side())
+            after.append(self.scopes)
+        self.scopes = before
+        for d, y, n in zip(before, *after, strict=True):
+            for name in d:
+                d[name] = self.merge(test, y[name], n[name])
+        return found
+
     def statement(self, s):
         kind, line = s[0], s[1]
+        self.spend(line)
         if kind == "new":
-            size = SIZES.get(s[2])
-            if size is None:
+            if s[2] not in SIZES:
                 raise ShaderError(line, "这里不能放贴图")
-            value = self.eval(s[4]) if s[4] is not None else Value(size, [0.0] * size)
-            self.scopes[-1][s[3]] = self.fit(value, size, line)
+            value = self.eval(s[4]) if s[4] is not None else Value(1, [0.0])
+            self.scopes[-1][s[3]] = self.typed(value, s[2], line)
         elif kind == "set":
             self.store(s[2], self.eval(s[3]), line)
         elif kind == "do":
@@ -406,46 +517,41 @@ class _Builder:
         elif kind == "return":
             scope = self.scopes[1]
             if s[2] is not None:
-                value = self.eval(s[2])
-                scope["$ret"] = (
-                    value if scope["$ret"] is None else self.pick(scope["$done"], scope["$ret"], value)
-                )
+                if scope["$type"] == "void":
+                    raise ShaderError(line, "void 函数不能返回值")
+                value, old = self.typed(self.eval(s[2]), scope["$type"], line), scope["$ret"]
+                scope["$ret"] = value if old is None else self.pick(scope["$done"], old, value)
             scope["$done"] = 1.0
         elif kind == "if":
-            test = self.parts(self.eval(s[2]))[0]
+            test = self.truth(self.eval(s[2]), line)
             if isinstance(test, float):
                 self.block(s[3] if test else s[4])
                 return
-            before = self.scopes
-            self.scopes = [dict(d) for d in before]
-            self.block(s[3])
-            yes, self.scopes = self.scopes, [dict(d) for d in before]
-            self.block(s[4])
-            no, self.scopes = self.scopes, before
-            for d, y, n in zip(before, yes, no, strict=True):
-                for name in d:
-                    d[name] = self.merge(test, y[name], n[name], line)
+            self.either(test, lambda: self.block(s[3]), lambda: self.block(s[4]), line)
         elif kind == "for":
             self.scopes.append({})
             for part in s[2]:
                 self.statement(part)
             for _ in range(_LOOPS + 1):
-                test = self.eval(s[3])
-                if not test.fixed():
+                test = self.truth(self.eval(s[3]), line)
+                if not isinstance(test, float):
                     raise ShaderError(line, "循环次数必须是常数")
-                if not test._parts[0]:
+                if not test:
                     break
                 self.block(s[5])
+                if self.scopes[1]["$done"] == 1.0:
+                    break
                 for part in s[4]:
                     self.statement(part)
             else:
                 raise ShaderError(line, f"循环超过 {_LOOPS} 次")
             self.scopes.pop()
 
-    def merge(self, test, yes, no, line):
-        if yes is no or callable(yes):
+    def merge(self, test, yes, no):
+        if yes is no or callable(yes) or isinstance(yes, str):
             return yes
-        if isinstance(yes, float) or isinstance(no, float) or isinstance(yes, bpy.types.NodeSocket):  # $done
+        raw = (float, bpy.types.NodeSocket)
+        if isinstance(yes, raw) or isinstance(no, raw):  # $done and $gone
             return self._mix(test, no, yes)
         # Set on one side only: the other side leaves nothing worth keeping.
         if yes is None or no is None:
@@ -453,12 +559,12 @@ class _Builder:
         return self.pick(test, yes, no)
 
 
-def picture(image, extension="EXTEND"):
-    """A sampler that reads one image."""
+def picture(image, extension="EXTEND", interpolation="Linear"):
+    """A sampler that reads one image. "Closest" reads exact texels and never a shrunk copy."""
 
     def read(b, uv):
         node = b.t.node("ShaderNodeTexImage", {"Vector": b.three(uv)}, extension=extension)
-        node.image = image
+        node.image, node.interpolation = image, interpolation
         return Value(4, whole=node.outputs["Color"], last=node.outputs["Alpha"])
 
     return read
@@ -491,14 +597,21 @@ def _value(size, given):
 
 
 def interface(program, entry):
-    """What the shader asks for and what it gives back, as lists of Param."""
-    from .shader_lang import Param
-
-    every = [*program.globals, *entry.params]
-    takes = [p for p in every if p.way != "out"]
-    gives = [p for p in every if p.way != "in"]
+    """What the shader asks for and what it gives back, as lists of Param with a name of their own each."""
+    params = [replace(p, real=p.name) for p in entry.params]
+    others = [replace(p, real=p.name, source="global") for p in program.globals]
     if entry.type != "void":
-        gives.insert(0, Param(entry.type, "Result", way="out"))
+        others.insert(0, Param(entry.type, "Result", way="out", source="return"))
+    takes, gives = ([p for p in (*others, *params) if p.way != w] for w in ("out", "in"))
+    for ports in (takes, gives):
+        used = {p.name for p in ports if p.source == "param"}
+        for k, p in enumerate(ports):
+            if p.source != "param":
+                name, n = p.name, 2
+                while name in used:
+                    name, n = f"{p.name} {n}", n + 1
+                used.add(name)
+                ports[k] = replace(p, name=name)
     if not gives:
         raise ShaderError(entry.line, "着色器没有输出：给函数一个返回值，或者加 out 参数")
     return takes, gives
@@ -511,8 +624,8 @@ def constants(program, entry, takes):
         b.statement(s)
     out = {}
     for p in takes:
-        if p.default is not None and p.type != "sampler":
-            value = b.fit(b.eval(p.default), SIZES[p.type], entry.line)
+        if p.default is not None and p.size:
+            value = b.typed(b.eval(p.default), p.type, entry.line)
             out[p.name] = value._parts[0] if value.size == 1 else (*value._parts, 0.0)[: max(value.size, 3)]
     return out
 
@@ -533,21 +646,24 @@ def draw(t, code, entry="", **given):
     ready = {}
     for p in takes:
         if p.name in given:
-            ready[p.name] = _value(SIZES.get(p.type, 0), given[p.name])
+            value = _value(p.size, given[p.name])
         elif p.default is not None:
-            ready[p.name] = b.fit(b.eval(p.default), SIZES[p.type], fn.line)
+            value = b.eval(p.default)
         else:
             raise ShaderError(fn.line, f"没有给输入 {p.name}")
-    for p in program.globals:
-        if p.name in ready:
-            b.scopes[0][p.name] = ready.pop(p.name)
+        if p.source == "global":
+            b.scopes[0][p.real] = value if callable(value) else b.typed(value, p.type, fn.line)
+        else:
+            ready[p.real] = value
     inner = b.run(fn, [], fn.line, ready)
     out = {}
     for p in gives:
-        value = inner["$ret"] if p.name == "Result" else inner.get(p.name, b.scopes[0].get(p.name))
+        value = (
+            inner["$ret"] if p.source == "return" else (inner if p.source == "param" else b.scopes[0])[p.real]
+        )
         if value is None:
             raise ShaderError(fn.line, f"输出 {p.name} 没有赋值")
-        value = b.fit(value, SIZES[p.type], fn.line)
+        value = b.typed(value, p.type, fn.line)
         parts = b.parts(value) if value.size == 4 else value._parts
         out[p.name] = parts[0] if value.size == 1 else b.three(value)
         if value.size == 4:

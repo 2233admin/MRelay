@@ -43,7 +43,7 @@ def _prop(p: Param):
 
 def needs_dialog(op: Operation, given=()) -> bool:
     """Undoable ops run at once and are tweaked in Adjust Last Operation; others ask first."""
-    return any(p.name not in given and (p.required or not op.undo) for p in op.params)
+    return any(p.name not in given and (p.required or op.ask or not op.undo) for p in op.params)
 
 
 def redraw_sidebars(context):

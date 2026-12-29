@@ -6,17 +6,30 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-SIZES = {"float": 1, "vec2": 2, "vec3": 3, "vec4": 4}
+KINDS = {f"{p}{n}": k for p, k in (("vec", "float"), ("ivec", "int"), ("bvec", "bool")) for n in (2, 3, 4)}
+KINDS |= {k: k for k in ("float", "int", "bool")}
+SIZES = {name: int(name[-1]) if name[-1].isdigit() else 1 for name in KINDS}
 TYPES = {
-    **{n: "float" for n in ("float", "half", "fixed", "int", "uint", "bool", "min16float")},
+    **{n: "float" for n in ("float", "half", "fixed", "min16float")},
+    **{"int": "int", "uint": "int", "bool": "bool"},
     **{
-        f"{k}{n}": f"vec{n}"
-        for k in ("vec", "ivec", "bvec", "float", "half", "fixed", "int")
+        f"{word}{n}": f"{kind}{n}"
+        for kind, words in (
+            ("vec", ("vec", "float", "half", "fixed")),
+            ("ivec", ("ivec", "uvec", "int", "uint")),
+            ("bvec", ("bvec", "bool")),
+        )
+        for word in words
         for n in (2, 3, 4)
     },
     **{n: "sampler" for n in ("sampler2D", "Texture2D")},
     "void": "void",
 }
+# Words only HLSL has. It works out both sides of ?: && and ||, where GLSL leaves one alone.
+_HLSL = {f"{w}{n}" for w in ("float", "half", "fixed", "int", "uint", "bool") for n in (2, 3, 4)}
+_HLSL |= {"half", "fixed", "min16float", "Texture2D", "SamplerState", "tex2D", "tex2Dlod"}
+_HLSL |= {"lerp", "frac", "saturate", "rsqrt", "fmod", "atan2"}
+_ROOM = 200_000  # letters all #defines of one file may grow into
 _SKIPPED = {"highp", "mediump", "lowp", "precise", "flat", "smooth", "static", "inline", "layout"}
 _TOKEN = re.compile(
     r"(?P<space>[ \t\r]+)|(?P<line>\n)|(?P<note>//[^\n]*|/\*.*?\*/)"
@@ -52,6 +65,12 @@ class Param:
     name: str
     default: tuple | None = None
     way: str = "in"
+    source: str = "param"  # or global, or return
+    real: str = ""  # its name in the code, where a socket had to be called something else
+
+    @property
+    def size(self):
+        return SIZES.get(self.type, 0)
 
 
 @dataclass
@@ -68,6 +87,7 @@ class Program:
     functions: dict = field(default_factory=dict)
     globals: list = field(default_factory=list)  # Param: uniform, in and out variables
     constants: list = field(default_factory=list)  # statements
+    hlsl: bool = False
 
     def entry(self, name=""):
         if name:
@@ -94,11 +114,28 @@ def _tokens(text):
 
 def _defines(text):
     """#define NAME value is filled in, the other # lines are dropped. Line numbers stay."""
-    names, out = {}, []
+    names, out, room = {}, [], _ROOM
+
+    def fill(piece, number, busy=()):
+        """A name inside its own meaning stays as it is, as in C."""
+
+        def meant(m):
+            nonlocal room
+            if m[0] not in names or m[0] in busy:
+                return m[0]
+            room -= len(names[m[0]]) + 1
+            if room < 0:
+                raise ShaderError(number, "#define 展开后太长")
+            return fill(names[m[0]], number, (*busy, m[0]))
+
+        return re.sub(r"\b[A-Za-z_]\w*\b", meant, piece)
+
+    # Comments go first: a # line inside one says nothing.
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: " " + "\n" * m[0].count("\n"), text, flags=re.S)
     for number, line in enumerate(text.split("\n"), 1):
         bare = line.strip()
         if bare.startswith("#"):
-            m = re.match(r"#\s*define\s+(\w+)(\(?)\s*(.*?)\s*(?://.*)?$", bare)
+            m = re.match(r"#\s*define\s+(\w+)(\(?)\s*(.*?)\s*$", bare)
             if m and m[2]:
                 raise ShaderError(number, "带参数的 #define 请改写成函数")
             if m:
@@ -107,12 +144,7 @@ def _defines(text):
                 raise ShaderError(number, "不支持条件编译，请先留下要用的那一支")
             out.append("")
             continue
-        for _ in range(8):  # one define may use another
-            new = re.sub(r"\b[A-Za-z_]\w*\b", lambda m: names.get(m[0], m[0]), line) if names else line
-            if new == line:
-                break
-            line = new
-        out.append(line)
+        out.append(fill(line, number))
     return "\n".join(out)
 
 
@@ -155,7 +187,7 @@ class _Parser:
         return self.tok[0] == "name" and self.tok[1] in TYPES and self.toks[self.at + 1][0] == "name"
 
     def program(self):
-        out = Program()
+        out = Program(hlsl=any(kind == "name" and text in _HLSL for kind, text, _ in self.toks))
         while self.tok[0] != "end":
             if self.take(";"):
                 continue
@@ -287,7 +319,7 @@ class _Parser:
                 self.fail("这一句没有作用")
             return [("do", line, left)]
         if op in ("++", "--"):
-            return [("set", line, left, ("bin", line, op[0], left, ("num", line, 1.0)))]
+            return [("set", line, left, ("bin", line, op[0], left, ("num", line, 1.0, "int")))]
         right = self.expr()
         return [("set", line, left, right if op == "=" else ("bin", line, op[0], left, right))]
 
@@ -349,12 +381,13 @@ class _Parser:
             return out
         if kind == "num":
             self.at += 1
-            return ("num", line, float(text.rstrip("fFhHuU")))
+            whole = re.fullmatch(r"\d+[uU]?", text)
+            return ("num", line, float(text.rstrip("fFhHuU")), "int" if whole else "float")
         if kind != "name":
             self.fail(f"这里不该是 {text or '结尾'}")
         self.at += 1
         if text in ("true", "false"):
-            return ("num", line, float(text == "true"))
+            return ("num", line, float(text == "true"), "bool")
         if self.take("("):
             return ("call", line, TYPES.get(text, text), self.args())
         return ("var", line, text)
