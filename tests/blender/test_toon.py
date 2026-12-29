@@ -189,6 +189,58 @@ def test_import_of_a_broken_file_leaves_the_scene_alone(enabled):
     assert coat.data.materials[0] == before
 
 
+def test_apply_after_remove_lights_the_scene_again(enabled):
+    _ball("Coat")
+    scene = bpy.context.scene
+    _run("lookdev.toon_apply", objects="Coat")
+    _run("lookdev.toon_light", azimuth=-1.0, elevation=0.2)
+    aim = scene.objects[toon_ops.SUN].matrix_world.col[2].copy()
+    _run("lookdev.toon_remove")
+    assert toon_ops.SUN not in scene.objects
+    _run("lookdev.toon_apply", objects="Coat")
+    bpy.context.view_layer.update()
+    assert (scene.objects[toon_ops.SUN].matrix_world.col[2] - aim).length < 1e-4
+    assert scene.world.name == toon_ops.WORLD and scene.view_settings.view_transform == "Standard"
+
+
+def _paint(mat, name):
+    tree = mat.node_tree
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = bpy.data.images.new(name, 4, 4)
+    tree.links.new(node.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+    return node
+
+
+def test_import_outranks_what_the_material_has_now(enabled):
+    painted, plain = _ball("Coat"), _ball("Shirt")
+    node = _paint(painted.data.materials[0], "saved")
+    _run("lookdev.toon_apply", objects="Coat,Shirt", outline=0.0)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    node.image = bpy.data.images.new("other", 4, 4)
+    _paint(plain.data.materials[0], "new")
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    base = toon_ops.npr_node(painted.data.materials[0]).inputs["Base Color"]
+    assert Path(base.links[0].from_node.image.filepath).parent == folder / "textures"
+    assert node.image.name.startswith("other")  # the original material is not touched
+    base = toon_ops.npr_node(plain.data.materials[0]).inputs["Base Color"]
+    assert not base.is_linked and tuple(base.default_value)[:3] == pytest.approx((0.8, 0.3, 0.1))
+
+
+def test_import_keeps_procedural_inputs_it_could_not_export(enabled):
+    coat = _ball("Coat")
+    tree = coat.data.materials[0].node_tree
+    noise = tree.nodes.new("ShaderNodeTexNoise")
+    tree.links.new(noise.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    result = _run("lookdev.toon_export")
+    assert len(result.outputs["not_exported"]) == 1
+    _run("lookdev.toon_remove")
+    _run("lookdev.toon_import", file=str(Path(result.outputs["folder"]) / "look.json"))
+    base = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"]
+    assert base.links[0].from_node.type == "TEX_NOISE"
+
+
 def _differences(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]

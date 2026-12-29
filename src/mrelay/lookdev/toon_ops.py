@@ -270,6 +270,18 @@ def _light(ctx, v):
     return Result(True, f"主光已就位：{sun.name}。转动或改色后画面自动跟随", {"light": sun.name})
 
 
+def _ensure_light(ctx):
+    """Lights the scene unless its key light is there. One taken out by toon_remove comes back as it was."""
+    if SUN in ctx.scene.objects and bpy.data.node_groups.get(toon_nodes.LIGHT):
+        return
+    old = bpy.data.objects.get(SUN)
+    kept = (old.matrix_world.copy(), tuple(old.data.color)) if old and old.type == "LIGHT" else None
+    _light(ctx, {p.name: p.default for p in LIGHT_PARAMS})
+    if kept:
+        sun = ctx.scene.objects[SUN]
+        sun.matrix_world, sun.data.color = kept
+
+
 def _part_of(obj, source, asked):
     """The part of a slot, and whether a name told it."""
     if asked != "auto":
@@ -302,8 +314,7 @@ def _toon_slot(obj, index, part, made, head):
 def _apply(ctx, v):
     objects = _targets(ctx, v["objects"])
     color = toon.linear(v["outline_color"]) if v["outline_color"] else None
-    if bpy.data.objects.get(SUN) is None or bpy.data.node_groups.get(toon_nodes.LIGHT) is None:
-        _light(ctx, {p.name: p.default for p in LIGHT_PARAMS})
+    _ensure_light(ctx)
     toon_nodes.core_group()
     heights = [(o.matrix_world @ Vector(c)).z for o in objects for c in o.bound_box]
     width = v["outline"] / 1000 * (max(heights) - min(heights))
@@ -418,14 +429,19 @@ def _modifier_values(obj, name):
     return {s.name: getattr(mod.properties.inputs, s.identifier).value for s in sockets}
 
 
-def _image_of(socket):
+def _is_painted(socket):
+    """Fed by something other than the plain geometry normal."""
+    return socket.is_linked and socket.links[0].from_node.type != "NEW_GEOMETRY"
+
+
+def _image_node(socket):
     """The image node that alone feeds a colour or normal input."""
     if not socket.is_linked:
         return None
     node = socket.links[0].from_node
     if node.type == "NORMAL_MAP" and node.space == "TANGENT" and node.inputs["Color"].is_linked:
         node = node.inputs["Color"].links[0].from_node
-    return node.image if node.type == "TEX_IMAGE" else None
+    return node if node.type == "TEX_IMAGE" and node.image else None
 
 
 def _save_image(image, folder, done):
@@ -450,26 +466,27 @@ def _save_image(image, folder, done):
 
 def _export_material(mat, name, folder, images, lost):
     core = npr_node(mat)
-    values, textures = {}, {}
+    values, textures, procedural = {}, {}, []
     for socket in (*toon_mtlx.COLORS, *toon_mtlx.FLOATS, "Head Center"):
         value = core.inputs[socket].default_value
         values[socket] = value if isinstance(value, float) else tuple(value)[:3]
     for socket in ("Base Color", "Normal", "Emission", "Alpha"):
-        entry = core.inputs[socket]
-        plain = entry.is_linked and entry.links[0].from_node.type == "NEW_GEOMETRY"
-        if not entry.is_linked or plain:
+        if not _is_painted(core.inputs[socket]):
             continue
-        image = _image_of(entry) if socket in ("Base Color", "Normal") else None
-        if image is None:
+        node = _image_node(core.inputs[socket]) if socket in ("Base Color", "Normal") else None
+        if node is None:
+            procedural.append(socket)
             lost.append(f"{mat.name}：{socket}")
-        else:
-            textures[socket] = _save_image(image, folder, images)
+            continue
+        textures[socket] = _save_image(node.image, folder, images)
+        if node.inputs["Vector"].is_linked and node.inputs["Vector"].links[0].from_node.type == "MAPPING":
+            lost.append(f"{mat.name}：{socket} 贴图的缩放和位移")
     pbr = {}
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf:
         for target, socket in (("base_metalness", "Metallic"), ("specular_roughness", "Roughness")):
             pbr[target] = bsdf.inputs[socket].default_value
-    return {"name": name, "part": mat[PART], "values": values, "textures": textures, "pbr": pbr}
+    return {"name": name, "values": values, "textures": textures, "pbr": pbr, "procedural": procedural}
 
 
 def _export(ctx, v):
@@ -485,7 +502,7 @@ def _export(ctx, v):
     root = prefs.project_root()
     folder = inside(root / "lookdev" / f"toon-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:6]}", root)
     folder.mkdir(parents=True)
-    idents, materials, images, lost, assign, listed = {}, [], {}, [], [], {}
+    idents, procedural, materials, images, lost, assign, listed = {}, {}, [], {}, [], [], {}
     for obj in objects:
         slots = []
         for index, mat in enumerate(obj.data.materials):
@@ -494,6 +511,7 @@ def _export(ctx, v):
             if mat not in idents:
                 idents[mat] = f"{toon_mtlx.ident(mat.name)}_{len(idents)}"
                 materials.append(_export_material(mat, idents[mat], folder, images, lost))
+                procedural[idents[mat]] = materials[-1]["procedural"]
             slots.append({"index": index, "material": idents[mat], "part": mat[PART]})
             assign.append((f"/{toon_mtlx.ident(obj.name)}", idents[mat]))
         entry = {"slots": slots}
@@ -532,6 +550,7 @@ def _export(ctx, v):
         "light": light,
         "background": list(back.inputs["Color"].default_value) if back else None,
         "post": json.loads(post["mrelay_values"]) if post and post.name == toon_nodes.POST else None,
+        "procedural": {k: sockets for k, sockets in procedural.items() if sockets},
         "objects": listed,
     }
     inside(folder / "look.mtlx", root).write_text(toon_mtlx.build(materials, light, assign), encoding="utf-8")
@@ -544,20 +563,32 @@ def _export(ctx, v):
     return Result(True, message, {"folder": str(folder), "materials": len(materials), "not_exported": lost})
 
 
-def _load_textures(mat, textures, folder):
+def _load_textures(mat, textures, procedural, folder):
+    """Makes the inputs what the file says; links the material brought along do not outrank it."""
     tree, core = mat.node_tree, npr_node(mat)
-    for socket, file in textures.items():
-        if _image_of(core.inputs[socket]):
-            continue  # the source material brought its own
+    for name in ("Base Color", "Normal", "Emission", "Alpha"):
+        socket = core.inputs[name]
+        if name not in textures:
+            if name not in procedural and _is_painted(socket):
+                tree.links.remove(socket.links[0])
+                if name == "Normal":
+                    tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Normal"], socket)
+            continue
+        image = bpy.data.images.load(str(inside(folder / textures[name], folder)), check_existing=True)
+        if name == "Normal":
+            image.colorspace_settings.name = "Non-Color"
+        node = _image_node(socket)
+        if node:  # keeps the UV map and mapping the node has
+            node.image = image
+            continue
         node = tree.nodes.new("ShaderNodeTexImage")
-        node.image = bpy.data.images.load(str(inside(folder / file, folder)), check_existing=True)
+        node.image = image
         out = node.outputs["Color"]
-        if socket == "Normal":
-            node.image.colorspace_settings.name = "Non-Color"
+        if name == "Normal":
             bump = tree.nodes.new("ShaderNodeNormalMap")
             tree.links.new(out, bump.inputs["Color"])
             out = bump.outputs["Normal"]
-        tree.links.new(out, core.inputs[socket])
+        tree.links.new(out, socket)
 
 
 def _read_look(path, scene):
@@ -601,13 +632,13 @@ def _restore_light(ctx, light, background):
         back.inputs["Color"].default_value = background
 
 
-def _restore_material(current, part, surface, folder):
+def _restore_material(current, part, surface, procedural, folder):
     mat = _convert(current.get(SOURCE) if npr_node(current) else current, part)[0]
     core = npr_node(mat)
     for name, value in surface["values"].items():
         socket = core.inputs[name]
         socket.default_value = (*value, 1.0) if socket.type == "RGBA" else value
-    _load_textures(mat, surface["textures"], folder)
+    _load_textures(mat, surface["textures"], procedural, folder)
     return mat
 
 
@@ -639,7 +670,8 @@ def _import(ctx, v):
             while len(slots) <= index:
                 slots.append(None)
             if name not in made:
-                made[name] = _restore_material(slots[index], slot["part"], surfaces[name], path.parent)
+                own = settings.get("procedural", {}).get(name, [])
+                made[name] = _restore_material(slots[index], slot["part"], surfaces[name], own, path.parent)
             slots[index] = made[name]
         _restore_extras(ctx.scene, obj, entry)
     if settings["post"]:
