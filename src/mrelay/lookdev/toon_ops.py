@@ -2716,8 +2716,7 @@ for _op in (
             Param(
                 "supersample",
                 "enum",
-                "超采样，越大越细越慢。original 先按几倍边长画再缩小，4K 选 4 是从 16K 缩下来；"
-                "own 是把阴影场画细几倍",
+                "超采样，越大越细越慢：阴影场画细几倍，original 每个像素还多次采样，4K 选 4 等于 16K 缩下来",
                 default="2",
                 choices=("1", "2", "4"),
             ),

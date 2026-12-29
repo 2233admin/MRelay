@@ -164,7 +164,13 @@ def test_uvs_stay_and_everything_goes_away_again(head, tmp_path):
 
 
 def test_on_the_uvs_the_face_has(head):
+    stores = ("scenes", "objects", "meshes", "materials", "images")
+    cards = bpy.context.preferences.addons["cycles"].preferences
+    before = [len(getattr(bpy.data, s)) for s in stores], cards.compute_device_type
     _run("lookdev.toon_face_sdf", objects="Face", uv="original", format="exr", resolution="512")
+    counts = [len(getattr(bpy.data, s)) for s in stores]
+    counts[-1] -= 1  # the picture itself
+    assert (counts, cards.compute_device_type) == before
     assert len(head.data.uv_layers) == 1
     image = _core(head).id_data.nodes[face_sdf.NODES[1]].image
     assert image.is_float and image.filepath.endswith(".exr")

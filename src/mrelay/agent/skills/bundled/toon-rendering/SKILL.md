@@ -29,7 +29,7 @@ metadata:
 7. `lookdev.toon_face_sdf`：给脸烘焙阴影图（SDF），自动找眼睛、鼻子、嘴；灯转动时眼下三角光、鼻影、唇影和脸颊的明暗交界连续移动，左右对称，跟着头转。
    - `triangle`、`nose`、`lip` 是三处的大小，写 0 就去掉那一块；位置不准用 `triangle_move`、`nose_move`、`lip_move` 上下挪；`edge` 是额头和脸颊的交界弯多少，0 为直线。
    - 默认另建一层 UV，原有的 UV 不动。`uv=original` 烘焙到脸原有的 UV，给别的引擎用；原 UV 左右重叠时会报错。
-   - 图片红通道是灯在 +X 侧，绿通道是另一侧，蓝通道是覆盖范围。`format=exr` 存 32 位浮点；`supersample` 是超采样，出 4K 成品时用 `resolution=4096`、`supersample=4`，较慢：`uv=original` 时真的从 16K 缩到 4K，`own` 时把阴影场画细 4 倍再平滑放大。
+   - 图片红通道是灯在 +X 侧，绿通道是另一侧，蓝通道是覆盖范围。`format=exr` 存 32 位浮点；`supersample` 是超采样，出 4K 成品时用 `resolution=4096`、`supersample=4`，较慢：阴影场画细 4 倍；`uv=original` 用 Cycles 烘焙，有显卡就用显卡，每个像素采 16 次，相当于从 16K 缩到 4K。
    - `remove=true` 去掉图和它的 UV 层，脸回到公式画的明暗。半边脸加镜像修改器时要先应用镜像。
    - `lookdev.toon_maps`：有现成的脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。`pbr` 的金属底子暗，每盏灯各有一道反光，反光多锐利看材质节点上的 `Roughness`，强弱调 `Metal Shine`。

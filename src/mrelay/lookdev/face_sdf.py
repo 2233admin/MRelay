@@ -12,6 +12,7 @@ where on the face a point is, and the picture is the field itself: no seams, no 
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -203,7 +204,7 @@ def _lay_out(obj, main, frame):
 
 def _on_user_uv(pieces, main, frame, field, size, times):
     """The picture laid out on the UVs the face already has, for engines that know only those."""
-    placed, uvs = [], []
+    corners, places, uvs = [], [], []
     for obj, slots in pieces:
         vertex, loop = _corners(obj, slots)
         shown = next((u for u in obj.data.uv_layers if u.active_render), None)
@@ -212,30 +213,95 @@ def _on_user_uv(pieces, main, frame, field, size, times):
         uv = np.empty(len(obj.data.loops) * 2, np.float32)
         shown.uv.foreach_get("vector", uv)
         uvs.append(uv.reshape(-1, 2)[loop].astype(float))
-        placed.append(_placed(_points(obj, main), frame)[vertex])
-    face = sdf_engine.FaceData({}, {}, np.empty((0, 3), np.int32), placed[0], uvs[0])
+        points = _points(obj, main)
+        corners.append(points[vertex])
+        places.append(np.clip(_round(points, frame)[:, :2], 0.0, 1.0)[vertex])
+    lead = _placed(corners[0].reshape(-1, 3), frame).reshape(-1, 3, 3)
+    face = sdf_engine.FaceData({}, {}, np.empty((0, 3), np.int32), lead, uvs[0])
     uv = np.concatenate(uvs)
     uv -= np.floor(uv.min(axis=(0, 1)) + 1e-4)
     if uv.max() > 1.001 or face_detect._detect_overlapping_mirror_uv(face, uvs[0]):
         raise ValueError("脸原有的 UV 左右重叠或超出一格，放不下阴影图：uv 请选 own")
-    field, points = _larger(field, _texels(size)), np.concatenate(placed)
-    return sdf_engine.pad_uv_image(_drawn_large(field, uv, points, size, times), size // 128 + 2)
+    return _cycles(field, np.concatenate(corners), np.concatenate(places), uv, size, times)
 
 
-def _drawn_large(field, uv, points, size, times):
-    """bake_to_uv at several times the size, square by square, each made small again: clean island edges."""
-    whole = np.zeros((size, size, 3), np.float32)
-    count = size // times  # texels of the picture in one square
-    for row in range(0, size, count):
-        for column in range(0, size, count):
-            # The engine puts 0 and 1 on the middle of the first and last texel.
-            inside = ((uv * size - (column, row)) * times - 0.5) / (count * times - 1)
-            large = sdf_engine.bake_to_uv(field, field[:, ::-1], inside, points, count * times)
-            blocks = large.reshape(count, times, count, times, 3)
-            covered = blocks[..., 2].sum(axis=(1, 3))
-            small = (blocks * blocks[..., 2:]).sum(axis=(1, 3)) / np.maximum(covered, 1)[..., None]
-            whole[row : row + count, column : column + count] = small
-    return whole
+@contextmanager
+def _graphics_card(scene):
+    """Cycles on the graphics card if there is one, whatever the preferences say; they are put back."""
+    addon = bpy.context.preferences.addons.get("cycles")
+    prefs = addon.preferences if addon else None
+    if prefs is None:
+        yield
+        return
+    before = prefs.compute_device_type
+    used = {}
+    try:
+        for kind in dict.fromkeys((before, "OPTIX", "CUDA", "HIP", "METAL", "ONEAPI")):
+            try:
+                prefs.compute_device_type = kind
+            except TypeError:  # not made for this system
+                continue
+            prefs.get_devices()
+            cards = [d for d in prefs.devices if d.type == kind]
+            if kind != "NONE" and cards:
+                used = {d: d.use for d in cards}
+                if not any(used.values()):
+                    for d in cards:
+                        d.use = True
+                scene.cycles.device = "GPU"
+                break
+        yield
+    finally:
+        for d, use in used.items():
+            d.use = use
+        prefs.compute_device_type = before
+
+
+def _cycles(field, corners, places, uv, size, times):
+    """Bakes the field from the places on the face to the UVs, on a mesh and in a scene of its own."""
+    count = len(corners)
+    scene = bpy.data.scenes.new("face sdf")
+    mesh, mat = bpy.data.meshes.new("face sdf"), bpy.data.materials.new("face sdf")
+    obj = bpy.data.objects.new("face sdf", mesh)
+    side = len(field)
+    source = bpy.data.images.new("face sdf source", side, side, float_buffer=True, is_data=True)
+    target = bpy.data.images.new("face sdf target", size, size, float_buffer=True, is_data=True)
+    try:
+        one = np.ones_like(field)
+        source.pixels.foreach_set(np.dstack([field, field[:, ::-1], one, one]).astype(np.float32).ravel())
+        mesh.from_pydata(corners.reshape(-1, 3), [], np.arange(count * 3).reshape(-1, 3))
+        for name, values in (("to", uv), ("from", places)):
+            mesh.uv_layers.new(name=name).uv.foreach_set("vector", values.astype(np.float32).ravel())
+        mesh.materials.append(mat)
+        tree = mat.node_tree
+        tree.nodes.clear()
+        kinds = ("UVMap", "TexImage", "Emission", "OutputMaterial", "TexImage")
+        where, picture, glow, out, into = (tree.nodes.new(f"ShaderNode{kind}") for kind in kinds)
+        where.uv_map, into.image, tree.nodes.active = "from", target, into
+        picture.image, picture.extension, picture.interpolation = source, "EXTEND", "Cubic"
+        for a, b in ((where, picture), (picture, glow), (glow, out)):
+            tree.links.new(a.outputs[0], b.inputs[0])
+        scene.collection.objects.link(obj)
+        scene.render.engine = "CYCLES"
+        scene.cycles.samples, scene.cycles.use_denoising = times * times, False
+        layer = scene.view_layers[0]
+        layer.objects.active = obj
+        obj.select_set(True, view_layer=layer)
+        given = {"scene": scene, "view_layer": layer, "object": obj, "active_object": obj}
+        with _graphics_card(scene), bpy.context.temp_override(**given, selected_objects=[obj]):
+            bpy.ops.object.bake(type="EMIT", uv_layer="to", margin=size // 128 + 2, margin_type="EXTEND")
+        pixels = np.empty(size * size * 4, np.float32)
+        target.pixels.foreach_get(pixels)
+    finally:
+        bpy.data.scenes.remove(scene)
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+        bpy.data.materials.remove(mat)
+        for image in (source, target):
+            bpy.data.images.remove(image)
+    pixels = pixels.reshape(size, size, 4)[..., :3].copy()
+    pixels[pixels[..., 2] < 0.5] = (1.0, 1.0, 0.0)  # nothing of the face there
+    return pixels
 
 
 def _save(pixels, folder, name, kind):
