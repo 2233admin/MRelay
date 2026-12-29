@@ -12,6 +12,9 @@ import pytest
 from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import face_sdf, toon_ops
 
+# Bakes and renders take over a minute on a busy computer, and a timeout that goes off inside Blender crashes.
+pytestmark = pytest.mark.timeout(400)
+
 
 def _run(op, **params):
     result = REGISTRY.invoke(op, params, bpy.context, actor="human")
