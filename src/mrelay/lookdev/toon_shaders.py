@@ -79,12 +79,12 @@ vec3 main(vec3 normal, vec3 up, vec3 along, float by_uv)
 """
 
 # A film curve for the whole frame: dark parts sink, bright skin rolls off instead of burning out. The numbers
-# were fitted to grey and colour patches sent through the grade that comes with Character Material Bridge.
+# were fitted to greys before and after the grade that comes with Character Material Bridge, exposure 0.15.
 TONE = """
 vec3 main(vec3 color, float amount)
 {
     vec3 x = max(color, vec3(0.0));
-    vec3 film = clamp(x * (x * 1.158 + 0.0515) / (x * (x + 0.293) + 0.474), 0.0, 1.0);
+    vec3 film = clamp(x * (x * 1.214 + 0.0816) / (x * (x + 0.2778) + 0.5253), 0.0, 1.0);
     film = mix(vec3(dot(film, vec3(0.2126, 0.7152, 0.0722))), film, 0.92);
     return mix(color, film, amount);
 }

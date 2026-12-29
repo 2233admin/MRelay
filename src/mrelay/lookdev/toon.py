@@ -134,6 +134,7 @@ EXTRAS = {
     "Light Group": 0.0,
     "Face Shape": 0.0,
     "Eye Level": -0.1,
+    "Sky Light": 0.0,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
@@ -193,6 +194,7 @@ _PBR = {
     "Rim": 0.1,
     "Metal Shine": 1.0,
     "Sky Shade": 0.8,
+    "Sky Light": 1.0,
     "Shade Gain": 1.4,
     "Metal Real": 0.25,
     "Shade Light": (0.95, 0.99, 1.08, 1.0),  # the sky fills the shade
@@ -201,23 +203,25 @@ _PBR_PARTS: dict[str, dict] = {
     "skin": {
         "Threshold": 0.58,
         "Sky Shade": 0.3,
+        "Sky Light": 0.0,
         "Shade Gain": 1.85,
         "Softness": 0.16,
         "Edge Glow": 0.2,
         "Ramp Use": 0.9,
         "Keep Hue": 0.5,
-        "Lit Gain": 2.6,
+        "Lit Gain": 2.3,
         "Reflection": 0.4,
         "Roughness": 0.45,
     },
     "face": {
         "Sky Shade": 0.0,  # it would show every bump of the normals
+        "Sky Light": 0.0,
         "Shade Gain": 1.85,
         "Softness": 0.1,
         "Edge Glow": 0.2,
         "Ramp Use": 0.7,
         "Keep Hue": 0.5,
-        "Lit Gain": 2.8,
+        "Lit Gain": 2.7,
         "Reflection": 0.3,
         "Contact": 0.0,
         "Rim": 0.0,
@@ -226,7 +230,8 @@ _PBR_PARTS: dict[str, dict] = {
         "Softness": 0.14,
         "Hair Ring": 0.0,
         "Lit Gain": 1.45,
-        "Shade Gain": 2.0,
+        "Shade Gain": 1.75,
+        "Sky Light": 0.6,
         "Line Scale": 150.0,
         "Strand Shine": 0.5,
         "Strand Width": 0.1,
@@ -245,10 +250,20 @@ _PBR_PARTS: dict[str, dict] = {
         "Reflection": 0.05,
         "Roughness": 0.4,
     },
-    "cloth": {"Threshold": 0.62, "Reflection": 0.4, "Ramp Use": 0.6, "Keep Hue": 0.9, "Lit Gain": 1.9},
+    "cloth": {
+        "Threshold": 0.62,
+        "Reflection": 0.5,
+        "Ramp Use": 0.6,
+        "Keep Hue": 0.9,
+        "Lit Gain": 2.2,
+        "Sky Light": 0.7,
+        # Buttons and buckles are dark with bright edges, as drawn; toon_metal_kind brings the mirror back.
+        "Metal Real": 0.1,
+        "Metal Studio": 0.2,
+    },
     "metal": {"Roughness": 0.25, "Rim": 0.2, "Metal Real": 0.8},
-    "eye": {"Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
-    "brow": {"Reflection": 0.0, "Contact": 0.0, "Rim": 0.0},
+    "eye": {"Sky Light": 0.0, "Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
+    "brow": {"Sky Light": 0.0, "Reflection": 0.0, "Contact": 0.0, "Rim": 0.0},
 }
 
 

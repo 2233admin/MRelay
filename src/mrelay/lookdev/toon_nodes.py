@@ -29,8 +29,9 @@ SHELL_ATTR = "mrelay_shell"
 LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from the picture under it
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
+SKY_MEAN = 1.3  # what the light from above comes to on a figure as a whole; see Sky Light
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 11  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 12  # materials on an older core are moved over by toon_apply
 
 # The knobs of real metal, after the lobes of Pixar's PxrSurface: a wide lobe under the sharp one, a grain
 # that stretches the shine, a clear coat on top. The rest is wear.
@@ -79,6 +80,7 @@ _FLOATS = (
     ("Face Map Use", 0.0, 0.0, 1.0),
     ("Face Map", 0.5, 0.0, 1.0),
     ("Face Map Flipped", 0.5, 0.0, 1.0),
+    ("Face Map Mirrored", 0.0, 0.0, 1.0),
     ("Lit Gain", 1.0, 0.0, 4.0),
     ("Keep Hue", 0.0, 0.0, 1.0),
     ("Shade Table Use", 0.0, 0.0, 1.0),
@@ -118,6 +120,7 @@ _FLOATS = (
     ("Light Group", 0.0, 0.0, 20.0),
     ("Face Shape", 0.0, 0.0, 1.0),
     ("Eye Level", -0.1, -1.0, 1.0),
+    ("Sky Light", 0.0, 0.0, 1.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -364,6 +367,11 @@ def _surface(t, i):
     s.deeper = t.mix(
         i["Deep Shade"], s.shade, t.mix(stripe, dark["deep"], t.mix(1.0, dark["deep"], tint, "MULTIPLY"))
     )
+    # So is what the key light reaches: the crown of the head over the tips of the hair, the shoulder over
+    # the sleeve. 1 on average, so Lit Gain keeps its meaning.
+    top = t.math("ADD", t.node("ShaderNodeSeparateXYZ", {0: s.normal}).outputs[2], 0.15, clamp=True)
+    top = t.math("MULTIPLY_ADD", top, 1.5 / SKY_MEAN, 0.5 / SKY_MEAN - 1.0)
+    s.sky_gain = t.math("MULTIPLY", i["Lit Gain"], t.math("MULTIPLY_ADD", top, i["Sky Light"], 1.0))
     s.warm = t.mix(1.0, s.base, (1.0, 0.5, 0.38, 1), "MULTIPLY")
     s.pale = t.mix(0.5, s.base, (1, 1, 1, 1))
 
@@ -375,6 +383,8 @@ def _surface(t, i):
     sky = t.vec("SCALE", sky, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Metal Shine"], 0.8)))
     # One reflection picture for the whole character; its middle grey leaves the metal as it is.
     sky = t.mix(i["Matcap Strength"], sky, t.vec("SCALE", i["Matcap"], 2.0))
+    # Bare metal has no colour but what it mirrors: grey steel under a blue sky is blue.
+    sky = t.mix(1.0, sky, i["World Color"], "MULTIPLY")
     metal = t.mix(1.0, s.base, sky, "MULTIPLY")
     s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
     # Real metal has no colour of its own to light: it only mirrors, and metal_group does that.
@@ -521,7 +531,8 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     flat_light = t.vec("NORMALIZE", flat_light)
     side = t.node("ShaderNodeMix", data_type="FLOAT")
     left = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", flat_light, s.right), 0.0)
-    for k, v in ((0, left), (2, i["Face Map Flipped"]), (3, i["Face Map"])):
+    drawn_for = t.math("ABSOLUTE", t.math("SUBTRACT", left, i["Face Map Mirrored"]))
+    for k, v in ((0, drawn_for), (2, i["Face Map Flipped"]), (3, i["Face Map"])):
         t.put(side.inputs[k], v)
     ahead = t.vec("DOT_PRODUCT", flat_light, s.front)
     painted = shader_nodes.draw(t, toon_shaders.FACE, painted=side.outputs[0], ahead=ahead)["Result"]
@@ -580,7 +591,7 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
         gate=gate,
         lit=lit,
         lit_color=lamp_base,
-        gain=i["Lit Gain"],
+        gain=s.sky_gain,
         shade=t.mix(deep, s.deeper, s.shade),
     )
     color, lit = band["color"], band["reached"]
