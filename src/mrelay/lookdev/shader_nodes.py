@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import bpy
 
-from .shader_lang import KINDS, SIZES, Param, ShaderError, parse
+from .shader_lang import KINDS, MATRICES, SIZES, Param, ShaderError, parse
 
 _LOOPS = 128
 _WORK, _NODES = 200_000, 10_000  # steps and nodes one shader may take
@@ -88,6 +88,18 @@ class Value:
 
     def fixed(self):
         return self._parts is not None and all(isinstance(p, float) for p in self._parts)
+
+
+class Matrix:
+    """Two to four columns, each a Value of as many numbers."""
+
+    kind, whole, last, _parts = "float", None, None, None
+
+    def __init__(self, columns):
+        self.columns, self.size = columns, f"mat{len(columns)}"
+
+    def fixed(self):
+        return all(c.fixed() for c in self.columns)
 
 
 class _Builder:
@@ -181,6 +193,9 @@ class _Builder:
         """yes where test is 1, no where it is 0."""
         if yes is no:
             return yes
+        if isinstance(yes, Matrix) and yes.size == no.size:
+            pairs = zip(yes.columns, no.columns, strict=True)
+            return Matrix([self.pick(test, y, n) for y, n in pairs])
         kind = _common(yes.kind, no.kind)
         if isinstance(test, float):
             return self.turn(yes if test else no, kind)
@@ -205,6 +220,13 @@ class _Builder:
     def call(self, name, args, line):
         name = _ALIAS.get(name, name)
         num = lambda x: Value(1, [float(x)])  # noqa: E731
+        if name in MATRICES:
+            return self.matrix(MATRICES[name], args, line)
+        if any(isinstance(a, Matrix) for a in args):
+            if name == "transpose" and len(args) == 1:
+                rows = zip(*(self.parts(c) for c in args[0].columns), strict=True)
+                return Matrix([Value(len(args[0].columns), list(r)) for r in rows])
+            raise ShaderError(line, f"{name} 不能用在矩阵上")
         if name in SIZES:
             size, kind = SIZES[name], KINDS[name]
             args = [self.turn(a, kind) for a in args]
@@ -232,6 +254,11 @@ class _Builder:
             if any(not v.fixed() or v._parts[0] for v in args[2:]):
                 raise ShaderError(line, "节点图里不能偏移缩小层级，请去掉第三个参数")
             return args[0](self, args[1])
+        if name in ("all", "any") and self.program.hlsl and len(args) == 1:
+            out = self.parts(self.turn(args[0], "bool"))
+            while len(out) > 1:
+                out = [self.one("mul" if name == "all" else "max", *out[:2]), *out[2:]]
+            return Value(1, list(out), kind="bool")
         if name == "saturate":
             return self.each("min", self.each("max", args[0], num(0)), num(1))
         if name == "clamp":
@@ -287,6 +314,39 @@ class _Builder:
             return self.each("sub", i, self.each("mul", n, twice))
         raise ShaderError(line, f"没有函数 {name}")
 
+    def matrix(self, n, args, line):
+        """Built from one number (down the diagonal), from columns, or number by number, column first."""
+        if len(args) == 1 and isinstance(args[0], Matrix):
+            if len(args[0].columns) < n:
+                raise ShaderError(line, "不能把小矩阵变成大矩阵")
+            return Matrix([self.swizzle(c, range(n)) for c in args[0].columns[:n]])
+        flat = [p for a in args for p in self.parts(self.turn(a, "float"))]
+        if len(flat) == 1:
+            flat = [flat[0] if row == column else 0.0 for column in range(n) for row in range(n)]
+        if len(flat) != n * n:
+            raise ShaderError(line, f"mat{n} 要 {n * n} 个数，给了 {len(flat)} 个")
+        return Matrix([Value(n, flat[k * n : k * n + n]) for k in range(n)])
+
+    def matrices(self, op, a, b):
+        if op == "*":
+            if isinstance(a, Matrix) and isinstance(b, Matrix):
+                return Matrix([self.matrices(op, a, c) for c in b.columns])
+            if isinstance(a, Matrix) and b.size == len(a.columns):
+                out = None
+                for column, p in zip(a.columns, self.parts(b), strict=True):
+                    term = self.each("mul", column, Value(1, [p]))
+                    out = term if out is None else self.each("add", out, term)
+                return out
+            if isinstance(b, Matrix) and a.size == len(b.columns):  # a row on the left
+                return Value(a.size, [self.parts(self.call("dot", [a, c], self.line))[0] for c in b.columns])
+        if op not in ("+", "-", "*", "/"):
+            raise ValueError(f"矩阵不能用 {op}")
+        n = len((a if isinstance(a, Matrix) else b).columns)
+        sides = [v.columns if isinstance(v, Matrix) else [v] * n for v in (a, b)]
+        if any(v.size != 1 for v in (a, b) if not isinstance(v, Matrix)):
+            raise ValueError("矩阵和向量的大小对不上")
+        return Matrix([self.each(_BIN[op], x, y) for x, y in zip(*sides, strict=True)])
+
     def swizzle(self, v, places):
         places = list(places)
         if places == [0, 1, 2] and v.whole is not None:
@@ -321,6 +381,8 @@ class _Builder:
                 return value
             if kind == "un":
                 a = self.eval(e[3])
+                if e[2] == "-" and isinstance(a, Matrix):
+                    return self.matrices("*", a, Value(1, [-1.0]))
                 if e[2] == "-":
                     return self.each("mul", a, Value(1, [-1.0], kind="float" if a.kind == "float" else "int"))
                 return a if e[2] == "+" else self.opposite(self.turn(a, "bool"))
@@ -347,14 +409,44 @@ class _Builder:
                 return self.swizzle(v, places)
             if kind == "at":
                 v = self.eval(e[2])
+                if isinstance(v, Matrix):
+                    return v.columns[self.index(e[3], len(v.columns), line)]
                 return self.swizzle(v, [self.index(e[3], v.size, line)])
             if e[2] in self.program.functions:
-                return self.run(self.program.functions[e[2]], e[3], line)
+                args = [self.located(a) for a in e[3]]
+                if e[2] not in self.program.overloads:
+                    return self.run(self.program.functions[e[2]], args, line)
+                given = [self.eval(a) for a in args]
+                return self.run(self.fitting(e[2], given, line), args, line, given=given)
             return self.call(e[2], [self.eval(a) for a in e[3]], line)
         except ShaderError:
             raise
         except (IndexError, TypeError, ValueError, AttributeError) as err:
             raise ShaderError(line, f"这个算式算不了：参数个数或类型不对（{err}）") from err
+
+    def fitting(self, name, given, line):
+        """The function of that name whose parameters are nearest to what it is given."""
+
+        def far(fn):
+            if not len(given) <= len(fn.params) or any(p.default is None for p in fn.params[len(given) :]):
+                return None
+            off = 0
+            for v, p in zip(given, fn.params, strict=False):
+                if callable(v) or p.type == "sampler":
+                    if not (callable(v) and p.type == "sampler"):
+                        return None
+                    continue
+                if v.size != (p.type if p.type in MATRICES else p.size):
+                    return None
+                off += p.type not in MATRICES and v.kind != KINDS[p.type]
+            return off
+
+        ranked = [
+            (d, k, fn) for k, fn in enumerate(self.program.overloads[name]) if (d := far(fn)) is not None
+        ]
+        if not ranked:
+            raise ShaderError(line, f"没有哪个 {name} 的参数类型对得上")
+        return min(ranked)[2]
 
     def kind_of(self, e):
         """float, int or bool: what an expression gives, told without running it."""
@@ -372,13 +464,26 @@ class _Builder:
         if kind in ("part", "at"):
             return self.kind_of(e[2])
         if e[2] in self.program.functions:
-            return KINDS.get(self.program.functions[e[2]].type, "float")
+            found = self.program.overloads.get(e[2]) or [self.program.functions[e[2]]]
+            kinds = {KINDS.get(fn.type, "float") for fn in found}
+            return kinds.pop() if len(kinds) == 1 else "float"
         if e[2] in KINDS:
             return KINDS[e[2]]
         return self.number_of(*e[3]) if e[2] in _WHOLE_CALLS else "float"
 
     def number_of(self, *sides):
         return "float" if "float" in map(self.kind_of, sides) else "int"
+
+    def located(self, e):
+        """The same place with its indices worked out: what the function changes must not move it."""
+        if e[0] == "part":
+            return (*e[:2], self.located(e[2]), e[3])
+        if e[0] != "at":
+            return e
+        k = self.eval(e[3])
+        if k.size != 1 or not k.fixed():
+            raise ShaderError(e[1], "下标必须是范围内的整数常数")
+        return (*e[:2], self.located(e[2]), ("num", e[1], k._parts[0], k.kind))
 
     def index(self, e, size, line):
         k = self.eval(e)
@@ -424,6 +529,8 @@ class _Builder:
         return Value(1, [self.one("max" if stop else "mul", a, b)], kind="bool")
 
     def binary(self, op, a, b):
+        if isinstance(a, Matrix) or isinstance(b, Matrix):
+            return self.matrices(op, a, b)
         if 1 not in (a.size, b.size) and a.size != b.size:
             raise ValueError(f"{a.size} 个分量和 {b.size} 个分量不能一起算")
         if op in _BIN:
@@ -431,6 +538,10 @@ class _Builder:
             return self.turn(out, "int") if op == "/" and "float" not in (a.kind, b.kind) else out
         if op in ("<=", ">="):
             return self.opposite(self.each("more" if op == "<=" else "less", a, b))
+        if self.program.hlsl:  # one answer per component; GLSL gives one for all
+            off = self.differs(a, b)
+            off.kind = "bool"
+            return self.opposite(off) if op == "==" else off
         off = 0.0
         for p in self.parts(self.differs(a, b)):
             off = self.one("max", off, p)
@@ -443,8 +554,11 @@ class _Builder:
         done, before = frame["$done"], frame["$gone"]
         return done if before == 0.0 else before if done == 0.0 else self.one("max", done, before)
 
-    def run(self, fn, args, line, ready=None):
-        """Lays a function out. args are expressions; ready gives values by name instead."""
+    def run(self, fn, args, line, ready=None, given=None):
+        """Lays a function out. args are expressions, given their values if those are known already.
+
+        ready gives values by name instead.
+        """
         self.depth += 1
         if self.depth > 32:
             raise ShaderError(line, f"函数 {fn.name} 调用了自己")
@@ -454,17 +568,18 @@ class _Builder:
         for k, p in enumerate(fn.params):
             if ready is not None:
                 inner[p.name] = ready.get(p.name)
+            elif k >= len(args) and p.default is None:
+                raise ShaderError(line, f"{fn.name} 少了参数 {p.name}")
             elif p.way == "out":
                 inner[p.name] = None
             elif k < len(args):
-                inner[p.name] = self.eval(args[k])
-            elif p.default is not None:
-                inner[p.name] = self.eval(p.default)
+                inner[p.name] = self.eval(args[k]) if given is None else given[k]
             else:
-                raise ShaderError(line, f"{fn.name} 少了参数 {p.name}")
+                inner[p.name] = self.eval(p.default)
             if inner[p.name] is not None and not callable(inner[p.name]) and p.type != "sampler":
                 inner[p.name] = self.typed(inner[p.name], p.type, line)
         inner |= {"$ret": None, "$done": 0.0, "$gone": self.gone(), "$type": fn.type}
+        inner["$out"] = {p.name: p.type for p in fn.params if p.way == "out"}
         outer, self.scopes = self.scopes, [self.scopes[0], inner]
         self.block(fn.body)
         inner, self.scopes = self.scopes[1], outer
@@ -481,9 +596,17 @@ class _Builder:
         return inner["$ret"]
 
     def typed(self, v, type_, line):
+        if type_ in MATRICES or isinstance(v, Matrix):
+            if v.size != type_:
+                raise ShaderError(
+                    line, f"要 {type_}，得到的是{'矩阵' if isinstance(v, Matrix) else '向量或数'}"
+                )
+            return v
         return self.fit(v, SIZES[type_], line, KINDS[type_])
 
     def fit(self, v, size, line, kind="float"):
+        if isinstance(v, Matrix) and v.size == size:
+            return v
         if v.size not in (1, size):
             raise ShaderError(line, f"要 {size} 个分量，得到 {v.size} 个")
         v = self.turn(v, kind)
@@ -509,6 +632,11 @@ class _Builder:
             return
         if place[0] not in ("part", "at"):
             raise ShaderError(line, "等号左边必须是变量")
+        if place[2][0] == "var" and self.find(place[2][2], line)[1] is None:
+            # out vec3 v; v.x = ...: the rest is nothing until it is set too.
+            types = {p.name: p.type for p in self.program.globals} | self.scopes[1]["$out"]
+            scope, _ = self.find(place[2][2], line)
+            scope[place[2][2]] = self.typed(Value(1, [0.0]), types[place[2][2]], line)
         old = self.eval(place[2])
         if place[0] == "part":
             places = [_LETTERS.get(c, 9) for c in place[3]]
@@ -546,9 +674,14 @@ class _Builder:
         kind, line = s[0], s[1]
         self.spend(line)
         if kind == "new":
-            if s[2] not in SIZES:
+            if s[2] not in SIZES and s[2] not in MATRICES:
                 raise ShaderError(line, "这里不能放贴图")
-            value = self.eval(s[4]) if s[4] is not None else Value(1, [0.0])
+            if s[4] is not None:
+                value = self.eval(s[4])
+            elif s[2] in MATRICES:
+                value = self.matrix(MATRICES[s[2]], [Value(1, [0.0])], line)
+            else:
+                value = Value(1, [0.0])
             self.scopes[-1][s[3]] = self.typed(value, s[2], line)
         elif kind == "set":
             self.store(s[2], self.eval(s[3]), line)
@@ -640,6 +773,8 @@ def _value(size, given):
 
 def interface(program, entry):
     """What the shader asks for and what it gives back, as lists of Param with a name of their own each."""
+    if any(p.type in MATRICES for p in (*entry.params, *program.globals)) or entry.type in MATRICES:
+        raise ShaderError(entry.line, "节点的输入输出不能是矩阵，请拆成向量")
     params = [replace(p, real=p.name) for p in entry.params]
     others = [replace(p, real=p.name, source="global") for p in program.globals]
     if entry.type != "void":
@@ -675,6 +810,7 @@ def constants(program, entry, takes):
 def draw(t, code, entry="", **given):
     """Lays shader code out in the tree. given: a socket, number, tuple or sampler for every input.
 
+    An out parameter given here starts at that; one the code never sets is an error otherwise.
     Returns a dict of the outputs: a socket or a constant; four numbers come as (colour, alpha).
     """
     program = parse(code) if isinstance(code, str) else code
@@ -697,6 +833,9 @@ def draw(t, code, entry="", **given):
             b.scopes[0][p.real] = value if callable(value) else b.typed(value, p.type, fn.line)
         else:
             ready[p.real] = value
+    for p in gives:
+        if p.source == "param" and p.way == "out" and p.name in given:
+            ready[p.real] = _value(p.size, given[p.name])
     inner = b.run(fn, [], fn.line, ready)
     out = {}
     for p in gives:

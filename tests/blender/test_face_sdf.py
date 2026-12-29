@@ -236,3 +236,33 @@ def test_ambient_leaves_no_change_waiting(head):
     finally:
         bpy.app.handlers.depsgraph_update_post.remove(note)
     assert not late
+
+
+@pytest.mark.parametrize("mapped", ["Face", "Face.Two"])
+def test_each_face_is_asked_for_its_own_map(head, tmp_path, mapped):
+    """One face with a map of the user's keeps it, and the other still gets one."""
+    two = head.copy()
+    two.name, two.data, two.location.x = "Face.Two", head.data.copy(), 4.0
+    two.data.materials[0] = head.data.materials[0].copy()
+    head.users_collection[0].objects.link(two)
+    bpy.context.view_layer.update()
+    own = bpy.data.images.new("own", 8, 8)
+    own.filepath_raw, own.file_format = str(tmp_path / "own.png"), "PNG"
+    own.save()
+    _run("lookdev.toon_maps", objects=mapped, face_map=str(tmp_path / "own.png"))
+    _run("lookdev.toon_character")
+    hooked = {o.name for o in (head, two) if face_sdf.is_hooked(_core(o).id_data)}
+    assert hooked == {"Face", "Face.Two"} - {mapped}
+
+
+def test_a_second_piece_on_the_same_uvs_is_refused(head):
+    chin = _ball("Face.Chin", (0, -0.5, -0.6), (0.2, 0.1, 0.1))
+    _run("lookdev.toon_apply", objects="Face.Chin", part="face", outline=0.0)
+    given = {"objects": "Face,Face.Chin", "uv": "original", "resolution": "512", "supersample": "1"}
+    result = REGISTRY.invoke("lookdev.toon_face_sdf", given, bpy.context, actor="human")
+    assert not result.ok and "重叠" in result.message
+    for obj, low in ((head, 0.0), (chin, 0.5)):  # side by side, touching
+        for spot in obj.data.uv_layers[0].uv:
+            spot.vector.x = low + spot.vector.x / 2
+    result = REGISTRY.invoke("lookdev.toon_face_sdf", given, bpy.context, actor="human")
+    assert result.ok and len(result.outputs["faces"][0]["objects"]) == 2, result.message

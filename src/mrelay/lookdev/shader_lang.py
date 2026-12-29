@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 KINDS = {f"{p}{n}": k for p, k in (("vec", "float"), ("ivec", "int"), ("bvec", "bool")) for n in (2, 3, 4)}
 KINDS |= {k: k for k in ("float", "int", "bool")}
 SIZES = {name: int(name[-1]) if name[-1].isdigit() else 1 for name in KINDS}
+MATRICES = {"mat2": 2, "mat3": 3, "mat4": 4}
 TYPES = {
+    **{n: n for n in MATRICES},
     **{n: "float" for n in ("float", "half", "fixed", "min16float")},
     **{"int": "int", "uint": "int", "bool": "bool"},
     **{
@@ -84,7 +86,8 @@ class Function:
 
 @dataclass
 class Program:
-    functions: dict = field(default_factory=dict)
+    functions: dict = field(default_factory=dict)  # the last one of each name
+    overloads: dict = field(default_factory=dict)  # every one of a name, where there are several
     globals: list = field(default_factory=list)  # Param: uniform, in and out variables
     constants: list = field(default_factory=list)  # statements
     hlsl: bool = False
@@ -217,9 +220,14 @@ class _Parser:
                 continue
             kind, name = self.type(), self.name()
             if self.take("("):
-                if name in out.functions:
-                    raise ShaderError(line, f"函数 {name} 写了两次；不支持同名函数")
-                out.functions[name] = self.function(kind, name, line)
+                made = self.function(kind, name, line)
+                before = out.functions.pop(name, None)
+                if before:
+                    same = out.overloads.setdefault(name, [before])
+                    if any([p.type for p in f.params] == [p.type for p in made.params] for f in same):
+                        raise ShaderError(line, f"函数 {name} 写了两次，参数类型也一样")
+                    same.append(made)
+                out.functions[name] = made
                 continue
             if words & {"uniform", "in", "out", "varying", "attribute"}:
                 while True:

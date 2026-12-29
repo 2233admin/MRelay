@@ -202,6 +202,33 @@ def _lay_out(obj, main, frame):
     return layer.name
 
 
+def _collides(uv, places, side=256):
+    """Whether one spot of the picture is asked for by places on the face that lie apart.
+
+    Looked up at the middles of side x side cells. Triangles that only share an edge pass.
+    """
+    grid = uv * side - 0.5
+    low = np.clip(np.ceil(grid.min(axis=1)), 0, side).astype(int)
+    wide, high = (np.clip(np.floor(grid.max(axis=1)) + 1, 0, side).astype(int) - low).clip(0).T
+    count = wide * high
+    which = np.repeat(np.arange(len(uv)), count)
+    step = np.arange(len(which)) - np.repeat(np.cumsum(count) - count, count)
+    cell = low[which] + np.stack([step % wide[which], step // wide[which]], axis=1)
+    a, b, p = grid[which, 1] - grid[which, 0], grid[which, 2] - grid[which, 0], cell - grid[which, 0]
+    area = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+    area[np.abs(area) < 1e-9] = np.inf
+    v = (p[:, 0] * b[:, 1] - p[:, 1] * b[:, 0]) / area
+    w = (a[:, 0] * p[:, 1] - a[:, 1] * p[:, 0]) / area
+    inside = (v > 1e-4) & (w > 1e-4) & (v + w < 1 - 1e-4)
+    weights = np.stack([1 - v - w, v, w], axis=1)[inside]
+    place = np.einsum("ij,ijk->ik", weights, places[which[inside]])
+    x, y = cell[inside].T
+    least, most = np.full((side, side, 2), np.inf), np.full((side, side, 2), -np.inf)
+    np.minimum.at(least, (y, x), place)
+    np.maximum.at(most, (y, x), place)
+    return int(((most - least).max(axis=2) > 0.05).sum()) > 3
+
+
 def _on_user_uv(pieces, main, frame, field, size, times):
     """The picture laid out on the UVs the face already has, for engines that know only those."""
     corners, places, uvs = [], [], []
@@ -216,13 +243,12 @@ def _on_user_uv(pieces, main, frame, field, size, times):
         points = _points(obj, main)
         corners.append(points[vertex])
         places.append(np.clip(_round(points, frame)[:, :2], 0.0, 1.0)[vertex])
-    lead = _placed(corners[0].reshape(-1, 3), frame).reshape(-1, 3, 3)
-    face = sdf_engine.FaceData({}, {}, np.empty((0, 3), np.int32), lead, uvs[0])
     uv = np.concatenate(uvs)
     uv -= np.floor(uv.min(axis=(0, 1)) + 1e-4)
-    if uv.max() > 1.001 or face_detect._detect_overlapping_mirror_uv(face, uvs[0]):
-        raise ValueError("脸原有的 UV 左右重叠或超出一格，放不下阴影图：uv 请选 own")
-    return _cycles(field, np.concatenate(corners), np.concatenate(places), uv, size, times)
+    places = np.concatenate(places)
+    if uv.max() > 1.001 or _collides(uv, places):
+        raise ValueError("脸原有的 UV 有重叠或超出一格，放不下阴影图：uv 请选 own")
+    return _cycles(field, np.concatenate(corners), places, uv, size, times)
 
 
 @contextmanager
@@ -418,6 +444,13 @@ def _groups(faces):
             (mine.append(other[:2]) if inside.all() else others.append(other))
         left = others
         yield main, slots, frame, mine
+
+
+def faces(slots):
+    """The meshes of each face among (object, slots) pairs."""
+    for obj, _slots in slots:
+        _check(obj)
+    return [[obj for obj, _ in pieces] for *_rest, pieces in _groups(slots)]
 
 
 def bake(faces, eyes, v, folder):
