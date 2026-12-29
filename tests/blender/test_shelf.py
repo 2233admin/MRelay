@@ -485,3 +485,74 @@ def test_a_baked_face_map_stays_with_the_face_it_was_drawn_for(no_preview, base)
     result = _run("lookdev.toon_take", asset="脸", objects="Face", textures="own")
     assert face_sdf.is_hooked(face.material_slots[0].material.node_tree)
     assert face_sdf.LAYER in face.data.uv_layers and "toon_face_sdf" not in result.message
+
+
+def test_every_tile_of_a_picture_must_be_there(tmp_path):
+    for number in (1001, 1002):
+        _picture(tmp_path / f"skin.{number}.png")
+    image = bpy.data.images.load(str(tmp_path / "skin.1001.png"))
+    image.source, image.filepath = "TILED", str(tmp_path / "skin.<UDIM>.png")
+    if 1002 not in [tile.number for tile in image.tiles]:
+        image.tiles.new(1002)
+    shelf.check([image])
+    (tmp_path / "skin.1002.png").unlink()
+    with pytest.raises(ValueError, match="找不到贴图"):
+        shelf.check([image])
+
+
+def test_two_looks_of_one_material_are_two_balls(no_preview, base):
+    _ball("Coat")
+    _ball("Skirt", x=3)
+    bpy.data.objects["Skirt"].material_slots[0].material = bpy.data.objects["Coat"].material_slots[0].material
+    _run("lookdev.toon_apply", objects="Coat")
+    _run("lookdev.toon_apply", objects="Skirt")
+    skirt = bpy.data.objects["Skirt"].material_slots[0]
+    if skirt.material == bpy.data.objects["Coat"].material_slots[0].material:
+        skirt.material = skirt.material.copy()
+    _core("Coat")["Threshold"].default_value = 0.31
+    _core("Skirt")["Threshold"].default_value = 0.42
+    _run("lookdev.toon_store", kind="balls", objects="Coat,Skirt", name="两种")
+    _empty()
+    _run("lookdev.toon_take", asset="两种")
+    cores = [toon_ops.npr_node(m) for o in bpy.context.scene.objects for m in toon_ops._materials(o)]
+    found = sorted(c.inputs["Threshold"].default_value for c in cores if c)
+    assert found == pytest.approx([0.31, 0.42])
+
+
+def test_a_cornea_put_on_an_iris_blends_like_an_iris(no_preview, base, tmp_path):
+    _ball("Cornea", _picture(tmp_path / "eye.png"))
+    _run("lookdev.toon_apply", objects="Cornea", part="eye")
+    mat = bpy.data.objects["Cornea"].material_slots[0].material
+    core = toon_ops.npr_node(mat)
+    picture = core.inputs["Base Color"].links[0].from_node
+    mat.node_tree.links.new(picture.outputs["Alpha"], core.inputs["Alpha"])
+    core.inputs["Clear"].default_value = 1.0
+    mat.surface_render_method = "DITHERED"
+    _run("lookdev.toon_store", objects="Cornea", name="角膜")
+    _empty()
+    _ball("Iris")
+    _run("lookdev.toon_take", asset="角膜", objects="Iris", part="all", textures="asset")
+    assert _core("Iris")["Clear"].default_value == 0
+    assert bpy.data.objects["Iris"].material_slots[0].material.surface_render_method == "BLENDED"
+
+
+def test_taken_lights_replace_only_taken_lights_of_this_scene(no_preview, base):
+    _lit_scene()
+    bpy.data.objects[toon_ops.SUN].data.energy = 5.0
+    _run("lookdev.toon_store", kind="lights", name="棚拍")
+    _empty()
+    _lamp("自己的轮廓光")
+    bpy.data.objects["自己的轮廓光"][toon_ops.RIM] = True
+    _lamp("关着的")
+    bpy.data.objects["关着的"].hide_render = True
+    result = _run("lookdev.toon_take", asset="棚拍")
+    assert result.outputs["others"] == ["自己的轮廓光"]
+    assert bpy.data.objects[toon_ops.SUN].data.energy == pytest.approx(5.0)
+    (taken,) = result.outputs["lamps"]
+    other = bpy.data.scenes.new("另一个场景")
+    first = bpy.data.objects[taken]
+    other.collection.objects.link(first)
+    (again,) = _run("lookdev.toon_take", asset="棚拍").outputs["lamps"]
+    here = {o.name for o in bpy.context.scene.objects if o.type == "LIGHT"}
+    assert here == {"自己的轮廓光", "关着的", toon_ops.SUN, again}
+    assert list(other.objects) == [first] and again != first.name

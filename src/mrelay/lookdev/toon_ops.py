@@ -2567,15 +2567,29 @@ def _import(ctx, v):
     return Result(True, message, {"objects": [o.name for o in todo], "missing": missing})
 
 
+def _leave_scene(scene, obj):
+    """Takes an object out of one scene. In a collection another scene shows too it stays."""
+    elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
+    for group in (scene.collection, *scene.collection.children_recursive):
+        if obj.name in group.objects and group not in elsewhere:
+            group.objects.unlink(obj)
+
+
 def _hide_sun(scene):
     """Takes the key light out of a scene, not out of the file: other scenes' toon materials may follow it."""
     sun = scene.objects.get(SUN)
-    if sun is None:
-        return
-    elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
-    for group in (scene.collection, *scene.collection.children_recursive):
-        if sun.name in group.objects and group not in elsewhere:
-            group.objects.unlink(sun)
+    if sun:
+        _leave_scene(scene, sun)
+
+
+def _drop_lamp(scene, lamp):
+    """Takes a lamp out of a scene, and out of the file once no collection holds it."""
+    _leave_scene(scene, lamp)
+    if not lamp.users_collection:
+        data = lamp.data
+        bpy.data.objects.remove(lamp)
+        if not data.users:
+            bpy.data.lights.remove(data)
 
 
 def _remove(ctx, v):
@@ -2620,10 +2634,7 @@ def _remove(ctx, v):
             if key in scene:
                 del scene[key]
         for rim in [o for o in scene.objects if o.type == "LIGHT" and (o.get(RIM) or o.name == RIM)]:
-            lamp = rim.data
-            bpy.data.objects.remove(rim)
-            if not lamp.users:
-                bpy.data.lights.remove(lamp)
+            _drop_lamp(scene, rim)
         _hide_sun(scene)
     return Result(True, f"已还原 {count} 个材质槽", {"restored": count})
 

@@ -146,9 +146,13 @@ def _missing(image):
     if image.packed_file or image.is_dirty or image.source not in ("FILE", "TILED"):
         return False
     path = bpy.path.abspath(image.filepath)
+    paths = [path]
     if image.source == "TILED":
-        path = path.replace("<UDIM>", str(image.tiles[0].number))
-    return not Path(path).is_file()
+        paths = []
+        for tile in image.tiles:
+            v, u = divmod(tile.number - 1001, 10)
+            paths.append(path.replace("<UDIM>", str(tile.number)).replace("<UVTILE>", f"u{u + 1}_v{v + 1}"))
+    return not all(Path(p).is_file() for p in paths)
 
 
 def check(items):

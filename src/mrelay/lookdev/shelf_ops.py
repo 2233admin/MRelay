@@ -17,6 +17,7 @@ from ..project import ops as project_ops
 from . import face_sdf, film_ops, shelf, toon, toon_balls, toon_nodes, toon_ops
 
 PICTURE = 256
+TAKEN_LAMP = "mrelay_taken_lamp"  # on a lamp that came with a stored set of lights
 EYE = ("Clear", "Eye Shade", "Eye Glow")  # what toon.eye_layer tells by name
 # What belongs to the shape a material is on, or is painted for its UV map. The model keeps its own.
 OWN_INPUTS = frozenset(
@@ -56,13 +57,18 @@ def _note_sun():
     sun = bpy.data.objects.get(toon_ops.SUN)
     if sun is None or sun.type != "LIGHT":
         return None
-    return {"matrix": [list(row) for row in sun.matrix_world], "color": _to_file(sun.data.color)}
+    return {
+        "matrix": [list(row) for row in sun.matrix_world],
+        "color": _to_file(sun.data.color),
+        "energy": sun.data.energy,
+    }
 
 
 def _put_sun(note):
     sun = bpy.data.objects[toon_ops.SUN]
     sun.matrix_world = Matrix(note["matrix"])
     sun.data.color = toon_nodes.scene_color(note["color"])[:3]
+    sun.data.energy = note["energy"]
 
 
 def _note_outline(scene, obj):
@@ -130,6 +136,7 @@ def _plain_sun():
     data.shadow_maximum_resolution = 0.0001
     if note:
         lamp.matrix_world, data.color = Matrix(note["matrix"]), real.data.color
+        data.energy = note["energy"]
     toon_nodes.light_group(lamp)
     try:
         yield
@@ -277,7 +284,11 @@ def _store_balls(ctx, v, base):
     chosen = {}
     if v["objects"].strip():
         found = _toon_slots(toon_ops._npr_objects(ctx, v["objects"], toon_ops.SHAPES))
-        chosen = {_plain_name(m): m for m in found}
+        for mat in found:  # two looks may come from one original material
+            label, n = _plain_name(mat), 2
+            while label in chosen:
+                label, n = f"{_plain_name(mat)} {n}", n + 1
+            chosen[label] = mat
     name = shelf.clean(v["name"] or "光照球")
     (path,) = shelf.targets(base, "balls", [(name, "")], v["conflict"])
     extra, copies = [], {}
@@ -320,6 +331,7 @@ def _lamp_copy(lamp):
     copy.light_linking.receiver_collection = copy.light_linking.blocker_collection = None
     copy.pop(toon_nodes.LAMP_GROUPS, None)  # the groups are those of the materials here
     copy.pop(toon_ops.RIM, None)
+    copy.pop(TAKEN_LAMP, None)
     return copy
 
 
@@ -505,11 +517,6 @@ def _dressed(current, look, part, own):
 def _seat(mat, obj, index, look, note, head, height):
     """Fits a stored look to the shape it is on now."""
     core, before = toon_ops.npr_node(mat).inputs, toon_ops.npr_node(look).inputs
-    toon_ops._fit(mat, obj, index, head, height)
-    reach = before["Contact Distance"].default_value
-    if reach > 0:  # lengths go with the size of the model
-        grown = core["Contact Distance"].default_value / reach
-        core["Near Shadow Length"].default_value = before["Near Shadow Length"].default_value * grown
     if mat[toon_ops.PART] == "eye":
         source = mat.get(toon_ops.SOURCE)
         name = f"{source.name if source else ''} {obj.name if len(obj.material_slots) == 1 else ''}"
@@ -518,6 +525,11 @@ def _seat(mat, obj, index, look, note, head, height):
             plain = toon.preset("eye", mat[toon_ops.STYLE])
             for key in EYE:
                 core[key].default_value = layer.get(key, plain.get(key, 0.0))
+    toon_ops._fit(mat, obj, index, head, height)  # looks at Clear
+    reach = before["Contact Distance"].default_value
+    if reach > 0:  # lengths go with the size of the model
+        grown = core["Contact Distance"].default_value / reach
+        core["Near Shadow Length"].default_value = before["Near Shadow Length"].default_value * grown
 
 
 def _has_baked_face(obj):
@@ -680,13 +692,13 @@ def _take_lights(ctx, v, path):
     before = _note_sun() if toon_ops.SUN in scene.objects else None
     group, note = shelf.load(path, "lights")
     toon_ops._save_scene(scene)
-    for old in [
-        o for o in scene.objects if o.type == "LIGHT" and (o.get(toon_ops.RIM) or o.name == toon_ops.RIM)
-    ]:
-        bpy.data.objects.remove(old)
-    others = [o.name for o in scene.objects if o.type == "LIGHT" and o.name != toon_ops.SUN]
+    for old in [o for o in scene.objects if o.type == "LIGHT" and TAKEN_LAMP in o]:
+        toon_ops._drop_lamp(scene, old)
+    lit = [o for o in scene.objects if o.type == "LIGHT" and not o.hide_render]
+    others = [o.name for o in lit if o.name != toon_ops.SUN]
     lamps = list(group.objects)
     for lamp in lamps:
+        lamp[TAKEN_LAMP] = True
         lamp[toon_ops.RIM] = True  # brought by the toon tools: toon_remove takes it out again
         scene.collection.objects.link(lamp)
         if subject and note["subject"]:
@@ -722,7 +734,8 @@ def _take_lights(ctx, v, path):
     ctx.view_layer.update()
     if world:
         _follow_world(scene)
-    if not note["sun"] and toon_ops.SUN in scene.objects:
+    sun = scene.objects.get(toon_ops.SUN)
+    if sun and not note["sun"] and not sun.hide_render:
         others.append(toon_ops.SUN)
     message = f"已用上布光 {path.stem}：{len(lamps) + bool(note['sun'])} 盏灯"
     if others:
