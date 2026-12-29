@@ -284,7 +284,10 @@ METALS: dict[str, dict] = {
 
 
 def preset(part: str, style: str = "cel") -> dict:
-    return PRESETS[part] | (_PBR | _PBR_PARTS[part] if style == "pbr" else {})
+    """All a part sets. What only other parts or the other style set goes back to neutral."""
+    every = {name for table in (*PRESETS.values(), _PBR, *_PBR_PARTS.values()) for name in table}
+    neutral = {name: value for name, value in (EXTRAS | EXTRA_COLORS).items() if name in every}
+    return neutral | PRESETS[part] | (_PBR | _PBR_PARTS[part] if style == "pbr" else {})
 
 
 # These draw their own lines or sit flush on the face, where a hull would show as a dark blob.

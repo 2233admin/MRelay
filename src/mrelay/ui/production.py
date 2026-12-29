@@ -226,6 +226,7 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_ambient",
                 "lookdev.toon_head",
                 "lookdev.toon_color",
+                "lookdev.toon_tool",
                 "lookdev.shader_nodes",
             ),
             ("lookdev.toon_balls", "lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),

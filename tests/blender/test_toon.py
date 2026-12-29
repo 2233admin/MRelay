@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from mathutils import Matrix, Vector
 
+from mrelay.blender.operators import needs_dialog
 from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import toon, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_ops
 
@@ -234,6 +235,11 @@ def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
     core.inputs["Cast Shadow"].default_value = 1.0
     sun.data.use_shadow = False
     nose, plate, bare = look("near", near=1.0, length=0.3)
+    # The close shadow stays where the broad one is left out, as on a face under its bangs.
+    _core(bpy.data.objects["Head"]).inputs["Cast Shadow"].default_value = 0.0
+    alone = look("alone", near=1.0, length=0.3)
+    assert alone[0] < alone[2] * 0.7
+    _core(bpy.data.objects["Head"]).inputs["Cast Shadow"].default_value = 1.0
     assert nose < bare * 0.7 and plate > bare * 0.9
 
 
@@ -395,6 +401,88 @@ def test_one_step_takes_a_character_all_the_way(enabled, tmp_path):
     assert scene.world == sky
     _run("lookdev.toon_remove")
     assert toon_ops.RIM not in bpy.data.objects and scene.compositing_node_group is None
+
+
+def test_one_step_keeps_to_its_character(enabled):
+    """A face known by its material, eyes that are no mesh, and another character beside it."""
+    _ball("Mesh.001", color=(0.9, 0.6, 0.5, 1)).data.materials[0].name = "Face"
+    _ball("Eye", (0, -0.95, 0)).scale = (0.2, 0.1, 0.2)
+    _ball("Hair", (0, 0, 0.4))
+    brow = bpy.data.objects.new("Brow", bpy.data.curves.new("Brow", "CURVE"))
+    bpy.context.scene.collection.objects.link(brow)
+    brow.data.materials.append(bpy.data.materials.new("Brow"))
+    _ball("OtherCoat", (9, 0, 0))
+    _run("lookdev.toon_apply", objects="OtherCoat", part="cloth")
+    other = _core(bpy.data.objects["OtherCoat"])
+    other.inputs["World Tint"].default_value = 0.77
+    done = _run("lookdev.toon_character", objects="Mesh.001,Eye,Hair,Brow")
+    assert bpy.data.objects["Eye"].modifiers.get(toon_nodes.THROUGH)
+    assert any("Brow" in line and "网格" in line for line in done.outputs["todo"])
+    assert other.inputs["World Tint"].default_value == pytest.approx(0.77)
+    assert not other.inputs["World Color"].is_linked
+    assert needs_dialog(REGISTRY.get("lookdev.toon_character"))
+
+
+def test_each_scene_loses_its_own_rim(enabled):
+    _ball("Hair")
+    _run("lookdev.toon_character", objects="Hair")
+    override, first, second = _other_scene()
+    with override:
+        second.collection.objects.link(bpy.data.objects.new("HairB", bpy.data.objects["Hair"].data.copy()))
+        _run("lookdev.toon_character", objects="HairB")
+        assert [o for o in second.objects if o.get(toon_ops.RIM)]
+        _run("lookdev.toon_remove")
+    assert not [o for o in second.objects if o.get(toon_ops.RIM)]
+    assert [o for o in first.objects if o.get(toon_ops.RIM)]
+
+
+@pytest.mark.parametrize("first", ["toon_quality", "toon_apply"])
+def test_removal_brings_back_what_was_there_first(enabled, first):
+    _ball("Coat")
+    scene = bpy.context.scene
+    scene.render.engine, scene.eevee.use_raytracing = "CYCLES", False
+    steps = [("lookdev.toon_quality", {"engine": "eevee"}), ("lookdev.toon_apply", {"objects": "Coat"})]
+    for op, given in steps if first == "toon_quality" else steps[::-1]:
+        _run(op, **given)
+    assert scene.render.engine == "BLENDER_EEVEE"
+    _run("lookdev.toon_remove")
+    assert scene.render.engine == "CYCLES" and not scene.eevee.use_raytracing
+
+
+def test_another_part_leaves_nothing_of_the_face(enabled):
+    ball = _ball("Thing")
+    _run("lookdev.toon_apply", objects="Thing", part="face", style="pbr")
+    assert _core(ball).inputs["Face Shape"].default_value == 1.0
+    _run("lookdev.toon_apply", objects="Thing", part="cloth")
+    changed = {n: s.default_value for n, s in _core(ball).inputs.items() if s.type == "VALUE"}
+    fresh = _ball("Fresh", (5, 0, 0))
+    _run("lookdev.toon_apply", objects="Fresh", part="cloth")
+    want = {n: s.default_value for n, s in _core(fresh).inputs.items() if s.type == "VALUE"}
+    assert changed == pytest.approx(want, rel=0.01)  # distances follow the size of the object
+
+
+def test_metal_known_by_its_value_takes_a_kind(enabled):
+    ball = _ball("Coat")
+    surface = next(n for n in ball.data.materials[0].node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    surface.inputs["Metallic"].default_value = 1.0
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr")
+    assert _core(ball).inputs["Metal"].default_value == 1.0
+    _run("lookdev.toon_metal_kind", objects="Coat", kind="gold")
+
+
+def test_a_sun_that_is_out_lights_nothing_in_cycles(enabled, tmp_path):
+    ball = _ball("Coat", color=(0.6, 0.6, 0.6, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
+    _core(ball).inputs["Reflection"].default_value = 0.0
+    _run("lookdev.toon_quality", engine="cycles", samples=4)
+    sun = bpy.data.objects[toon_ops.SUN]
+    level = {}
+    for name, energy, hidden in (("on", math.pi, False), ("out", 0.0, False), ("hidden", math.pi, True)):
+        sun.data.energy, sun.hide_render = energy, hidden
+        level[name] = _render(tmp_path / f"{name}.exr")[30:60, 30:60, :3].mean()
+    assert level["out"] < level["on"] * 0.6
+    assert level["hidden"] == pytest.approx(level["out"], abs=0.01)
 
 
 def test_tone_sinks_the_dark_and_rolls_off_the_bright(enabled, tmp_path):

@@ -166,7 +166,7 @@ REGISTRY.add(
         id="lookdev.shader_nodes",
         label="着色器代码转节点",
         description="把 GLSL 或 HLSL 代码变成 Blender 节点组：参数是输入，返回值和 out 参数是输出。"
-        "支持函数、if、固定次数的 for、贴图采样；不支持数组、struct、条件编译。"
+        "支持函数（可以同名）、if、固定次数的 for、mat2 到 mat4、贴图采样；不支持数组、struct、条件编译。"
         "写了 objects 就直接做成材质，normal、view、uv、light 这些名字的参数自动接好",
         params=(
             Param("file", "path", "代码文件；写了它就不看 code", default=""),

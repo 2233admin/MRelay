@@ -678,12 +678,14 @@ def _own_world(world):
 def _save_scene(scene):
     if SAVED in scene:
         return
+    # toon_quality came first: what was there before it is what counts.
+    first = json.loads(scene.get(QUALITY, "{}"))
     scene[SAVED] = {
-        "engine": scene.render.engine,
+        "engine": first.get("render.engine", scene.render.engine),
         "view": scene.view_settings.view_transform,
         "look": scene.view_settings.look,
         "exposure": scene.view_settings.exposure,
-        "mirrors": scene.eevee.use_raytracing,
+        "mirrors": first.get("eevee.use_raytracing", scene.eevee.use_raytracing),
     }
     if scene.world:
         scene["mrelay_npr_world"] = scene.world
@@ -1220,7 +1222,8 @@ def _metal_kind(ctx, v):
         _upgrade(mat.node_tree, npr_node(mat))
         core = npr_node(mat)
         whole = mat.get(PART) == "metal"
-        if not (whole or core.inputs["Metal"].is_linked or core.inputs["Metal Range"].default_value):
+        metal = core.inputs["Metal"].is_linked or core.inputs["Metal"].default_value > 0
+        if not (whole or metal or core.inputs["Metal Range"].default_value):
             continue  # cloth, skin: no metal here to change
         count += 1
         for name, value in look.items():
@@ -1424,6 +1427,7 @@ def _studio(ctx, objects, style):
     done = "主光放在斜前方"
     if not any(o.type == "LIGHT" and o.name != SUN for o in ctx.scene.objects):
         rim = bpy.data.objects.new(RIM, bpy.data.lights.new(RIM, "AREA"))
+        rim[RIM] = True  # a second scene's is called RIM.001
         rim.data.shape, rim.data.size = "DISK", height * 0.6
         rim.data.energy = 6 * height * height
         way = Vector((-0.42, 0.9, 0.35)).normalized()
@@ -1481,15 +1485,22 @@ def _character(ctx, v):
         for mat in slots:
             if mat.get(PART) == "face":
                 npr_node(mat).inputs["Cast Shadow"].default_value = 0.0
-        done.append("脸上只留刘海、眼皮贴近处的窄影；要整片头发影就调高脸材质的 Cast Shadow")
-    if eyes and hair and faces:
-        done.append(_through(ctx, _with_defaults("lookdev.toon_through", objects=",".join(eyes))).message)
-    elif hair:
+        done.append("脸上只留刘海、眼皮贴近处的窄影，深浅是 Near Shadow；整片头发影调 Cast Shadow")
+    solid = {o.name for o in objects if o.type == "MESH"}
+    drawn = [n for n in eyes if n not in solid]
+    if drawn:
+        todo.append(f"不是网格，透不过刘海，先转成网格再跑 toon_through：{'、'.join(drawn[:8])}")
+    seen, face = [n for n in eyes if n in solid], next((n for n in faces if n in solid), None)
+    if seen and hair and face:
+        # Named here: the face may be known by its material alone.
+        through = _with_defaults("lookdev.toon_through", objects=",".join(seen), face=face)
+        done.append(_through(ctx, through).message)
+    elif hair and not drawn:
         todo.append("眼睛和脸是同一个物体或没认出来，透不过刘海：把眼睛、睫毛、眉毛拆成单独的物体")
     if v["studio"] and not lit:  # a key light that is there already was placed by someone
         done.append(_studio(ctx, objects, v["style"]))
     if ctx.scene.world:
-        done.append(_ambient(ctx, _with_defaults("lookdev.toon_ambient")).message)
+        done.append(_ambient(ctx, _with_defaults("lookdev.toon_ambient", objects=names)).message)
     bare = [o.name for o in objects if o.type == "MESH" and not o.data.uv_layers]
     if bare:
         todo.append(f"没有 UV，贴图和发丝方向用不上：{'、'.join(bare[:8])}")
@@ -2404,8 +2415,7 @@ def _remove(ctx, v):
         for key in (SAVED, VIEW, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
-        rim = scene.objects.get(RIM)
-        if rim is not None:
+        for rim in [o for o in scene.objects if o.type == "LIGHT" and (o.get(RIM) or o.name == RIM)]:
             lamp = rim.data
             bpy.data.objects.remove(rim)
             if not lamp.users:
@@ -2521,6 +2531,7 @@ for _op in (
             ),
         ),
         run=_character,
+        ask=True,  # left empty it changes every model of the scene
     ),
     Operation(
         id="lookdev.toon_quality",
