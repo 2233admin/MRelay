@@ -18,7 +18,7 @@ import addon_utils
 CASES = {
     "全部": {},
     "无草叶": {"meadow": {"grass": 0.0}},
-    "无花": {"meadow": {"flowers": 0.0}},
+    "无花": {"meadow": {"flowers": 0.0}, "bloom": False},
     "草叶用自己的法线": {"meadow": {"follow": False}},
     "草地一种颜色": {"surface": {"wash": 0.0}},
     "无云影": {"surface": {"clouds": 0.0}},
@@ -41,10 +41,33 @@ def swap_sun(flat):
     bpy.context.view_layer.update()
 
 
+def bloom(ground, shown):
+    """The flowers painted on the ground far away. Their thickness is kept aside while they are hidden."""
+    from mrelay.lookdev import painted
+
+    colors = ground.data.attributes.get(painted.BLOOM)
+    if colors is None:
+        return
+    rows = np.empty(len(colors.data) * 4, np.float32)
+    colors.data.foreach_get("color", rows)
+    kept = ground.data.attributes.get("花的疏密")
+    if kept is None:
+        kept = ground.data.attributes.new("花的疏密", "FLOAT", "POINT")
+        kept.data.foreach_set("value", rows[3::4])
+        colors = ground.data.attributes[painted.BLOOM]
+    thick = np.zeros(len(rows) // 4, np.float32)
+    if shown:
+        kept.data.foreach_get("value", thick)
+    rows[3::4] = thick
+    colors.data.foreach_set("color", rows)
+    ground.data.update()
+
+
 def paint(run, parts, change):
     from mrelay.lookdev import painted_scene
 
     swap_sun(flat=False)
+    bloom(bpy.data.objects[parts["地"][0]], change.get("bloom", True))
 
     surface = {"clouds": 1.0, "far": 55.0, "shades": painted_scene.shades(painted_scene.view())} | change.get(
         "surface", {}
@@ -62,7 +85,7 @@ def paint(run, parts, change):
             "lookdev.painted_surface",
             objects=",".join(names),
             kind=painted_scene.KINDS[part],
-            **surface | looks.get(part, {}),
+            **looks.get(part, {}) | surface,
         )
     run("lookdev.painted_surface", objects=",".join(parts["地"]), kind="草地", **surface)
     run(
@@ -85,6 +108,7 @@ def flat(run, parts):
 
     run("lookdev.pencil_paint", style="去掉")
     run("lookdev.painted_meadow", objects=",".join(parts["地"]), remove=True)
+    run("lookdev.toon_light", background="")  # made by the zones, it would bring a sky of its own
     for part, names in parts.items():
         light, middle, dark, _ = painted.KINDS[painted_scene.KINDS[part]]
         run("lookdev.painted_surface", objects=",".join(names), remove=True)

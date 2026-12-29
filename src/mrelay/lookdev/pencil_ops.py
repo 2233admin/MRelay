@@ -13,6 +13,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import (
+    painted,
     pencil,
     pencil_brush,
     pencil_out,
@@ -60,6 +61,10 @@ def _tint(mat):
     return (*(DEEP * c * (c / top) ** 0.8 for c in base), 1.0)
 
 
+# Where a material of ours keeps the one it stands in for.
+SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE)
+
+
 def _objects(ctx, v):
     if v["objects"].strip():
         return toon_ops._targets(ctx, v["objects"])
@@ -77,6 +82,8 @@ def _lines(ctx, v):
     if scene.camera is None:
         raise ValueError("线按相机视角算，场景里要先有相机")
     v = v | {"name": v["name"].strip(), "rgb": toon.linear(v["color"])}
+    if v["brush_map"]:  # Blender would look for it where the program was started
+        v["brush_map"] = str(prefs.project_root() / bpy.path.abspath(v["brush_map"]))
     if not v["name"]:
         raise ValueError("线集要有名字")
     if not any(v[key] > 0 for key, *_ in pencil.KINDS):
@@ -111,22 +118,41 @@ def _redraw(ctx, sets):
         there = [n for n in _names(s["objects"]) if n in scene.objects]
         gone = s["objects"].strip() and not there
         targets[name] = [] if gone else _objects(ctx, s | {"objects": ",".join(there)})
+        if s["materials"].strip():  # none left of its materials: nothing to draw, rather than everything
+            found = {m for o in targets[name] for m in toon_ops._materials(o) if m}
+            targets[name] = targets[name] if _chosen(s["materials"], found) else []
     everything = {o for objects in targets.values() for o in objects}
-    toon_lines.remove(scene)
-    for obj in everything:
-        toon_ops._strip_outline(obj)
     mats = {m for o in everything for m in toon_ops._materials(o) if m}
     asked = any(s["tint"] > 0 for s in sets.values())
     tints = {m: shade for m in sorted(mats, key=lambda m: m.name) if asked and (shade := _tint(m))}
     chosen = {name: _chosen(s["materials"], mats) for name, s in sets.items()}
     pencil.rebuild(scene, sets, targets, chosen, tints)
+    toon_lines.remove(scene)
+    for obj in everything:
+        toon_ops._strip_outline(obj)
+
+
+def refresh(ctx):
+    """Line sets hold on to materials. To be called when objects have been given others."""
+    sets = pencil.owned(ctx.scene)
+    if ctx.scene.camera and any(s["materials"].strip() or s["tint"] > 0 for s in sets.values()):
+        _redraw(ctx, sets)
 
 
 def _chosen(names, mats):
-    """The materials of that name; a toon material also answers to the name of the one it replaced."""
+    """The materials of that name; one we made also answers to the name of the one it replaced."""
     wanted = set(_names(names))
-    out = [m for m in mats if m.name in wanted or getattr(m.get(toon_ops.SOURCE), "name", None) in wanted]
-    return sorted(out, key=lambda m: m.name)
+    return sorted((m for m in mats if wanted & _called(m)), key=lambda m: m.name)
+
+
+def _called(mat):
+    out, left = set(), [mat]
+    while left:
+        mat = left.pop()
+        if mat.name not in out:
+            out.add(mat.name)
+            left += [m for key in SOURCES if isinstance(m := mat.get(key), bpy.types.Material)]
+    return out
 
 
 def _remove(ctx, v):
@@ -134,10 +160,11 @@ def _remove(ctx, v):
     sets = pencil.owned(scene)
     if name and name not in sets:
         raise ValueError(f"没有这个线集：{name}；现有：{'、'.join(sets) or '无'}")
-    pencil.remove(scene, name or None)
-    rest = pencil.owned(scene)
-    if rest:  # what the removed one had claimed goes back to the others
+    rest = {key: s for key, s in sets.items() if name and key != name}
+    if rest and scene.camera:  # what the removed one had claimed goes back to the others
         _redraw(ctx, rest)
+    else:
+        pencil.remove(scene, name or None)
     return Result(True, "已去掉线集", {"sets": list(rest)})
 
 
@@ -180,11 +207,13 @@ def _zones(ctx, v):
                 if pencil_zones.zone_node(mat):
                     toon_ops._put_back(obj, index, mat.get(pencil_zones.SOURCE))
                     count += 1
+        refresh(ctx)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
     if scene.camera is None and (v["edge"] > 0 or v["stroke_size"] > 0):
         raise ValueError("笔触和边缘扰动按相机画面算，场景里要先有相机")
-    toon_ops._ensure_light(ctx)
+    style = v | {"zones": _zone_table(v), "stroke_gain": toon_ops._hex(v["stroke_color"])}
+    toon_ops._ensure_light(ctx)  # changes the scene, so only once all that was asked for makes sense
     lens, flat = 1.0, False
     if scene.camera is not None:
         shape = scene.camera.calc_matrix_camera(
@@ -193,7 +222,6 @@ def _zones(ctx, v):
             y=scene.render.resolution_y,
         )
         lens, flat = shape[1][1], scene.camera.data.type == "ORTHO"
-    style = v | {"zones": _zone_table(v), "stroke_gain": toon_ops._hex(v["stroke_color"])}
     made = {}
     for obj in objects:
         if not obj.data.materials:
@@ -204,6 +232,7 @@ def _zones(ctx, v):
             if source not in made:
                 made[source] = _zone_material(source, style, lens * pencil_zones.HIGH / 2, flat)
             toon_ops._show(obj, index, made[source])
+    refresh(ctx)
     return Result(
         True,
         f"{len(objects)} 个物体换成 {len(style['zones'])} 级色阶",
@@ -262,7 +291,7 @@ def _render(ctx, v):
     if v["format"] == "SVG":
         with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
             count = pencil_out.write_svg(file, scene, bpy.context.evaluated_depsgraph_get(), picks, kinds)
-        return Result(True, f"{count} 笔已存成矢量图", {"file": str(file), "strokes": count})
+        return Result(True, f"{count} 笔已存成矢量图 {file}", {"file": str(file), "strokes": count})
     path = scene.render.filepath
     try:
         with pencil_out.alone(scene, picks, kinds):
@@ -270,7 +299,7 @@ def _render(ctx, v):
             bpy.ops.render.render(write_still=True, scene=scene.name)
     finally:
         scene.render.filepath = path
-    return Result(True, "已单独出线", {"file": str(file)})
+    return Result(True, f"已单独出线，存在 {file}", {"file": str(file)})
 
 
 def _paint(ctx, v):

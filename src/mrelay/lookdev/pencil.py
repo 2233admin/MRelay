@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import bpy
 
@@ -398,14 +399,9 @@ def _far_off(g, v, cam, place):
     """How much of the width and of the opacity is left at this distance."""
     if v["far"] <= v["near"]:
         return 1.0, 1.0
-    goal = cam["place"]
-    if v["measure"]:
-        goal = g.node(
-            "GeometryNodeObjectInfo",
-            {0: bpy.data.objects[v["measure"]]},
-            "Location",
-            transform_space="ORIGINAL",
-        )
+    goal, thing = cam["place"], bpy.data.objects.get(v["measure"])
+    if thing is not None:  # it may be gone since the set was made: then it is the camera again
+        goal = g.node("GeometryNodeObjectInfo", {0: thing}, "Location", transform_space="ORIGINAL")
     away = g.between(g.vec("DISTANCE", place, goal), v["near"], v["far"])
     return g.either(away, 1.0, v["far_width"]), g.either(away, 1.0, v["far_opacity"])
 
@@ -541,6 +537,10 @@ def _loose(g, v, cam, seed, index, dice, tangent):
     return g.vec("SCALE", across, g.math("MULTIPLY", swing, cam["pixel"]))
 
 
+# What a line set is made of, in the order it can be taken apart.
+MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections")
+
+
 def owned(scene):
     """The line sets of this scene: name -> settings, in the order they were made."""
     out = {}
@@ -560,7 +560,11 @@ def objects_of(scene, name=None):
 
 
 def remove(scene, name=None):
-    for obj in objects_of(scene, name):
+    _delete(objects_of(scene, name))
+
+
+def _delete(objects):
+    for obj in objects:
         data = obj.data
         inks = [m for m in data.materials if m]
         trees = {m.node_group for m in obj.modifiers if m.type == "NODES"} - {None}
@@ -626,8 +630,29 @@ def _draw(scene, v, source, only, without, tints, hidden):
 
 
 def rebuild(scene, sets, targets, chosen, tints):
-    """Draws all line sets again. `targets` and `chosen` map a set's name to its objects and materials."""
-    remove(scene)
+    """Draws all line sets again. `targets` and `chosen` map a set's name to its objects and materials.
+
+    The old ones go only when all the new ones are there; if one fails, nothing has changed.
+    """
+    old = objects_of(scene)
+    owners = [getattr(bpy.data, kind) for kind in MADE]
+    before = [set(owner) for owner in owners]
+    try:
+        _draw_all(scene, sets, targets, chosen, tints)
+    except Exception:
+        for owner, had in zip(owners, before, strict=True):
+            for item in set(owner) - had:
+                owner.remove(item)
+        raise
+    fresh = [(owner, item) for owner, had in zip(owners, before, strict=True) for item in set(owner) - had]
+    _delete(old)
+    for owner, item in fresh:  # named beside the old ones, they had to take a number
+        name = re.sub(r"\.\d{3}$", "", item.name)
+        if name not in owner:
+            item.name = name
+
+
+def _draw_all(scene, sets, targets, chosen, tints):
     named = {o for v in sets.values() if v["objects"] for o in targets[v["name"]]}
     taken = {m for mats in chosen.values() for m in mats}
     for v in sets.values():

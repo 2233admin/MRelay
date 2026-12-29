@@ -75,3 +75,10 @@ def test_says_what_is_missing():
         match.solve(SIZE, {"x": _box(true)["x"]}, (0, 0, 1, 1), "z", 2.0)
     with pytest.raises(ValueError, match="大于 0"):
         match.solve(SIZE, _box(true), (0, 0, 1, 1), "z", 0.0)
+
+
+def test_a_measured_edge_that_is_off_shows_in_the_misses():
+    true = _view()
+    x1, y1, x2, y2 = _edge(true, (0, 0, 0), (0, 0, 2))
+    _, left = match.solve(SIZE, _box(true), (x1, y1, x2 + 20, y2), "z", 2.0)
+    assert abs(left[:-1]).max() < 1e-3 and 5 < left[-1] < 25

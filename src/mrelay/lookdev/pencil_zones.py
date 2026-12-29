@@ -2,9 +2,10 @@
 """A material of flat zones of colour, with strokes drawn in the shade.
 
 After Pencil+ 4 Material and its Stroke map. The key light on a point becomes one number, 0 to 1; zones cut
-that number into flat colours. Strokes are laid on a grid in the picture that is pinned to the object, so they
-keep still on it when the camera moves. Behaviour follows the public manual (docs.psoft.co.jp), the nodes are
-our own. EEVEE only: Cycles has no nodes that run once per light.
+that number into flat colours. Strokes are laid on a grid in the picture whose middle is the origin of the
+object: they go where it goes, but are not painted on its surface. When the camera moves sideways or turns
+around it they slide a little over what lies before or behind the origin. Behaviour follows the public manual
+(docs.psoft.co.jp), the nodes are our own. EEVEE only: Cycles has no nodes that run once per light.
 """
 
 from __future__ import annotations

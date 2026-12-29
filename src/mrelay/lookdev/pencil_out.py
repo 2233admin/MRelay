@@ -119,6 +119,7 @@ def alone(scene, picks, kinds):
         change(scene.render, "film_transparent", True)
         change(scene.render, "use_compositing", False)
         change(scene.render, "use_sequencer", False)
+        saved.append((image, "color_depth", image.color_depth))  # another format may not have this depth
         change(image, "file_format", "PNG")
         change(image, "color_mode", "RGBA")
         for obj in scene.objects:

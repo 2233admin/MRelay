@@ -108,7 +108,8 @@ def solve(size, lines, measure, axis, length, origin=(0.0, 0.0, 0.0)):
     """lines: {"x": [(x1, y1, x2, y2), …], …}, edges by the axis they run along, for two axes or more.
 
     measure: an edge (x1, y1, x2, y2) that starts at `origin` and runs `length` along +axis, or against it
-    for "-x". The camera is taken to be upright. Returns the view and the misses in pixels.
+    for "-x". The camera is taken to be upright. Returns the view and the misses in
+    pixels, one for each end of an edge and the last for the far end of the measured edge.
     Half a turn about the vertical leaves every line where it is, so draw the edges from - to +: that tells
     the front from the back.
     """
@@ -140,7 +141,7 @@ def solve(size, lines, measure, axis, length, origin=(0.0, 0.0, 0.0)):
             score = float(left @ left + (ends**2).sum())
             score += _backwards(turn, focal, size, lines, axis[-1])  # only decides between equals
             if best is None or score < best[0]:
-                best = score, view, left
+                best = score, view, np.append(left, np.hypot(*ends.T).max())
     if best is None:
         raise ValueError("这些边对不出相机，检查每条边归的方向和已知长度的两端")
     return best[1], best[2]

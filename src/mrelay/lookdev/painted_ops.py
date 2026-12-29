@@ -8,7 +8,7 @@ import math
 import bpy
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import painted, painted_meadow, toon, toon_ops
+from . import painted, painted_meadow, pencil_ops, toon, toon_ops
 
 
 def _colors(text, kind):
@@ -41,6 +41,7 @@ def _surface(ctx, v):
                 if mat and mat.get(painted.KIND):
                     toon_ops._put_back(obj, index, mat.get(painted.SOURCE))
                     count += 1
+        pencil_ops.refresh(ctx)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
     if painted.sun_of(scene) is None:
@@ -69,6 +70,7 @@ def _surface(ctx, v):
                 if source is not None:
                     mine[painted.SOURCE] = source
             toon_ops._show(obj, index, made[source])
+    pencil_ops.refresh(ctx)
     return Result(True, f"{len(objects)} 个物体画成{v['kind']}", {"material": mat.name})
 
 

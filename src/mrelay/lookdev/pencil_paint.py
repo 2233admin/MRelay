@@ -181,25 +181,34 @@ def _node(tree):
     return next((n for n in tree.nodes if n.type == "GROUP" and n.get(NAME)), None) if tree else None
 
 
+def _untouched(tree, paper):
+    """The compositing `lay` made, with nothing added to it since."""
+    kinds = sorted(n.type for n in tree.nodes if n != paper)
+    if not tree.get(NAME) or kinds != ["GROUP_OUTPUT", "R_LAYERS"] or len(tree.links) != 2:
+        return False
+    return [link.from_node.type for link in paper.inputs[0].links] == ["R_LAYERS"]
+
+
 def remove(scene):
     """Takes the paper out and leaves the rest of the compositing as it was."""
     tree = scene.compositing_node_group
     node = _node(tree)
     if node is None:
         return False
-    inner, whole = node.node_tree, tree.get(NAME)
-    if whole:  # there was no compositing before
+    inner = node.node_tree
+    if _untouched(tree, node):  # there was no compositing before
         scene.compositing_node_group = None
         if not tree.users:
             bpy.data.node_groups.remove(tree)
     else:
-        source, targets = (
-            node.inputs[0].links[0].from_socket,
-            [link.to_socket for link in node.outputs[0].links],
-        )
-        for target in targets:
-            tree.links.new(source, target)
+        sources = [link.from_socket for link in node.inputs[0].links]  # none if it was taken out of use
+        targets = [link.to_socket for link in node.outputs[0].links]
+        for source in sources:
+            for target in targets:
+                tree.links.new(source, target)
         tree.nodes.remove(node)
+        if NAME in tree:  # somebody has built on it: theirs from now on
+            del tree[NAME]
     if not inner.users:
         bpy.data.node_groups.remove(inner)
     return True
