@@ -1,12 +1,58 @@
 # MRelay
 
-让 Agent 在 Blender 5.3 里建模、布光、出图和交付资产的管线。
+让 Agent 在 Blender 5.3 里建模、布光、出图和交付资产的管线。人说要什么，Agent 动手做，工具负责量尺寸、查错误、存版本。
+
+| 手机（光滑塑料、玻璃、毛绒） | 井盖（铸铁浮雕、积水、石板） |
+|---|---|
+| ![手机](evals/lookdev/phone.webp) | ![井盖](evals/lookdev/manhole.webp) |
+
+两张都由仓库里的脚本从零搭建，用 EEVEE 和 Blender 合成器出图，没有人工修图，一条命令就能重出。
 
 - **工作台**：原版 InfHeartOS 界面（GPL-3.0-only，整体移植），人在里面对话、审批和看结果。
 - **制作后端**：建模管线、网格验收、参考图比对、制作计划与 Rust 批量建模，在工作台的 Agent 对话里调用。
 - **操作层**：通过 MCP 供 Claude Code 等外部 Agent 调用，可在无界面的 Blender 里运行。
 
 默认离线，每次外发先确认并留记录。
+
+## 模型更新以后，它还有什么用
+
+模型会越来越会画、会写脚本，但下面这些事不会因为模型变强就消失，MRelay 只做这一类：
+
+- **尺子**：成品合不合格由程序量，不听模型自己说。网格有没有破洞、布线对不对、渲染比上一版差在哪，都有数字和位置。
+- **标准件**：素体、头型、配方、材质和基准场景能重复使用，今天做的角色明天换个模型接着做。
+- **手**：每个操作有固定的参数和结果，能撤销，能重放，同样的输入得到同样的画面。
+- **交付**：FBX、USD、GLB、DNA、分层 PSD 和 EXR，下游软件认的是格式。
+- **安全**：审批、检查点、出网白名单和记录。Agent 越能干，越需要这些。
+
+加新功能前先问一句：模型强十倍，这个还需要吗？只是替模型想步骤的，不做成功能，写进技能说明，随时能删。工具有没有用靠消融说话：同一件事，有工具做一遍，没工具做一遍，见 [evals/ablation](evals/ablation/README.md)。
+
+## 能做什么
+
+| 方面 | 能力 | 主要操作 |
+|---|---|---|
+| 看图 | 从参考图反推相机，把平面摊平描线，比出渲染差在哪 | `lookdev.picture_camera` `picture_flatten` `picture_compare` |
+| 建模 | 分步建模，每步检查；布尔、阵列、散布、对齐 | `model.step` `model.gate` `geometry.*` |
+| 角色 | 素体、头、头发、衣服、绑定；对照原画检查 | `character.*` |
+| 程序化 | 带参数的配方，一次出一批 | `recipe.build` `recipe.variants` |
+| 渲染 | 三渲二两套风格（带真实光照的、赛璐璐的）、描边、动画电影画面 | `lookdev.toon_apply` `toon_film` |
+| 贴图 | 无缝贴图、环境全景、浮雕网格 | `lookdev.make_texture` `make_environment` `relief_mesh` |
+| 镜头 | 相机、景深、切镜、出视频 | `shots.*` |
+| 交付 | 跨软件格式，附检查报告 | `delivery.*` |
+
+共约 300 个操作，28 个技能说明。
+
+**现在还做不到的**：通用关键帧动画（转头、表情、变焦）；没有主光的室内的卡通打光；雾；把积水这类画面效果只给某一个物体。进度见 [issue 76](https://github.com/2233admin/MRelay/issues/76)。
+
+## 自带的资产
+
+| 资产 | 数量 | 用途 |
+|---|---|---|
+| 体型 | 7 种 | 女孩、男孩、小孩，和 6、7 头身的少女、少年、成女、成男 |
+| 头型、长发、素体 | 各 1 | 角色的起点 |
+| 配方 | 3 个 | 台灯、人偶、穿裙装的 Q 版角色 |
+| 渲染基准 | 2 个场景 | 改了渲染以后，自动查有没有变坏 |
+
+每一件的来历、许可、参数和用法见 [docs/资产.md](docs/资产.md)。别人的模型和参考图不进仓库。
 
 ## 安装
 
@@ -78,6 +124,7 @@ blender --enable-event-simulate --python tools/headless.py -- --project <目录>
 - [架构与安全规则](docs/架构.md)
 - [功能清单与出网审计](docs/功能完整性对照.md)（明细见 `docs/inventory/`）
 - [设计规范](docs/设计规范.md)
+- [自带的资产](docs/资产.md)
 - 原版文件出处：`docs/provenance/原包文件索引.csv`
 
 ## 开发
@@ -87,7 +134,10 @@ uv run --python 3.13 --with numpy --with pytest --with pytest-timeout pytest    
 python -m pytest tests/blender                                                          # 需要 bpy 5.3 和 OpenImageIO
 python tests/native/test_pipeline_tool.py                                               # 制作后端，每个脚本单独运行
 uvx ruff check . && uvx ruff format --check .
+python evals/lookdev/run.py all --out D:/tmp/look --check                               # 渲染有没有变坏，约 2 分钟，需要 bpy 5.3
 ```
+
+改了材质、灯光或画面效果，先跑最后一条。没过会说是哪一块的颜色或细节变了；变化是有意的，就用 `--accept` 存成新基准，和代码一起提交。
 
 绑定按 MetaHuman 的标准做，见 [绑定规范](docs/绑定规范.md)。绑好的角色可以交付成 FBX、USD、GLB 和 DNA。DNA 读写和表情求解来自 Epic Games 的 [OpenRigLogic](https://github.com/EpicGames/OpenRigLogic)（MIT），感谢开源。
 
