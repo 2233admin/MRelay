@@ -8,7 +8,7 @@ blender -b --python tools/scene_cast.py -- scene_toon.blend --cast figure.blend 
 the floor is found by looking down from the height of a room. The figure then
 - takes its shade from the scene's baked light, where it stands and the way each part faces;
 - has a key light of its own: the colour and strength of the light at that spot, on nobody else, and not
-  stopped by the roof;
+  stopped by the roof. Shines and eyes go by its strength;
 - is lit by the lamps whose range it stands in, as the furniture is;
 - darkens the floor under its feet.
 
@@ -35,8 +35,11 @@ SHADE = "场景的光"
 UNDER = "脚下阴影"
 CALM = {"skin": 0.5, "face": 0.5}  # how much of the light's colour skin loses: all of it looks ill
 ASIDE = range(-39, 40, 13)  # further round and half the face is black
-KEY = 1.5  # the key light over the light of the room
-DIMMEST = 0.12  # in the darkest corner a figure can still be read
+LIFT = 0.4  # the eye gets used to a dim room: a tenth of the light shows as 0.4
+DIMMEST = 0.35  # in the darkest corner a figure can still be read
+BOUNCE = 0.3  # what floor and walls throw back into the shade, of the key light
+# Drawn on at full strength whatever the key light is, or mixed towards the bare paint.
+SHINES = ("Rim", "Hair Ring", "Edge Light", "Strand Shine", "Edge Glow", "Scatter")
 
 
 # ---- the light of a place
@@ -67,7 +70,7 @@ class Baked:
 
 
 def lamp_light(lamps, place, facing):
-    """What the scene's lamps put on a surface there, walls in between not asked. White paint shows as 1."""
+    """What the scene's lamps put on a surface there, walls in between not asked. 1 shows paint as it is."""
     total = np.zeros(3)
     for lamp in lamps:
         toward = np.asarray(lamp["place"], float) - place
@@ -84,18 +87,41 @@ def lamp_light(lamps, place, facing):
     return total
 
 
+def _open(place, lamp):
+    """Whether nothing solid stands between a place and a lamp. The lamp's own shade does not count."""
+    scene, graph = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
+    start, end = Vector(place), Vector(lamp["place"])
+    for _ in range(12):
+        way = end - start
+        if way.length < 0.4:
+            return True
+        hit, spot, _, _, obj, _ = scene.ray_cast(graph, start, way.normalized(), distance=way.length - 0.4)
+        if not hit:
+            return True
+        if obj.get("unity_kind") == "surface" and obj.visible_shadow:
+            return False
+        start = spot + way.normalized() * 1e-3
+    return True
+
+
 def key_light(light, front):
-    """Direction, colour and strength of the key light: from the brightest side, but never from behind."""
+    """Direction and colour of the key light, its strength in the colour: toon paint asks for nothing else.
+
+    It takes the colour of the strongest light from any side or above, but it never stands behind the figure.
+    """
     front = Vector((front[0], front[1], 0)).normalized()
+    weight = np.array((0.2126, 0.7152, 0.0722))
     ways = [Quaternion((0, 0, 1), math.radians(a)) @ front for a in ASIDE]
-    seen = np.array([light(w) for w in ways])
-    grey = seen @ (0.2126, 0.7152, 0.0722)
-    # In even light the classic place, 25 degrees aside, wins.
+    ways = [(way + Vector((0, 0, 0.45))).normalized() for way in ways]
+    # In even light the classic place, 26 degrees aside, wins.
     liking = [1 - 0.15 * abs(abs(a) - 26) / 39 for a in ASIDE]
-    best = int(np.argmax(grey * liking + 1e-6 * np.array(liking)))
-    color = seen[best] / max(seen[best].max(), 1e-6) if seen[best].max() > 1e-6 else np.ones(3)
-    way = (ways[best] + Vector((0, 0, 0.45))).normalized()
-    return way, tuple(0.25 + 0.75 * color), max(float(grey[best]), DIMMEST)
+    best = int(np.argmax([(light(w) @ weight + 1e-6) * k for w, k in zip(ways, liking, strict=True)]))
+    round_ = [Quaternion((0, 0, 1), math.radians(a)) @ front for a in range(0, 360, 30)]
+    round_ = [(w + Vector((0, 0, z))).normalized() for w in round_ for z in (0.0, 0.6, 1.7)]
+    seen = max((light(w) for w in [*ways, *round_, Vector((0, 0, 1))]), key=lambda c: c @ weight)
+    level = float(seen @ weight)
+    hue = seen / seen.max() if level > 1e-6 else np.ones(3)
+    return ways[best], (0.2 + 0.8 * hue) * min(max(level**LIFT, DIMMEST), 1.0)
 
 
 # ---- one figure
@@ -115,8 +141,12 @@ def _floor(x, y, top=2.5):
     raise SystemExit(f"{x},{y} 下面没有地面，请写成 x,y,z")
 
 
-def _shade(mat, baked, front):
-    """The shade of a toon material asks the scene's baked light instead of the world it was made in."""
+def _shade(mat, baked, front, key):
+    """Everything in a toon material that does not ask the lamps is put in the light of the place.
+
+    The shade asks the scene's baked light and what the key light throws back; drawn shines and paint that
+    is never shaded, as eyes are, go by the strength of the key light.
+    """
     core = unity_build._core(mat)
     if core is None:
         return
@@ -135,8 +165,21 @@ def _shade(mat, baked, front):
         hue.inputs["Saturation"].default_value = 1 - CALM[part]
         tree.links.new(light, hue.inputs["Color"])
         light = hue.outputs[0]
-    tree.links.new(n.vector("MAXIMUM", light, (DIMMEST / 2,) * 3), socket)
+    tree.links.new(n.vector("ADD", light, tuple(BOUNCE * key)), socket)
     core.inputs["World Tint"].default_value = 1.0
+    strength = float(key.max())
+    for name in SHINES:
+        if name in core.inputs and not core.inputs[name].is_linked:
+            core.inputs[name].default_value *= strength
+    share = np.ones(3)
+    if core.inputs["Flat"].default_value > 0.5:
+        share = 0.3 * strength + 0.7 * key
+    elif part in CALM:  # firelight suits skin; under green or blue light it keeps its red
+        share[0] = strength / key[0]
+    if (share != 1).any():
+        paint = core.inputs["Base Color"]
+        given = paint.links[0].from_socket if paint.is_linked else tuple(paint.default_value)[:3]
+        tree.links.new(n.vector("MULTIPLY", given, tuple(share)), paint)
 
 
 def _part_key():
@@ -148,6 +191,12 @@ def _part_key():
 def _read_lamps(folder):
     file = folder / "scene.json"
     return json.loads(file.read_text(encoding="utf-8"))["lights"] if file.exists() else []
+
+
+def _inside(lamp, place):
+    return "box" not in lamp or unity_build.reached(
+        np.asarray(lamp["box"]), np.array([place]) - np.asarray(lamp["place"])
+    )
 
 
 def _lamps(objects, lamps):
@@ -225,22 +274,19 @@ def cast(file, spot, turn, folder):
     baked = bpy.data.node_groups.get(unity_build.BAKED)
     grid = folder / "baked.npz"
     grid = Baked(grid) if grid.exists() else None
-    lamps = [
-        lamp
-        for lamp in _read_lamps(folder)
-        if "box" not in lamp
-        or unity_build.reached(np.asarray(lamp["box"]), np.array([chest]) - np.asarray(lamp["place"]))
-    ]
+    lamps = _read_lamps(folder)
+    spots = [rig.matrix_world @ Vector((0, 0, z)) for z in (0.7, 1.2, 1.5)]
+    reach = [[lamp for lamp in lamps if _inside(lamp, spot_) and _open(spot_, lamp)] for spot_ in spots]
 
     def light(facing):
         still = grid.at(chest, facing) if grid else np.full(3, 0.5)
-        # The lamps light the figure themselves: the key takes their colour and side, and half their strength.
-        return still + 0.5 * lamp_light(lamps, np.array(chest), np.array(facing))
+        fresh = [lamp_light(r, np.array(p), np.array(facing)) for r, p in zip(reach, spots, strict=True)]
+        return still + np.mean(fresh, axis=0)
 
-    way, color, strength = key_light(light, front)
+    way, color = key_light(light, front)
     if baked:
         for mat in {s.material for o in objects for s in o.material_slots if s.material}:
-            _shade(mat, baked, front)
+            _shade(mat, baked, front, color)
 
     # The key light came along with the materials that ask for it, but stands in no scene yet.
     suns = _suns(objects)
@@ -250,16 +296,16 @@ def cast(file, spot, turn, folder):
         sun.hide_render = sun.hide_viewport = False
         sun.matrix_world = way.to_track_quat("Z", "Y").to_matrix().to_4x4()
         sun.location = chest + way * 3
-        sun.data.color, sun.data.energy = color, math.pi * strength * KEY
+        sun.data.color, sun.data.energy = color, math.pi
         own = bpy.data.collections.new(f"{shelf.name} 的光")
         for obj in objects:
             own.objects.link(obj)
         sun.light_linking.receiver_collection = own
         sun.light_linking.blocker_collection = own
-    count = _lamps(objects, _read_lamps(folder))
+    count = _lamps(objects, lamps)
     _under(rig, objects, floor, shelf)
     bpy.context.view_layer.update()
-    return shelf, {"floor": floor, "key": strength, "color": color, "lamps": count, "suns": len(suns)}
+    return shelf, {"floor": floor, "color": color, "lamps": count, "suns": len(suns)}
 
 
 def _suns(objects):
@@ -312,7 +358,7 @@ def main():
     for file, spot, turn in args.cast:
         shelf, found = cast(Path(file).resolve(), place(spot), float(turn), folder)
         tint = "/".join(f"{c:.2f}" for c in found["color"])
-        key = f"主光 {found['key']:.2f}（{tint}）"
+        key = f"主光 {tint}"
         print(f"{shelf.name}：地面 {found['floor']:.2f}，{key}，{found['lamps']} 盏场景灯照到")
     bpy.ops.wm.save_as_mainfile(filepath=str(args.save.resolve()), compress=True)
     for name, eye, target in args.shot:

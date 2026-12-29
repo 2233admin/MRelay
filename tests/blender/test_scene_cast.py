@@ -51,6 +51,10 @@ def _core(obj):
     return tool.unity_build._core(obj.material_slots[0].material)
 
 
+def _is_toon(obj):
+    return obj.type == "MESH" and _core(obj) is not None
+
+
 def test_a_figure_stands_on_the_floor_in_the_light_of_the_place(stage):
     folder, file = stage
     walls = [o for o in bpy.context.scene.objects if o.type == "MESH"]
@@ -96,13 +100,51 @@ def test_the_light_read_here_is_the_light_the_nodes_draw(folder):
     assert baked.at((0, 0, 0), (0, -1, 0)) == pytest.approx((0.5, 0.5, 0.5))
 
 
-def test_the_key_comes_from_the_bright_side_and_never_from_behind():
-    front = (0, -1, 0)
-    way, color, _ = tool.key_light(lambda w: np.array((1, 0.5, 0.5)) * max(w[0], 0), front)
-    assert way.x > 0.5 and way.y < 0 and way.z > 0 and color[0] == 1 and color[1] < 1
-    way, _, _ = tool.key_light(lambda w: np.ones(3) * max(w[1], 0), front)  # all light from behind
-    assert way.y < 0
-    assert tool.key_light(lambda w: np.zeros(3), front)[2] == tool.DIMMEST > 0
+def test_the_key_takes_the_colour_of_the_strongest_light_but_never_stands_behind():
+    front, warm = (0, -1, 0), np.array((1, 0.5, 0.25))
+    way, color = tool.key_light(lambda w: warm * max(w[0], 0), front)
+    assert way.x > 0.5 and way.y < 0 and way.z > 0
+    assert color[0] > color[1] > color[2] and color.max() <= 1
+    way, behind = tool.key_light(lambda w: warm * max(w[1], 0), front)
+    assert way.y < 0 and behind[0] > 1.5 * behind[2]  # all light from behind: its colour still tells
+    above = tool.key_light(lambda w: warm * (w[2] > 0.9), front)[1]
+    assert above[0] > 1.5 * above[2]
+    dim, dark = (tool.key_light(lambda w, k=k: warm * k, front)[1].max() for k in (0.2, 0))
+    assert color.max() > dim > dark == pytest.approx(tool.DIMMEST)
+
+
+def test_strength_of_the_place_reaches_paint_eyes_and_shines(stage):
+    """The core asks the key light for its colour alone: a strength set anywhere else would do nothing."""
+    folder, file = stage
+    seen = []
+    for level in (0.02, 1.0):
+        cells = np.zeros((3, 2, 2, 2, 4), np.float16)
+        cells[..., 3] = np.array((0.5, 1, 0.5)).reshape(3, 1, 1, 1) * level
+        np.savez(
+            folder / "baked.npz", light=cells, start=np.full(3, -50.0), inverse=np.full(3, 0.01), gain=1.0
+        )
+        shelf, found = tool.cast(file, (30, 0, 2), 0, folder)
+        sun = next(o for o in shelf.objects if o.type == "LIGHT")
+        assert tuple(sun.data.color) == pytest.approx(tuple(found["color"]))
+        rims = [_core(o).inputs["Rim"].default_value for o in shelf.objects if _is_toon(o)]
+        face = next(o for o in shelf.objects if o.type == "MESH" and "顏" in o.name)
+        share = _core(face).inputs["Base Color"].links[0].from_node.inputs[1].default_value
+        assert share[0] > share[1] == 1  # green light: skin keeps its red
+        seen.append((max(sun.data.color), max(rims)))  # a face has none
+    assert seen[0][0] < 0.5 < seen[1][0]
+    assert seen[0][1] / seen[1][1] == pytest.approx(seen[0][0] / seen[1][0], rel=0.01)
+
+
+def test_a_wall_stops_a_lamp(stage):
+    lamp = {"place": [30, 0, 3]}
+    assert tool._open((30, 0, 1), lamp)
+    bpy.ops.mesh.primitive_plane_add(size=2, location=(30, 0, 2))
+    wall = bpy.context.object
+    wall["unity_kind"] = "surface"
+    bpy.context.view_layer.update()
+    assert not tool._open((30, 0, 1), lamp)
+    wall["unity_kind"] = "effect"  # a flame or a beam
+    assert tool._open((30, 0, 1), lamp)
 
 
 def test_a_lamp_falls_off_and_keeps_to_its_reach_and_cone():
