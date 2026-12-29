@@ -11,6 +11,7 @@ import bpy
 
 NAME = "MRelay · 勾线"
 SOURCE = "MRelay · 勾线来源"
+OWN = "mrelay_values"  # marks the object and holds the settings it was drawn with
 KINDS = ("use_contour", "use_crease", "use_intersection", "use_material", "use_edge_mark", "use_loose")
 # Layer, share of the line width, what it draws, and whether it is the inside of the silhouette.
 PENS = (
@@ -21,19 +22,24 @@ PENS = (
 HIDDEN = ("隐藏线", 0.35, ("use_contour", "use_crease", "use_intersection"), None)
 
 
-def remove():
-    obj = bpy.data.objects.get(NAME)
+def find(scene):
+    """The drawn lines of this scene; None when it has none."""
+    return next((o for o in scene.objects if o.type == "GREASEPENCIL" and OWN in o), None)
+
+
+def remove(scene):
+    obj = find(scene)
     if obj is not None:
         data, inks = obj.data, [m for m in obj.data.materials if m]
+        groups = {m.source_collection for m in obj.modifiers if m.type == "LINEART"} - {None}
         bpy.data.objects.remove(obj)
+        for group in groups:
+            bpy.data.collections.remove(group)
         if not data.users:
             bpy.data.grease_pencils.remove(data)
         for ink in inks:
             if not ink.users:
                 bpy.data.materials.remove(ink)
-    group = bpy.data.collections.get(SOURCE)
-    if group is not None:
-        bpy.data.collections.remove(group)
 
 
 def _trace(obj, pen, group, ink, width, crease):
@@ -80,7 +86,7 @@ def _shape_strokes(obj, width, taper, wobble, overshoot):
 
 def draw(scene, objects, width, color, *, crease, taper, wobble, overshoot, hidden):
     """Replaces the drawn lines of the scene by lines round these objects. Width in metres."""
-    remove()
+    remove(scene)
     # A collection of its own that no scene shows: it only tells Line Art whom to trace.
     group = bpy.data.collections.new(SOURCE)
     for obj in objects:

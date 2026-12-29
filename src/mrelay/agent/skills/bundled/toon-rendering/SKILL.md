@@ -17,7 +17,7 @@ metadata:
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
    - 眼睛、眉毛要是单独的物体，它们不描边。
 3. `lookdev.toon_light`：角色正面朝 -Y。主光放斜前上方；`from_light` 可照抄已有的灯。之后直接转这盏灯，材质会跟着变。
-4. `lookdev.toon_outline`：调描边，不动材质参数。
+4. `lookdev.toon_outline`：调描边，不动材质参数。整个角色选中也可以，眼睛和眉毛会自动跳过。
    - `width` 是占角色总高的千分比；`taper` 让发梢、指尖收细；`light` 让受光面细、背光面粗；`distance` 让镜头拉远拉近时画面上的粗细不变（角色特写和全身来回切时开到 1）。
    - `paint=true` 建顶点组“描边粗细”，用户在权重绘制里画：1 全宽，0 没有线。嘴角、鼻底、关节这些要断线的地方用它。
    - 出成片用 `lookdev.toon_lines` 代替描边壳：外轮廓、内轮廓、结构线各一支笔，两端有笔压；`hidden=true` 画隐藏线，`wobble` 手抖，`overshoot` 出头。它按相机算，先摆好相机；每帧重算，预览动画时用描边壳更快。
@@ -48,7 +48,9 @@ metadata:
 
 对方软件要自己给 `shadow`（0 为阴影里，1 为照亮）、`light_direction` 、`fill_light`（其他灯照到表面的总和）、`occlusion`（1 为没有遮挡）和 `rim_line`（等宽边光的遮罩），并自己做描边和毛发。天使环的锯齿用的是 MaterialX 自带噪声，边缘形状和 Blender 略有不同。
 
-返回的 `not_exported` 列出由程序节点驱动的输入，这些要先烘焙成贴图再导出。
+返回的 `not_exported` 列出没有带出的输入。底色、法线、金属度、粗糙度可以先烘焙成贴图再导出；自发光（`Emission`）和透明（`Alpha`）接了节点就带不出去，烘焙也没用，要在对方软件里重接。
+
+返回的 `split` 列出用了多个材质的物体。MaterialX 里按“/物体/材质”指定，对方软件的模型要有同名的面组，没有就手动指定；Blender 里用 look.json 还原不受影响。
 
 `lookdev.toon_import`（`file` 指向 **look.json**）按物体名在 Blender 里还原。
 

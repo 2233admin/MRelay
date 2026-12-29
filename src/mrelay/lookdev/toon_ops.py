@@ -23,6 +23,8 @@ OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
 SOURCE, PART, NODE = "mrelay_npr_source", "mrelay_npr_part", "MRelay NPR"
 SAVED = "mrelay_npr_saved"
+OWN = "mrelay_npr_own"
+COMPOSITED = "mrelay_npr_composited"  # was the compositor on before toon_post
 STYLE = "mrelay_npr_style"
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
@@ -44,6 +46,11 @@ def _targets(ctx, names: str, types=("MESH",)):
     if not found:
         raise ValueError("请选中网格物体，或在 objects 里写物体名")
     return found
+
+
+def _materials(obj):
+    """What each slot really shows: a slot can be linked to the object instead of its mesh."""
+    return [slot.material for slot in obj.material_slots]
 
 
 def npr_node(mat):
@@ -246,7 +253,7 @@ def _outline_width(scene, objects, share):
 def _add_outline(scene, obj, width, color=None, **style):
     """style: taper, light and distance; `reference` is the camera distance the width is meant for."""
     if color is None:
-        core = next(filter(None, map(npr_node, obj.data.materials)))
+        core = next(filter(None, map(npr_node, _materials(obj))))
         base = core.inputs["Base Color"]
         tint = (0.35, 0.28, 0.3) if base.is_linked else tuple(base.default_value)[:3]
         color = (*(c * k for c, k in zip(tint, (0.2, 0.14, 0.17), strict=True)), 1.0)
@@ -272,32 +279,38 @@ def _outline(ctx, v):
     objects = _npr_objects(ctx, v["objects"])
     color = toon.linear(v["color"]) if v["color"] else None
     width = _outline_width(ctx.scene, objects, v["width"])
-    for obj in objects:
+    drawn = [o for o in objects if not _is_drawn(o)]
+    for obj in drawn:
         _strip_outline(obj)
         if v["paint"] and toon_nodes.WEIGHT not in obj.vertex_groups:
             group = obj.vertex_groups.new(name=toon_nodes.WEIGHT)
             group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
         if width > 0:
             _add_outline(ctx.scene, obj, width, color, **{k: v[k] for k in LINE})
-    message = f"{len(objects)} 个物体的描边已更新"
+    message = f"{len(drawn)} 个物体的描边已更新"
+    if len(drawn) < len(objects):
+        message += f"；眼睛和眉毛不描边，跳过 {len(objects) - len(drawn)} 个"
     if v["paint"]:
         message += f"；在权重绘制里画顶点组“{toon_nodes.WEIGHT}”，1 为全宽，0 为没有线"
-    return Result(True, message, {"objects": [o.name for o in objects], "width": width})
+    return Result(True, message, {"objects": [o.name for o in drawn], "width": width})
+
+
+def _is_drawn(obj):
+    """Eyes and brows are drawn already: lines round every layer of an eye only clutter it."""
+    return {m[PART] for m in _materials(obj) if npr_node(m)} <= toon.NO_OUTLINE
 
 
 def _all_toon(scene, types=("MESH",)):
-    return [o for o in scene.objects if o.type in types and any(npr_node(m) for m in o.data.materials)]
-
-
-def _with_lines(scene):
-    """Eyes and brows are drawn already: lines round every layer of an eye only clutter it."""
-    parts = {o: {m[PART] for m in o.data.materials if npr_node(m)} for o in _all_toon(scene)}
-    return [o for o, found in parts.items() if not found <= toon.NO_OUTLINE]
+    return [o for o in scene.objects if o.type in types and any(npr_node(m) for m in _materials(o))]
 
 
 def _draw_lines(ctx, v):
     scene = ctx.scene
-    objects = _targets(ctx, v["objects"]) if v["objects"].strip() else _with_lines(scene)
+    objects = (
+        _targets(ctx, v["objects"])
+        if v["objects"].strip()
+        else [o for o in _all_toon(scene) if not _is_drawn(o)]
+    )
     if not objects:
         raise ValueError("场景里没有卡通材质的网格，请先运行 lookdev.toon_apply 或写 objects")
     if scene.camera is None:
@@ -307,7 +320,7 @@ def _draw_lines(ctx, v):
         _strip_outline(obj)
     style = {k: v[k] for k in ("crease", "taper", "wobble", "overshoot", "hidden")}
     line = toon_lines.draw(scene, objects, width, toon.linear(v["color"]), **style)
-    line["mrelay_values"] = json.dumps(v | {"objects": ",".join(o.name for o in objects)})
+    line[toon_lines.OWN] = json.dumps(v | {"objects": ",".join(o.name for o in objects)})
     return Result(
         True, f"{len(objects)} 个物体已勾线，原来的描边壳已去掉", {"line": line.name, "width": width}
     )
@@ -318,6 +331,10 @@ def _look_at_sun(sun, azimuth, elevation):
         (np.sin(azimuth) * np.cos(elevation), -np.cos(azimuth) * np.cos(elevation), np.sin(elevation))
     )
     sun.matrix_world = Matrix.LocRotScale(aim * 5, aim.to_track_quat("Z", "Y"), None)
+
+
+def _own_world(world):
+    return world is not None and (OWN in world or world.name == WORLD)
 
 
 def _save_scene(scene):
@@ -357,7 +374,10 @@ def _light(ctx, v):
     if v["background"]:
         color = toon.linear(v["background"])
         _save_scene(scene)
-        world = bpy.data.worlds.get(WORLD) or bpy.data.worlds.new(WORLD)
+        world = scene.world
+        if not _own_world(world) or world.users > 1:  # another scene keeps its background
+            world = bpy.data.worlds.new(WORLD)
+            world[OWN] = True
         tree = world.node_tree
         tree.nodes.clear()
         back = tree.nodes.new("ShaderNodeBackground")
@@ -392,18 +412,31 @@ def _part_of(obj, source, asked):
     return part or "cloth", part is not None
 
 
-def _toon_slot(obj, index, part, style, made, head, height):
+def _used_by_others(mat, objects):
+    """Whether an object outside these shows the material. One on the same mesh shares the slot anyway."""
+    meshes = {o.data for o in objects}
+    return any(
+        slot.material == mat and not (slot.link == "DATA" and o.data in meshes)
+        for o in bpy.data.objects
+        if o.type in SHAPES and o not in objects
+        for slot in o.material_slots
+    )
+
+
+def _toon_slot(obj, index, part, style, made, head, height, all_):
     """Puts the toon material on one slot. Returns the name of a source whose base colour was unreadable."""
-    current, unread = obj.data.materials[index], None
-    if npr_node(current):
-        mat = current
-    else:
-        # A head centre belongs to one object, so faces and hair do not share.
-        key = (current, part, obj if part in ("face", "hair") else None)
-        if key not in made:
+    current, unread = obj.material_slots[index].material, None
+    # A head centre belongs to one object, so faces and hair do not share.
+    key = (current, part, obj if part in ("face", "hair") else None)
+    if key not in made:
+        if npr_node(current):
+            made[key] = (
+                current.copy() if current in made.values() or _used_by_others(current, all_) else current
+            )
+        else:
             made[key], known = _convert(current, part)
             unread = None if known else current.name
-        mat = made[key]
+    mat = made[key]
     _preset(mat, part, style)
     core = npr_node(mat)
     core.inputs["Rim Reach"].default_value = height * 0.003
@@ -412,7 +445,7 @@ def _toon_slot(obj, index, part, style, made, head, height):
         npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
     elif part == "hair":
         npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
-    obj.data.materials[index] = mat
+    obj.material_slots[index].material = mat
     return unread
 
 
@@ -432,12 +465,12 @@ def _apply(ctx, v):
         if not obj.data.materials:
             obj.data.materials.append(None)
         parts = report[obj.name] = []
-        for index, current in enumerate(list(obj.data.materials)):
+        for index, current in enumerate(_materials(obj)):
             source = current.get(SOURCE) if npr_node(current) else current
             part, told = _part_of(obj, source, v["part"])
             if not told:
                 guessed.append(f"{obj.name}[{index}]")
-            unread = _toon_slot(obj, index, part, v["style"], made, head, height)
+            unread = _toon_slot(obj, index, part, v["style"], made, head, height, objects)
             if unread:
                 unknown.append(unread)
             parts.append(part)
@@ -471,17 +504,24 @@ def _node_modifier(obj, group, **values):
 def _npr_objects(ctx, names, types=("MESH",)):
     objects = _targets(ctx, names, types)
     for obj in objects:
-        if not any(npr_node(m) for m in obj.data.materials):
+        if not any(npr_node(m) for m in _materials(obj)):
             raise ValueError(f"{obj.name} 还没有卡通材质，先运行 lookdev.toon_apply")
     return objects
 
 
 def _set_input(objects, name, value):
+    """Sets one input on these objects only: a material others show too is copied first."""
+    copies = {}
     for obj in objects:
-        for mat in obj.data.materials:
+        for slot in obj.material_slots:
+            mat = slot.material
             core = npr_node(mat)
-            if core:
-                core.inputs[name].default_value = value
+            if core is None or abs(core.inputs[name].default_value - value) < 1e-6:
+                continue
+            if mat not in copies:
+                copies[mat] = mat.copy() if _used_by_others(mat, objects) else mat
+            slot.material = copies[mat]
+            npr_node(copies[mat]).inputs[name].default_value = value
 
 
 def _through(ctx, v):
@@ -515,16 +555,37 @@ def _fur(ctx, v):
     return Result(True, f"{len(objects)} 个物体加了 8 层毛发壳", {"objects": [o.name for o in objects]})
 
 
+def _is_post(group):
+    return group is not None and "mrelay_values" in group
+
+
+def _drop_post(scene):
+    """Back to the compositor the scene had before toon_post. One of the user's own is left alone."""
+    group = scene.compositing_node_group
+    if _is_post(group):
+        scene.compositing_node_group = scene.get("mrelay_npr_compositor")
+        scene.render.use_compositing = scene.get(COMPOSITED, scene.render.use_compositing)
+        if not group.users:
+            bpy.data.node_groups.remove(group)
+    for key in ("mrelay_npr_compositor", COMPOSITED):
+        if key in scene:
+            del scene[key]
+
+
 def _post(ctx, v):
     scene = ctx.scene
     current = scene.compositing_node_group
-    if current is not None and current.name != toon_nodes.POST:
-        current.use_fake_user = True
-        scene["mrelay_npr_compositor"] = current
+    if not _is_post(current):
+        scene[COMPOSITED] = scene.render.use_compositing
+        if current is not None:
+            current.use_fake_user = True
+            scene["mrelay_npr_compositor"] = current
     scene.compositing_node_group = toon_nodes.post_group(
         v["bloom"], v["exposure"], v["saturation"], v["vignette"]
     )
     scene.compositing_node_group["mrelay_values"] = json.dumps(v)  # read back by the export
+    if _is_post(current) and not current.users:
+        bpy.data.node_groups.remove(current)
     scene.render.use_compositing = True
     return Result(True, "整帧后处理已接上：泛光、曝光、饱和度、暗角")
 
@@ -608,10 +669,10 @@ def _export(ctx, v):
     root = prefs.project_root()
     folder = inside(root / "lookdev" / f"toon-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:6]}", root)
     folder.mkdir(parents=True)
-    idents, procedural, materials, images, lost, assign, listed = {}, {}, [], {}, [], [], {}
+    idents, procedural, materials, images, lost, assign, listed, split = {}, {}, [], {}, [], [], {}, []
     for obj in objects:
         slots = []
-        for index, mat in enumerate(obj.data.materials):
+        for index, mat in enumerate(_materials(obj)):
             if npr_node(mat) is None:
                 continue
             if mat not in idents:
@@ -621,7 +682,10 @@ def _export(ctx, v):
             slots.append(
                 {"index": index, "material": idents[mat], "part": mat[PART], "style": mat.get(STYLE, "cel")}
             )
-            assign.append((f"/{toon_mtlx.ident(obj.name)}", idents[mat]))
+            geom = f"/{toon_mtlx.ident(obj.name)}"
+            assign.append((f"{geom}/{idents[mat]}" if len(obj.material_slots) > 1 else geom, idents[mat]))
+        if len(obj.material_slots) > 1:
+            split.append(obj.name)
         entry = {"slots": slots}
         hull = _modifier_values(obj, OUTLINE)
         if hull:
@@ -634,7 +698,7 @@ def _export(ctx, v):
                 "reference": hull["Reference"] * _scale(obj),
                 "weights": toon_nodes.WEIGHT if toon_nodes.WEIGHT in obj.vertex_groups else None,
             }
-        core = next(filter(None, map(npr_node, obj.data.materials)))
+        core = next(filter(None, map(npr_node, _materials(obj))))
         through, fur = _modifier_values(obj, toon_nodes.THROUGH), _modifier_values(obj, toon_nodes.FUR)
         if through:
             face = through["Face"]
@@ -652,10 +716,10 @@ def _export(ctx, v):
     sun = bpy.data.objects.get(SUN)
     aim = tuple(sun.matrix_world.to_quaternion() @ Vector((0, 0, 1)))
     light = {"light_direction": aim, "light_color": tuple(sun.data.color)}
-    world = scene.world if scene.world and scene.world.name == WORLD else None
+    world = scene.world if _own_world(scene.world) else None
     back = next((n for n in world.node_tree.nodes if n.type == "BACKGROUND"), None) if world else None
     post = scene.compositing_node_group
-    line = bpy.data.objects.get(toon_lines.NAME)
+    line = toon_lines.find(scene)
     settings = {
         "format": "mrelay-toon",
         "version": 1,
@@ -663,8 +727,8 @@ def _export(ctx, v):
         "materials": "look.mtlx",
         "light": light,
         "background": list(back.inputs["Color"].default_value) if back else None,
-        "post": json.loads(post["mrelay_values"]) if post and post.name == toon_nodes.POST else None,
-        "lines": json.loads(line["mrelay_values"]) if line and line.name in scene.objects else None,
+        "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
+        "lines": json.loads(line[toon_lines.OWN]) if line else None,
         "procedural": {k: sockets for k, sockets in procedural.items() if sockets},
         "objects": listed,
     }
@@ -673,9 +737,21 @@ def _export(ctx, v):
         json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     message = f"已导出 {len(materials)} 个材质到 {folder}"
+    if split:
+        message += (
+            "；这些物体用了多个材质，MaterialX 里按“/物体/材质”分面，"
+            f"别的软件要有同名的面组才对得上：{'、'.join(split[:8])}"
+        )
     if lost:
-        message += f"；这些由程序节点或多个节点驱动，只写了默认值，请先烘焙成贴图：{'、'.join(lost[:8])}"
-    return Result(True, message, {"folder": str(folder), "materials": len(materials), "not_exported": lost})
+        message += (
+            "；这些输入没有带出，只写了默认值（底色、法线、金属度、粗糙度烘焙成贴图后可以带出，"
+            f"自发光和透明不行）：{'、'.join(lost[:8])}"
+        )
+    return Result(
+        True,
+        message,
+        {"folder": str(folder), "materials": len(materials), "not_exported": lost, "split": split},
+    )
 
 
 def _load_textures(mat, textures, procedural, folder):
@@ -706,6 +782,53 @@ def _load_textures(mat, textures, procedural, folder):
         tree.links.new(out, socket)
 
 
+def _numbers(holder, name, count=1):
+    value = holder[name]
+    values = value if count > 1 else [value]
+    if len(values) != count or not all(isinstance(v, (int, float)) for v in values):
+        raise TypeError(name)
+
+
+def _check_scene(settings):
+    _numbers(settings["light"], "light_direction", 3)
+    _numbers(settings["light"], "light_color", 3)
+    if settings["background"] is not None:
+        _numbers(settings, "background", 4)
+    if settings["post"] is not None:
+        for name in ("bloom", "exposure", "saturation", "vignette"):
+            _numbers(settings["post"], name)
+    lines = settings.get("lines")
+    if lines:
+        for name in ("width", "crease", "taper", "wobble", "overshoot", "hidden"):
+            _numbers(lines, name)
+        toon.linear(lines["color"])
+        lines["objects"].split(",")
+
+
+def _check_extras(entry):
+    for part, names in (
+        ("outline", ("width", *LINE, "reference")),
+        ("through", ("distance", "alpha")),
+        ("fur", ("length", "density")),
+    ):
+        if entry.get(part):
+            for name in names:
+                _numbers(entry[part], name)
+    if entry.get("outline"):
+        _numbers(entry["outline"], "color", 4)
+    if entry.get("through") and not isinstance(entry["through"]["face"], str):
+        raise TypeError("face")
+
+
+def _check_surfaces(surfaces, folder):
+    for surface in surfaces.values():
+        for name in surface["values"]:
+            _numbers(surface["values"], name, 1 if name in toon_mtlx.FLOATS else 3)
+        for file in surface["textures"].values():
+            if not inside(folder / file, folder).is_file():
+                raise ValueError(f"缺少贴图 {file}")
+
+
 def _read_look(path, scene):
     """The settings, the surfaces and the objects to restore. Checks the file before the scene is touched."""
     try:
@@ -718,11 +841,14 @@ def _read_look(path, scene):
     folder = path.parent
     todo, missing = {}, []
     try:
+        _check_scene(settings)
         surfaces = toon_mtlx.parse(inside(folder / settings["materials"], folder).read_text(encoding="utf-8"))
+        _check_surfaces(surfaces, folder)
         for name, entry in settings["objects"].items():
             for slot in entry["slots"]:
                 if slot["material"] not in surfaces or slot["part"] not in toon.PARTS or slot["index"] < 0:
                     raise ValueError(f"{name} 的材质 {slot['material']} 不在 MaterialX 文件里")
+            _check_extras(entry)
             obj = scene.objects.get(name)
             if obj is None or obj.type not in SHAPES:
                 missing.append(name)
@@ -748,7 +874,12 @@ def _restore_light(ctx, light, background):
 
 
 def _restore_material(current, slot, surface, procedural, folder):
-    mat = _convert(current.get(SOURCE) if npr_node(current) else current, slot["part"])[0]
+    if npr_node(current):  # nodes added to it since are kept, and so is the way back to the original
+        mat = current.copy()
+        mat[PART] = slot["part"]
+        _upgrade(mat.node_tree, npr_node(mat))
+    else:
+        mat = _convert(current, slot["part"])[0]
     mat[STYLE] = slot.get("style", "cel")
     core = npr_node(mat)
     for name, value in surface["values"].items():
@@ -760,6 +891,9 @@ def _restore_material(current, slot, surface, procedural, folder):
 
 def _restore_extras(scene, obj, entry):
     outline, through, fur = (entry.get(k) for k in ("outline", "through", "fur"))
+    for name, wanted in ((toon_nodes.THROUGH, through), (toon_nodes.FUR, fur)):
+        if not wanted and name in obj.modifiers:
+            obj.modifiers.remove(obj.modifiers[name])
     if outline:
         style = {k: outline[k] for k in (*LINE, "reference")}
         _add_outline(scene, obj, outline["width"], outline["color"], **style)
@@ -781,19 +915,24 @@ def _import(ctx, v):
     made = {}
     for obj, entry in todo.items():
         _strip_outline(obj)
-        slots = obj.data.materials
         for slot in entry["slots"]:
             index, name = slot["index"], slot["material"]
-            while len(slots) <= index:
-                slots.append(None)
-            if name not in made:
+            while len(obj.material_slots) <= index:
+                obj.data.materials.append(None)
+            target = obj.material_slots[index]
+            key = (name, target.material)  # each original must find its own way back
+            if key not in made:
                 own = settings.get("procedural", {}).get(name, [])
-                made[name] = _restore_material(slots[index], slot, surfaces[name], own, path.parent)
-            slots[index] = made[name]
+                made[key] = _restore_material(target.material, slot, surfaces[name], own, path.parent)
+            target.material = made[key]
         _restore_extras(ctx.scene, obj, entry)
     if settings["post"]:
         _post(ctx, settings["post"])
+    else:
+        _drop_post(ctx.scene)
     lines = settings.get("lines")
+    if not lines:
+        toon_lines.remove(ctx.scene)
     if lines and ctx.scene.camera:
         here = [n for n in lines["objects"].split(",") if n in ctx.scene.objects]
         _draw_lines(ctx, lines | {"objects": ",".join(here)})
@@ -818,29 +957,33 @@ def _remove(ctx, v):
             mod = obj.modifiers.get(name)
             if mod is not None:
                 obj.modifiers.remove(mod)
-        for index, mat in enumerate(list(obj.data.materials)):
+        for index, mat in enumerate(_materials(obj)):
             if npr_node(mat):
-                obj.data.materials[index] = mat.get(SOURCE)
+                obj.material_slots[index].material = mat.get(SOURCE)
                 count += 1
     if everything:
-        if toon_lines.NAME in scene.objects:
-            toon_lines.remove()
-        if scene.compositing_node_group and scene.compositing_node_group.name == toon_nodes.POST:
-            scene.compositing_node_group = scene.get("mrelay_npr_compositor")
+        toon_lines.remove(scene)
+        _drop_post(scene)
         saved = scene.get(SAVED)
         if saved is not None:
+            world = scene.world
             scene.world = scene.get("mrelay_npr_world")
+            if _own_world(world) and not world.users:
+                bpy.data.worlds.remove(world)
             scene.render.engine = saved["engine"]
             scene.view_settings.view_transform = saved["view"]
             scene.view_settings.look = saved["look"]
             scene.eevee.use_raytracing = saved.get("mirrors", scene.eevee.use_raytracing)
-        for key in (SAVED, "mrelay_npr_world", "mrelay_npr_compositor"):
+        for key in (SAVED, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
         sun = scene.objects.get(SUN)
         if sun is not None:
             # Hidden, not deleted: other scenes' toon materials may still follow it.
-            scene.collection.objects.unlink(sun)
+            elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
+            for group in (scene.collection, *scene.collection.children_recursive):
+                if sun.name in group.objects and group not in elsewhere:
+                    group.objects.unlink(sun)
     return Result(True, f"已还原 {count} 个材质槽", {"restored": count})
 
 
@@ -850,7 +993,7 @@ def _balls(ctx, v):
     path.parent.mkdir(parents=True, exist_ok=True)
     chosen = {}
     for obj in _npr_objects(ctx, v["objects"], SHAPES) if v["objects"].strip() else ():
-        chosen |= {m.name: m for m in obj.data.materials if npr_node(m)}
+        chosen |= {m.name: m for m in _materials(obj) if npr_node(m)}
     keep = ctx.window.scene if ctx.window else None
     known = {
         kind: set(getattr(bpy.data, kind)) for kind in ("objects", "meshes", "lights", "cameras", "worlds")

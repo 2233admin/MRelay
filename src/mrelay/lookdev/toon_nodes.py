@@ -535,10 +535,7 @@ def outline_group():
 
 
 def post_group(bloom, exposure, saturation, vignette):
-    """Whole-frame chain. Rebuilt on every call: it has no users but the scene."""
-    old = bpy.data.node_groups.get(POST)
-    if old is not None:
-        bpy.data.node_groups.remove(old)
+    """Whole-frame chain, a new one each time: every scene has its own."""
     group = bpy.data.node_groups.new(POST, "CompositorNodeTree")
     group["mrelay_npr"] = VERSION
     _socket(group, "Image", "NodeSocketColor", "OUTPUT")

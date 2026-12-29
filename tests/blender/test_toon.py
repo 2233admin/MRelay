@@ -269,7 +269,7 @@ def test_lines_are_sorted_by_pen_and_replace_the_hull(enabled):
 
     file = Path(_run("lookdev.toon_export").outputs["folder"]) / "look.json"
     _run("lookdev.toon_remove")
-    assert toon_lines.NAME not in bpy.data.objects and toon_lines.SOURCE not in bpy.data.collections
+    assert toon_lines.find(bpy.context.scene) is None and toon_lines.SOURCE not in bpy.data.collections
     _run("lookdev.toon_import", file=str(file))
     assert "隐藏线" in bpy.data.objects[toon_lines.NAME].data.layers
 
@@ -460,6 +460,170 @@ def test_import_keeps_procedural_inputs_it_could_not_export(enabled):
     _run("lookdev.toon_import", file=str(Path(result.outputs["folder"]) / "look.json"))
     base = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"]
     assert base.links[0].from_node.type == "TEX_NOISE"
+
+
+def _other_scene():
+    """A second scene, made current, and the way back to the first."""
+    first = bpy.context.scene
+    second = bpy.data.scenes.new("second")
+    return bpy.context.temp_override(scene=second, view_layer=second.view_layers[0]), first, second
+
+
+def test_scenes_keep_their_own_post_background_and_lines(enabled):
+    _camera()
+    _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_post", bloom=0.4)
+    _run("lookdev.toon_lines")
+    override, first, second = _other_scene()
+    kept = (first.compositing_node_group, first.world, toon_lines.find(first))
+    color = tuple(first.world.node_tree.nodes["Background"].inputs["Color"].default_value)
+    with override:
+        _run("lookdev.toon_light", background="#FF0000")
+        _run("lookdev.toon_post", bloom=0.1)
+        assert second.world != first.world and second.compositing_node_group != kept[0]
+        _run("lookdev.toon_remove")
+    assert (first.compositing_node_group, first.world, toon_lines.find(first)) == kept
+    assert json.loads(kept[0]["mrelay_values"])["bloom"] == pytest.approx(0.4)
+    assert tuple(first.world.node_tree.nodes["Background"].inputs["Color"].default_value) == color
+
+
+def test_remove_turns_a_disabled_compositor_off_again(enabled):
+    _ball("Shirt")
+    render = bpy.context.scene.render
+    render.use_compositing = False
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_post")
+    _run("lookdev.toon_post", bloom=0.5)
+    assert render.use_compositing
+    _run("lookdev.toon_remove")
+    assert not render.use_compositing
+
+
+def test_remove_finds_the_light_in_a_child_collection(enabled):
+    _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    scene = bpy.context.scene
+    lights = bpy.data.collections.new("lights")
+    scene.collection.children.link(lights)
+    sun = scene.objects[toon_ops.SUN]
+    lights.objects.link(sun)
+    scene.collection.objects.unlink(sun)
+    _run("lookdev.toon_remove")
+    assert toon_ops.SUN not in scene.objects
+
+
+def test_slots_linked_to_the_object_are_used(enabled, tmp_path):
+    coat = _ball("Coat")
+    on_mesh, on_object = coat.data.materials[0], bpy.data.materials.new("mine")
+    slot = coat.material_slots[0]
+    slot.link = "OBJECT"
+    slot.material = on_object
+    _run("lookdev.toon_apply", objects="Coat")
+    assert slot.material[toon_ops.SOURCE] == on_object and coat.data.materials[0] == on_mesh
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    assert slot.material == on_object
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert toon_ops.npr_node(slot.material) and coat.data.materials[0] == on_mesh
+
+
+def _pair():
+    a, b = _ball("Coat"), _ball("Shirt")
+    b.data.materials[0] = a.data.materials[0]
+    _run("lookdev.toon_apply", objects="Coat,Shirt", part="cloth")
+    assert a.data.materials[0] == b.data.materials[0]
+    return a, b
+
+
+def _value(obj, name):
+    return toon_ops.npr_node(obj.data.materials[0]).inputs[name].default_value
+
+
+def test_changing_one_object_leaves_others_with_its_material_alone(enabled):
+    a, b = _pair()
+    _run("lookdev.toon_apply", objects="Coat", part="metal")
+    assert (_value(a, "Metal"), _value(b, "Metal")) == (1.0, 0.0)
+    assert a.data.materials[0][toon_ops.SOURCE] == b.data.materials[0][toon_ops.SOURCE]
+    _run("lookdev.toon_apply", objects="Coat,Shirt", part="cloth")
+    _run("lookdev.toon_fur", objects="Coat", density=10.0)
+    _run("lookdev.toon_fur", objects="Shirt", density=100.0)
+    assert (_value(a, "Fur Density"), _value(b, "Fur Density")) == (10.0, 100.0)
+
+
+def test_import_brings_every_object_back_to_its_own_original(enabled):
+    a, b = _pair()
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    own = bpy.data.materials.new("own")
+    b.data.materials[0] = own
+    first = a.data.materials[0]
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    _run("lookdev.toon_remove")
+    assert (a.data.materials[0], b.data.materials[0]) == (first, own)
+
+
+def test_import_keeps_nodes_added_to_the_toon_material(enabled):
+    coat = _ball("Coat")
+    source = coat.data.materials[0]
+    _run("lookdev.toon_apply", objects="Coat")
+    mat = coat.data.materials[0]
+    noise = mat.node_tree.nodes.new("ShaderNodeTexNoise")
+    mat.node_tree.links.new(noise.outputs["Color"], toon_ops.npr_node(mat).inputs["Base Color"])
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    base = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"]
+    assert base.links[0].from_node.type == "TEX_NOISE"
+    _run("lookdev.toon_remove")
+    assert coat.data.materials[0] == source
+
+
+def test_import_takes_away_what_the_file_does_not_have(enabled):
+    _camera()
+    coat = _ball("Coat")
+    coat.modifiers.new("mine", "SUBSURF")
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_fur", objects="Coat")
+    _run("lookdev.toon_through", objects="Coat", distance=0.1)
+    _run("lookdev.toon_post")
+    _run("lookdev.toon_lines")
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert [m.name for m in coat.modifiers] == ["mine"]
+    assert bpy.context.scene.compositing_node_group is None and toon_lines.find(bpy.context.scene) is None
+
+
+@pytest.mark.parametrize("missing", ["post", "background", "light/light_color", "objects/Coat/outline/color"])
+def test_import_checks_everything_before_it_changes_anything(enabled, missing):
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat")
+    file = Path(_run("lookdev.toon_export").outputs["folder"]) / "look.json"
+    _run("lookdev.toon_remove")
+    before = (coat.data.materials[0], bpy.context.scene.world, list(coat.modifiers))
+    settings = json.loads(file.read_text("utf-8"))
+    *path, last = missing.split("/")
+    holder = settings
+    for step in path:
+        holder = holder[step]
+    del holder[last]
+    file.write_text(json.dumps(settings), "utf-8")
+    result = REGISTRY.invoke("lookdev.toon_import", {"file": str(file)}, bpy.context, actor="human")
+    assert not result.ok and "不完整" in result.message
+    assert (coat.data.materials[0], bpy.context.scene.world, list(coat.modifiers)) == before
+    assert toon_ops.SUN not in bpy.context.scene.objects
+
+
+def test_outline_skips_eyes_and_export_names_split_meshes(enabled):
+    coat, eye = _ball("Coat"), _ball("Eye")
+    coat.data.materials.append(bpy.data.materials.new("gold"))
+    _run("lookdev.toon_apply", objects="Coat,Eye")
+    result = _run("lookdev.toon_outline", objects="Coat,Eye")
+    assert result.outputs["objects"] == ["Coat"] and not eye.modifiers
+    result = _run("lookdev.toon_export")
+    assert result.outputs["split"] == ["Coat"]
+    root = ET.parse(Path(result.outputs["folder"]) / "look.mtlx").getroot()
+    places = [a.get("geom") for a in root.find("look[@name='toon']")]
+    assert len(set(places)) == 3 and "/Eye" in places
 
 
 def _differences(a, b, at=""):
