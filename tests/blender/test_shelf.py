@@ -556,3 +556,29 @@ def test_taken_lights_replace_only_taken_lights_of_this_scene(no_preview, base):
     here = {o.name for o in bpy.context.scene.objects if o.type == "LIGHT"}
     assert here == {"自己的轮廓光", "关着的", toon_ops.SUN, again}
     assert list(other.objects) == [first] and again != first.name
+
+
+def test_a_taken_lamp_in_a_shared_collection_goes_from_this_scene_only(no_preview, base):
+    _lit_scene()
+    _run("lookdev.toon_store", kind="lights", name="棚拍")
+    _empty()
+    (first,) = _run("lookdev.toon_take", asset="棚拍").outputs["lamps"]
+    lamp, scene = bpy.data.objects[first], bpy.context.scene
+    outer, inner, off = (bpy.data.collections.new(n) for n in ("外层", "里层", "关掉的"))
+    outer.children.link(inner)
+    outer.children.link(off)
+    prop = bpy.data.objects.new("道具", None)
+    for obj in (lamp, prop):
+        inner.objects.link(obj)
+    scene.collection.objects.unlink(lamp)
+    other = bpy.data.scenes.new("另一个场景")
+    for one in (scene, other):
+        one.collection.children.link(outer)
+    bpy.context.view_layer.layer_collection.children[outer.name].children[off.name].exclude = True
+
+    result = _run("lookdev.toon_take", asset="棚拍")
+    assert result.outputs["others"] == []
+    assert lamp not in scene.objects.values() and prop in scene.objects.values()
+    assert set(other.objects) == {lamp, prop} and set(inner.objects) == {lamp, prop}
+    (mine,) = [c for c in bpy.context.view_layer.layer_collection.children if c.name.startswith("外层")]
+    assert mine.collection != outer and mine.children[off.name].exclude

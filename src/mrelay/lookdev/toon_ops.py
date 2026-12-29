@@ -2567,12 +2567,44 @@ def _import(ctx, v):
     return Result(True, message, {"objects": [o.name for o in todo], "missing": missing})
 
 
+def _layers(top, trail=()):
+    """(the collections down to it, layer collection) for all below one."""
+    for child in top.children if top else ():  # a scene never shown has none yet
+        yield (*trail, child.collection), child
+        yield from _layers(child, (*trail, child.collection))
+
+
 def _leave_scene(scene, obj):
-    """Takes an object out of one scene. In a collection another scene shows too it stays."""
+    """Takes an object out of one scene. A collection another scene shows too is swapped for a copy here."""
     elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
-    for group in (scene.collection, *scene.collection.children_recursive):
-        if obj.name in group.objects and group not in elsewhere:
+    switches = ("exclude", "hide_viewport", "holdout", "indirect_only")
+    was = {
+        layer.name: {way: [getattr(c, k) for k in switches] for way, c in _layers(layer.layer_collection)}
+        for layer in scene.view_layers
+    }
+    origin = {}
+
+    def leave(group):
+        if obj.name in group.objects:
             group.objects.unlink(obj)
+        for child in list(group.children):
+            if obj.name not in child.all_objects:
+                continue
+            if child in elsewhere:
+                own = child.copy()  # holds the same objects and collections
+                origin[own] = child
+                group.children.unlink(child)
+                group.children.link(own)
+                child = own
+            leave(child)
+
+    leave(scene.collection)
+    if origin:  # a new collection comes with everything switched on
+        for layer in scene.view_layers:
+            for way, c in list(_layers(layer.layer_collection)):
+                values = was[layer.name].get(tuple(origin.get(g, g) for g in way))
+                for key, value in zip(switches, values or (), strict=False):
+                    setattr(c, key, value)
 
 
 def _hide_sun(scene):
