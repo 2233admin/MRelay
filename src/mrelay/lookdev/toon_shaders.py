@@ -78,6 +78,47 @@ vec3 main(vec3 normal, vec3 up, vec3 along, float by_uv)
 }
 """
 
+# A film curve for the whole frame: dark parts sink, bright skin rolls off instead of burning out. The numbers
+# were fitted to grey and colour patches sent through the grade that comes with Character Material Bridge.
+TONE = """
+vec3 main(vec3 color, float amount)
+{
+    vec3 x = max(color, vec3(0.0));
+    vec3 film = clamp(x * (x * 1.158 + 0.0515) / (x * (x + 0.293) + 0.474), 0.0, 1.0);
+    film = mix(vec3(dot(film, vec3(0.2126, 0.7152, 0.0722))), film, 0.92);
+    return mix(color, film, amount);
+}
+"""
+
+# What polished metal mirrors in a photo studio: a dark floor, a pale sky, a big soft box and a strip of
+# light. It turns with the camera, so metal reads as metal in an empty scene, in the shade, from every side.
+STUDIO = """
+float main(vec3 mirrored, vec3 view, vec3 normal, float rough)
+{
+    vec3 up = vec3(0.0, 0.0, 1.0);
+    vec3 right = normalize(cross(up, view) + vec3(0.0001, 0.0, 0.0));
+    vec3 ahead = cross(right, up);
+    float x = dot(mirrored, right), y = dot(mirrored, ahead), z = mirrored.z;
+    float soft = 0.05 + rough * 0.7;
+    float sky = mix(0.06, 0.42, smoothstep(-soft, soft, z - 0.05)) + 0.2 * max(z, 0.0);
+    vec3 lamp = vec3(-0.5, 0.55, 0.67);
+    float box = smoothstep(0.8 - soft, 0.8 + soft * 0.4, dot(vec3(x, y, z), lamp));
+    float strip = smoothstep(0.62 - soft, 0.68, x) * (1.0 - smoothstep(0.82, 0.88 + soft, x));
+    return sky + box * mix(2.4, 0.7, rough) + strip * mix(0.9, 0.2, rough);
+}
+"""
+
+# The colours heat leaves on steel and titanium: light from the top and the bottom of a clear skin of oxide,
+# film nanometres thick, cancels at a wavelength that shifts with the angle.
+FILM = """
+vec3 main(float film, float facing)
+{
+    vec3 path = 4.8 * film * sqrt(1.0 - (1.0 - facing * facing) / 5.8) / vec3(650.0, 530.0, 450.0);
+    vec3 color = 0.55 + 0.45 * cos(6.28318 * path);
+    return mix(vec3(1.0), color, smoothstep(0.0, 20.0, film));
+}
+"""
+
 # Kajiya and Kay's strands with two lobes. The first is pale and dies away towards the outline of the head,
 # the second is coloured, lies nearer to the roots and shows only where the first does not. Fine dark lines
 # run through a wide band round both, as if drawn with a pen, and make way where the shine is bright.

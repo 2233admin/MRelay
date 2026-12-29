@@ -18,6 +18,7 @@ from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import face_sdf, toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_pack
 
 SUN = "MRelay · NPR 主光"
+RIM = "MRelay · NPR 轮廓光"
 WORLD = "MRelay · NPR 背景"
 OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
@@ -1205,6 +1206,39 @@ def _metal(ctx, v):
     return Result(True, f"{len(mats)} 个材质里接近 {v['color']} 的地方按金属渲染", {"materials": len(mats)})
 
 
+def _metal_kind(ctx, v):
+    """One of toon.METALS on the metal of these objects; what is no toon material yet becomes one."""
+    objects = _targets(ctx, v["objects"], SHAPES)
+    bare = [o.name for o in objects if not any(npr_node(m) for m in _materials(o))]
+    if bare:
+        given = {"objects": ",".join(bare), "part": "metal", "style": "pbr", "outline": 0.0}
+        _apply(ctx, _with_defaults("lookdev.toon_apply", **given))
+    known = {name: value for name, value in toon.EXTRAS.items() if name.startswith("Metal ")}
+    known = {name: value for name, value in known.items() if name not in ("Metal Color", "Metal Range")}
+    look = known | {"Metal Shine": 1.0} | toon.METALS[v["kind"]]
+    mats = _own_materials(objects, lambda c: True)
+    count = 0
+    for mat in mats:
+        _upgrade(mat.node_tree, npr_node(mat))
+        core = npr_node(mat)
+        whole = mat.get(PART) == "metal"
+        if not (whole or core.inputs["Metal"].is_linked or core.inputs["Metal Range"].default_value):
+            continue  # cloth, skin: no metal here to change
+        count += 1
+        for name, value in look.items():
+            if name == "color":
+                socket = core.inputs["Base Color"]
+                if whole and not socket.is_linked:
+                    socket.default_value = toon_nodes.scene_color(value)
+            elif not core.inputs[name].is_linked:
+                socket = core.inputs[name]
+                socket.default_value = toon_nodes.scene_color(value) if socket.type == "RGBA" else value
+        core.inputs["Metal Real"].default_value = v["real"]
+    if not count:
+        raise ValueError("这些物体上没有金属：先用 toon_metal 点选金属的颜色，或把部位设成 metal")
+    return Result(True, f"{count} 个材质的金属换成 {v['kind']}", {"materials": count})
+
+
 def _world_light(scene):
     """The colours the World gives white surfaces facing the six SIDES, the brightest part of all 1.
 
@@ -1382,6 +1416,31 @@ def _with_defaults(name, **given):
     return {p.name: p.default for p in op.params} | given
 
 
+def _studio(ctx, objects, style):
+    """A key light low enough not to drop the bangs over the whole face, a rim from behind, a film curve."""
+    defaults = {p.name: p.default for p in LIGHT_PARAMS}
+    _light(ctx, defaults | {"azimuth": 0.42, "elevation": 0.38, "background": ""})
+    points = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
+    low, high = (Vector(pick(axis) for axis in zip(*points, strict=True)) for pick in (min, max))
+    height = max(high.z - low.z, 0.001)
+    done = "主光放在斜前方"
+    if not any(o.type == "LIGHT" and o.name != SUN for o in ctx.scene.objects):
+        rim = bpy.data.objects.new(RIM, bpy.data.lights.new(RIM, "AREA"))
+        rim.data.shape, rim.data.size = "DISK", height * 0.6
+        rim.data.energy = 6 * height * height
+        way = Vector((-0.42, 0.9, 0.35)).normalized()
+        top = Vector(((low.x + high.x) / 2, (low.y + high.y) / 2, high.z - height * 0.12))
+        turn = way.to_track_quat("Z", "Y")
+        rim.matrix_world = Matrix.LocRotScale(top + way * height * 0.9, turn, None)
+        ctx.scene.collection.objects.link(rim)
+        done += "，背后补一盏轮廓光"
+    if style == "pbr" and ctx.scene.compositing_node_group is None:
+        film = {"bloom": 0.12, "exposure": 0.15, "saturation": 1.05, "vignette": 0.0, "tone": 1.0}
+        _post(ctx, _with_defaults("lookdev.toon_post", **film))
+        done += "，画面加上影调"
+    return done
+
+
 _SKIES = ("TEX_ENVIRONMENT", "TEX_SKY", "TEX_IMAGE", "TEX_COORD", "NEW_GEOMETRY")
 
 
@@ -1395,7 +1454,7 @@ def _character(ctx, v):
     if not objects:
         raise ValueError("场景里没有可处理的模型")
     names = ",".join(o.name for o in objects)
-    sky = ctx.scene.world
+    sky, lit = ctx.scene.world, SUN in ctx.scene.objects
     painted = sky and not _own_world(sky) and any(n.type in _SKIES for n in sky.node_tree.nodes)
     applied = _apply(
         ctx, _with_defaults("lookdev.toon_apply", objects=names, style=v["style"], outline=v["outline"])
@@ -1417,9 +1476,14 @@ def _character(ctx, v):
     if not faces:
         todo.append("没认出脸：把脸的物体或材质名写上 face 或 脸，再跑一次")
     if faces:
-        shadows = _with_defaults("lookdev.toon_shadows", objects=",".join(faces), self_shadow=0.0, near=0.5)
+        shadows = _with_defaults("lookdev.toon_shadows", objects=",".join(faces), self_shadow=0.0, near=0.7)
         _shadows(ctx, shadows)
-        done.append("脸不再投影到自己身上，头发的影子保留")
+        # The full shadow of the bangs leaves slivers of light on the cheeks. What lies close is enough.
+        slots = [m for n in faces for m in _materials(bpy.data.objects[n]) if npr_node(m)]
+        for mat in slots:
+            if mat.get(PART) == "face":
+                npr_node(mat).inputs["Cast Shadow"].default_value = 0.0
+        done.append("脸上只留刘海、眼皮贴近处的窄影；要整片头发影就调高脸材质的 Cast Shadow")
         cores = [
             npr_node(m) for m in _materials(ctx.scene.objects[faces[0]]) if npr_node(m) and m[PART] == "face"
         ]
@@ -1433,6 +1497,8 @@ def _character(ctx, v):
         done.append(_through(ctx, _with_defaults("lookdev.toon_through", objects=",".join(eyes))).message)
     elif hair:
         todo.append("眼睛和脸是同一个物体或没认出来，透不过刘海：把眼睛、睫毛、眉毛拆成单独的物体")
+    if v["studio"] and not lit:  # a key light that is there already was placed by someone
+        done.append(_studio(ctx, objects, v["style"]))
     if ctx.scene.world:
         done.append(_ambient(ctx, _with_defaults("lookdev.toon_ambient")).message)
     bare = [o.name for o in objects if o.type == "MESH" and not o.data.uv_layers]
@@ -1748,13 +1814,13 @@ def _post(ctx, v):
             current.use_fake_user = True
             scene["mrelay_npr_compositor"] = current
     scene.compositing_node_group = toon_nodes.post_group(
-        v["bloom"], v["exposure"], v["saturation"], v["vignette"]
+        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0)
     )
     scene.compositing_node_group["mrelay_values"] = json.dumps(v)  # read back by the export
     if _is_post(current) and not current.users:
         bpy.data.node_groups.remove(current)
     scene.render.use_compositing = True
-    return Result(True, "整帧后处理已接上：泛光、曝光、饱和度、暗角")
+    return Result(True, "整帧后处理已接上：泛光、曝光、影调、饱和度、暗角")
 
 
 def _modifier_values(obj, name):
@@ -2043,6 +2109,7 @@ def _export(ctx, v):
             "World Tint",
             "Metal Range",
             "Metal Shine",
+            "Metal Real",
             "Near Shadow",
             "Light Group",
         )
@@ -2119,6 +2186,8 @@ def _check_scene(settings):
     if settings["post"] is not None:
         for name in ("bloom", "exposure", "saturation", "vignette"):
             _numbers(settings["post"], name)
+        if "tone" in settings["post"]:  # files from before had none
+            _numbers(settings["post"], "tone")
     lines = settings.get("lines")
     if lines:
         for name in ("width", "crease", "taper", "wobble", "overshoot", "hidden"):
@@ -2404,6 +2473,12 @@ def _remove(ctx, v):
         for key in (SAVED, VIEW, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
+        rim = scene.objects.get(RIM)
+        if rim is not None:
+            lamp = rim.data
+            bpy.data.objects.remove(rim)
+            if not lamp.users:
+                bpy.data.lights.remove(lamp)
         sun = scene.objects.get(SUN)
         if sun is not None:
             # Hidden, not deleted: other scenes' toon materials may still follow it.
@@ -2506,6 +2581,12 @@ for _op in (
             STYLE_PARAM,
             Param(
                 "outline", "float", "描边宽度，占总高的千分比；0 为不描边", default=1.5, min=0.0, max=100.0
+            ),
+            Param(
+                "studio",
+                "bool",
+                "布光：主光放到斜前方，没有别的灯时背后补轮廓光，pbr 再加影调；场景已有卡通主光时不动",
+                default=True,
             ),
         ),
         run=_character,
@@ -2656,12 +2737,20 @@ for _op in (
     Operation(
         id="lookdev.toon_post",
         label="整帧后处理",
-        description="在合成器里加泛光、曝光、饱和度和暗角",
+        description="在合成器里加泛光、曝光、影调、饱和度和暗角",
         params=(
             Param("bloom", "float", "泛光", default=0.25, min=0.0, max=1.0),
             Param("exposure", "float", "曝光（档）", default=0.0, min=-10.0, max=10.0),
             Param("saturation", "float", "饱和度", default=1.05, min=0.0, max=2.0),
             Param("vignette", "float", "暗角", default=0.15, min=0.0, max=1.0),
+            Param(
+                "tone",
+                "float",
+                "影调：0 不动颜色，赛璐璐用；1 压沉暗部、收住高光，让皮肤不过曝，pbr 用",
+                default=0.0,
+                min=0.0,
+                max=1.0,
+            ),
         ),
         run=_post,
     ),
@@ -2772,6 +2861,25 @@ for _op in (
             Param("range", "float", "认多宽；0 为关掉", default=0.25, min=0.0, max=1.0),
         ),
         run=_metal,
+    ),
+    Operation(
+        id="lookdev.toon_metal_kind",
+        label="换一种金属",
+        description="真实金属：没有漫反射，只靠反光显形。底下有宽窄两层高光、拉丝、金属漆碎片、清漆、旧化和氧化色膜；"
+        "还没有卡通材质的物体会先换成金属材质",
+        params=(
+            OBJECTS,
+            Param(
+                "kind",
+                "enum",
+                "gold 金、silver 银、copper 铜、chrome 镀铬、steel 拉丝钢、iron 黑铁、bronze 旧青铜、"
+                "titanium 烧蓝钛、paint 金属漆。底色有贴图时保留贴图",
+                default="gold",
+                choices=tuple(toon.METALS),
+            ),
+            Param("real", "float", "0 是画出来的卡通金属，1 是完全真实的金属", default=1.0, min=0.0, max=1.0),
+        ),
+        run=_metal_kind,
     ),
     Operation(
         id="lookdev.toon_shadows",

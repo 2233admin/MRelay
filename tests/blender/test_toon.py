@@ -192,6 +192,7 @@ def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
     _run("lookdev.toon_light")
     core = toon_ops.npr_node(bpy.data.objects["Buckle"].material_slots[0].material)
     core.inputs["Reflection"].default_value = 0.0  # the lamp alone, without the surroundings
+    core.inputs["Metal Real"].default_value = 0.0  # the drawn kind of metal
     looks = []
     for amount in (0.0, 1.0):
         core.inputs["Metal Shine"].default_value = amount
@@ -217,6 +218,7 @@ def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
     core = toon_ops.npr_node(head.material_slots[0].material)
     for name in ("Contact", "Edge Light"):
         core.inputs[name].default_value = 0.0
+    core.inputs["Shade Gain"].default_value = 1.0  # shade as deep as it comes
 
     def look(name, **params):
         _run("lookdev.toon_shadows", objects="Head", **params)
@@ -311,6 +313,7 @@ def test_cycles_keeps_the_shadow_of_others_under_its_own(enabled, tmp_path):
     _run("lookdev.toon_light")
     toward = Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
     bpy.data.objects[toon_ops.SUN].matrix_world = toward
+    toon_ops.npr_node(head.material_slots[0].material).inputs["Shade Gain"].default_value = 1.0
     _run("lookdev.toon_shadows", objects="Head", self_shadow=0.0)
     _run("lookdev.toon_quality", engine="cycles", samples=8)
     both = _render(tmp_path / "both.exr")[40, 41, :3].mean()
@@ -378,8 +381,79 @@ def test_one_step_takes_a_character_all_the_way(enabled, tmp_path):
     assert bpy.data.objects["Eye"].modifiers.get(toon_nodes.THROUGH)
     core = toon_ops.npr_node(bpy.data.objects["Face"].material_slots[0].material)
     assert core.inputs["Self Shadow"].default_value == 0.0
+    assert core.inputs["Cast Shadow"].default_value == 0.0  # no slivers of light under the bangs
+    assert toon_ops.RIM in scene.objects and scene.compositing_node_group
+    sun = scene.objects[toon_ops.SUN]
+    aim = sun.matrix_world.to_quaternion() @ Vector((0, 0, 1))
+    assert aim.y < -0.7 and 0.2 < aim.z < 0.5
+    sun.matrix_world = Matrix.Rotation(1.0, 4, "X")  # moved by hand: the next run keeps it
+    bpy.context.view_layer.update()
+    placed = sun.matrix_world.copy()
+    _run("lookdev.toon_character", style="pbr")
+    assert np.allclose(sun.matrix_world, placed, atol=1e-5)
     _run("lookdev.toon_remove", objects="Face,Eye,Hair")
     assert scene.world == sky
+    _run("lookdev.toon_remove")
+    assert toon_ops.RIM not in bpy.data.objects and scene.compositing_node_group is None
+
+
+def test_tone_sinks_the_dark_and_rolls_off_the_bright(enabled, tmp_path):
+    _ball("Shirt", color=(0.8, 0.8, 0.8, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    quiet = {"bloom": 0.0, "saturation": 1.0, "vignette": 0.0}
+    _run("lookdev.toon_post", **quiet)
+    plain = _render(tmp_path / "a.exr")[..., 1]
+    _run("lookdev.toon_post", tone=1.0, **quiet)
+    film = _render(tmp_path / "b.exr")[..., 1]
+    x = plain[48]
+    want = x * (x * 1.158 + 0.0515) / (x * (x + 0.293) + 0.474)
+    assert np.abs(film[48] - want).max() < 0.03  # the light is all but white: the colour hardly plays in
+    assert film[48].min() < plain[48].min() * 0.8
+
+
+def test_real_metal_only_mirrors(enabled, tmp_path):
+    ball, shirt = _ball("Badge"), _ball("Shirt", (0, 0, -9))
+    _camera()
+    with pytest.raises(AssertionError, match="没有金属"):
+        _run("lookdev.toon_apply", objects="Shirt")
+        _run("lookdev.toon_metal_kind", objects="Shirt", kind="gold")
+    _run("lookdev.toon_metal_kind", objects="Badge", kind="gold")
+    core = toon_ops.npr_node(ball.data.materials[0])
+    assert tuple(core.inputs["Base Color"].default_value)[:3] == pytest.approx((1.0, 0.766, 0.336))
+    world = bpy.data.worlds.new("night")
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0, 0, 0, 1)
+    bpy.context.scene.world = world
+    core.inputs["Metal Studio"].default_value = 0.0
+    lamp = bpy.data.objects.new("lamp", bpy.data.lights.new("lamp", "POINT"))
+    lamp.data.energy, lamp.data.shadow_soft_size, lamp.location = 900, 0.2, (-3, -4, 3)
+    bpy.context.scene.collection.objects.link(lamp)
+    disc = np.hypot(*(np.mgrid[:96, :96] - 47.5)) < 36
+    seen = _render(tmp_path / "m.exr")[..., 0][disc]
+    assert seen.max() > 1.0 and np.median(seen) < 0.12  # spots on black, no coat of paint
+    core.inputs["Metal Studio"].default_value = 1.0
+    assert np.median(_render(tmp_path / "s.exr")[..., 0][disc]) > 0.2  # something to mirror
+    assert shirt.data.materials[0]
+
+
+def test_shade_is_lit_by_the_sky(enabled, tmp_path):
+    ball = _ball("Shirt")
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    _run("lookdev.toon_light", azimuth=math.pi, elevation=0.0)  # from behind: all shade
+    core = toon_ops.npr_node(ball.data.materials[0])
+
+    def shade(**values):
+        for name, value in values.items():
+            core.inputs[name].default_value = value
+        pixels = _render(tmp_path / "s.exr")[..., 0]
+        return pixels[78, 48], pixels[18, 48]  # near the top, near the bottom
+
+    top, bottom = shade(**{"Sky Shade": 0.0})
+    assert top == pytest.approx(bottom, rel=0.05)
+    top, below = shade(**{"Sky Shade": 1.0})
+    assert top > below * 1.4 and below < bottom
+    assert shade(**{"Shade Gain": 0.5})[0] == pytest.approx(top * 0.5, rel=0.1)
 
 
 def _line(obj):
