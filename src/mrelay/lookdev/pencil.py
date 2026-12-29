@@ -23,7 +23,7 @@ OWN = "mrelay_pencil"  # marks the objects and holds the settings of the set
 KEPT_CAMERA = OWN + "_camera"
 SOURCES = ("own", "walls", "masks")  # the collections a set is found in
 # What a line set is made of, in the order it can be taken apart.
-MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections")
+MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections", "images")
 PENS = "mrelay_pens"  # on the scene: pens by name, for kinds of line that want their own
 NAME = "MRelay · 笔"
 PEN = "笔"  # the modifier that draws
