@@ -115,6 +115,7 @@ EXTRAS = {
     "Scatter": 0.0,
     "World Tint": 0.0,
     "Metal Range": 0.0,
+    "Metal Shine": 0.0,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
@@ -162,7 +163,15 @@ PRESETS: dict[str, dict] = {
 # Two house styles. "cel" is the flat anime cel above. "pbr" is what Arknights: Endfield stands for: the same
 # drawn shade colours over softer edges, with the metalness and roughness of the source and real reflections.
 STYLES = ("cel", "pbr")
-_PBR = {"Softness": 0.12, "Specular": 0.0, "Reflection": 1.0, "Roughness": 0.5, "Contact": 0.8, "Rim": 0.1}
+_PBR = {
+    "Softness": 0.12,
+    "Specular": 0.0,
+    "Reflection": 1.0,
+    "Roughness": 0.5,
+    "Contact": 0.8,
+    "Rim": 0.1,
+    "Metal Shine": 1.0,
+}
 _PBR_PARTS: dict[str, dict] = {
     "skin": {
         "Softness": 0.16,
@@ -198,6 +207,7 @@ _PBR_PARTS: dict[str, dict] = {
         "Second Color": (1.0, 0.9, 0.65, 1.0),
         "Strand Lines": 0.3,
         "Ramp Use": 0.8,
+        "Shade Tint": (0.52, 0.44, 0.47, 1.0),
         "Keep Hue": 0.7,
         "Reflection": 0.05,
         "Roughness": 0.4,

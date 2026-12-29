@@ -31,6 +31,7 @@ VIEW = "mrelay_npr_view"  # the scene's colour management was set by toon_color
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
 MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
+BARE = "mrelay_npr_bare"  # on a second image: the one it shows without its alpha
 LUMA = np.array((0.2126, 0.7152, 0.0722))  # how bright linear Rec.709 looks
 HEAD = "mrelay_npr_head"  # an empty that turns with this bone
 HEAD_BONES = ("head", "頭", "头", "j_bip_c_head", "bip001 head")
@@ -137,6 +138,32 @@ def _convert(source, part):
     return mat, known
 
 
+def _alphas(image):
+    pixels = np.empty(len(image.pixels), np.float32)
+    image.pixels.foreach_get(pixels)
+    return pixels.reshape(image.size[1], image.size[0], -1)[..., 3]
+
+
+def _bare_color(mat):
+    """Shows the painted colour where the picture's alpha is low but the material does not use that alpha.
+
+    Blender darkens such places to black. For hair, where the alpha often says where eyes show, and for
+    packs, which name what every channel is. Elsewhere it may be the holes of lace: that stays as it was.
+    """
+    node = _image_node(npr_node(mat).inputs["Base Color"])
+    if node is None or node.outputs["Alpha"].is_linked or node.image.alpha_mode not in ("STRAIGHT", "PREMUL"):
+        return
+    image = node.image
+    if image.channels != 4 or not len(image.pixels) or _alphas(image).min() > 0.99:
+        return
+    bare = next((i for i in bpy.data.images if i.get(BARE) == image), None)
+    if bare is None:  # a second image: the original material keeps its own look
+        bare = image.copy()
+        bare.name, bare[BARE] = f"{image.name} 颜色", image
+        bare.alpha_mode = "CHANNEL_PACKED"
+    node.image = bare
+
+
 def _upgrade(tree, core):
     """Puts a core made by an older MRelay on the current group, with its links and values."""
     group = toon_nodes.core_group()
@@ -221,6 +248,23 @@ def _face(scene, objects=()):
     return None
 
 
+def _shown_uv(mesh):
+    return next((u for u in mesh.uv_layers if u.active_render), mesh.uv_layers[0])
+
+
+def _at_corners(obj, index, pixels):
+    """What a picture, rows from the bottom, shows at one corner of every face of a slot."""
+    mesh, (high, wide) = obj.data, pixels.shape[:2]
+    first, slot = np.empty(len(mesh.polygons), np.int32), np.empty(len(mesh.polygons), np.int32)
+    mesh.polygons.foreach_get("loop_start", first)
+    mesh.polygons.foreach_get("material_index", slot)
+    uv = np.empty(len(mesh.loops) * 2, np.float32)
+    _shown_uv(mesh).uv.foreach_get("vector", uv)
+    mine = first[slot == index] if len(mesh.materials) > 1 else first
+    at = np.nan_to_num(uv.reshape(-1, 2)[mine]) % 1.0
+    return pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
+
+
 def _brightest(obj, index, mat):
     """How bright the pale parts of the base colour are where the mesh uses it, 0 to 1; None if unknown."""
     socket = npr_node(mat).inputs["Base Color"]
@@ -230,22 +274,14 @@ def _brightest(obj, index, mat):
     # Reading the pixels also loads a picture that was never shown.
     if node is None or obj.type != "MESH" or not obj.data.uv_layers or not len(node.image.pixels):
         return None
-    image, mesh = node.image, obj.data
-    wide, high = image.size
-    pixels = np.empty(wide * high * image.channels, np.float32)
-    image.pixels.foreach_get(pixels)
-    pixels = pixels.reshape(high, wide, -1)
-    first, slot = np.empty(len(mesh.polygons), np.int32), np.empty(len(mesh.polygons), np.int32)
-    mesh.polygons.foreach_get("loop_start", first)
-    mesh.polygons.foreach_get("material_index", slot)
-    uv = np.empty(len(mesh.loops) * 2, np.float32)
-    layer = next((u for u in mesh.uv_layers if u.active_render), mesh.uv_layers[0])
-    layer.uv.foreach_get("vector", uv)
-    mine = first[slot == index] if len(mesh.materials) > 1 else first
-    at = np.nan_to_num(uv.reshape(-1, 2)[mine]) % 1.0
-    if not len(at) or image.channels < 3:
+    image = node.image
+    if image.channels < 3:
         return None
-    seen = pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int), :3]
+    pixels = np.empty(len(image.pixels), np.float32)
+    image.pixels.foreach_get(pixels)
+    seen = _at_corners(obj, index, pixels.reshape(image.size[1], image.size[0], -1)[..., :3])
+    if not len(seen):
+        return None
     if not image.is_float and image.colorspace_settings.name == "sRGB":
         seen = np.where(seen <= 0.04045, seen / 12.92, ((seen + 0.055) / 1.055) ** 2.4)
     return float(np.percentile(seen @ LUMA, 90))
@@ -734,6 +770,7 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
     if part == "face":
         npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
     elif part == "hair":
+        _bare_color(mat)
         npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
         if not core.inputs["Strand UV"].is_linked:
             core.inputs["Strand UV"].default_value = _strand_uv(obj, index)
@@ -1028,6 +1065,7 @@ def _pack(ctx, v):
         mine = _own_materials([o for o in objects if mat in _materials(o)], lambda c, m=mat: c == npr_node(m))
         for own in mine:
             _dress(own, entry)
+            _bare_color(own)
             done += 1
     message = f"{done} 个材质已换上材质包"
     if left:
@@ -1253,6 +1291,26 @@ def _view_table(scene, folder):
         bpy.data.scenes.remove(shot)
 
 
+def _veil(ctx, name):
+    """The hair whose picture says by its alpha where eyes show, with the picture and the UV map; or None."""
+    found = []
+    for obj in _targets(ctx, name) if name else _all_toon(ctx.scene):
+        for index, mat in enumerate(_materials(obj)):
+            node = _image_node(npr_node(mat).inputs["Base Color"]) if npr_node(mat) else None
+            if node is None or not (name or mat[PART] == "hair") or not obj.data.uv_layers:
+                continue
+            image = node.image
+            if image.channels != 4 or not len(image.pixels):
+                continue
+            seen = _at_corners(obj, index, _alphas(image))
+            count = int((seen < 0.5).sum())
+            if count:
+                found.append((count, obj, image, _shown_uv(obj.data).name))
+    if name and not found:
+        raise ValueError(f"{name} 的底色贴图没有透明的地方，定不出哪里透出眼睛")
+    return max(found, key=lambda f: f[0])[1:] if found else None
+
+
 def _through(ctx, v):
     objects = _npr_objects(ctx, v["objects"])
     face = _targets(ctx, v["face"])[0] if v["face"] else _face(ctx.scene)
@@ -1261,17 +1319,27 @@ def _through(ctx, v):
     distance = v["distance"] or (face.dimensions.x * 0.5 if face else 0.0)
     if not distance:
         raise ValueError("没找到脸，估不出距离：请写 face 或 distance")
+    hair = v["hair"].strip()
+    veil = None if hair == "none" else _veil(ctx, hair)
     group = toon_nodes.through_group()
     for obj in objects:
-        _node_modifier(obj, group, Length=distance / _scale(obj), Face=face)
-    _set_input(objects, "Through Alpha", v["alpha"])
+        mask = dict(zip(("Hair", "Mask", "Mask UV"), veil or (None, None, ""), strict=True))
+        _node_modifier(obj, group, Length=distance / _scale(obj), Face=face, **mask)
+    _set_input(objects, "Through Alpha", v["alpha"] or (1.0 if veil else 0.45))
     message = f"{len(objects)} 个物体会透过刘海显示"
+    if veil:
+        message += f"，哪里透、透多少按 {veil[0].name} 贴图的透明通道"
     if face is None:
         message += "；没找到脸，眼皮后面的部分也会露出来，请在 face 里写脸的物体名"
     return Result(
         True,
         message,
-        {"objects": [o.name for o in objects], "face": face.name if face else None, "distance": distance},
+        {
+            "objects": [o.name for o in objects],
+            "face": face.name if face else None,
+            "distance": distance,
+            "hair": veil[0].name if veil else None,
+        },
     )
 
 
@@ -1496,8 +1564,15 @@ def _export(ctx, v):
                 idents[mat] = f"{toon_mtlx.ident(mat.name)}_{len(idents)}"
                 materials.append(_export_material(mat, idents[mat], folder, images, lost))
                 procedural[idents[mat]] = materials[-1]["procedural"]
+            shown = _image_node(npr_node(mat).inputs["Base Color"])
             slots.append(
-                {"index": index, "material": idents[mat], "part": mat[PART], "style": mat.get(STYLE, "cel")}
+                {
+                    "index": index,
+                    "material": idents[mat],
+                    "part": mat[PART],
+                    "style": mat.get(STYLE, "cel"),
+                    "bare": bool(shown and BARE in shown.image),
+                }
             )
             geom = f"/{toon_mtlx.ident(obj.name)}"
             assign.append((f"{geom}/{idents[mat]}" if len(obj.material_slots) > 1 else geom, idents[mat]))
@@ -1524,6 +1599,7 @@ def _export(ctx, v):
                 "distance": through["Length"] * _scale(obj),
                 "alpha": core.inputs["Through Alpha"].default_value,
                 "face": face.name if face else "",
+                "hair": through["Hair"].name if through.get("Hair") else "",
             }
         if fur:
             entry["fur"] = {
@@ -1594,6 +1670,7 @@ def _export(ctx, v):
             "Scatter",
             "World Tint",
             "Metal Range",
+            "Metal Shine",
         )
         if any(m["extra"][n] > 0 for m in materials)
     ]
@@ -1830,10 +1907,12 @@ def _restore_material(current, slot, surface, procedural, extra, ramps, folder):
             toon_nodes.feed_ramp(mat.node_tree, core.inputs[name], source)
     table = ramps.get("Shade Table")
     _feed_table(mat, _pack_image(inside(folder / table, folder), False) if table else None)
+    if slot["part"] == "hair" or slot.get("bare"):
+        _bare_color(mat)
     return mat
 
 
-def _restore_extras(scene, obj, entry):
+def _restore_extras(scene, obj, entry, todo):
     outline, through, fur = (entry.get(k) for k in ("outline", "through", "fur"))
     for name, wanted in ((toon_nodes.THROUGH, through), (toon_nodes.FUR, fur)):
         if not wanted and name in obj.modifiers:
@@ -1845,7 +1924,10 @@ def _restore_extras(scene, obj, entry):
     if through:
         face = scene.objects.get(through["face"]) if through["face"] else None
         length = through["distance"] / _scale(obj)
-        _node_modifier(obj, toon_nodes.through_group(), Length=length, Face=face)
+        named = scene.objects.get(through.get("hair") or "")
+        veil = _veil(bpy.context, named.name) if named in todo else None
+        mask = dict(zip(("Hair", "Mask", "Mask UV"), veil or (None, None, ""), strict=True))
+        _node_modifier(obj, toon_nodes.through_group(), Length=length, Face=face, **mask)
         _set_input([obj], "Through Alpha", through["alpha"])
     if fur:
         _node_modifier(obj, toon_nodes.fur_group(), Length=fur["length"] / _scale(obj))
@@ -1879,7 +1961,7 @@ def _import(ctx, v):
                     path.parent,
                 )
             _show(obj, index, made[key])
-        _restore_extras(ctx.scene, obj, entry)
+        _restore_extras(ctx.scene, obj, entry, todo)
     _follow_head(ctx, todo)
     if settings["post"]:
         _post(ctx, settings["post"])
@@ -2139,7 +2221,20 @@ for _op in (
                 max=100.0,
             ),
             Param("face", "str", "脸的物体名，用来挡住眼皮后面的部分；留空按名字找", default=""),
-            Param("alpha", "float", "盖在刘海上的不透明度", default=0.45, min=0.0, max=1.0),
+            Param(
+                "hair",
+                "str",
+                "刘海的物体名：它底色贴图的透明通道越低，眼睛透出越多；留空自动找，none 不用贴图",
+                default="",
+            ),
+            Param(
+                "alpha",
+                "float",
+                "盖在刘海上的不透明度；0 为自动：有透明通道时照它来，没有时 0.45",
+                default=0.0,
+                min=0.0,
+                max=1.0,
+            ),
         ),
         run=_through,
     ),

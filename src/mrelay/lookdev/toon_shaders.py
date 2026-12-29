@@ -142,3 +142,13 @@ void main(vec3 color, vec3 row0, vec3 row1, vec3 row2,
                  c.b - first);
 }
 """
+# How brightly a polished surface answers one lamp: the usual microfacet lobe with its cheap visibility term.
+METAL = """
+float main(vec3 normal, vec3 halfway, vec3 view, float rough)
+{
+    float a = max(rough * rough, 0.02);
+    float facing = max(dot(normal, halfway), 0.0), across = max(dot(view, halfway), 0.0);
+    float d = facing * facing * (a * a - 1.0) + 1.00001;
+    return min(a * a / (d * d * max(across * across, 0.1) * (4.0 * a + 2.0)), 6.0);
+}
+"""

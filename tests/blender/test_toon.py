@@ -111,6 +111,65 @@ def test_eyes_show_through_the_bangs_but_not_through_the_face(enabled, tmp_path)
     assert change[48, at] < 0.02  # inside the head: stays hidden
 
 
+def _painted_plane(name, at, size, alpha, tmp_path):
+    """A wall towards the camera in one colour; alpha(x) from 0 at the left to 1 at the right."""
+    bpy.ops.mesh.primitive_plane_add(size=size, location=at, rotation=(math.pi / 2, 0, 0))
+    obj = bpy.context.object
+    obj.name = name
+    image = bpy.data.images.new(f"{name}.png", 64, 8, alpha=True)
+    pixels = np.empty((8, 64, 4), np.float32)
+    pixels[..., :3], pixels[..., 3] = (0.8, 0.4, 0.4), [alpha(x / 63) for x in range(64)]
+    image.pixels.foreach_set(pixels.ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / f"{name}.png"), "PNG"
+    image.save()
+    mat = bpy.data.materials.new(name)
+    node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    node.image = bpy.data.images.load(image.filepath_raw)
+    shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    mat.node_tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
+    obj.data.materials.append(mat)
+    return obj, node.image
+
+
+def test_the_alpha_of_the_bangs_says_where_eyes_show(enabled, tmp_path):
+    _ball("Head", color=(0.9, 0.6, 0.5, 1))
+    for x in (-0.4, 0.4):
+        _ball(f"Eye{x}", (x, -0.95, 0), (0, 0, 1, 1)).scale = (0.2, 0.1, 0.2)
+    _, painted = _painted_plane("Hair", (0, -1.3, 0), 1.8, lambda x: float(x > 0.5), tmp_path)
+    _camera()
+    _run("lookdev.toon_apply", objects="Head,Eye-0.4,Eye0.4,Hair", outline=0.0)
+    left, right = (48 + round(x / 2.2 * 96) for x in (-0.4, 0.4))
+    covered = _render(tmp_path / "a.exr")
+    # The alpha nobody uses leaves no black on the hair, and the original picture is as it was.
+    assert np.abs(covered[48, left, :3] - covered[48, right, :3]).max() < 0.05
+    assert covered[48, left, 0] > 0.2 and painted.alpha_mode == "STRAIGHT"
+    done = _run("lookdev.toon_through", objects="Eye-0.4,Eye0.4", face="Head", distance=1.6)
+    assert done.outputs["hair"] == "Hair"
+    change = np.abs(_render(tmp_path / "b.exr") - covered)[..., :3].max(axis=2)
+    assert change[48, left] > 0.1 and change[48, right] < 0.02
+    _run("lookdev.toon_through", objects="Eye-0.4,Eye0.4", face="Head", distance=1.6, hair="none")
+    change = np.abs(_render(tmp_path / "c.exr") - covered)[..., :3].max(axis=2)
+    assert change[48, left] > 0.05 and change[48, right] > 0.05
+    given = {"objects": "Eye0.4", "face": "Head", "hair": "Head"}
+    assert not REGISTRY.invoke("lookdev.toon_through", given, bpy.context, actor="human").ok
+
+
+def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
+    _ball("Buckle", color=(0.3, 0.3, 0.3, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Buckle", part="metal", style="pbr", outline=0.0)
+    _run("lookdev.toon_light")
+    core = toon_ops.npr_node(bpy.data.objects["Buckle"].material_slots[0].material)
+    core.inputs["Reflection"].default_value = 0.0  # the lamp alone, without the surroundings
+    looks = []
+    for amount in (0.0, 1.0):
+        core.inputs["Metal Shine"].default_value = amount
+        looks.append(_render(tmp_path / f"{amount}.exr")[..., :3].mean(axis=2))
+    before, after = looks
+    assert after[86, 48] < before[86, 48] * 0.8  # lit, but away from the spot
+    assert after.max() > before.max() * 1.2
+
+
 def _line(obj):
     """How far the hull stands off the surface, by point of the mesh. The hull follows the body."""
     bpy.context.view_layer.update()

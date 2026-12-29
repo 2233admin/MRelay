@@ -20,12 +20,13 @@ OUTLINE = "MRelay 描边"
 POST = "MRelay NPR 后处理"
 THROUGH_ATTR = "mrelay_through"
 SEEN_ATTR = "mrelay_through_seen"
+VEIL_ATTR = "mrelay_through_veil"  # how solid the hair in front is painted: 1 lets nothing through
 SHELL_ATTR = "mrelay_shell"
 LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from the picture under it
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 6  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 7  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -89,6 +90,7 @@ _FLOATS = (
     ("Scatter", 0.0, 0.0, 0.5),
     ("World Tint", 0.0, 0.0, 1.0),
     ("Metal Range", 0.0, 0.0, 1.0),
+    ("Metal Shine", 0.0, 0.0, 1.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -328,11 +330,24 @@ def _surface(t, i):
     mirrored = t.vec("REFLECT", t.vec("SCALE", s.view, -1.0), s.normal)
     sky = t.step(t.node("ShaderNodeSeparateXYZ", {0: mirrored}).outputs[2], -0.12, 0.3)
     sky = t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1))
+    # With a shine from every lamp the metal itself is dark: the bright spots are the lamps.
+    sky = t.vec("SCALE", sky, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Metal Shine"], 0.55)))
     # One reflection picture for the whole character; its middle grey leaves the metal as it is.
     sky = t.mix(i["Matcap Strength"], sky, t.vec("SCALE", i["Matcap"], 2.0))
     metal = t.mix(1.0, s.base, sky, "MULTIPLY")
     s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
     s.dull = t.mix(1.0, s.metal, tint, "MULTIPLY")
+
+    # Metal told by its colour shines although the cloth on the same picture does not.
+    keyed = _metal_key(t, i)
+    wet, rough = (t.node("ShaderNodeMix", data_type="FLOAT") for _ in range(2))
+    for n, own, polished in (
+        (wet, i["Reflection"], t.math("MAXIMUM", i["Reflection"], 0.6)),
+        (rough, i["Roughness"], t.math("MINIMUM", i["Roughness"], 0.3)),
+    ):
+        for k, v in ((0, keyed), (2, own), (3, polished)):
+            t.put(n.inputs[k], v)
+    s.wet, s.rough = wet.outputs[0], rough.outputs[0]
 
     noise = t.node("ShaderNodeTexNoise", {"Vector": s.coords, "Scale": i["Wobble Scale"]}).outputs[0]
     s.wobble = t.math("MULTIPLY", t.math("SUBTRACT", noise, 0.5), i["Wobble"])
@@ -497,6 +512,13 @@ def _each_light(t, i, s, aim, floor, keep):
     edge = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Specular Size"], 0.15))
     gloss = t.step(t.vec("DOT_PRODUCT", s.normal, halfway), edge, t.math("ADD", edge, 0.01))
     gloss = t.math("MULTIPLY", t.math("MULTIPLY", gloss, i["Specular"]), lit)
+    # Metal answers every lamp with a spot as sharp as it is polished, in its own colour.
+    polish = t.math("MULTIPLY", s.is_metal, i["Metal Shine"])
+    gloss = t.math("MULTIPLY", gloss, t.math("SUBTRACT", 1.0, polish))
+    spot = shader_nodes.draw(
+        t, toon_shaders.METAL, normal=s.normal, halfway=halfway, view=s.view, rough=s.rough
+    )["Result"]
+    spot = t.vec("SCALE", lamp_base, t.math("MULTIPLY", t.math("MULTIPLY", spot, polish), lit))
     # The ring sits where strands turn square to the half vector.
     off = t.math("ABSOLUTE", t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), s.jag))
     ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
@@ -508,7 +530,7 @@ def _each_light(t, i, s, aim, floor, keep):
     rim = t.math("SUBTRACT", rim, t.math("MULTIPLY", s.rim, 0.25, clamp=True))
     shine = t.vec("ADD", t.vec("SCALE", s.pale, ring), t.vec("SCALE", s.pale, rim))
     shine = t.vec("ADD", shine, t.vec("SCALE", lamp["Color"], t.math("MINIMUM", gloss, 1.0)))
-    shine = t.vec("ADD", shine, strands)
+    shine = t.vec("ADD", t.vec("ADD", shine, strands), spot)
 
     # Second lights live in the shade. On top of the key they would bleach the colour.
     room = t.step(t.vec("DOT_PRODUCT", s.smooth, aim), -0.1, 0.1)
@@ -517,7 +539,7 @@ def _each_light(t, i, s, aim, floor, keep):
     glint = t.math("ADD", t.math("MULTIPLY", s.rim, lit), gloss)
     glint = t.vec("SCALE", lamp["Color"], glint)
     glint = t.vec("ADD", glint, t.vec("MULTIPLY", strands, lamp["Color"]))
-    glint = t.vec("SCALE", glint, arrives)
+    glint = t.vec("SCALE", t.vec("ADD", glint, spot), arrives)
     return t.node(
         "ShaderNodeLightAccumulation",
         {
@@ -548,9 +570,10 @@ def _see_through(t, i, s):
         t.put(depth.inputs[k], v)
     place = t.math("MULTIPLY_ADD", spot[0], 10007.0, t.math("MULTIPLY", spot[1], 8111.0))
     door = t.math("FRACT", t.math("DIVIDE", place, depth.outputs[0]))
+    bare = t.math("SUBTRACT", 1.0, t.node("ShaderNodeAttribute", attribute_name=VEIL_ATTR).outputs["Factor"])
     # Gone once the head is seen from the side, where eyes in front of the hair look wrong.
     facing = t.step(t.vec("DOT_PRODUCT", s.view, s.front), 0.09, 0.5)
-    door = t.math("LESS_THAN", door, t.math("MULTIPLY", i["Through Alpha"], facing))
+    door = t.math("LESS_THAN", door, t.math("MULTIPLY", t.math("MULTIPLY", i["Through Alpha"], bare), facing))
     ghost = t.math("MULTIPLY", t.math("MULTIPLY", door, seen), t.math("SUBTRACT", 1.0, shadow))
     return t.math("SUBTRACT", 1.0, t.math("MULTIPLY", through, t.math("SUBTRACT", 1.0, ghost)))
 
@@ -603,19 +626,9 @@ def core_group():
     glow = t.node("ShaderNodeEmission", {"Color": color}).outputs[0]
 
     # The surroundings and lamps as a real mirror would show them.
-    # Metal told by its colour shines although the cloth on the same picture does not.
-    keyed = _metal_key(t, i)
-    wet, rough = (t.node("ShaderNodeMix", data_type="FLOAT") for _ in range(2))
-    for n, own, metal in (
-        (wet, i["Reflection"], t.math("MAXIMUM", i["Reflection"], 0.6)),
-        (rough, i["Roughness"], t.math("MINIMUM", i["Roughness"], 0.3)),
-    ):
-        for k, v in ((0, keyed), (2, own), (3, metal)):
-            t.put(n.inputs[k], v)
-    rough = rough.outputs[0]
-    mirror = t.vec("SCALE", t.mix(s.is_metal, (0.04, 0.04, 0.04, 1), s.base), wet.outputs[0])
+    mirror = t.vec("SCALE", t.mix(s.is_metal, (0.04, 0.04, 0.04, 1), s.base), s.wet)
     mirror = t.node(
-        "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": rough, "Normal": s.normal}
+        "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": s.rough, "Normal": s.normal}
     ).outputs[0]
     shader = t.node("ShaderNodeAddShader", {0: glow, 1: lights}).outputs[0]
     shader = t.node("ShaderNodeAddShader", {0: shader, 1: mirror}).outputs[0]
@@ -771,11 +784,15 @@ def through_group():
     """Adds a copy moved along the view ray, so it stays put in the picture but clears the bangs.
 
     What the face itself hides (the white behind the lids) is marked, so the copy does not bring it out.
+    Hair may say where eyes show: Mask is a picture on it whose alpha is low there.
     """
-    group, new = _geometry_group(THROUGH)
+    group, new = _geometry_group(THROUGH, 2)
     if not new:
         return group
     _socket(group, "Face", "NodeSocketObject")
+    _socket(group, "Hair", "NodeSocketObject")
+    _socket(group, "Mask", "NodeSocketImage")
+    _socket(group, "Mask UV", "NodeSocketString")
     t = _Tree(group)
     i = t.node("NodeGroupInput").outputs
     camera = t.node("GeometryNodeInputActiveCamera").outputs[0]
@@ -794,10 +811,34 @@ def through_group():
         "GeometryNodeRaycast", {"Target Geometry": face, "Ray Direction": toward, "Ray Length": 1000.0}
     )
     # Finer than the eye itself: the edge of the hidden part runs between points.
-    fine = t.node("GeometryNodeSubdivideMesh", {"Mesh": i["Geometry"], "Level": 2}).outputs[0]
+    fine = t.node("GeometryNodeSubdivideMesh", {"Mesh": i["Geometry"], "Level": 3}).outputs[0]
     seen = t.math("SUBTRACT", 1.0, blocked.outputs["Is Hit"])
     fine = t.node(
         "GeometryNodeStoreNamedAttribute", {"Geometry": fine, "Name": SEEN_ATTR, "Value": seen}
+    ).outputs[0]
+    # From the camera to the eye: the first lock on the way is the one the picture shows.
+    hair = t.node("GeometryNodeObjectInfo", {"Object": i["Hair"]}, transform_space="RELATIVE")
+    reach = t.node("GeometryNodeSwitch", input_type="FLOAT")
+    for k, v in enumerate((lens["Is Orthographic"], t.vec("LENGTH", ray), 1000.0)):
+        t.put(reach.inputs[k], v)
+    start = t.node("GeometryNodeInputPosition").outputs[0]
+    lock = t.node(
+        "GeometryNodeRaycast",
+        {
+            "Target Geometry": hair.outputs["Geometry"],
+            "Attribute": t.node(
+                "GeometryNodeInputNamedAttribute", {"Name": i["Mask UV"]}, data_type="FLOAT_VECTOR"
+            ).outputs[0],
+            "Source Position": t.vec("ADD", start, t.vec("SCALE", toward, reach.outputs[0])),
+            "Ray Direction": t.vec("SCALE", toward, -1.0),
+            "Ray Length": reach.outputs[0],
+        },
+        data_type="FLOAT_VECTOR",
+    )
+    paint = t.node("GeometryNodeImageTexture", {"Image": i["Mask"], "Vector": lock.outputs["Attribute"]})
+    veil = t.math("MULTIPLY", lock.outputs["Is Hit"], paint.outputs["Alpha"])
+    fine = t.node(
+        "GeometryNodeStoreNamedAttribute", {"Geometry": fine, "Name": VEIL_ATTR, "Value": veil}
     ).outputs[0]
     offset = t.vec("SCALE", toward, i["Length"])
     moved = t.node("GeometryNodeSetPosition", {"Geometry": fine, "Offset": offset}).outputs[0]
