@@ -1,0 +1,383 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""A face shadow map made for the face at hand: finds eyes, nose and mouth, draws how the shadow grows while
+the light goes round, and hangs the picture on the toon material.
+
+Finding the features and mixing the key frames into one distance field is Anime Face SDF Baker by
+Timeless0720 (see afsb). Our own: everything is measured in the space of the object, so it turns with the
+head; several meshes of one face share one picture; and the values fit the light of toon_shaders.FACE.
+
+The field is a function of the place on the face alone. So by default the mesh gets a UV layer that says
+where on the face a point is, and the picture is the field itself: no seams, no overlaps.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import bpy
+import numpy as np
+
+from .afsb import face_detect, sdf_engine
+
+LAYER = "MRelay 脸部阴影"
+OWN_UV = "mrelay_face_sdf_uv"  # on a mesh: the UV layer made here
+PICTURE = "mrelay_face_sdf"  # on an image made here
+NODES = ("MRelay 脸部阴影 UV", "MRelay 脸部阴影图", "MRelay 脸部阴影 通道")
+MAPS = ("Face Map", "Face Map Flipped")
+FIELD = 512  # how finely the key frames are drawn, times the supersampling
+MARGIN = 0.02  # the face keeps this far from the edge of the picture
+
+
+BRIGHT = 0.0022  # the least grey: a light from straight ahead leaves no half shade on the ears
+
+
+def _corners(obj, slots):
+    """Triangles on these slots: vertices (n, 3), corners (n, 3), slot indices past the last count as 0."""
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    count = len(mesh.loop_triangles)
+    vertex, loop = np.empty(count * 3, np.int32), np.empty(count * 3, np.int32)
+    slot = np.empty(count, np.int32)
+    mesh.loop_triangles.foreach_get("vertices", vertex)
+    mesh.loop_triangles.foreach_get("loops", loop)
+    mesh.loop_triangles.foreach_get("material_index", slot)
+    mine = np.isin(slot, list(slots)) if len(obj.material_slots) > 1 else slice(None)
+    return vertex.reshape(-1, 3)[mine], loop.reshape(-1, 3)[mine]
+
+
+def _points(obj, space=None):
+    """The vertices as modelled, before bones and shape keys, in the object's own space or another."""
+    co = np.empty(len(obj.data.vertices) * 3, np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3).astype(float)
+    if space is None:
+        return co
+    move = np.array(space.matrix_world.inverted() @ obj.matrix_world)
+    return co @ move[:3, :3].T + move[:3, 3]
+
+
+def _skin(points, triangles):
+    """The points of the skin of the face alone: ears, teeth and lids that hang on their own do not count,
+    nor does a long neck. They would stretch the box everything else is measured in."""
+    used, corner = np.unique(triangles, return_inverse=True)
+    # Seams split a surface into points at the same place: joined by place, not by number.
+    _, where = np.unique(
+        np.round(points[used] / (np.ptp(points[used], axis=0).max() * 1e-5)), axis=0, return_inverse=True
+    )
+    corner = where.reshape(-1)[corner.reshape(-1)].reshape(-1, 3)
+    parent = list(range(int(corner.max()) + 1))
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = k = parent[parent[k]]
+        return k
+
+    for a, b, c in corner.tolist():
+        parent[root(b)] = root(a)
+        parent[root(c)] = root(a)
+    island = np.array([root(k) for k in corner[:, 0].tolist()])
+    a, b, c = (points[triangles[:, k]] for k in range(3))
+    size = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    main = np.bincount(island, size).argmax()
+    skin = points[np.unique(triangles[island == main])]
+    wide, top = np.ptp(skin[:, 0]), skin[:, 2].max()
+    return skin[skin[:, 2] >= top - 1.35 * wide]
+
+
+def _frame(points):
+    """The box the face is measured in. The face looks along -Y, as everywhere in the toon pipeline."""
+    low, high = points.min(axis=0), points.max(axis=0)
+    # As wide as the head is at most heights: ears stick out at a few of them only.
+    level = np.clip((points[:, 2] - low[2]) / max(high[2] - low[2], 1e-6) * 12, 0, 11).astype(int)
+    sides = [
+        (points[level == k, 0].min(), points[level == k, 0].max()) for k in range(2, 11) if (level == k).any()
+    ]
+    if len(sides) > 4:
+        sides = np.array(sides)
+        middle, half = np.median(sides.mean(axis=1)), np.median(np.ptp(sides, axis=1)) / 2
+        low[0], high[0] = max(low[0], middle - half), min(high[0], middle + half)
+    size = np.maximum(high - low, 1e-6)
+    # The middle of the head, for telling how far round a point lies: a mask has no back to measure.
+    axis = low[1] + max(0.5 * size[1], 0.55 * size[0])
+    return SimpleNamespace(low=low, high=high, size=size, middle=(low + high) / 2, axis=axis)
+
+
+def _placed(points, frame):
+    """x and y across the face from 0 to 1, z towards the front."""
+    across = (points[:, 0] - frame.middle[0]) / frame.size[0] + 0.5
+    up = (points[:, 2] - frame.middle[2]) / frame.size[2] + 0.5
+    ahead = (frame.middle[1] - points[:, 1]) / max(frame.size[0], frame.size[2])
+    return np.stack([across, up, ahead], axis=1)
+
+
+def _round(points, frame):
+    """The same, but past the temples x keeps growing: the back of a head is narrower than its middle."""
+    placed = _placed(points, frame)
+    turn = np.arctan2(points[:, 0] - frame.middle[0], frame.axis - points[:, 1])
+    past = np.clip((np.abs(turn) - np.radians(65)) / np.radians(40), 0.0, 1.0)
+    past = past * past * (3 - 2 * past)
+    placed[:, 0] += (np.where(turn < 0, 0.0, 1.0) - placed[:, 0]) * past
+    return placed
+
+
+def fitted(threshold):
+    """The grey at which toon_shaders.FACE crosses from light to shade when the light has gone this share of
+    the way from front (0) to back (1). Without it the shape drawn for one angle would show at another."""
+    round_ = 0.5 - 0.5 * np.cos(np.pi * np.clip(threshold, 0.0, 1.0))
+    wanted = np.minimum(round_, 0.5)  # what the smoothstep must give so that the whole gives one half
+    inside = 0.5 - np.sin(np.arcsin(1.0 - 2.0 * wanted) / 3.0)
+    return np.maximum(np.where(round_ < 0.5, inside * 2.0 * round_, round_), BRIGHT)
+
+
+def _field(face, eyes, v):
+    """When each place of the face falls into shade, light from +X; and what was found."""
+    project, found = face_detect.build_sdf_project_auto(
+        face,
+        resolution=FIELD,
+        eyes=eyes,
+        tweaks={
+            "tri_enabled": v["triangle"] > 0,
+            "nose_enabled": v["nose"] > 0,
+            "mouth_enabled": v["lip"] > 0,
+            "tri_scale": v["triangle"],
+            "nose_scale": v["nose"],
+            "mouth_scale": v["lip"],
+            "tri_dy": v["triangle_move"],
+            "nose_dy": v["nose_move"],
+            "mouth_dy": v["lip_move"],
+            "edge": v["edge"],
+        },
+    )
+    frames = project["sweeps"][sdf_engine.LTR]
+    fine = FIELD * v["supersample"]
+    field = sdf_engine.compile_sweep_threshold(frames, sdf_engine.LTR, fine)
+    field = sdf_engine.gaussian_smooth_2d(field, project["settings"]["smoothing"] * fine / 1024)
+    return field, found
+
+
+def _larger(field, at):
+    """The field read at these places across and up, 0 to 1, by a cubic spline: no facets when enlarged."""
+    size = len(field)
+    x = np.clip(at, 0.0, 1.0) * size - 0.5
+    left = np.floor(x).astype(int)
+    f = (x - left).astype(np.float32)
+    weights = ((1 - f) ** 3, 3 * f**3 - 6 * f**2 + 4, -3 * f**3 + 3 * f**2 + 3 * f + 1, f**3)
+    for _ in range(2):  # up, then across
+        taps = (w[:, None] * field[np.clip(left + k, 0, size - 1)] for k, w in enumerate(weights, -1))
+        field = (sum(taps) / 6).T
+    return field
+
+
+def _texels(size):
+    return (np.arange(size) + 0.5) / size
+
+
+def _own_layer(obj):
+    """The UV layer made here, a new one if need be. What is shown and painted on stays the user's."""
+    mesh = obj.data
+    layer = mesh.uv_layers.get(mesh.get(OWN_UV, ""))
+    if layer is None:
+        active = mesh.uv_layers.active_index
+        shown = next((k for k, u in enumerate(mesh.uv_layers) if u.active_render), 0)
+        layer = mesh.uv_layers.new(name=LAYER, do_init=False)
+        if layer is None:
+            raise ValueError(f"{obj.name} 的 UV 层已经满了，删掉一层再试")
+        mesh[OWN_UV] = layer.name
+        if len(mesh.uv_layers) > 1:
+            mesh.uv_layers.active_index = active
+            mesh.uv_layers[shown].active_render = True
+    return mesh.uv_layers[mesh[OWN_UV]]
+
+
+def _lay_out(obj, main, frame):
+    layer = _own_layer(obj)
+    vertex = np.empty(len(obj.data.loops), np.int32)
+    obj.data.loops.foreach_get("vertex_index", vertex)
+    place = np.clip(_round(_points(obj, main), frame)[:, :2], 0.0, 1.0)
+    layer.uv.foreach_set("vector", (MARGIN + place * (1 - 2 * MARGIN))[vertex].astype(np.float32).ravel())
+    return layer.name
+
+
+def _on_user_uv(pieces, main, frame, field, size, times):
+    """The picture laid out on the UVs the face already has, for engines that know only those."""
+    placed, uvs = [], []
+    for obj, slots in pieces:
+        vertex, loop = _corners(obj, slots)
+        shown = next((u for u in obj.data.uv_layers if u.active_render), None)
+        if shown is None:
+            raise ValueError(f"{obj.name} 没有 UV，uv 请选 own")
+        uv = np.empty(len(obj.data.loops) * 2, np.float32)
+        shown.uv.foreach_get("vector", uv)
+        uvs.append(uv.reshape(-1, 2)[loop].astype(float))
+        placed.append(_placed(_points(obj, main), frame)[vertex])
+    face = sdf_engine.FaceData({}, {}, np.empty((0, 3), np.int32), placed[0], uvs[0])
+    uv = np.concatenate(uvs)
+    uv -= np.floor(uv.min(axis=(0, 1)) + 1e-4)
+    if uv.max() > 1.001 or face_detect._detect_overlapping_mirror_uv(face, uvs[0]):
+        raise ValueError("脸原有的 UV 左右重叠或超出一格，放不下阴影图：uv 请选 own")
+    field, points = _larger(field, _texels(size)), np.concatenate(placed)
+    return sdf_engine.pad_uv_image(_drawn_large(field, uv, points, size, times), size // 128 + 2)
+
+
+def _drawn_large(field, uv, points, size, times):
+    """bake_to_uv at several times the size, square by square, each made small again: clean island edges."""
+    whole = np.zeros((size, size, 3), np.float32)
+    count = size // times  # texels of the picture in one square
+    for row in range(0, size, count):
+        for column in range(0, size, count):
+            # The engine puts 0 and 1 on the middle of the first and last texel.
+            inside = ((uv * size - (column, row)) * times - 0.5) / (count * times - 1)
+            large = sdf_engine.bake_to_uv(field, field[:, ::-1], inside, points, count * times)
+            blocks = large.reshape(count, times, count, times, 3)
+            covered = blocks[..., 2].sum(axis=(1, 3))
+            small = (blocks * blocks[..., 2:]).sum(axis=(1, 3)) / np.maximum(covered, 1)[..., None]
+            whole[row : row + count, column : column + count] = small
+    return whole
+
+
+def _save(pixels, folder, name, kind):
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+    stem = f"face-sdf-{safe}-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
+    path = Path(folder) / f"{stem}.{kind}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "exr":  # 32-bit floats
+        size = len(pixels)
+        made = bpy.data.images.new(stem, size, size, alpha=False, float_buffer=True, is_data=True)
+        made.pixels.foreach_set(np.dstack([pixels, np.ones((size, size), np.float32)]).ravel())
+        made.file_format = "OPEN_EXR"
+        made.save(filepath=str(path))
+        bpy.data.images.remove(made)
+    else:
+        sdf_engine.save_png_16bit_rgb(str(path), pixels)
+    image = bpy.data.images.load(str(path))
+    image.colorspace_settings.name = "Non-Color"
+    image.alpha_mode = "CHANNEL_PACKED"
+    image[PICTURE] = True
+    return image
+
+
+def hook(tree, core, image, layer=""):
+    """Feeds the face maps of a material: red for light from +X, green for light from the other side."""
+    if is_hooked(tree):  # baked anew: only the picture and the layer change
+        picture = tree.nodes[NODES[1]]
+        old, picture.image = picture.image, image
+        tree.nodes[NODES[0]].uv_map = layer
+        core.inputs["Face Map Use"].default_value = 1.0
+        _forget(old)
+        return
+    where, picture, parts = (
+        tree.nodes.new(kind) for kind in ("ShaderNodeUVMap", "ShaderNodeTexImage", "ShaderNodeSeparateColor")
+    )
+    for k, (node, name) in enumerate(zip((where, picture, parts), NODES, strict=True)):
+        node.name = node.label = name
+        node.location = (core.location.x - 900 + 240 * k, core.location.y - 900)
+    where.uv_map, picture.image, picture.extension = layer, image, "EXTEND"
+    tree.links.new(where.outputs["UV"], picture.inputs["Vector"])
+    tree.links.new(picture.outputs["Color"], parts.inputs[0])
+    for channel, socket in zip(("Red", "Green"), MAPS, strict=True):
+        for link in list(core.inputs[socket].links):
+            tree.links.remove(link)
+        tree.links.new(parts.outputs[channel], core.inputs[socket])
+    core.inputs["Face Map Use"].default_value = 1.0
+
+
+def is_hooked(tree):
+    return all(tree.nodes.get(name) for name in NODES)
+
+
+def _forget(image):
+    if image and image.get(PICTURE) and not image.users:
+        bpy.data.images.remove(image)
+
+
+def unhook(tree):
+    """Takes the nodes of hook() away again, and the picture once nobody shows it."""
+    node = tree.nodes.get(NODES[1])
+    image = node.image if node else None
+    for name in NODES:
+        if name in tree.nodes:
+            tree.nodes.remove(tree.nodes[name])
+    _forget(image)
+
+
+def drop_layer(obj):
+    """Removes the UV layer made here; which layers are shown and active stays the same."""
+    mesh = obj.data
+    if obj.type != "MESH" or OWN_UV not in mesh:
+        return
+    layer = mesh.uv_layers.get(mesh[OWN_UV])
+    if layer is not None:
+        kept = mesh.uv_layers.active.name if mesh.uv_layers.active else ""
+        shown = next((u.name for u in mesh.uv_layers if u.active_render), "")
+        mesh.uv_layers.remove(layer)
+        if kept in mesh.uv_layers:
+            mesh.uv_layers.active = mesh.uv_layers[kept]
+        if shown in mesh.uv_layers:
+            mesh.uv_layers[shown].active_render = True
+    del mesh[OWN_UV]
+
+
+def _check(obj):
+    if obj.type != "MESH" or not obj.data.polygons:
+        raise ValueError(f"{obj.name} 不是网格，烘焙不了脸部阴影图")
+    if obj.data.library:
+        raise ValueError(f"{obj.name} 的网格来自外部文件，先本地化")
+    if obj.mode == "EDIT":
+        raise ValueError(f"{obj.name} 正在编辑，先回到物体模式")
+    if any(m.type == "MIRROR" and m.use_axis[0] and m.show_render for m in obj.modifiers):
+        raise ValueError(f"{obj.name} 是半边脸加镜像修改器，先应用镜像修改器")
+
+
+def _groups(faces):
+    """Which meshes make up one face: the largest leads, what lies inside its box belongs to it."""
+    left = []
+    for obj, slots in faces:
+        triangles = _corners(obj, slots)[0]
+        if len(triangles):
+            left.append((obj, slots, _skin(_points(obj), triangles)))
+    left.sort(
+        key=lambda f: -float(np.prod(np.ptp(f[2], axis=0) + 1e-3) * abs(f[0].matrix_world.determinant()))
+    )
+    while left:
+        main, slots, points = left.pop(0)
+        frame = _frame(points)
+        mine, others = [(main, slots)], []
+        for other in left:
+            move = np.array(main.matrix_world.inverted() @ other[0].matrix_world)
+            middle = move[:3, :3] @ ((other[2].min(axis=0) + other[2].max(axis=0)) / 2) + move[:3, 3]
+            inside = np.abs(middle - frame.middle) < frame.size * 0.6
+            (mine.append(other[:2]) if inside.all() else others.append(other))
+        left = others
+        yield main, slots, frame, mine
+
+
+def bake(faces, eyes, v, folder):
+    """Bakes every face among (object, slots) pairs. Yields its image, the UV layer and what was found."""
+    for obj, _slots in faces:
+        _check(obj)
+    for main, slots, frame, pieces in list(_groups(faces)):
+        vertex, _loop = _corners(main, slots)
+        placed = _placed(_points(main), frame)
+        used, inverse = np.unique(vertex, return_inverse=True)
+        face = sdf_engine.FaceData(
+            reference={},
+            alignment={"width": float(frame.size[0]), "height": float(frame.size[2])},
+            triangles=inverse.reshape(-1, 3).astype(np.int32),
+            projected=placed[used][inverse.reshape(-1, 3)],
+            uvs=np.zeros((len(vertex), 3, 2)),
+        )
+        seen = [_placed(_points(o, main), frame)[np.unique(_corners(o, s)[0])] for o, s in eyes]
+        field, found = _field(face, np.concatenate(seen) if seen else None, v)
+        field, size = fitted(field).astype(np.float32), v["resolution"]
+        if v["uv"] == "own":
+            # The inside of the margin holds the face from 0 to 1.
+            large = _larger(field, (_texels(size) - MARGIN) / (1 - 2 * MARGIN))
+            pixels = np.stack([large, large[:, ::-1], np.ones_like(large)], axis=2)
+            layers = {obj.name: _lay_out(obj, main, frame) for obj, _ in pieces}
+        else:
+            pixels = _on_user_uv(pieces, main, frame, field, size, v["supersample"])
+            layers = {obj.name: "" for obj, _ in pieces}
+        yield _save(pixels, folder, main.name, v["format"]), layers, found

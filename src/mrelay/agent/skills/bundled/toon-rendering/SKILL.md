@@ -8,11 +8,11 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色和头发高光的算法是看它的终末地材质节点图学的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色和头发高光的算法是看它的终末地材质节点图学的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。脸部阴影图的五官识别和 SDF 合成直接用了 [Anime Face SDF Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（Timeless0720，GPL-3.0-or-later）的源码。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
-   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、主光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
+   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、主光、去掉脸上的脏影、烘焙脸部阴影图（脸已经接了图就不动）、眼睛透过刘海、暗部跟环境色。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
 2. `lookdev.toon_apply`（`objects`）：按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
    - 风格 `style`：`cel` 是赛璐璐，硬边分色；`pbr` 是 NPR+PBR（《明日方舟：终末地》一类），过渡柔和，沿用原材质的金属度、粗糙度和它们的贴图，反射真实环境。用户没说就先问要哪一套，整个角色用同一套。
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
@@ -26,7 +26,12 @@ metadata:
    - `lookdev.toon_balls`：渲染一张材质球对照图。调完参数先看球，再看角色；写 `objects` 就用这些物体上的材质。
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。刘海贴图的透明通道画了透光区时会自动照它来（返回里的 `hair` 写着用了哪个物体），不想用就写 `hair=none`。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
-7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
+7. `lookdev.toon_face_sdf`：给脸烘焙阴影图（SDF），自动找眼睛、鼻子、嘴；灯转动时眼下三角光、鼻影、唇影和脸颊的明暗交界连续移动，左右对称，跟着头转。
+   - `triangle`、`nose`、`lip` 是三处的大小，写 0 就去掉那一块；位置不准用 `triangle_move`、`nose_move`、`lip_move` 上下挪；`edge` 是额头和脸颊的交界弯多少，0 为直线。
+   - 默认另建一层 UV，原有的 UV 不动。`uv=original` 烘焙到脸原有的 UV，给别的引擎用；原 UV 左右重叠时会报错。
+   - 图片红通道是灯在 +X 侧，绿通道是另一侧，蓝通道是覆盖范围。`format=exr` 存 32 位浮点；`supersample` 先按几倍大小画再缩小，出 4K 成品时用 `resolution=4096`、`supersample=4`，较慢。
+   - `remove=true` 去掉图和它的 UV 层，脸回到公式画的明暗。半边脸加镜像修改器时要先应用镜像。
+   - `lookdev.toon_maps`：有现成的脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。`pbr` 的金属底子暗，每盏灯各有一道反光，反光多锐利看材质节点上的 `Roughness`，强弱调 `Metal Shine`。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。

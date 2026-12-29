@@ -15,7 +15,7 @@ from mathutils import Color, Matrix, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_pack
+from . import face_sdf, toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_pack
 
 SUN = "MRelay · NPR 主光"
 WORLD = "MRelay · NPR 背景"
@@ -921,6 +921,8 @@ def _set_input(objects, name, value):
 
 def _feed_map(mat, name, image):
     """Feeds one of MAPS from a picture; None takes the picture away."""
+    if name in face_sdf.MAPS:
+        face_sdf.unhook(mat.node_tree)
     tree, socket = mat.node_tree, npr_node(mat).inputs[name]
     if image is None:
         if socket.is_linked:
@@ -1390,6 +1392,15 @@ def _character(ctx, v):
         shadows = _with_defaults("lookdev.toon_shadows", objects=",".join(faces), self_shadow=0.0, near=0.5)
         _shadows(ctx, shadows)
         done.append("脸不再投影到自己身上，头发的影子保留")
+        cores = [
+            npr_node(m) for m in _materials(ctx.scene.objects[faces[0]]) if npr_node(m) and m[PART] == "face"
+        ]
+        if not any(c.inputs["Face Map"].is_linked for c in cores):
+            try:
+                baked = _face_sdf(ctx, _with_defaults("lookdev.toon_face_sdf", objects=",".join(faces)))
+                done.append(baked.message)
+            except ValueError as error:
+                todo.append(f"脸部阴影图没烘焙：{error}")
     if eyes and hair and faces:
         done.append(_through(ctx, _with_defaults("lookdev.toon_through", objects=",".join(eyes))).message)
     elif hair:
@@ -1496,7 +1507,62 @@ def _maps(ctx, v):
                 _feed_map(mat, name, image)
             npr_node(mat).inputs[use].default_value = v["strength"] if image else 0.0
             count += 1
+    if "face_map" in pictures:
+        for obj in objects:
+            _drop_face_layer(obj)
     return Result(True, f"{count} 个材质的贴图已更新", {"materials": count})
+
+
+def _drop_face_layer(obj):
+    """The UV layer of a baked face map goes once no object with this mesh shows such a map."""
+    shown = (m for o in bpy.data.objects if o.data == obj.data for m in _materials(o) if npr_node(m))
+    if not any(face_sdf.is_hooked(m.node_tree) for m in shown):
+        face_sdf.drop_layer(obj)
+
+
+def _slots_of(objects, part):
+    """(object, slots) for every mesh that shows this part."""
+    found = [
+        (o, {k for k, m in enumerate(_materials(o)) if npr_node(m) and m[PART] == part})
+        for o in objects
+        if o.type == "MESH"
+    ]
+    return [(o, slots) for o, slots in found if slots]
+
+
+def _face_sdf(ctx, v):
+    """Bakes a shadow map for the faces among the objects, or takes it away again."""
+    objects = _npr_objects(ctx, v["objects"])
+    faces = _slots_of(objects, "face")
+    if not faces:
+        raise ValueError("选中的物体没有脸部材质，先用 lookdev.toon_apply 把部位设成 face")
+
+    shown = {npr_node(_materials(o)[k]) for o, slots in faces for k in slots}
+    mats = _own_materials([o for o, _ in faces], lambda core: core in shown)
+    if v["remove"]:
+        for mat in mats:
+            if face_sdf.is_hooked(mat.node_tree):
+                face_sdf.unhook(mat.node_tree)
+                npr_node(mat).inputs["Face Map Use"].default_value = 0.0
+        for obj, _ in faces:
+            _drop_face_layer(obj)
+        return Result(True, f"{len(faces)} 个物体的脸部阴影图已去掉", {"faces": []})
+    root = prefs.project_root()
+    folder = inside(root / "lookdev", root)
+    v = v | {"resolution": int(v["resolution"]), "supersample": int(v["supersample"])}
+    done = []
+    for image, layers, found in face_sdf.bake(faces, _slots_of(ctx.scene.objects, "eye"), v, folder):
+        for name, layer in layers.items():
+            obj = ctx.scene.objects[name]
+            for mat in _materials(obj):
+                if mat in mats:
+                    _upgrade(mat.node_tree, npr_node(mat))
+                    face_sdf.hook(mat.node_tree, npr_node(mat), image, layer)
+        done.append({"objects": list(layers), "file": bpy.path.abspath(image.filepath), "found": found})
+    message = f"{len(done)} 张脸的阴影图已烘焙并接上"
+    if any(d["found"]["eye_src"] == "eye_fallback" for d in done):
+        message += "；没找到眼睛，眼下三角光按比例放的，看图后用 triangle_move 挪"
+    return Result(True, message, {"faces": done})
 
 
 VIEWS = {"standard": "Standard", "aces1": "ACES 1.3", "aces2": "ACES 2.0"}
@@ -1787,6 +1853,8 @@ def _export_material(mat, name, folder, images, lost):
                 textures[socket] = file
             else:
                 lost.append(f"{mat.name}：{socket}")
+                if socket in face_sdf.MAPS:  # half a map would shade the face flat
+                    values["Face Map Use"] = 0.0
     for socket in ("Shine Normal", *toon.EXTRAS):  # masks only this Blender file has
         if core.inputs[socket].is_linked:
             lost.append(f"{mat.name}：{socket}")
@@ -2286,6 +2354,7 @@ def _remove(ctx, v):
             if npr_node(mat):
                 _put_back(obj, index, mat.get(SOURCE))
                 count += 1
+        _drop_face_layer(obj)
     if everything:
         toon_lines.remove(scene)
         _drop_post(scene)
@@ -2411,6 +2480,7 @@ for _op in (
             ),
         ),
         run=_character,
+        effect="writes_files",
     ),
     Operation(
         id="lookdev.toon_quality",
@@ -2584,6 +2654,49 @@ for _op in (
         ),
         run=_maps,
         ask=True,
+    ),
+    Operation(
+        id="lookdev.toon_face_sdf",
+        label="烘焙脸部阴影图",
+        description="自动找眼睛、鼻子、嘴，给这张脸画一张 16 位阴影图（SDF）并接上：眼下三角光、鼻影、唇影、"
+        "脸颊的明暗交界随灯光转动连续移动。不动原有的 UV；大小写 0 就是不要这一块",
+        params=(
+            OBJECTS,
+            Param("triangle", "float", "眼下三角光的大小；0 为没有", default=1.0, min=0.0, max=1.8),
+            Param("nose", "float", "鼻影和鼻梁亮块的大小；0 为没有", default=1.0, min=0.0, max=1.8),
+            Param("lip", "float", "唇下阴影的大小；0 为没有", default=1.0, min=0.0, max=1.8),
+            Param(
+                "edge",
+                "float",
+                "额头和脸颊的明暗交界随脸型弯曲的程度；0 为直线",
+                default=1.0,
+                min=0.0,
+                max=1.5,
+            ),
+            Param("triangle_move", "float", "三角光上下挪，占脸高的比例", default=0.0, min=-0.2, max=0.2),
+            Param("nose_move", "float", "鼻影上下挪，占脸高的比例", default=0.0, min=-0.2, max=0.2),
+            Param("lip_move", "float", "唇影上下挪，占脸高的比例", default=0.0, min=-0.2, max=0.2),
+            Param(
+                "uv",
+                "enum",
+                "own 另建一层 UV 专门放阴影图，最干净；original 烘焙到脸原有的 UV，给别的引擎用",
+                default="own",
+                choices=("own", "original"),
+            ),
+            Param("resolution", "enum", "图片边长", default="1024", choices=("512", "1024", "2048", "4096")),
+            Param(
+                "supersample",
+                "enum",
+                "超采样：先按几倍大小画再缩小，边缘更平滑；4K 选 4 就是从 16K 缩下来，越大越慢",
+                default="2",
+                choices=("1", "2", "4"),
+            ),
+            Param("format", "enum", "png 为 16 位；exr 为 32 位浮点", default="png", choices=("png", "exr")),
+            Param("remove", "bool", "去掉烘焙的阴影图和它的 UV 层", default=False),
+        ),
+        run=_face_sdf,
+        ask=True,
+        effect="writes_files",
     ),
     Operation(
         id="lookdev.toon_ramp",
