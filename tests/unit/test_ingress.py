@@ -1,8 +1,10 @@
 import base64
 import http.client
 import json
+import socket
 import stat
 import sys
+import time
 
 import pytest
 
@@ -199,6 +201,19 @@ def test_foreign_origin_is_403(server, origin):
     body = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
     status, _, _ = send(server, body, token=auth(server), origin=origin.replace("PORT", str(server.port)))
     assert status == 403
+
+
+def test_refusal_reaches_a_client_that_is_still_sending(server):
+    head = (
+        f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nOrigin: null\r\nContent-Length: 20\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", server.port), timeout=10) as client:
+        client.sendall(head.encode())
+        for _ in range(2):
+            time.sleep(0.1)
+            client.sendall(b"x" * 10)
+        time.sleep(0.1)
+        assert client.recv(64).startswith(b"HTTP/1.0 403")
 
 
 def test_no_origin_header_is_fine(server):

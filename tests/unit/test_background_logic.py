@@ -8,7 +8,7 @@ from mrelay.agent.background import logic
 
 
 def test_argv_is_fixed_script_with_two_paths_only(tmp_path):
-    binary = "/opt/blender/blender"
+    binary = str(tmp_path / "blender")
     worker = Path("/pkg/worker.py")
     spec, out = tmp_path / "spec.json", tmp_path / "result.blend"
     cmd = logic.argv(binary, worker, spec, out)

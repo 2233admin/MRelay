@@ -408,12 +408,27 @@ def test_fixed_distribution_keeps_extent_and_evens_gaps():
         axis = RNG.randrange(3)
         name = arrange.AXIS_NAMES[axis]
         moves = arrange.distribute_moves(ms, sort_axis=axis, axes={name})
-        after = sorted((moved(m, moves[m.key]) for m in ms), key=lambda m: m.min[axis])
+        # Order by the original centres: overlapping units get a negative gap, which can swap their minimums.
+        after = [moved(m, moves[m.key]) for m in sorted(ms, key=lambda m: m.center[axis])]
         whole = arrange.total(ms)
         assert after[0].min[axis] == pytest.approx(whole.min[axis])
         assert after[-1].max[axis] == pytest.approx(whole.max[axis])
         gaps = [b.min[axis] - a.max[axis] for a, b in itertools.pairwise(after)]
         assert max(gaps) - min(gaps) < 1e-9
+        if min(gaps) >= 0:
+            assert arrange.total(after).min[axis] == pytest.approx(whole.min[axis])
+            assert arrange.total(after).max[axis] == pytest.approx(whole.max[axis])
+
+
+def test_fixed_distribution_of_crowded_units_can_pass_the_extent():
+    spans = [(-0.05, 0.05), (-1.15, 1.75), (-0.85, 2.05), (0.85, 0.95)]
+    ms = [arrange.Measure(str(i), (low, 0.0, 0.0), (high, 1.0, 1.0)) for i, (low, high) in enumerate(spans)]
+    moves = arrange.distribute_moves(ms, sort_axis=0, axes={"X"})
+    after = [moved(m, moves[m.key]) for m in ms]
+    assert [b.min[0] - a.max[0] for a, b in itertools.pairwise(after)] == pytest.approx([-2.8 / 3] * 3)
+    assert (after[0].min[0], after[-1].max[0]) == pytest.approx((-1.15, 2.05))
+    whole = arrange.total(after)
+    assert (whole.min[0], whole.max[0]) == pytest.approx((-1.15 + 0.1 - 2.8 / 3, 2.05 - 0.1 + 2.8 / 3))
 
 
 def test_adjustment_distribution_spaces_from_the_active():

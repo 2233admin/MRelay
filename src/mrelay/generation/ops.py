@@ -231,7 +231,7 @@ def _custom(host: Any, v: dict) -> Result:
 
 def _done(folder: Path, task: dict[str, Any], host: Any) -> Result:
     target = folder / task["result"]
-    return Result(True, f"已入库 · {target.name}", {"path": str(target.relative_to(_root(host)))})
+    return Result(True, f"已入库 · {target.name}", {"path": target.relative_to(_root(host)).as_posix()})
 
 
 def _fetch(host: Any, v: dict) -> Result:
@@ -370,6 +370,10 @@ def _list_models(host: Any, v: dict) -> Result:
     return Result(not errors, "；".join([counts, *errors]), {"models": found})
 
 
+# Windows takes about 2 s to refuse a closed loopback port; a shorter limit reports it as timed out.
+PROBE_TIMEOUT = 3.0
+
+
 def _check_services(host: Any, v: dict) -> Result:
     policy = host.egress_policy()
     names = {host.comfy_port(): "ComfyUI", host.llm_port(): "本机 LLM"}
@@ -381,7 +385,7 @@ def _check_services(host: Any, v: dict) -> Result:
                 "GET",
                 f"http://127.0.0.1:{port}/",
                 feature="service.check",
-                timeout=2.0,
+                timeout=PROBE_TIMEOUT,
                 max_bytes=1 << 20,
             )
             reachable, reason = True, f"HTTP {answer.status}"
