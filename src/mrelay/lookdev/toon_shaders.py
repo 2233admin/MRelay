@@ -103,7 +103,7 @@ void main(vec3 normal, vec3 strand, float mask, vec3 halfway, vec3 view, vec3 up
     float bright = max(color.x, max(color.y, color.z));
     first *= ahead;
     float hidden = gap * mix(first, min(bright * 4.0, 1.0), use);
-    float second = lobe(tilt(along, facing, shift2), width) * (1.0 - hidden) * ahead;
+    float second = lobe(tilt(along, facing, shift2), width) * mask * (1.0 - hidden) * ahead;
     shine = color + base * tint2 * (0.6 * second);
     float third = tilt(along, facing, -0.16 * step(0.001, lines));
     float wide = max(1.0 - third * third, 0.0);

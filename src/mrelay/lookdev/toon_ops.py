@@ -278,6 +278,34 @@ def _at_corners(obj, index, pixels):
     return pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
 
 
+def _clear_area(obj, index, alphas):
+    """How many triangles' worth of a slot shows the see-through part of a picture, looked up all over."""
+    mesh, (high, wide) = obj.data, alphas.shape
+    mesh.calc_loop_triangles()
+    count = len(mesh.loop_triangles)
+    loops, slot = np.empty(count * 3, np.int32), np.empty(count, np.int32)
+    mesh.loop_triangles.foreach_get("loops", loops)
+    mesh.loop_triangles.foreach_get("material_index", slot)
+    loops = loops.reshape(-1, 3)
+    if len(mesh.materials) > 1:
+        loops = loops[slot == index]
+    if not len(loops):
+        return 0.0
+    uv = np.empty(len(mesh.loops) * 2, np.float32)
+    _shown_uv(mesh).uv.foreach_get("vector", uv)
+    corners = np.nan_to_num(uv.reshape(-1, 2)[loops])
+    # A card of two triangles hides its hole between the corners: the fewer there are, the closer the look.
+    steps = int(np.clip((400_000 / len(loops)) ** 0.5, 3, 200))
+    clear = 0
+    for a in range(steps + 1):
+        b = np.arange(steps + 1 - a)
+        share = np.stack([np.full(len(b), a), b, steps - a - b]) / steps
+        at = np.einsum("kp,tkc->tpc", share, corners).reshape(-1, 2) % 1.0
+        seen = alphas[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
+        clear += int((seen < 0.5).sum())
+    return clear / ((steps + 1) * (steps + 2) / 2)
+
+
 def _brightest(obj, index, mat):
     """How bright the pale parts of the base colour are where the mesh uses it, 0 to 1; None if unknown."""
     socket = npr_node(mat).inputs["Base Color"]
@@ -1579,8 +1607,7 @@ def _veil(ctx, name):
             image = node.image
             if image.channels != 4 or not len(image.pixels):
                 continue
-            seen = _at_corners(obj, index, _alphas(image))
-            count = int((seen < 0.5).sum())
+            count = _clear_area(obj, index, _alphas(image))
             if count:
                 found.append((count, obj, image, _shown_uv(obj.data).name))
     if name and not found:
@@ -2240,6 +2267,8 @@ def _import(ctx, v):
                     path.parent,
                 )
             _show(obj, index, made[key])
+    # Only now: eyes that show through look at the material of the hair.
+    for obj, entry in todo.items():
         _restore_extras(ctx.scene, obj, entry, todo)
     _follow_head(ctx, todo)
     if settings["post"]:
@@ -2615,7 +2644,7 @@ for _op in (
         description="材质包是一个文件夹：贴图加一份 pack.json，写明哪个部位用哪张图的哪个通道，以及材质参数。"
         "贴图尺寸和位深不限，换自己的图只改 pack.json",
         params=(
-            Param("folder", "path", "材质包文件夹，或里面的 pack.json"),
+            Param("folder", "path", "材质包文件夹，或里面的 pack.json", required=True),
             Param("objects", "str", "给哪些物体，逗号分隔；留空为所有卡通材质的物体", default=""),
         ),
         run=_pack,

@@ -126,6 +126,8 @@ def _defines(text):
             room -= len(names[m[0]]) + 1
             if room < 0:
                 raise ShaderError(number, "#define 展开后太长")
+            if len(busy) >= 64:
+                raise ShaderError(number, "#define 一层套一层，套得太深")
             return fill(names[m[0]], number, (*busy, m[0]))
 
         return re.sub(r"\b[A-Za-z_]\w*\b", meant, piece)

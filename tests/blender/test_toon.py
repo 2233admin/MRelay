@@ -154,6 +154,37 @@ def test_the_alpha_of_the_bangs_says_where_eyes_show(enabled, tmp_path):
     assert not REGISTRY.invoke("lookdev.toon_through", given, bpy.context, actor="human").ok
 
 
+def test_a_hole_inside_a_hair_card_counts_and_comes_back_in_any_order(enabled, tmp_path):
+    _ball("Face", color=(0.9, 0.6, 0.5, 1))
+    _ball("Eye", (0, -0.95, 0), (0, 0, 1, 1)).scale = (0.2, 0.1, 0.2)
+    # One card, clear in the middle only: none of its corners is.
+    _painted_plane("Hair", (0, -1.3, 0), 1.8, lambda x: float(abs(x - 0.5) > 0.2), tmp_path)
+    _run("lookdev.toon_apply", objects="Face,Eye,Hair", outline=0.0)
+    assert _run("lookdev.toon_through", objects="Eye").outputs["hair"] == "Hair"
+    saved = _run("lookdev.toon_export", objects="Eye,Hair,Face").outputs["folder"]
+    look = Path(saved) / "look.json"
+    data = json.loads(look.read_text(encoding="utf8"))
+    # The eye first: when its turn comes, the hair has no toon material yet.
+    data["objects"] = {k: data["objects"][k] for k in ("Eye", "Hair", "Face")}
+    look.write_text(json.dumps(data), encoding="utf8")
+    _run("lookdev.toon_remove", objects="Face,Eye,Hair")
+    _run("lookdev.toon_import", file=str(look))
+    values = toon_ops._modifier_values(bpy.data.objects["Eye"], toon_nodes.THROUGH)
+    assert values["Hair"] == bpy.data.objects["Hair"]
+
+
+def test_the_pack_of_the_skill_is_valid(enabled, tmp_path):
+    from mrelay.lookdev import toon_pack
+
+    guide = Path(toon_ops.__file__).parents[1] / "agent/skills/bundled/toon-rendering/SKILL.md"
+    code = guide.read_text(encoding="utf8").split("## 材质包")[1].split("```json")[1].split("```")[0]
+    for name in ("hair", "hair_n", "mask", "lines", "ramp"):
+        (tmp_path / f"{name}.png").write_bytes(b"")
+    (tmp_path / "pack.json").write_text(code, encoding="utf8")
+    assert toon_pack.read(tmp_path)
+    assert not REGISTRY.invoke("lookdev.toon_pack", {}, bpy.context, actor="human").ok
+
+
 def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
     _ball("Buckle", color=(0.3, 0.3, 0.3, 1))
     _camera()
@@ -233,6 +264,12 @@ def test_a_lamp_can_be_kept_for_some_objects(enabled, tmp_path):
     assert abs(coat[0] - dark[0]) < 0.02 and abs(coat[1] - both[1]) < 0.02
     _run("lookdev.toon_light_group", lamps="Rim", objects="all")
     assert np.allclose(look("all"), both, atol=0.02)
+    # The key light kept for the coat adds nothing to the hair: as without it.
+    bpy.context.scene.collection.objects.unlink(lamp)
+    _run("lookdev.toon_light_group", lamps=toon_ops.SUN, objects="Coat")
+    kept = look("kept")
+    bpy.data.objects[toon_ops.SUN].hide_render = True
+    assert abs(kept[0] - look("off")[0]) < 0.01 and abs(kept[1] - dark[1]) < 0.01
 
 
 def test_cycles_traces_the_shadow_and_ignores_the_line(enabled, tmp_path):
@@ -257,6 +294,29 @@ def test_cycles_traces_the_shadow_and_ignores_the_line(enabled, tmp_path):
         assert image[55, 60] < image[62, 28] * 0.7  # under the plate, and in the open
     for at in ((55, 60), (62, 28), (40, 48)):
         assert looks["cycles"][at] == pytest.approx(looks["eevee"][at], abs=0.08)
+
+
+def test_cycles_keeps_the_shadow_of_others_under_its_own(enabled, tmp_path):
+    head = _ball("Head", color=(0.8, 0.8, 0.8, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.3, location=(0, -1.05, 0))
+    head.select_set(True)
+    bpy.context.view_layer.objects.active = head
+    bpy.ops.object.join()
+    # On the way from the nose to the light: the same spot lies in both shadows.
+    bpy.ops.mesh.primitive_cube_add(size=0.6, location=(0.3, -1.65, 0.42))
+    plate = bpy.context.object
+    plate.scale.y = 0.1
+    _camera()
+    _run("lookdev.toon_apply", objects="Head", part="cloth", style="pbr", outline=0.0)
+    _run("lookdev.toon_light")
+    toward = Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    bpy.data.objects[toon_ops.SUN].matrix_world = toward
+    _run("lookdev.toon_shadows", objects="Head", self_shadow=0.0)
+    _run("lookdev.toon_quality", engine="cycles", samples=8)
+    both = _render(tmp_path / "both.exr")[40, 41, :3].mean()
+    plate.hide_render = True
+    own = _render(tmp_path / "own.exr")[40, 41, :3].mean()
+    assert both < own * 0.7
 
 
 def test_shade_takes_the_light_of_the_side_it_faces(enabled, tmp_path):
