@@ -220,7 +220,8 @@ def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
     for name in ("Contact", "Edge Light"):
         core.inputs[name].default_value = 0.0
     core.inputs["Shade Gain"].default_value = 1.0  # shade as deep as it comes
-    core.inputs["Sky Light"].default_value = 0.0
+    for name in ("Sky Light", "Shade Form"):
+        core.inputs[name].default_value = 0.0
 
     def look(name, **params):
         _run("lookdev.toon_shadows", objects="Head", **params)
@@ -1745,6 +1746,54 @@ def test_light_from_above_and_metal_under_a_blue_sky(enabled, tmp_path):
     inputs["World Color"].default_value = (0.3, 0.5, 1.0, 1.0)
     above, _ = look("steel")
     assert above[2] > above[0] * 1.5
+
+
+def test_cloth_against_the_light_keeps_its_colour_towards_the_camera(enabled, tmp_path):
+    ball = _ball("Coat", color=(0.08, 0.4, 0.4, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr", outline=0.0)
+    _run("lookdev.toon_light", azimuth=math.pi, elevation=0.0)  # from behind: all shade
+    core = _core(ball)
+    for name in ("Contact", "Reflection", "Rim", "Keep Hue", "Sky Shade"):
+        core.inputs[name].default_value = 0.0
+    core.inputs["Shade Tint"].default_value = (0.3, 0.1, 0.5, 1.0)  # a shade of quite another hue
+
+    def look(form):
+        core.inputs["Shade Form"].default_value = form
+        image = _render(tmp_path / "form.exr")[..., :3]
+        spots = image[58:64, 45:51], image[14:20, 45:51]  # towards the camera and up; turned down and away
+        return [s[..., 1].mean() / s[..., 2].mean() for s in spots]
+
+    front, under = look(0.0)
+    assert front == pytest.approx(under, rel=0.05) and front < 0.3
+    front, under = look(1.0)
+    assert front > 0.7 and under < 0.35
+
+
+def test_the_hue_of_the_band_stays_out_of_cast_shadow(enabled, tmp_path):
+    ball = _ball("Coat", color=(0.5, 0.5, 0.5, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.8, location=(0, -4.0, 0))
+    plate = bpy.context.object
+    plate.scale.y = 0.05
+    _camera()
+    bpy.context.scene.camera.location.y = -3.0  # between the plate and the ball
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr", outline=0.0)
+    _run("lookdev.toon_light", azimuth=0.0, elevation=0.0)
+    band = _picture(tmp_path / "band.png", lambda u, v: (u * 0 + 0.2, u * 0 + 0.2, u * 0 + 1.0))
+    _run("lookdev.toon_ramp", objects="Coat", ramp=band)
+    core = _core(ball)
+    for name in ("Contact", "Reflection", "Rim", "Shade Form"):
+        core.inputs[name].default_value = 0.0
+    core.inputs["Ramp Use"].default_value = 1.0
+    core.inputs["Shade Tint"].default_value = core.inputs["Shade Light"].default_value = (1, 1, 1, 1)
+
+    def blue():
+        spot = _render(tmp_path / "cast.exr")[46:50, 46:50, :3].mean((0, 1))
+        return spot[2] / spot[0]
+
+    assert blue() == pytest.approx(1.0, abs=0.1)
+    plate.hide_render = True
+    assert blue() > 1.5
 
 
 def test_thin_sheets_on_the_face_hide_their_backs(enabled):

@@ -47,7 +47,7 @@ metadata:
 ## 哪里不对调哪里
 在材质的“MRelay NPR”节点上改：
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。用了色带时 `Threshold` 也一样移动交界。
-- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。
+- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。背光时衣服整片发蓝发闷：调高 `Shade Form`，朝镜头的面保留固有色，转开的面才用阴影色；布料默认 0.6，其他部位 0。
 - 脸上有脏阴影：`Round` 调高；只是不要鼻梁投影：`Self Shadow` 调低；连刘海的投影也不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
@@ -124,7 +124,7 @@ metadata:
 ## 边界
 - EEVEE 才有完整的卡通明暗。Cycles 只算主光；补光、分组灯和近处阴影不起作用。
 - 每盏灯各有自己的明暗分界、投影和高光。主光决定亮部颜色，其他灯主要照亮暗部，用 `Fill` 调强弱，0 为不受影响。
-- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：头发 0.6，布料 0.7，脸和皮肤 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
+- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：头发 0.6，布料 0.4，脸和皮肤 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
 - 眉毛、睫毛、眼睛的背面不画；整片朝后的网格不受影响。脸部阴影图是照左边还是右边的灯画的，程序自己认。
 - 旧版做的卡通材质重跑一次 `toon_apply` 就换成新的着色。
 - `toon_lines` 只画网格，默认跳过眼睛和眉毛。

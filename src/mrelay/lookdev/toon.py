@@ -135,6 +135,7 @@ EXTRAS = {
     "Face Shape": 0.0,
     "Eye Level": -0.1,
     "Sky Light": 0.0,
+    "Shade Form": 0.0,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
@@ -202,7 +203,8 @@ _PBR = {
 _PBR_PARTS: dict[str, dict] = {
     "skin": {
         "Threshold": 0.58,
-        "Sky Shade": 0.3,
+        "Sky Shade": 0.0,  # chin and collar would take the neck into the dark
+        "Deep Shade": 0.0,
         "Sky Light": 0.0,
         "Shade Gain": 1.85,
         "Softness": 0.16,
@@ -256,7 +258,11 @@ _PBR_PARTS: dict[str, dict] = {
         "Ramp Use": 0.6,
         "Keep Hue": 0.9,
         "Lit Gain": 2.2,
-        "Sky Light": 0.7,
+        "Sky Light": 0.4,
+        "Sky Shade": 0.9,
+        "Shade Form": 0.6,
+        "Shade Gain": 0.95,
+        "Deep Shade": 0.0,
         # Buttons and buckles are dark with bright edges, as drawn; toon_metal_kind brings the mirror back.
         "Metal Real": 0.1,
         "Metal Studio": 0.2,
