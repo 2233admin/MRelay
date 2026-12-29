@@ -33,6 +33,7 @@ PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  #
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
 MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
 BARE = "mrelay_npr_bare"  # on a second image: the one it shows without its alpha
+BACKS = "mrelay_npr_backs"  # toon_apply hides the backs of this material
 QUALITY = "mrelay_npr_quality"  # the render settings before toon_quality
 SET_BACK = 4.0  # how many widths the hull of the line stands back
 LUMA = np.array((0.2126, 0.7152, 0.0722))  # how bright linear Rec.709 looks
@@ -230,6 +231,22 @@ def _preset(mat, part, style):
         toon_nodes.feed_ramp(mat.node_tree, core.inputs["Shine Ramp"], _stops("shine"))
 
 
+def _hide_backs(mat, obj, index):
+    """Lashes, lids and brows are thin sheets: their backs would show as dark patches on the lid.
+
+    Only where the sheet faces forward as a whole, so one imported inside out does not vanish.
+    """
+    if mat.pop(BACKS, None):
+        mat.use_backface_culling = False
+    if mat[PART] not in ("eye", "brow") or obj.type != "MESH" or mat.use_backface_culling:
+        return
+    turn = obj.matrix_world.to_3x3()
+    mine = [p for p in obj.data.polygons if len(obj.data.materials) < 2 or p.material_index == index]
+    ahead = sum(p.area for p in mine if (turn @ p.normal).y < 0)
+    if ahead > 0.6 * sum(p.area for p in mine):
+        mat.use_backface_culling = mat[BACKS] = True
+
+
 def _stops(name):
     return [(place, toon.linear(color)) for place, color in toon.RAMPS[name]]
 
@@ -282,6 +299,44 @@ def _at_corners(obj, index, pixels):
     mine = first[slot == index] if len(mesh.materials) > 1 else first
     at = np.nan_to_num(uv.reshape(-1, 2)[mine]) % 1.0
     return pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
+
+
+def _face_side(objects):
+    """Whether a face shadow picture was drawn for a light at the left or at the right of the face.
+
+    Both are about. The half that stays lit longest is the one beside the light, so the brighter half tells.
+    """
+    seen = {}
+    for obj in objects:
+        for index, mat in enumerate(_materials(obj)):
+            core = npr_node(mat)
+            if core is None or obj.type != "MESH" or not core.inputs["Face Map"].is_linked:
+                continue
+            source = core.inputs["Face Map"].links[0].from_node
+            channels = "r"
+            if source.type == "MIX":  # see _mean
+                outs = [source.inputs[k].links[0].from_socket.name for k in (2, 3)]
+                channels = "".join({"Red": "r", "Green": "g", "Blue": "b"}.get(name, "a") for name in outs)
+                source = source.inputs[2].links[0].from_node
+                source = source if source.type == "TEX_IMAGE" else source.inputs[0].links[0].from_node
+            if source.type != "TEX_IMAGE" or not source.image or not len(source.image.pixels):
+                continue
+            pixels = np.empty(len(source.image.pixels), np.float32)
+            source.image.pixels.foreach_get(pixels)
+            pixels = pixels.reshape(source.image.size[1], source.image.size[0], -1)
+            values = pixels[..., ["rgba".index(c) for c in channels]].mean(axis=2)
+            shown = _at_corners(obj, index, values)
+            polygons = [p for p in obj.data.polygons if len(_materials(obj)) < 2 or p.material_index == index]
+            across = np.array([p.center.x for p in polygons]) - core.inputs["Head Center"].default_value[0]
+            weight = np.array([p.area for p in polygons]) * (np.array([p.normal.y for p in polygons]) < 0)
+            seen.setdefault((source.image, channels), []).append((core, shown, across, weight))
+    for found in seen.values():
+        shown, across, weight = (np.concatenate(column) for column in list(zip(*found, strict=True))[1:])
+        if not weight.any():
+            continue
+        lean = np.sum((shown - np.average(shown, weights=weight)) * across * weight)
+        for core, *_ in found:
+            core.inputs["Face Map Mirrored"].default_value = float(lean < 0)
 
 
 def _clear_area(obj, index, alphas):
@@ -821,6 +876,7 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
     source = mat.get(SOURCE)
     source = f"{source.name if source else ''} {obj.name if len(obj.material_slots) == 1 else ''}"
     _preset(mat, part, style)
+    _hide_backs(mat, obj, index)
     core = npr_node(mat)
     core.inputs["Rim Reach"].default_value = height * 0.003
     core.inputs["Contact Distance"].default_value = height * 0.03
@@ -1150,6 +1206,7 @@ def _pack(ctx, v):
             _dress(own, entry)
             _bare_color(own)
             done += 1
+    _face_side(objects)
     message = f"{done} 个材质已换上材质包"
     if left:
         message += f"；包里没有对应项，没有改：{'、'.join(left[:8])}"
@@ -1628,6 +1685,7 @@ def _maps(ctx, v):
     if "face_map" in pictures:
         for obj in objects:
             _drop_face_layer(obj)
+    _face_side(objects)
     return Result(True, f"{count} 个材质的贴图已更新", {"materials": count})
 
 
@@ -2433,6 +2491,7 @@ def _import(ctx, v):
                     path.parent,
                 )
             _show(obj, index, made[key])
+            _hide_backs(made[key], obj, index)
     # Only now: eyes that show through look at the material of the hair.
     for obj, entry in todo.items():
         _restore_extras(ctx.scene, obj, entry, todo)
@@ -2793,7 +2852,7 @@ for _op in (
             Param(
                 "face_map",
                 "path",
-                "脸部阴影图：灰度，灯在 +X 侧（角色左侧）时用原图，另一侧左右翻转",
+                "脸部阴影图：灰度；照哪一侧的灯画的会自动认出，另一侧左右翻转",
                 default="",
             ),
             Param("matcap", "path", "反射图：一张球面反光图，中灰为不变", default=""),

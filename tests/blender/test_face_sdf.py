@@ -199,6 +199,9 @@ def test_the_one_step_look_bakes_a_face_that_has_no_map(head, tmp_path):
     assert not face_sdf.is_hooked(_core(head).id_data) and len(head.data.uv_layers) == 1
     _run("lookdev.toon_character")
     assert not face_sdf.is_hooked(_core(head).id_data)
+    _core(head).inputs["Face Map Mirrored"].default_value = 1.0  # that map was drawn for the other side
+    _run("lookdev.toon_face_sdf", objects="Face")
+    assert _core(head).inputs["Face Map Mirrored"].default_value == 0.0
 
 
 def test_half_a_face_is_refused_before_anything_changes(head):

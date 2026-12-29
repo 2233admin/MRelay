@@ -366,6 +366,7 @@ def _save(pixels, folder, name, kind):
 
 def hook(tree, core, image, layer=""):
     """Feeds the face maps of a material: red for light from +X, green for light from the other side."""
+    core.inputs["Face Map Mirrored"].default_value = 0.0  # a map of the user's before may have been
     if is_hooked(tree):  # baked anew: only the picture and the layer change
         picture = tree.nodes[NODES[1]]
         old, picture.image = picture.image, image

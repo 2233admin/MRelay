@@ -74,6 +74,7 @@ FLOATS = {
     "Face Map Use": 0.0,
     "Face Map": 0.5,
     "Face Map Flipped": 0.5,
+    "Face Map Mirrored": 0.0,
     "Alpha": 1.0,
 }
 
@@ -204,7 +205,7 @@ def key_light(g, i):
     side = g.add(
         "ifgreater",
         "float",
-        value1=g.dot(level, axis(1.0, 0.0, 0.0)),
+        value1=g.mul(g.dot(level, axis(1.0, 0.0, 0.0)), g.minus(1, g.mul(i["face_map_mirrored"], 2))),
         value2=(0.0,),
         in1=i["face_map"],
         in2=i["face_map_flipped"],

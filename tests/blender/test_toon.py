@@ -220,6 +220,7 @@ def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
     for name in ("Contact", "Edge Light"):
         core.inputs[name].default_value = 0.0
     core.inputs["Shade Gain"].default_value = 1.0  # shade as deep as it comes
+    core.inputs["Sky Light"].default_value = 0.0
 
     def look(name, **params):
         _run("lookdev.toon_shadows", objects="Head", **params)
@@ -290,6 +291,8 @@ def test_cycles_traces_the_shadow_and_ignores_the_line(enabled, tmp_path):
     bpy.data.objects[toon_ops.SUN].matrix_world = (
         Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
     )
+    _core(bpy.data.objects["Head"]).inputs["Shade Gain"].default_value = 1.0  # shade as deep as it comes
+    _core(bpy.data.objects["Head"]).inputs["Sky Light"].default_value = 0.0
     scene = bpy.context.scene
     looks = {}
     for engine in ("eevee", "cycles"):
@@ -319,7 +322,8 @@ def test_cycles_keeps_the_shadow_of_others_under_its_own(enabled, tmp_path):
     _run("lookdev.toon_light")
     toward = Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
     bpy.data.objects[toon_ops.SUN].matrix_world = toward
-    toon_ops.npr_node(head.material_slots[0].material).inputs["Shade Gain"].default_value = 1.0
+    _core(head).inputs["Shade Gain"].default_value = 1.0
+    _core(head).inputs["Sky Light"].default_value = 0.0
     _run("lookdev.toon_shadows", objects="Head", self_shadow=0.0)
     _run("lookdev.toon_quality", engine="cycles", samples=8)
     both = _render(tmp_path / "both.exr")[40, 41, :3].mean()
@@ -1334,6 +1338,7 @@ def test_pack_feeds_each_channel_to_its_input(enabled, tmp_path):
     # No light gets where the mask is black, though the lamp stands in front.
     _run("lookdev.toon_light", azimuth=0.0, elevation=0.0)
     _neutral(core)
+    core.inputs["Sky Light"].default_value, core.inputs["Shade Gain"].default_value = 0.0, 1.0
     shut = _render(tmp_path / "a.exr", 64)[32, 32, 0]
     core.id_data.links.remove(core.inputs["Occlusion"].links[0])
     assert _render(tmp_path / "b.exr", 64)[32, 32, 0] > 1.5 * shut
@@ -1700,6 +1705,58 @@ def test_face_map_shades_by_the_picture_and_mirrors_with_the_light(enabled, tmp_
     assert not core.inputs["Face Map"].is_linked and core.inputs["Face Map Use"].default_value == 0
     _run("lookdev.toon_import", file=str(folder / "look.json"))
     assert np.abs(_render(tmp_path / "after.exr", 64) - before).max() < 0.01
+
+
+def test_a_face_map_drawn_for_the_other_side_is_told_apart(enabled, tmp_path):
+    """Two pictures that mirror each other say the same: each was drawn for a light on its bright side."""
+    face = _ball("Face")
+    _camera()
+    _run("lookdev.toon_apply", objects="Face", part="face", outline=0.0)
+    layer = face.data.uv_layers.active.data
+    for loop in face.data.loops:
+        layer[loop.index].uv = (face.data.vertices[loop.vertex_index].co.x / 2 + 0.5, 0.5)
+    seen = {}
+    for name, bright in (("left", lambda u: u > 0.5), ("right", lambda u: u < 0.5)):
+        file = _picture(tmp_path / f"{name}.png", lambda u, v, b=bright: [np.where(b(u), 0.9, 0.1)] * 3)
+        _run("lookdev.toon_maps", objects="Face", face_map=file)
+        assert _core(face).inputs["Face Map Mirrored"].default_value == (name == "right")
+        seen[name] = _render(tmp_path / f"{name}.exr", 64)
+    assert np.abs(seen["left"] - seen["right"]).max() < 0.02
+
+
+def test_light_from_above_and_metal_under_a_blue_sky(enabled, tmp_path):
+    ball = _ball("Coat", color=(0.3, 0.3, 0.3, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", style="pbr", outline=0.0)
+    bpy.data.objects[toon_ops.SUN].matrix_world = Matrix.Rotation(1.5708, 4, "X")  # level, from the front
+    inputs = _core(ball).inputs
+    inputs["Contact"].default_value = inputs["Reflection"].default_value = 0.0
+
+    def look(name):
+        image = _render(tmp_path / f"{name}.exr")[..., :3]
+        return image[66:72, 45:51].mean((0, 1)), image[24:30, 45:51].mean((0, 1))  # rows from below
+
+    above, below = look("sky")
+    assert above.mean() > below.mean() * 1.3
+    inputs["Sky Light"].default_value = 0.0
+    above, below = look("even")
+    assert above.mean() < below.mean() * 1.15
+    inputs["Metal"].default_value, inputs["Metal Real"].default_value = 1.0, 0.0
+    inputs["World Color"].default_value = (0.3, 0.5, 1.0, 1.0)
+    above, _ = look("steel")
+    assert above[2] > above[0] * 1.5
+
+
+def test_thin_sheets_on_the_face_hide_their_backs(enabled):
+    for name, turn in (("Brow", 1.5708), ("BrowInsideOut", -1.5708)):
+        bpy.ops.mesh.primitive_plane_add(size=0.3, rotation=(turn, 0, 0))
+        bpy.context.object.name = name
+        bpy.context.view_layer.update()
+        _run("lookdev.toon_apply", objects=name, part="brow")
+        mat = bpy.data.objects[name].material_slots[0].material
+        assert mat.use_backface_culling == (name == "Brow")
+    _run("lookdev.toon_apply", objects="Brow", part="cloth")
+    assert not bpy.data.objects["Brow"].material_slots[0].material.use_backface_culling
 
 
 def test_matcap_is_looked_up_by_the_normal_the_eye_sees(enabled, tmp_path):
