@@ -31,7 +31,7 @@ metadata:
    - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
-   - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，例如 `kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
+   - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，要同时写 `objects`，例如 `objects=外套`、`kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`objects=外套`、`into=Base Color`、`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod(图, uv, 层级)` 要改成 `texture(图, uv)`，层级参数一起去掉，由 Blender 自己选。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
    - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子保留；但同一处若既被脸自己挡住、又被头发挡住，EEVEE 分不开，会一起变淡，Cycles 能分开。眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
    - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
@@ -47,7 +47,7 @@ metadata:
 ## 哪里不对调哪里
 在材质的“MRelay NPR”节点上改：
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。用了色带时 `Threshold` 也一样移动交界。
-- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。
+- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。背光时衣服整片发蓝发闷：调高 `Shade Form`，朝镜头的面保留固有色，转开的面才用阴影色；`pbr` 的布料默认 0.6，其他部位和 `cel` 是 0。
 - 脸上有脏阴影：`Round` 调高；只是不要鼻梁投影：`Self Shadow` 调低；连刘海的投影也不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
@@ -124,7 +124,7 @@ metadata:
 ## 边界
 - EEVEE 才有完整的卡通明暗。Cycles 只算主光；补光、分组灯和近处阴影不起作用。
 - 每盏灯各有自己的明暗分界、投影和高光。主光决定亮部颜色，其他灯主要照亮暗部，用 `Fill` 调强弱，0 为不受影响。
-- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：头发 0.6，布料 0.7，脸和皮肤 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
+- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：`pbr` 的头发 0.6，布料 0.4，脸和皮肤 0；`cel` 全部是 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
 - 眉毛、睫毛、眼睛的背面不画；整片朝后的网格不受影响。脸部阴影图是照左边还是右边的灯画的，程序自己认。
 - 旧版做的卡通材质重跑一次 `toon_apply` 就换成新的着色。
 - `toon_lines` 只画网格，默认跳过眼睛和眉毛。
