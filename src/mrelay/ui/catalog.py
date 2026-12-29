@@ -173,6 +173,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_outline", "调描边粗细", "MOD_THICKNESS"),
         _e("lookdev.toon_lines", "笔触勾线", "OUTLINER_DATA_GREASEPENCIL"),
         _e("lookdev.pencil_lines", "线集勾线", "GREASEPENCIL"),
+        _e("lookdev.pencil_pen", "单独的笔", "BRUSHES_ALL"),
         _e("lookdev.pencil_zones", "多级色阶材质", "NODE_TEXTURE"),
         _e("lookdev.pencil_paint", "水彩和水粉画面", "BRUSH_DATA"),
         _e("lookdev.painted_surface", "手绘背景材质", "TPAINT_HLT"),

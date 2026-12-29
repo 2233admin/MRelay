@@ -17,6 +17,7 @@ from . import (
     pencil_brush,
     pencil_out,
     pencil_paint,
+    pencil_pen,
     pencil_zones,
     toon,
     toon_lines,
@@ -81,8 +82,12 @@ def _lines(ctx, v):
         raise ValueError("线集要有名字")
     if not any(v[key] > 0 for key, *_ in pencil.KINDS):
         raise ValueError("每种线的粗细都是 0，没有要画的线")
-    if v["measure"] and v["measure"] not in bpy.data.objects:
-        raise ValueError(f"没有这个物体：{v['measure']}")
+    if v["fold_min"] > v["fold_max"]:
+        raise ValueError("fold_min 不能大于 fold_max")
+    for name in _names(v["groups"]):
+        if name not in bpy.data.collections:
+            raise ValueError(f"没有这个集合：{name}")
+    _pens(scene, v["pens"])
     sets = pencil.owned(scene)
     v["order"] = (
         sets[v["name"]]["order"]
@@ -93,6 +98,10 @@ def _lines(ctx, v):
     if not objects:
         raise ValueError("场景里没有可以勾线的网格")
     mats = {m for o in objects for m in toon_ops._materials(o) if m}
+    everyone = mats | {m for o in scene.objects if o.type == "MESH" for m in toon_ops._materials(o) if m}
+    for name in _names(v["see_through"]) + _names(v["no_intersection"]):
+        if not _chosen(name, everyone):
+            raise ValueError(f"场景里没有这个材质：{name}")
     for name in _names(v["materials"]):
         if not _chosen(name, mats):
             raise ValueError(f"这些物体上没有这个材质：{name}")
@@ -101,6 +110,37 @@ def _lines(ctx, v):
     return Result(
         True, f"线集“{v['name']}”已画好，场景里共 {len(sets)} 个线集", {"name": v["name"], "sets": list(sets)}
     )
+
+
+def _pens(scene, text):
+    """{kind: pen} out of "外轮廓=粗笔, 硬边=细笔"."""
+    known, labels = json.loads(scene.get(pencil.PENS, "{}")), {label: key for key, label in pencil.KINDS}
+    out = {}
+    for part in _names(text):
+        kind, _, name = (x.strip() for x in part.partition("="))
+        if labels.get(kind, kind) not in pencil.NUMBER:
+            raise ValueError(f"没有这种线：{kind}；可用：{'、'.join(labels)}")
+        if name not in known:
+            raise ValueError(
+                f"没有这支笔：{name}；用 lookdev.pencil_pen 做。现有：{'、'.join(known) or '无'}"
+            )
+        out[labels.get(kind, kind)] = known[name]
+    return out
+
+
+def _pen(ctx, v):
+    scene, name = ctx.scene, v["name"].strip()
+    if not name:
+        raise ValueError("笔要有名字")
+    if v["measure"] and v["measure"] not in bpy.data.objects:
+        raise ValueError(f"没有这个物体：{v['measure']}")
+    pens = json.loads(scene.get(pencil.PENS, "{}"))
+    pens[name] = v | {"name": name, "rgb": toon.linear(v["color"])}
+    scene[pencil.PENS] = json.dumps(pens, ensure_ascii=False)
+    sets = pencil.owned(scene)
+    if any(name == part.partition("=")[2].strip() for s in sets.values() for part in _names(s["pens"])):
+        _redraw(ctx, sets)
+    return Result(True, f"笔“{name}”已备好，在线集的 pens 里写 种类={name}", {"pens": list(pens)})
 
 
 def _redraw(ctx, sets):
@@ -116,9 +156,26 @@ def _redraw(ctx, sets):
     for obj in everything:
         toon_ops._strip_outline(obj)
     mats = {m for o in everything for m in toon_ops._materials(o) if m}
-    asked = any(s["tint"] > 0 for s in sets.values())
+    walls = mats | {m for o in scene.objects if o.type == "MESH" for m in toon_ops._materials(o) if m}
+    sets = {
+        name: s
+        | {
+            "pens": _pens(scene, s["pens"]),
+            "pens_text": s["pens"],
+            "groups_list": [n for n in _names(s["groups"]) if n in bpy.data.collections],
+        }
+        for name, s in sets.items()
+    }
+    asked = any(p["tint"] > 0 for s in sets.values() for p in (s, *s["pens"].values()))
     tints = {m: shade for m in sorted(mats, key=lambda m: m.name) if asked and (shade := _tint(m))}
-    chosen = {name: _chosen(s["materials"], mats) for name, s in sets.items()}
+    chosen = {
+        name: {
+            "only": _chosen(s["materials"], mats),
+            "clear": _chosen(s["see_through"], walls),
+            "uncut": _chosen(s["no_intersection"], walls),
+        }
+        for name, s in sets.items()
+    }
     pencil.rebuild(scene, sets, targets, chosen, tints)
 
 
@@ -248,11 +305,9 @@ def _render(ctx, v):
         raise ValueError(f"没有这个线集：{'、'.join(sorted(missing))}；现有：{'、'.join(known) or '无'}")
     picks = []
     for obj in pencil.objects_of(scene):
-        own, hidden = json.loads(obj[pencil.OWN]), bool(obj.get(pencil.OWN + "_hidden"))
-        if (wanted and own["name"] not in wanted) or (v["number"] and own["number"] != v["number"]):
-            continue
-        if v["which"] == "全部" or hidden == (v["which"] == "被挡住的"):
-            picks.append((obj, own, hidden))
+        own = json.loads(obj[pencil.OWN])
+        if (not wanted or own["name"] in wanted) and v["number"] in (0, own["number"]):
+            picks.append((obj, own))
     if not picks:
         raise ValueError("没有符合条件的线集，请先运行 lookdev.pencil_lines")
     root = prefs.project_root()
@@ -261,11 +316,13 @@ def _render(ctx, v):
     file.parent.mkdir(parents=True, exist_ok=True)
     if v["format"] == "SVG":
         with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-            count = pencil_out.write_svg(file, scene, bpy.context.evaluated_depsgraph_get(), picks, kinds)
+            count = pencil_out.write_svg(
+                file, scene, bpy.context.evaluated_depsgraph_get(), picks, kinds, v["which"]
+            )
         return Result(True, f"{count} 笔已存成矢量图", {"file": str(file), "strokes": count})
     path = scene.render.filepath
     try:
-        with pencil_out.alone(scene, picks, kinds):
+        with pencil_out.alone(scene, picks, kinds, v["which"]):
             scene.render.filepath = str(file)
             bpy.ops.render.render(write_still=True, scene=scene.name)
     finally:
@@ -300,45 +357,20 @@ def _px(name, label, default):
     )
 
 
-_LINES = (
-    Param("name", "str", "线集的名字；同名就改那个线集", default="主线"),
-    Param("objects", "str", "物体名，逗号分隔；留空为全部网格，被别的线集点名的物体除外", default=""),
-    Param("materials", "str", "只在这些材质上画，逗号分隔；别的线集不再画它们", default=""),
-    _px("outline", "外轮廓", 2.4),
-    _px("inner", "内轮廓", 1.5),
-    _px("intersection", "相交线", 1.3),
-    _px("hard", "硬边（平直着色或标了锐边的棱）", 1.2),
-    _px("fold", "折角（按 fold_angle，平滑的面也算）", 0.0),
-    _px("material", "材质分界", 1.2),
-    _px("marked", "标了 Freestyle 的边", 1.5),
-    Param(
-        "fold_angle", "float", "两个面夹角小于它才算折角", default=2.6, min=0.0, max=3.14159, subtype="ANGLE"
-    ),
-    Param("merge", "bool", "把线集里的物体当成一个整体算外轮廓", default=False),
+def _angle(name, label, default, low=0.0, high=3.14159):
+    return Param(name, "float", label, default=default, min=low, max=high, subtype="ANGLE")
+
+
+_PEN = (
     Param("color", "str", "线的颜色 #RRGGBB", default="#2A1A1E"),
     Param("tint", "float", "线色随表面颜色走的程度，1 为表面颜色的深色", default=0.0, min=0.0, max=1.0),
     Param("opacity", "float", "不透明度", default=1.0, min=0.0, max=1.0),
-    Param("pressure", "enum", "笔压曲线", default="两头尖", choices=tuple(pencil.PRESSURES)),
+    Param("fixed", "bool", "粗细固定像素，不随出图大小等比变化", default=False),
+    Param("pressure", "enum", "笔压曲线", default="两头尖", choices=tuple(pencil_pen.PRESSURES)),
     Param("taper", "float", "笔压的强度", default=0.75, min=0.0, max=1.0),
     Param("fade", "float", "两头变淡的程度", default=0.0, min=0.0, max=1.0),
-    Param(
-        "split_angle",
-        "float",
-        "折过这个角度就断成两笔；0 为不断",
-        default=0.6,
-        min=0.0,
-        max=3.14159,
-        subtype="ANGLE",
-    ),
-    Param(
-        "start_angle",
-        "float",
-        "闭合的线从画面的哪个方向起笔，0 为右，逆时针",
-        default=2.36,
-        min=-6.3,
-        max=6.3,
-        subtype="ANGLE",
-    ),
+    _angle("split_angle", "折过这个角度就断成两笔；0 为不断", 0.6),
+    _angle("start_angle", "闭合的线从画面的哪个方向起笔，0 为右，逆时针", 2.36, -6.3, 6.3),
     Param("smooth", "int", "顺线的次数", default=12, min=0, max=200),
     Param("shortest", "float", "短于这么多像素的碎线不画", default=3.0, min=0.0, max=1000.0),
     Param("extend", "float", "线头伸出的像素", default=0.0, min=0.0, max=200.0),
@@ -360,11 +392,44 @@ _LINES = (
     Param("brush", "enum", "笔刷", default="平滑", choices=pencil_brush.BRUSHES),
     Param("brush_map", "path", "自己的笔触图，横向沿着线走；写了就代替笔刷", default=""),
     Param("brush_length", "float", "笔触图沿线拉长的倍数", default=1.0, min=0.01, max=100.0),
-    Param("hidden", "float", "被挡住的线，粗细是看得见的几倍；0 为不画", default=0.0, min=0.0, max=10.0),
-    Param("hidden_dash", "float", "被挡住的线每段虚线的像素；0 为实线", default=8.0, min=0.0, max=1000.0),
-    Param("number", "int", "线集编号，单独出线时按它挑", default=1, min=1, max=8),
     Param("redraw", "int", "每隔几帧重画一次，手抖和错开跟着变；0 为不变", default=0, min=0, max=1000),
     Param("seed", "int", "随机种子", default=0, min=0, max=100000),
+)
+
+_LINES = (
+    Param("name", "str", "线集的名字；同名就改那个线集", default="主线"),
+    Param("objects", "str", "物体名，逗号分隔；留空为全部网格，被别的线集点名的物体除外", default=""),
+    Param("materials", "str", "只在这些材质上画，逗号分隔；别的线集不再画它们", default=""),
+    _px("outline", "外轮廓", 2.4),
+    _px("inner", "内轮廓", 1.5),
+    _px("intersection", "相交线", 1.3),
+    _px("hard", "硬边（平直着色或标了锐边的棱）", 1.2),
+    _px("fold", "折角（按 fold_min 到 fold_max，平滑的面也算）", 0.0),
+    _px("material", "材质分界", 1.2),
+    _px("marked", "标了 Freestyle 的边", 1.5),
+    _px("wire", "线框，所有的边；网格有布尔属性 pencil_wire_edge 时只画它为真的边", 0.0),
+    Param(
+        "pens",
+        "str",
+        "给某几种线换笔，如 外轮廓=粗笔,硬边=棕笔；笔用 lookdev.pencil_pen 做",
+        default="",
+    ),
+    Param("open_outline", "bool", "没有厚度的面，边算不算外轮廓", default=True),
+    Param("open_inner", "bool", "没有厚度的面，边算不算内轮廓", default=True),
+    Param("self_intersection", "bool", "一个物体自己穿过自己的地方画不画相交线", default=True),
+    _angle("fold_min", "折角从多大开始算；0 为平的", 0.54),
+    _angle("fold_max", "折角到多大为止", 3.14159),
+    Param("merge", "bool", "把线集里的物体当成一个整体算外轮廓", default=False),
+    Param("groups", "str", "集合名，逗号分隔；每个集合里的物体当成一个整体算外轮廓", default=""),
+    Param("weld", "bool", "不同物体的线首尾相接时连成一笔", default=False),
+    Param("link", "float", "断开不到这么多像素的线头接起来", default=2.0, min=0.6, max=100.0),
+    Param("see_through", "str", "材质名，逗号分隔；被它们挡住的线照样当看得见的画，用于玻璃", default=""),
+    Param("no_intersection", "str", "材质名，逗号分隔；它们上面不画相交线", default=""),
+    Param("hidden", "float", "被挡住的线，粗细是看得见的几倍；0 为不画", default=0.0, min=0.0, max=10.0),
+    Param("hidden_dash", "float", "被挡住的线每段虚线的像素；0 为实线", default=8.0, min=0.0, max=1000.0),
+    Param("mask_hidden", "bool", "这个线集的物体挡住别的线集的隐藏线", default=False),
+    Param("number", "int", "线集编号，单独出线时按它挑", default=1, min=1, max=8),
+    *_PEN,
 )
 
 for _op in (
@@ -376,6 +441,18 @@ for _op in (
         "远近变细、线色随表面走。多次调用不同名字就有多个线集。按当前相机计算，替换描边壳和笔触勾线",
         params=_LINES,
         run=_lines,
+    ),
+    Operation(
+        id="lookdev.pencil_pen",
+        label="备一支笔",
+        description="做一支有名字的笔：颜色、粗细、笔压、手抖、虚线、笔刷。线集的 pens 里写 外轮廓=名字，"
+        "那种线就用这支笔。同名就改那支笔，用着它的线跟着变",
+        params=(
+            Param("name", "str", "笔的名字", default="细笔"),
+            Param("width", "float", "粗细，像素；0 为用线集里那种线的粗细", default=0.0, min=0.0, max=200.0),
+            *_PEN,
+        ),
+        run=_pen,
     ),
     Operation(
         id="lookdev.pencil_remove",

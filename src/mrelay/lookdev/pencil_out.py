@@ -39,11 +39,12 @@ def _outline(points, half):
 
 
 def _drawn(drawing, view, lens, width, height):
-    """(kind, outline in pixels, colour, opacity) of every stroke of a drawing that can be seen."""
+    """(kind, hidden, outline in pixels, colour, opacity) of every stroke of a drawing."""
     attributes, count = drawing.attributes, len(drawing.attributes["position"].data)
     place = _read(attributes, "position", count, 3)
     radius, opacity = (_read(attributes, n, count) for n in ("radius", "opacity"))
-    kind, color = _read(attributes, "kind", count), _read(attributes, "vertex_color", count, 4)
+    kind, behind = (_read(attributes, n, count) for n in ("kind", "hidden"))
+    color = _read(attributes, "vertex_color", count, 4)
     clip = np.c_[place, np.ones(count)] @ view.T
     w = np.maximum(clip[:, 3:], 1e-6)
     flat = clip[:, :2] / w * (0.5, -0.5) + 0.5
@@ -54,7 +55,7 @@ def _drawn(drawing, view, lens, width, height):
         if half[a:b].max(initial=0.0) > 0.01:
             which = pencil.KINDS[round(float(kind[a]))]
             ring = _outline(flat[a:b].astype(float), half[a:b])
-            yield which, ring, color[a:b].mean(0), float(opacity[a:b].mean())
+            yield which, behind[a] > 0.5, ring, color[a:b].mean(0), float(opacity[a:b].mean())
 
 
 def strokes(scene, depsgraph, picks):
@@ -66,11 +67,11 @@ def strokes(scene, depsgraph, picks):
     camera = scene.camera.evaluated_get(depsgraph)
     lens = np.array(camera.calc_matrix_camera(depsgraph, x=int(width), y=int(height)))
     view = lens @ np.array(camera.matrix_world.normalized().inverted())
-    for obj, v, hidden in picks:
+    for obj, v in picks:
         for layer in obj.evaluated_get(depsgraph).data.layers:
             for frame in layer.frames[:1]:
-                for which, *rest in _drawn(frame.drawing, view, lens, width, height):
-                    yield v["name"], which, hidden, *rest
+                for stroke in _drawn(frame.drawing, view, lens, width, height):
+                    yield v["name"], *stroke
 
 
 def _hex(color):
@@ -78,11 +79,11 @@ def _hex(color):
     return "#" + "".join(f"{round(max(0.0, min(1.0, c)) * 255):02X}" for c in rgb)
 
 
-def write_svg(path, scene, depsgraph, picks, kinds):
+def write_svg(path, scene, depsgraph, picks, kinds, which):
     """One group per line set, in it one per kind of line; every stroke is a filled outline."""
     render, groups = scene.render, {}
     for name, (key, label, *_), hidden, ring, color, opacity in strokes(scene, depsgraph, picks):
-        if kinds and key not in kinds:
+        if (kinds and key not in kinds) or which not in ("全部", "被挡住的" if hidden else "看得见的"):
             continue
         shape = "M" + "L".join(f"{x:.2f} {y:.2f}" for x, y in ring) + "Z"
         fade = f' fill-opacity="{opacity:.3f}"' if opacity < 0.999 else ""
@@ -105,11 +106,12 @@ def write_svg(path, scene, depsgraph, picks, kinds):
 
 
 @contextmanager
-def alone(scene, picks, kinds):
+def alone(scene, picks, kinds, which):
     """While it lasts a render of the scene shows only these lines, on a clear ground."""
     shown = {obj for obj, *_ in picks}
-    layers = {layer for key, layer, *_ in pencil.KINDS if not kinds or key in kinds}
-    image, saved = scene.render.image_settings, []
+    mute = {label for key, label in pencil.KINDS if kinds and key not in kinds}
+    mute |= {"看得见的": {pencil.UNSEEN}, "被挡住的": {pencil.SEEN}}.get(which, set())
+    image, saved, turned = scene.render.image_settings, [], []
 
     def change(owner, name, value):
         saved.append((owner, name, getattr(owner, name)))
@@ -123,9 +125,10 @@ def alone(scene, picks, kinds):
         change(image, "color_mode", "RGBA")
         for obj in scene.objects:
             if obj in shown:
-                for mod in obj.modifiers:
-                    if mod.type == "LINEART":
-                        change(mod, "show_render", mod.show_render and mod.name in layers)
+                for name, (get, put) in pencil.dials(obj).items():
+                    if name in mute:
+                        turned.append((put, get()))
+                        put(0.0)
             elif obj.type == "GREASEPENCIL":
                 change(obj, "hide_render", True)
             else:  # hidden ones would no longer be traced; a hole in the picture is what they may leave
@@ -134,4 +137,6 @@ def alone(scene, picks, kinds):
     finally:
         for owner, name, value in reversed(saved):
             setattr(owner, name, value)
+        for put, value in turned:
+            put(value)
         bpy.context.view_layer.update()
