@@ -6,13 +6,14 @@ Everything here is worked out in the compositor from the finished picture and it
 
 from __future__ import annotations
 
+import hashlib
 import math
 
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import shader_nodes
+from . import shader_nodes, toon_nodes
 
 DUST = "MRelay Film Dust"
 
@@ -38,7 +39,7 @@ MOODS = {
         "values": {
             "beams": 0.35, "star": 0.25, "glow": 0.45, "air": 0.35, "grade": 0.6, "paint": 0.0,
             "fringe": 0.36, "rough": 0.12, "shade": 1.0, "dust": 0.15, "blur": 0.3, "rim": 0.15,
-            "leaks": 0.3, "edges": 0.8, "brush": 0.4, "gleam": 0.8, "wear": 0.0,
+            "leaks": 0.3, "edges": 0.8, "brush": 0.4, "gleam": 0.8, "wear": 0.0, "wet": 0.0, "sink": 0.0,
         },
     },
     "spring": {
@@ -58,7 +59,7 @@ MOODS = {
         "values": {
             "beams": 0.55, "star": 0.8, "glow": 0.5, "air": 0.75, "grade": 0.65, "paint": 0.5,
             "fringe": 0.18, "rough": 0.35, "shade": 0.6, "dust": 0.6, "blur": 1.0, "rim": 0.9,
-            "leaks": 0.35, "edges": 0.5, "brush": 0.35, "gleam": 0.0, "wear": 0.4,
+            "leaks": 0.35, "edges": 0.5, "brush": 0.35, "gleam": 0.0, "wear": 0.4, "wet": 0.0, "sink": 0.0,
         },
     },
     "dream": {
@@ -71,14 +72,14 @@ MOODS = {
         "cool": "#5462B0",
         "beam": "#E8FFF4",
         "shade": "#6470B0",
-        "edge": "#C8A49C",
+        "edge": "#B48AA8",
         "bounce": "#8C7C78",
         "leak": ("#FF7A6C", "#D478F0", "#7CF0D8"),
         "dust": ("#FFFFFF", "#FF8CB4"),
         "values": {
             "beams": 0.35, "star": 0.6, "glow": 0.6, "air": 0.2, "grade": 0.5, "paint": 0.0,
             "fringe": 0.0, "rough": 0.45, "shade": 0.7, "dust": 0.25, "blur": 0.3, "rim": 0.2,
-            "leaks": 1.0, "edges": 1.0, "brush": 0.8, "gleam": 0.0, "wear": 0.8,
+            "leaks": 1.0, "edges": 0.7, "brush": 0.5, "gleam": 0.0, "wear": 0.8, "wet": 0.0, "sink": 1.0,
         },
     },
 }  # fmt: skip
@@ -122,6 +123,13 @@ vec3 main(vec3 color, float depth, vec3 at, float aspect, vec3 sun, float near, 
 }
 """
 
+PAINT = "MRelay 手绘表面"
+PAINT_KEY = "mrelay_paint"
+
+# Lamps mirrored in a smooth top: to the side, towards the viewer, size. A size below nothing is a faint one.
+LAMPS = ((0.181, 0.156, 0.0125), (0.198, 0.28, 0.0125), (0.056, 0.122, -0.021), (0.08, 0.344, -0.009),
+         (0.368, 0.43, 0.034))  # fmt: skip
+
 # What a painter adds on the surfaces themselves. All of it comes from the place and the direction of each
 # point, so it needs nothing from the materials.
 SURFACE = """
@@ -136,7 +144,8 @@ float blot(vec3 p)
 
 vec3 main(vec3 color, float depth, vec3 place, vec3 normal, float bend, float fold, vec3 eye, vec3 lamp,
           vec3 facing, vec3 across, vec3 middle, float size, vec3 warm, vec3 cool, float brush,
-          float edges, float gleam, float wear, float aim)
+          float edges, float gleam, float wear, float wet, float sink, float aim,
+          vec3 lamp_a, vec3 lamp_b, vec3 lamp_c, vec3 lamp_d, vec3 lamp_e)
 {
     float thing = 1.0 - step(100000.0, depth);
     vec3 p = place / size;
@@ -155,14 +164,26 @@ vec3 main(vec3 color, float depth, vec3 place, vec3 normal, float bend, float fo
     float deep = 1.0 - smoothstep(0.05, 0.3, level);
     float edge_of_wash = smoothstep(-0.02, 0.05, blot(p * 2.6 + vec3(4.0, 1.0, 0.0)) + 0.25 * grit);
     vec3 drawn = color * tint * (1.0 + 0.14 * large + 0.07 * fine + 0.04 * grit);
-    drawn *= mix(1.0 + 0.10 * (edge_of_wash - 0.5), 0.72 + 0.62 * edge_of_wash * (0.6 + 0.4 * fine), deep);
-    // Nicks and short strokes, a few, dark with a light lip on the side away from the lamp.
-    vec3 q = vec3(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6, p.z) * vec3(9.0, 34.0, 20.0);
-    float few = smoothstep(0.30, 0.55, blot(p * 3.3 + 11.0));
-    float nick = smoothstep(0.62, 0.80, blot(q)) * few;
-    float lip = smoothstep(0.62, 0.80, blot(q + vec3(0.0, 0.5, 0.0))) * few * (1.0 - nick);
+    drawn *= mix(1.0 + 0.10 * (edge_of_wash - 0.5), 1.0, gleam);
+    drawn *= mix(1.0, 0.72 + 0.62 * edge_of_wash * (0.6 + 0.4 * fine), deep * (1.0 - 0.75 * gleam));
+    // Nicks: one here and there, a short slanting cut that thins out, with a light chip where it was struck.
+    float nick = 0.0, lip = 0.0;
+    for (int k = 0; k < 2; k++) {
+        vec2 g = p.xy * (k == 0 ? 3.1 : 5.3) + vec2(7.3, 2.9) * float(k);
+        vec2 cell = floor(g);
+        vec2 luck = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)))) * 437.585);
+        vec2 q = g - cell - 0.25 - 0.5 * luck;
+        q = vec2(q.x * 0.55 + q.y * 0.835, q.y * 0.55 - q.x * 0.835);
+        float there = step(0.45, fract(luck.x * 17.0 + luck.y * 9.0));
+        float along = q.x / (0.10 + 0.10 * luck.y);
+        float cut = smoothstep(1.0, 0.5, abs(q.y) / (0.017 * clamp(1.1 - along, 0.05, 1.0)));
+        nick = max(nick, there * cut * step(0.0, along) * step(along, 1.0));
+        lip = max(lip, there * smoothstep(0.026, 0.014, length(vec2(q.x + 0.02, q.y * 1.5))));
+    }
     color = mix(color, drawn, brush * thing) * mix(1.0, ease, thing);
-    color *= 1.0 + (0.45 * lip - 0.42 * nick) * wear * thing;
+    float flat_top = smoothstep(0.9, 0.99, normal.z);
+    color *= 1.0 - 0.6 * nick * wear * flat_top * thing;
+    color = mix(color, color * 1.4 + 0.12, lip * wear * flat_top * thing);
 
     // Folds are pressed in with a dark line of the thing's own colour,
     // a wide soft one under a thin firm one.
@@ -177,35 +198,80 @@ vec3 main(vec3 color, float depth, vec3 place, vec3 normal, float bend, float fo
     color = mix(color, max(pale * (0.35 + 0.65 * max(lit, turned * broken)), color * 2.1),
         line * edges * 0.9 * thing);
 
-    // What a satin surface mirrors. Towards the light the window: a broad pale field, and shade gets
-    // its cool lights from it. On the other side small lamps, two and two, each a drop with a softer rim.
+    // What a satin surface mirrors, told by the way the sight bounces off: x to the side, y towards the
+    // viewer. A lamp seen in a flat top is drawn out along y, so every reflection hangs down the picture.
     vec3 ray = normalize(place - eye);
     vec3 off = reflect(ray, normal) - facing;
     vec3 high = cross(across, facing);
-    float x = dot(off, across) * aim, y = dot(off, high);
-    float streaks = 0.5 + 0.5 * blot(vec3(p.x * 1.1, p.y * 3.4, p.z) + vec3(2.0, 5.0, 0.0));
-    float window = smoothstep(-0.02, -0.42, x) * smoothstep(-0.9, 0.1, y) * smoothstep(1.2, 0.5,
-        length(off));
-    vec3 body = color / max(level, 0.02) * 0.32;
-    vec3 pale_sky = mix(cool, vec3(1.0), 0.25);
-    color += mix(pale_sky, body, 0.62) * smoothstep(0.004, 0.035, level) * window * (0.45 + 0.75
-        * streaks * streaks) * (1.0 - 0.8 * lit) * gleam * 0.85 * thing;
+    vec2 seen = vec2(dot(off, across) * aim, dot(off, high));
+    float smooth_top = smoothstep(1.3, 0.7, length(off)) * gleam * thing;
+    float shaded = 1.0 - lit;
+    float run_out = 0.005 * sin(seen.y * 23.0 + 1.0) + 0.002 * sin(seen.y * 71.0);
+    float col = cos(6.2832 * (seen.x + run_out - 0.065) / 0.15);
+
+    // The room in it: upright bands, rosy between them and peach or, in shade, blue inside.
+    float inside = smoothstep(-0.35, 0.55, col), low = smoothstep(0.10, 0.50, seen.y);
+    vec3 rosy = vec3(0.97, 0.86 + 0.10 * low, 1.10 - 0.10 * low), peach = vec3(1.02, 1.13, 0.98);
+    color *= mix(vec3(1.0), mix(rosy, peach, max(inside, smoothstep(0.24, 0.36, seen.x))), lit * smooth_top);
+    vec3 body = color / max(level, 0.02);
+    vec3 pale_sky = mix(cool, vec3(1.0), 0.15);
+    float held = smoothstep(0.004, 0.035, level) * shaded * smooth_top;
+    float patch = smoothstep(0.35, 0.95, col) * smoothstep(0.08, 0.15, seen.y) * smoothstep(0.34, 0.20,
+        seen.y);
+    color += pale_sky * 0.11 * patch * held * smoothstep(0.0, -0.1, seen.x);
+    float side = smoothstep(-0.17, -0.27, seen.x);
+    float cloud = 0.5 + 0.5 * blot(vec3(seen.x * 13.0, seen.y * 6.0, 1.0));
+    float ripple = smoothstep(0.1, 0.9, blot(vec3(p.x * 2.2, p.y * 13.0 + p.x * 3.0, 2.0)) * cloud
+        + 0.25 * cloud);
+    color += (body * 0.10 + pale_sky * (0.05 + 0.30 * cloud * cloud + 0.45 * ripple * cloud)) * (side
+        + smoothstep(-0.20, -0.25, seen.x) * 0.6) * held;
     // Sides turned to the window take its light without mirroring it.
     vec3 level_lamp = normalize(vec3(lamp.xy, 0.0001));
     float beside = smoothstep(0.25, 0.95, dot(normal, level_lamp)) * (1.0 - lit);
-    color += mix(pale_sky, body, 0.65) * smoothstep(0.004, 0.035, level) * beside * gleam * 0.35 * thing;
-    float drops = 0.0;
-    for (int k = 0; k < 4; k++) {
-        vec2 at = k == 0 ? vec2(0.184, 0.18) : k == 1 ? vec2(0.200, 0.30) : k == 2 ? vec2(0.082,
-            0.35) : vec2(0.056, 0.15);
-        float tall = (y - at.y) / 0.036;
-        float slim = (x - at.x) / (0.016 + 0.007 * smoothstep(-0.6, 0.6, tall));
-        float near = exp(-0.5 * (slim * slim + tall * tall));
-        drops = max(drops, (0.45 * smoothstep(0.08, 0.3, near) + 0.55 * smoothstep(0.45, 0.62, near))
-            * (k < 2 ? 1.0 : 0.45));
+    color += (pale_sky * 0.10 + body * 0.06) * smoothstep(0.004, 0.035, level) * beside * gleam * thing;
+
+    // Rain that stayed: pools on level ground, darker for being wet, that hold the sky. Soft clouds in it and
+    // here and there the low sun, a warm fleck with a pale ring. Dark things show it best.
+    float ground = smoothstep(0.985, 0.998, normal.z) * wet * thing * mix(0.10, 1.0, deep)
+        * smoothstep(0.045, 0.08, level);
+    float pool = smoothstep(-0.10, 0.22, blot(p * 2.1 + vec3(1.0, 6.0, 0.0)) + 0.10 * fine);
+    float drift = blot(vec3(seen.x * 7.0 + 2.0, seen.y * 13.0, 3.0));
+    drift += 0.35 * blot(vec3(seen.x * 23.0, seen.y * 41.0, 5.0));
+    vec3 held_sky = mix(cool * 0.45, vec3(0.62, 0.74, 0.95), smoothstep(-0.15, 0.75, drift));
+    float mirror = ground * (0.10 + 0.55 * pool) * smoothstep(-0.35, 0.65, drift);
+    color = mix(color * (1.0 - 0.18 * ground * pool), held_sky, mirror * 0.55);
+    float low_sun = blot(vec3(seen.x * 11.0 + 4.0, seen.y * 26.0 + 1.0, 9.0)) + 0.12 * fine + 0.10 * grit;
+    float ring = smoothstep(0.60, 0.98, low_sun), fleck = smoothstep(0.97, 1.05, low_sun);
+    color = mix(color, vec3(0.50, 0.62, 0.90), ring * ground * 0.45);
+    color = mix(color, vec3(0.95, 0.56, 0.13), fleck * ground * ground * ground * 0.9);
+
+    // The nearest ground sinks into the cool: a wash whose rim ran.
+    float close = smoothstep(0.05, 0.32, seen.y + 0.10 * large + 0.035 * fine + 0.02 * grit)
+        * smoothstep(0.5, 0.9, normal.z);
+    close *= sink * smoothstep(0.02, 0.12, level) * thing;
+    color = mix(color, color * cool * 0.75 + cool * cool * 0.07, close);
+
+    // Small lamps: a round head on a narrower tail, inside a paler stain that dries out further down.
+    float heads = 0.0, stains = 0.0;
+    for (int k = 0; k < 5; k++) {
+        vec3 at = k == 0 ? lamp_a : k == 1 ? lamp_b : k == 2 ? lamp_c : k == 3 ? lamp_d : lamp_e;
+        vec2 q = (seen - at.xy) / max(abs(at.z), 0.0001);
+        q.x += 0.10 * sin(q.y * 1.7 + at.x * 40.0) + 0.05 * sin(q.y * 4.3 + 2.0);
+        float firm = at.z > 0.0 ? 1.0 : 0.45;
+        float head = smoothstep(1.12, 0.86, length(q * vec2(1.0, 0.85)));
+        float tail = smoothstep(0.78, 0.52, abs(q.x)) * smoothstep(-0.1, 0.3, q.y) * smoothstep(4.0, 1.2,
+            q.y);
+        float wide = 1.75 + 0.22 * sin(q.y * 1.3 + 0.6);
+        float stain = smoothstep(wide + 0.16, wide - 0.16, length(vec2(q.x, min(q.y, 0.0))));
+        heads = max(heads, max(head, tail * 0.75) * firm);
+        stains = max(stains, stain * (0.35 + 0.65 * smoothstep(9.0, 1.5, q.y)) * smoothstep(13.0, 4.0,
+            q.y) * firm);
     }
-    vec3 shown = mix(color * vec3(1.05, 1.5, 1.15), warm, 0.25);
-    color = mix(color, max(shown, color), drops * gleam * lit * thing);
+    float mirrored = lit * gleam * thing;
+    vec3 stained = color * vec3(1.03, 1.22, 1.02) + 0.02 * warm;
+    vec3 shone = mix(vec3(1.0, 0.70, 0.44), warm, 0.2);
+    color = mix(color, max(stained, color), stains * mirrored * 0.9);
+    color = mix(color, max(shone, color), heads * mirrored * 0.9);
     return color;
 }
 """
@@ -287,7 +353,7 @@ def before_glare(t, image, layer, f):
         away = t.math("MULTIPLY", away, t.math("LESS_THAN", depth, 100000.0))
         image = t.mix(t.math("MULTIPLY", away, f["paint"]), image, drawn)
     at = t.node("CompositorNodeImageCoordinates", {"Image": image}).outputs["Normalized"]
-    if f["brush"] or f["edges"] or f["gleam"]:
+    if any(f[name] for name in ("brush", "edges", "gleam", "wear", "wet", "sink")):
         image = _surface(t, image, layer, f)
     names = ("aspect", "sun", "near", "far", "haze", "air")
     given = {name: f[name] for name in (*names, "warm", "cool", "grade", "beam", "beams")}
@@ -316,9 +382,14 @@ def _surface(t, image, layer, f):
         bend = t.math("ADD", bend, t.math("MULTIPLY", t.math("MAXIMUM", opened, 0.0), whole))
         shut = t.math("MAXIMUM", t.math("MULTIPLY", opened, -1.0), 0.0)
         fold = t.math("ADD", fold, t.math("MULTIPLY", shut, whole))
+        # A low step seen from its high side hides its own wall, so nothing folds there. One over the depth
+        # runs straight across any flat face, and jumps at the step.
+        ends = t.math("ADD", t.math("DIVIDE", 1.0, near), t.math("DIVIDE", 1.0, far))
+        jump = t.math("ABSOLUTE", t.math("SUBTRACT", t.math("MULTIPLY", ends, depth), 2.0))
+        fold = t.math("ADD", fold, t.math("MULTIPLY", t.step(jump, 0.0008, 0.0025), whole))
     # The steps of the passes would show as beads on a thin line.
     bend, fold = (
-        t.node("CompositorNodeBlur", {"Image": line, "Size": (step * 0.7, step * 0.7)}).outputs[0]
+        t.node("CompositorNodeBlur", {"Image": line, "Size": (step, step)}).outputs[0]
         for line in (bend, fold)
     )
     names = (
@@ -334,13 +405,55 @@ def _surface(t, image, layer, f):
         "edges",
         "gleam",
         "wear",
+        "wet",
+        "sink",
         "aim",
     )
     given = {k: tuple(f[k]) if isinstance(f[k], (list, tuple)) else f[k] for k in names}
-    place = layer.outputs["Position"]
-    return shader_nodes.draw(
-        t, SURFACE, color=image, depth=depth, place=place, normal=normal, bend=bend, fold=fold, **given
-    )["Result"]
+    # Building is slow, and slower still with every node, so the paint is a group of its own, kept while its
+    # numbers change. Colours, lamps and whatever is off are built in.
+    moves = {k for k in names if k not in ("warm", "cool") and given[k] != 0.0}
+    fixed = {k: v for k, v in given.items() if k not in moves}
+    fixed |= {f"lamp_{letter}": lamp for letter, lamp in zip("abcde", LAMPS, strict=True)}
+    given = {k: given[k] for k in sorted(moves)}
+    given |= {"color": image, "depth": depth, "place": layer.outputs["Position"], "normal": normal}
+    given |= {"bend": bend, "fold": fold}
+    group = t.node("CompositorNodeGroup", node_tree=_paint(given, fixed))
+    for name, value in given.items():
+        t.put(group.inputs[name], value)
+    return group.outputs["Result"]
+
+
+def _paint(takes, fixed):
+    """The group for these inputs, the one already here if nothing that is built in has changed."""
+    key = hashlib.sha256(repr((SURFACE, list(takes), sorted(fixed.items()))).encode()).hexdigest()[:16]
+    for tree in bpy.data.node_groups:
+        if tree.get(PAINT_KEY) == key:
+            return tree
+    tree = bpy.data.node_groups.new(PAINT, "CompositorNodeTree")
+    parts = {p.name: p.size for p in shader_nodes.interface(*_entry())[0]}
+    for name in takes:
+        kind = "Color" if name == "color" else ("Float" if parts[name] == 1 else "Vector")
+        tree.interface.new_socket(name, in_out="INPUT", socket_type=f"NodeSocket{kind}")
+    tree.interface.new_socket("Result", in_out="OUTPUT", socket_type="NodeSocketColor")
+    t = toon_nodes._Tree(tree)
+    i = t.node("NodeGroupInput").outputs
+    result = shader_nodes.draw(t, SURFACE, **{k: i[k] for k in takes}, **fixed)["Result"]
+    t.node("NodeGroupOutput", {"Result": result})
+    shader_nodes.tidy(tree)
+    tree[PAINT_KEY] = key
+    return tree
+
+
+def _entry():
+    program = shader_nodes.parse(SURFACE)
+    return program, program.entry("")
+
+
+def forget():
+    """Drops the kept groups that nothing uses."""
+    for tree in [g for g in bpy.data.node_groups if PAINT_KEY in g and not g.users]:
+        bpy.data.node_groups.remove(tree)
 
 
 def after_glare(t, image, f):

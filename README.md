@@ -41,7 +41,7 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 ## 卡通渲染
 
-`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、材质包、明暗色带、阴影配色表、头发双层高光、按颜色认金属、暗部跟随环境色、明暗跟头骨转、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。`lookdev.toon_film` 一步把当前镜头做成动画电影的画面。`lookdev.toon_tool` 提供距离形状和运算、坐标变换、噪声、OKLab 色带、六边形、旋涡、水波和分凹凸的曲率，其中能当蒙版的（形状、运算、噪声、六边形、水波、曲率）写 `into` 就能直接叠到材质的某个输入上，色带、坐标变换和旋涡放进材质后自己接线（形状、六边形、旋涡的着色器取自 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，GPL）。`lookdev.shader_nodes` 把 GLSL 或 HLSL 代码变成 Blender 节点组。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
+`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、材质包、明暗色带、阴影配色表、头发双层高光、按颜色认金属、暗部跟随环境色、明暗跟头骨转、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。`lookdev.toon_film` 一步把当前镜头做成动画电影的画面；`lookdev.picture_camera`、`picture_flatten`、`picture_compare` 照参考图反推相机、摊平描线、报出渲染差在哪。`lookdev.toon_tool` 提供距离形状和运算、坐标变换、噪声、OKLab 色带、六边形、旋涡、水波和分凹凸的曲率，其中能当蒙版的（形状、运算、噪声、六边形、水波、曲率）写 `into` 就能直接叠到材质的某个输入上，色带、坐标变换和旋涡放进材质后自己接线（形状、六边形、旋涡的着色器取自 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，GPL）。`lookdev.shader_nodes` 把 GLSL 或 HLSL 代码变成 Blender 节点组。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
 
 效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122）和 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（开发者：新杨XIYAG、死夢めぐり）的功能说明。明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。都供研究学习；节点和代码自己写，不含它们的着色器、贴图和游戏素材。
 

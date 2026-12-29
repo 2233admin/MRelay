@@ -209,6 +209,9 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
             (
                 "lookdev.toon_character",
                 "lookdev.toon_film",
+                "lookdev.picture_camera",
+                "lookdev.picture_flatten",
+                "lookdev.picture_compare",
                 "lookdev.toon_quality",
                 "lookdev.toon_apply",
                 "lookdev.toon_light",

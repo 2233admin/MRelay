@@ -554,7 +554,8 @@ def _painted_shadow(t, i, s):
         reach = t.math("MULTIPLY", wide, 1.0 if k % 2 else 0.6)
         total = t.math("ADD", total, arrives(t.vec("ADD", lifted, t.vec("SCALE", way, reach))))
     dark = t.math("SUBTRACT", 1.0, t.math("DIVIDE", total, 6.0))
-    return arrives(centre), t.math("MULTIPLY", t.step(dark, 0.03, 0.2), t.math("GREATER_THAN", wide, 0.0))
+    # One look in six that finds shade is a thread of it, from a lip or a seam: that has no edge to paint.
+    return arrives(centre), t.math("MULTIPLY", t.step(dark, 0.18, 0.33), t.math("GREATER_THAN", wide, 0.0))
 
 
 def _each_light(t, i, s, aim, floor, keep, key=None):

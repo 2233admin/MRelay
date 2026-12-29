@@ -74,6 +74,7 @@ def _film(ctx, v):
         _put_back(ctx)
         if known:
             toon_ops._drop_post(scene)
+        film.forget()
         return Result(True, "已拿掉画面效果" if known else "这个场景没有加过画面效果", {"mood": ""})
     camera = scene.camera
     if camera is None or camera.type != "CAMERA":
@@ -191,6 +192,8 @@ def _film(ctx, v):
                 "brush",
                 "gleam",
                 "wear",
+                "wet",
+                "sink",
             )
         },
         "haze": _color(mood["haze"]),
@@ -301,6 +304,8 @@ REGISTRY.add(
             _amount("brush", "表面手绘的色块"),
             _amount("gleam", "平滑表面上灯和窗的倒影"),
             _amount("wear", "磕痕和划痕，石头、铸铁用"),
+            _amount("wet", "雨后积水：平地上的水洼映出天空，深色的东西最明显"),
+            _amount("sink", "离镜头近的地面沉进冷色"),
         ),
         run=_film,
     )
