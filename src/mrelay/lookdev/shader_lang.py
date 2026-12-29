@@ -393,5 +393,9 @@ class _Parser:
         return ("var", line, text)
 
 
-def parse(text: str) -> Program:
-    return _Parser(text).program()
+def parse(text: str, language: str = "") -> Program:
+    """language: glsl or hlsl; without it, code with words only HLSL has is HLSL and the rest GLSL."""
+    program = _Parser(text).program()
+    if language:
+        program.hlsl = language == "hlsl"
+    return program

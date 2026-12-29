@@ -211,11 +211,11 @@ class _Builder:
         if name in _SAMPLE:
             if not callable(args[0]):
                 raise ShaderError(line, "第一个参数应该是贴图")
-            level = args[2:]
-            if name == "tex2Dlod":
-                level = [self.swizzle(args[1], [3])]
-            if (name == "textureLod" and not level) or any(not v.fixed() or v._parts[0] for v in level):
-                raise ShaderError(line, "贴图只能读原图，缩小层级要写常数 0")
+            # Blender picks the level itself; only a bias of nothing changes nothing.
+            if name.lower().endswith("lod"):
+                raise ShaderError(line, f"节点图里不能指定缩小层级，请把 {name} 改成 texture")
+            if any(not v.fixed() or v._parts[0] for v in args[2:]):
+                raise ShaderError(line, "节点图里不能偏移缩小层级，请去掉第三个参数")
             return args[0](self, args[1])
         if name == "saturate":
             return self.each("min", self.each("max", args[0], num(0)), num(1))
@@ -340,7 +340,7 @@ class _Builder:
 
     def index(self, e, size, line):
         k = self.eval(e)
-        at = k._parts[0] if k.size == 1 and k.fixed() and k.kind != "float" else -1
+        at = k._parts[0] if k.size == 1 and k.fixed() and k.kind == "int" else -1
         if not 0 <= at < size:
             raise ShaderError(line, "下标必须是范围内的整数常数")
         return int(at)

@@ -1067,7 +1067,8 @@ def test_import_checks_the_table_and_line_targets_first(enabled, tmp_path):
     assert not result.ok and "阴影配色表" in result.message and coat.data.materials[0] == before
 
 
-def test_lines_shared_by_two_scenes_leave_one_at_a_time(enabled):
+@pytest.mark.parametrize("together", (False, True))
+def test_lines_shared_by_two_scenes_leave_one_at_a_time(enabled, together):
     _ball("Coat")
     _camera()
     _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
@@ -1075,7 +1076,14 @@ def test_lines_shared_by_two_scenes_leave_one_at_a_time(enabled):
     here = bpy.context.scene
     line = toon_lines.find(here)
     there = bpy.data.scenes.new("there")
-    there.collection.objects.link(line)
+    if together:  # both scenes show one collection that holds the lines
+        both = bpy.data.collections.new("both")
+        here.collection.objects.unlink(line)
+        both.objects.link(line)
+        for scene in (here, there):
+            scene.collection.children.link(both)
+    else:
+        there.collection.objects.link(line)
     toon_lines.remove(there)
     assert toon_lines.find(there) is None and toon_lines.find(here) == line
     toon_lines.remove(here)

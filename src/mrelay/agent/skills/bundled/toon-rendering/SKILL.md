@@ -29,7 +29,7 @@ metadata:
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
-   - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
+   - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod` 要改成 `texture`。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
 9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。

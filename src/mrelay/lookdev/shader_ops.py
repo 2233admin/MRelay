@@ -20,6 +20,9 @@ _KNOWN = {
 }
 _COLOR = ("color", "colour", "albedo", "base", "tint", "diffuse", "result")
 
+_ENDINGS = {e: "hlsl" for e in (".hlsl", ".hlsli", ".fx", ".fxh", ".cginc", ".shader", ".usf", ".ush")}
+_ENDINGS |= {e: "glsl" for e in (".glsl", ".vert", ".frag", ".vs", ".fs")}
+
 
 def _plain(name):
     return name.lower().replace("_", "")
@@ -29,9 +32,9 @@ def _is_color(param):
     return param.size == 4 or (param.size == 3 and any(w in _plain(param.name) for w in _COLOR))
 
 
-def build_group(name, code, entry=""):
+def build_group(name, code, entry="", language=""):
     """A node group that does what the code does. Nothing is left behind if the code has a mistake."""
-    program = shader_lang.parse(code)
+    program = shader_lang.parse(code, language)
     fn = program.entry(entry)
     takes, gives = shader_nodes.interface(program, fn)
     group = bpy.data.node_groups.new(name, "ShaderNodeTree")
@@ -114,7 +117,7 @@ def _material(group, takes, gives, source):
 
 def _shader(ctx, v):
     code = v["code"]
-    name = "着色器"
+    name, language = "着色器", "" if v["language"] == "auto" else v["language"]
     if v["file"].strip():
         path = Path(bpy.path.abspath(v["file"])).expanduser()
         if not path.is_file():
@@ -124,14 +127,15 @@ def _shader(ctx, v):
         except UnicodeDecodeError:
             raise ValueError(f"{path.name} 不是 UTF-8 文本；编译过的着色器读不了，需要源代码") from None
         name = path.stem
+        language = language or _ENDINGS.get(path.suffix.lower(), "")
     if not code.strip():
         raise ValueError("请写着色器代码，或选一个代码文件")
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES) if v["objects"].strip() else []
     toon_ops.check_slots(objects)
-    group, takes, gives = build_group(name, code, v["function"].strip())
+    group, takes, gives = build_group(name, code, v["function"].strip(), language)
     empty = []
     if objects:
-        if any(_plain(p.name) in _KNOWN["light"] and p.size == 3 for p in takes):
+        if any(_plain(p.name) in _KNOWN["light"] and p.size in (2, 3) for p in takes):
             toon_ops._ensure_light(ctx)
         source = next((m for m in toon_ops._materials(objects[0]) if m), None)
         mat, empty = _material(group, takes, gives, source)
@@ -168,6 +172,13 @@ REGISTRY.add(
             Param("file", "path", "代码文件；写了它就不看 code", default=""),
             Param("code", "str", "着色器代码", default=""),
             Param("function", "str", "用哪个函数；留空用 main，没有 main 用最后一个", default=""),
+            Param(
+                "language",
+                "enum",
+                "代码是哪种语言；auto 看文件后缀和用词。两者对 ?:、&&、|| 里没选中那一边的处理不同",
+                default="auto",
+                choices=("auto", "glsl", "hlsl"),
+            ),
             Param("objects", "str", "做成材质给这些物体，逗号分隔；留空只生成节点组", default=""),
         ),
         run=_shader,

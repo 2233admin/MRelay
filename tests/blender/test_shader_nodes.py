@@ -120,6 +120,28 @@ def test_the_rules_of_the_language(enabled, code, want):
         assert _number(code) == pytest.approx(want)
 
 
+def test_the_language_can_be_said(enabled, tmp_path):
+    code = """float bump(inout float n) { n += 1.0; return n; }
+        float f() { float n = 0.0; float x = true ? 0.0 : bump(n); return n; }"""
+    for language, want in (("", 0.0), ("glsl", 0.0), ("hlsl", 1.0)):
+        assert _number(shader_lang.parse(code, language)) == want
+    file = tmp_path / "bump.hlsl"
+    file.write_text(code, encoding="utf-8")
+    for given, want in (({"file": str(file)}, 1.0), ({"file": str(file), "language": "glsl"}, 0.0)):
+        group = bpy.data.node_groups[_run(**given).outputs["group"]]
+        end = next(n for n in group.nodes if n.type == "GROUP_OUTPUT")
+        assert end.inputs[0].default_value == want
+
+
+@pytest.mark.parametrize("size", (2, 3))
+def test_a_light_direction_of_any_size_is_wired(enabled, size):
+    bpy.ops.mesh.primitive_uv_sphere_add()
+    result = _run(
+        code=f"float f(vec{size} lightDir) {{ return lightDir.x; }}", objects=bpy.context.object.name
+    )
+    assert result.ok and result.outputs["unconnected"] == [], result.message
+
+
 def test_a_global_and_a_parameter_may_share_a_name(enabled):
     code = "uniform float x; float g() { return x; } float f(float x) { return x + 10.0 * g(); }"
     takes = shader_nodes.interface(shader_lang.parse(code), shader_lang.parse(code).entry("f"))[0]
@@ -178,6 +200,9 @@ def _shot(mat, folder):
             "步数太多",
         ),
         ("float f(sampler2D x) {\n return textureLod(x, vec2(0.0), 4.0).r; }", 2, "层级"),
+        ("float f(sampler2D x) {\n return textureLod(x, vec2(0.0), 0.0).r; }", 2, "层级"),
+        ("float f(float x) {\n return vec3(x)[true]; }", 2, "下标"),
+        ("float f(float x) {\n vec3 a = vec3(x);\n a[true] = 9.0; return a.x; }", 3, "下标"),
     ],
 )
 def test_mistakes_name_their_line(enabled, code, line, says):
