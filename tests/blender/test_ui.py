@@ -408,6 +408,7 @@ def test_dialog_rule(enabled):
     assert not needs_dialog(Operation("a.b", "x", "x", run, (optional,)))
     assert needs_dialog(Operation("a.b", "x", "x", run, (optional,), undo=False))
     assert not needs_dialog(Operation("a.b", "x", "x", run))
+    assert needs_dialog(Operation("a.b", "x", "x", run, (optional,), ask=True))
 
 
 def test_egress_list_shows_rows(enabled):

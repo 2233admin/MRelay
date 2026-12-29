@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>卡通材质预览</title>
+<style>
+  body { margin: 0; padding: 24px; font: 15px/1.6 system-ui, sans-serif; color: #222; background: #f3f3f1; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; color: #555; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+  figure { margin: 0; }
+  canvas { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; cursor: grab; touch-action: none; }
+  figcaption { overflow-wrap: anywhere; }
+  small { display: block; color: #666; }
+</style>
+</head>
+<body>
+<h1>卡通材质预览</h1>
+<p>按住球拖动可以转主光。</p>
+<main></main>
+<script id="vertex" type="text/plain">#version 300 es
+in vec2 at;
+out vec2 uv;
+void main() { uv = at * 1.1; gl_Position = vec4(at, 0.0, 1.0); }
+</script>
+<script id="fragment" type="text/plain">#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+in vec2 uv;
+out vec4 pixel;
+uniform vec3 background;
+uniform bool raw;
+uniform bool plain;
+uniform sampler3D table;
+/*FIELDS*/
+/*TOON*/
+void main()
+{
+  float r = dot(uv, uv);
+  vec3 color = background;
+  if (r < 1.0) {
+    MRelayToon t = mrelay_toon_defaults();
+/*FILL*/
+    t.normal = vec3(uv.x, -sqrt(1.0 - r), uv.y);
+    t.place = t.normal;
+    t.view = vec3(0.0, -1.0, 0.0);
+    color = mrelay_toon(t);
+  }
+  float side = float(textureSize(table, 0).x);
+  if (!raw && plain) color = mrelay_standard(color);
+  else if (!raw) color = texture(table, mix(vec3(0.5 / side), vec3(1.0 - 0.5 / side), mrelay_view_point(color))).rgb;
+  pixel = vec4(color, 1.0);
+}
+</script>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const names = {'Base Color': '底色', 'Normal': '法线', 'Metal': '金属度', 'Roughness': '粗糙度',
+  'Matcap': '反射图', 'Face Map': '脸部阴影图', 'Face Map Flipped': null};
+const surface = document.createElement('canvas');
+const gl = surface.getContext('webgl2', {preserveDrawingBuffer: true});
+let light = data.light.light_direction.slice();
+const views = [];
+
+function start() {
+  const program = gl.createProgram();
+  for (const [id, kind] of [['vertex', gl.VERTEX_SHADER], ['fragment', gl.FRAGMENT_SHADER]]) {
+    const shader = gl.createShader(kind);
+    gl.shaderSource(shader, document.getElementById(id).textContent);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const at = gl.getAttribLocation(program, 'at');
+  gl.enableVertexAttribArray(at);
+  gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+  gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  const bytes = Uint8Array.from(atob(data.table), c => c.charCodeAt(0));
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, data.size, data.size, data.size, 0, gl.RGB, gl.UNSIGNED_BYTE, bytes);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, p, gl.LINEAR);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R])
+    gl.texParameteri(gl.TEXTURE_3D, p, gl.CLAMP_TO_EDGE);
+  return program;
+}
+
+function put(program, name, value) {
+  const place = gl.getUniformLocation(program, name);
+  if (Array.isArray(value)) gl.uniform3fv(place, value.slice(0, 3)); else gl.uniform1f(place, value);
+}
+
+function draw(program, ball, size, raw) {
+  surface.width = surface.height = size;
+  gl.viewport(0, 0, size, size);
+  const scene = {shadow: 1, fill_light: [0, 0, 0], occlusion: 1, rim_line: 0, ridge: 0, up_direction: [0, 0, 1],
+    axis_x: [1, 0, 0], axis_y: [0, 1, 0], axis_z: [0, 0, 1], light_color: data.light.light_color,
+    light_direction: light};
+  for (const [name, value] of Object.entries({...ball.values, ...scene})) put(program, 'u_' + name, value);
+  put(program, 'background', data.background);
+  gl.uniform1i(gl.getUniformLocation(program, 'raw'), raw ? 1 : 0);
+  gl.uniform1i(gl.getUniformLocation(program, 'plain'), data.plain ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function render() {
+  for (const {ball, canvas} of views) {
+    const size = Math.round(canvas.clientWidth * devicePixelRatio) || 200;
+    canvas.width = canvas.height = size;
+    draw(program, ball, size, false);
+    canvas.getContext('2d').drawImage(surface, 0, 0);
+  }
+}
+
+let program;
+if (!gl) document.querySelector('p').textContent = '这个浏览器不支持 WebGL 2，看不了预览。';
+else {
+  program = start();
+  for (const ball of data.balls) {
+    const figure = document.createElement('figure'), canvas = document.createElement('canvas');
+    const caption = document.createElement('figcaption'), note = document.createElement('small');
+    caption.textContent = ball.name;
+    const pictures = ball.pictures.map(p => p in names ? names[p] : p).filter(Boolean);
+    if (pictures.length) note.textContent = '球上没有贴图：' + pictures.join('、');
+    caption.append(note);
+    figure.append(canvas, caption);
+    document.querySelector('main').append(figure);
+    views.push({ball, canvas});
+    canvas.onpointerdown = e => canvas.setPointerCapture(e.pointerId);
+    canvas.onpointermove = e => {
+      if (!e.buttons) return;
+      const box = canvas.getBoundingClientRect();
+      const x = ((e.clientX - box.left) / box.width * 2 - 1) * 1.1, z = (1 - (e.clientY - box.top) / box.height * 2) * 1.1;
+      const far = Math.hypot(x, z), k = far > 1 ? 1 / far : 1;
+      light = [x * k, -Math.sqrt(Math.max(0, 1 - Math.min(far, 1) ** 2)), z * k];
+      render();
+    };
+  }
+  render();
+  addEventListener('resize', render);
+}
+</script>
+</body>
+</html>

@@ -48,6 +48,7 @@ BUNDLED = {
     "scene-layout",
     "lookdev-turntable",
     "shot-breakdown",
+    "toon-rendering",
     "model-reveal",
     "delivery-check",
 }

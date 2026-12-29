@@ -89,6 +89,7 @@ class Operation:
     agent: bool = True
     scheduled: bool = False
     effect: str = "undoable"
+    ask: bool = False  # the button asks for the settings first: with none of them it can do nothing
 
     def __post_init__(self):
         if not _ID.fullmatch(self.id):
