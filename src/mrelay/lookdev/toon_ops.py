@@ -18,6 +18,7 @@ from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_pack
 
 SUN = "MRelay · NPR 主光"
+RIM = "MRelay · NPR 轮廓光"
 WORLD = "MRelay · NPR 背景"
 OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
@@ -32,6 +33,8 @@ PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  #
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
 MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
 BARE = "mrelay_npr_bare"  # on a second image: the one it shows without its alpha
+QUALITY = "mrelay_npr_quality"  # the render settings before toon_quality
+SET_BACK = 4.0  # how many widths the hull of the line stands back
 LUMA = np.array((0.2126, 0.7152, 0.0722))  # how bright linear Rec.709 looks
 HEAD = "mrelay_npr_head"  # an empty that turns with this bone
 HEAD_BONES = ("head", "頭", "头", "j_bip_c_head", "bip001 head")
@@ -77,6 +80,19 @@ def _output(tree):
         or tree.get_output_node("ALL")
         or tree.nodes.new("ShaderNodeOutputMaterial")
     )
+
+
+def _show_core(tree, core):
+    """Hands the core to the renderers: EEVEE runs it once per light, Cycles gets the one that traces rays."""
+    out = _output(tree)
+    out.target = "EEVEE"
+    tree.links.new(core.outputs["Shader"], out.inputs["Surface"])
+    traced = tree.get_output_node("CYCLES")
+    if traced is None or traced == out:
+        traced = tree.nodes.new("ShaderNodeOutputMaterial")
+        traced.target = "CYCLES"
+        traced.location = (out.location.x, out.location.y - 180)
+    tree.links.new(core.outputs["Traced"], traced.inputs["Surface"])
 
 
 def _carry(tree, source, target):
@@ -134,7 +150,7 @@ def _convert(source, part):
         geometry = tree.nodes.new("ShaderNodeNewGeometry")
         geometry.location = (core.location.x - 220, core.location.y - 300)
         tree.links.new(geometry.outputs["Normal"], core.inputs["Normal"])
-    tree.links.new(core.outputs["Shader"], surface)
+    _show_core(tree, core)
     return mat, known
 
 
@@ -181,9 +197,7 @@ def _upgrade(tree, core):
             socket.default_value = values[socket.name]
         if socket.name in links:
             tree.links.new(links[socket.name], socket)
-    out = _output(tree)
-    if not out.inputs["Surface"].is_linked:
-        tree.links.new(core.outputs["Shader"], out.inputs["Surface"])
+    _show_core(tree, core)
 
 
 def _source_surface(mat, core):
@@ -263,6 +277,34 @@ def _at_corners(obj, index, pixels):
     mine = first[slot == index] if len(mesh.materials) > 1 else first
     at = np.nan_to_num(uv.reshape(-1, 2)[mine]) % 1.0
     return pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
+
+
+def _clear_area(obj, index, alphas):
+    """How many triangles' worth of a slot shows the see-through part of a picture, looked up all over."""
+    mesh, (high, wide) = obj.data, alphas.shape
+    mesh.calc_loop_triangles()
+    count = len(mesh.loop_triangles)
+    loops, slot = np.empty(count * 3, np.int32), np.empty(count, np.int32)
+    mesh.loop_triangles.foreach_get("loops", loops)
+    mesh.loop_triangles.foreach_get("material_index", slot)
+    loops = loops.reshape(-1, 3)
+    if len(mesh.materials) > 1:
+        loops = loops[slot == index]
+    if not len(loops):
+        return 0.0
+    uv = np.empty(len(mesh.loops) * 2, np.float32)
+    _shown_uv(mesh).uv.foreach_get("vector", uv)
+    corners = np.nan_to_num(uv.reshape(-1, 2)[loops])
+    # A card of two triangles hides its hole between the corners: the fewer there are, the closer the look.
+    steps = int(np.clip((400_000 / len(loops)) ** 0.5, 3, 200))
+    clear = 0
+    for a in range(steps + 1):
+        b = np.arange(steps + 1 - a)
+        share = np.stack([np.full(len(b), a), b, steps - a - b]) / steps
+        at = np.einsum("kp,tkc->tpc", share, corners).reshape(-1, 2) % 1.0
+        seen = alphas[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
+        clear += int((seen < 0.5).sum())
+    return clear / ((steps + 1) * (steps + 2) / 2)
 
 
 def _brightest(obj, index, mat):
@@ -442,8 +484,13 @@ def _outline_material(color, painted=None):
     path = tree.nodes.new("ShaderNodeLightPath")
     mix = tree.nodes.new("ShaderNodeMixShader")
     out = tree.nodes.new("ShaderNodeOutputMaterial")
-    # The hull wraps the model, so it must not shadow it.
-    tree.links.new(path.outputs["Is Shadow Ray"], mix.inputs[0])
+    # The hull wraps the model, so it must not shadow it. Cycles does not cull: the near side is clear there.
+    side = tree.nodes.new("ShaderNodeNewGeometry")
+    hidden = tree.nodes.new("ShaderNodeMath")
+    hidden.operation = "MAXIMUM"
+    tree.links.new(path.outputs["Is Shadow Ray"], hidden.inputs[0])
+    tree.links.new(side.outputs["Backfacing"], hidden.inputs[1])
+    tree.links.new(hidden.outputs[0], mix.inputs[0])
     tree.links.new(glow.outputs[0], mix.inputs[1])
     tree.links.new(clear.outputs[0], mix.inputs[2])
     tree.links.new(mix.outputs[0], out.inputs["Surface"])
@@ -562,6 +609,7 @@ def _add_outline(scene, obj, width, color=None, **style):
         Light=style["light"],
         Distance=style["distance"],
         Reference=reference / _scale(obj),
+        **{"Set Back": SET_BACK},
     )
 
 
@@ -661,6 +709,9 @@ def _light(ctx, v):
         sun.data.color = _hex(v["color"])[:3]
     sun.data.energy = np.pi
     sun.data.use_shadow = True
+    # A hard edge shows every step of the shadow map: a fine one, and each sample looks a little elsewhere.
+    sun.data.shadow_maximum_resolution = 0.0001
+    sun.data.use_shadow_jitter = True
     toon_nodes.light_group(sun)
     if v["background"]:
         color = _hex(v["background"])
@@ -777,6 +828,9 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
     elif part == "eye":
         for name, value in toon.eye_layer(source).items():
             core.inputs[name].default_value = value
+        if core.inputs["Alpha"].is_linked and not core.inputs["Clear"].default_value:
+            # A shadow of the lashes painted half clear: dithered, it would leave grain on the white.
+            mat.surface_render_method = "BLENDED"
         low, high = _slot_box(obj, index)
         core.inputs["Head Center"].default_value = (low + high) / 2
         core.inputs["Eye Height"].default_value = max(high.z - low.z, 0.0001)
@@ -824,6 +878,7 @@ def _apply(ctx, v):
                 plain.append(obj.name)
     _set_levels(objects, list(made.values()))
     _follow_head(ctx, objects)
+    _set_eye_level(objects)
     message = f"{len(objects)} 个物体已换成卡通材质"
     if guessed:
         message += f"；名字看不出部位、按布料处理：{'、'.join(guessed[:8])}"
@@ -832,6 +887,26 @@ def _apply(ctx, v):
     if plain:
         message += f"；曲线、文字没有描边，要描边先转成网格：{'、'.join(plain[:8])}"
     return Result(True, message, {"parts": report, "guessed": guessed, "base_color_unknown": unknown})
+
+
+def _set_eye_level(objects):
+    """Tells the faces how high their eyes sit, for the shape the light draws on them."""
+    eyes = []
+    for obj in objects:
+        slots = {k for k, m in enumerate(_materials(obj)) if npr_node(m) and m[PART] == "eye"}
+        if obj.type == "MESH" and slots:
+            mesh = obj.data
+            used = {v for p in mesh.polygons if p.material_index in slots for v in p.vertices}
+            eyes += [obj.matrix_world @ mesh.vertices[v].co for v in used]
+    if not eyes:
+        return
+    for obj in objects:
+        for mat in _materials(obj):
+            core = npr_node(mat)
+            if core and mat[PART] == "face":
+                back, middle = obj.matrix_world.inverted(), Vector(core.inputs["Head Center"].default_value)
+                level = np.mean([(back @ p - middle).normalized().z for p in eyes])
+                core.inputs["Eye Level"].default_value = max(-0.6, min(0.6, float(level)))
 
 
 def _node_modifier(obj, group, **values):
@@ -1129,8 +1204,44 @@ def _metal(ctx, v):
     return Result(True, f"{len(mats)} 个材质里接近 {v['color']} 的地方按金属渲染", {"materials": len(mats)})
 
 
+def _metal_kind(ctx, v):
+    """One of toon.METALS on the metal of these objects; what is no toon material yet becomes one."""
+    objects = _targets(ctx, v["objects"], SHAPES)
+    bare = [o.name for o in objects if not any(npr_node(m) for m in _materials(o))]
+    if bare:
+        given = {"objects": ",".join(bare), "part": "metal", "style": "pbr", "outline": 0.0}
+        _apply(ctx, _with_defaults("lookdev.toon_apply", **given))
+    known = {name: value for name, value in toon.EXTRAS.items() if name.startswith("Metal ")}
+    known = {name: value for name, value in known.items() if name not in ("Metal Color", "Metal Range")}
+    look = known | {"Metal Shine": 1.0} | toon.METALS[v["kind"]]
+    mats = _own_materials(objects, lambda c: True)
+    count = 0
+    for mat in mats:
+        _upgrade(mat.node_tree, npr_node(mat))
+        core = npr_node(mat)
+        whole = mat.get(PART) == "metal"
+        if not (whole or core.inputs["Metal"].is_linked or core.inputs["Metal Range"].default_value):
+            continue  # cloth, skin: no metal here to change
+        count += 1
+        for name, value in look.items():
+            if name == "color":
+                socket = core.inputs["Base Color"]
+                if whole and not socket.is_linked:
+                    socket.default_value = toon_nodes.scene_color(value)
+            elif not core.inputs[name].is_linked:
+                socket = core.inputs[name]
+                socket.default_value = toon_nodes.scene_color(value) if socket.type == "RGBA" else value
+        core.inputs["Metal Real"].default_value = v["real"]
+    if not count:
+        raise ValueError("这些物体上没有金属：先用 toon_metal 点选金属的颜色，或把部位设成 metal")
+    return Result(True, f"{count} 个材质的金属换成 {v['kind']}", {"materials": count})
+
+
 def _world_light(scene):
-    """The colour the World gives a white surface, its brightest part 1. Rendered, so any nodes will do."""
+    """The colours the World gives white surfaces facing the six SIDES, the brightest part of all 1.
+
+    Rendered, so any nodes will do.
+    """
     from tempfile import TemporaryDirectory
 
     shot = bpy.data.scenes.new("world")
@@ -1143,28 +1254,37 @@ def _world_light(scene):
     eye = bpy.data.cameras.new("world")
     eye.type, eye.ortho_scale = "ORTHO", 1.0
     made = [bpy.data.objects.new("world", ball), bpy.data.objects.new("world", eye)]
-    image = None
+    images = []
     try:
         for obj in made:
             shot.collection.objects.link(obj)
-        made[1].location, made[1].rotation_euler = (0, -3, 0), (np.pi / 2, 0, 0)
         shot.camera, shot.world, shot.render.engine = made[1], scene.world, "BLENDER_EEVEE"
         shot.render.resolution_x = shot.render.resolution_y = 8
         shot.render.image_settings.file_format = "OPEN_EXR"
+        colors = []
         with TemporaryDirectory() as folder:
-            shot.render.filepath = str(Path(folder) / "world.exr")
-            bpy.ops.render.render(write_still=True, scene=shot.name)
-            image = bpy.data.images.load(shot.render.filepath)
-            color = np.array(image.pixels[:]).reshape(-1, image.channels)[:, :3].mean(axis=0)
+            for k in range(6):
+                side = Vector([(k // 2 == axis) * (1 - 2 * (k % 2)) for axis in range(3)])
+                turn = Vector((0, -1, 0)).rotation_difference(side).to_matrix().to_4x4()
+                made[0].matrix_world = turn
+                made[1].matrix_world = (
+                    turn @ Matrix.Translation((0, -3, 0)) @ Matrix.Rotation(np.pi / 2, 4, "X")
+                )
+                shot.render.filepath = str(Path(folder) / f"{k}.exr")
+                bpy.ops.render.render(write_still=True, scene=shot.name)
+                images.append(bpy.data.images.load(shot.render.filepath))
+                pixels = np.array(images[-1].pixels[:]).reshape(-1, images[-1].channels)
+                colors.append(pixels[:, :3].mean(axis=0))
     finally:
         bpy.data.scenes.remove(shot)
         for obj in made:
             bpy.data.objects.remove(obj)
         for store, item in ((bpy.data.meshes, ball), (bpy.data.cameras, eye), (bpy.data.materials, white)):
             store.remove(item)
-        if image:
+        for image in images:
             bpy.data.images.remove(image)
-    return (*(color / max(color.max(), 1e-6)), 1.0) if color.max() > 1e-6 else (1.0, 1.0, 1.0, 1.0)
+    most = max(c.max() for c in colors)
+    return [(*(c / most), 1.0) if most > 1e-6 else (1.0,) * 4 for c in colors]
 
 
 def _ambient(ctx, v):
@@ -1173,18 +1293,30 @@ def _ambient(ctx, v):
     )
     if ctx.scene.world is None:
         raise ValueError("场景没有 World，没有环境色可以跟随")
-    color = _world_light(ctx.scene)
+    colors = _world_light(ctx.scene)
+    color = tuple(np.mean(colors, axis=0))
+    sides = toon_nodes.world_group(ctx.scene.world, colors)
     mats = _own_materials(objects, lambda c: True)
     for mat in mats:
         _upgrade(mat.node_tree, npr_node(mat))
         core = npr_node(mat)
-        core.inputs["World Color"].default_value = color
+        socket = core.inputs["World Color"]
+        socket.default_value = color  # what a file that knows only one colour gets
+        node = mat.node_tree.nodes.get(toon_nodes.WORLD_COLOR)
+        if node is None:
+            node = mat.node_tree.nodes.new("ShaderNodeGroup")
+            node.name = node.label = toon_nodes.WORLD_COLOR
+            node.location = (core.location.x - 220, core.location.y - 520)
+        node.node_tree = sides
+        mat.node_tree.links.new(node.outputs[0], socket)
         # Skin that takes on the surroundings looks ill.
         core.inputs["World Tint"].default_value = v["amount"] * (
             0.35 if mat[PART] in ("skin", "face") else 1.0
         )
     return Result(
-        True, f"{len(mats)} 个材质的暗部跟随环境色", {"materials": len(mats), "color": list(color)[:3]}
+        True,
+        f"{len(mats)} 个材质的暗部跟随环境色",
+        {"materials": len(mats), "color": list(color)[:3], "sides": [c[:3] for c in colors]},
     )
 
 
@@ -1200,6 +1332,171 @@ def _shadows(ctx, v):
     return Result(
         True, f"{len(objects)} 个物体的投影已调整", {"objects": [o.name for o in objects], "length": length}
     )
+
+
+_FINE = {
+    "eevee": {
+        "eevee.taa_render_samples": 128,
+        "eevee.shadow_pool_size": "1024",
+        "eevee.shadow_step_count": 16,
+        "eevee.use_raytracing": True,
+        "eevee.ray_tracing_options.resolution_scale": "1",
+        "eevee.ray_tracing_options.screen_trace_quality": 1.0,
+        "eevee.fast_gi_resolution": "1",
+    },
+    "cycles": {
+        "cycles.samples": 128,
+        "cycles.use_denoising": False,  # it would smear the pen lines, and little here is noisy
+        "cycles.transparent_max_bounces": 64,  # the hull, the clear layers of an eye, its copy in front
+        "cycles.max_bounces": 4,
+    },
+}
+
+
+def _reach(scene, path):
+    *way, name = path.split(".")
+    for part in way:
+        scene = getattr(scene, part)
+    return scene, name
+
+
+def _restore_quality(scene):
+    saved = scene.get(QUALITY)
+    if saved is None:
+        return
+    for path, value in json.loads(saved).items():
+        owner, name = _reach(scene, path)
+        setattr(owner, name, value)
+    del scene[QUALITY]
+
+
+def _quality(ctx, v):
+    """Sets the scene up for a final picture; what was there before comes back with engine=restore."""
+    scene, engine = ctx.scene, v["engine"]
+    known = scene.get(QUALITY) is not None
+    _restore_quality(scene)
+    if engine == "restore":
+        return Result(
+            True, "渲染设置已恢复" if known else "渲染设置没有改过", {"engine": scene.render.engine}
+        )
+    if engine == "cycles":
+        import addon_utils
+
+        if not addon_utils.check("cycles")[1] and addon_utils.enable("cycles") is None:
+            raise ValueError("这个 Blender 没有 Cycles")
+    wanted = {"render.engine": "CYCLES" if engine == "cycles" else "BLENDER_EEVEE"} | _FINE[engine]
+    if v["samples"]:
+        wanted["cycles.samples" if engine == "cycles" else "eevee.taa_render_samples"] = v["samples"]
+    before = {}
+    for path in wanted:
+        owner, name = _reach(scene, path)
+        before[path] = getattr(owner, name)
+    scene[QUALITY] = json.dumps(before)
+    for path, value in wanted.items():
+        owner, name = _reach(scene, path)
+        setattr(owner, name, value)
+    for mat in bpy.data.materials:
+        if npr_node(mat):
+            _upgrade(mat.node_tree, npr_node(mat))
+            _show_core(mat.node_tree, npr_node(mat))
+    message = "已设为 EEVEE 高画质"
+    others = []
+    if engine == "cycles":
+        message = "已设为 Cycles 光追，主光的影子由光线算出"
+        others = [o.name for o in scene.objects if o.type == "LIGHT" and o.name != SUN and not o.hide_render]
+        if others:
+            message += f"；Cycles 里卡通材质只算主光，这些灯只留下反光：{'、'.join(others[:8])}"
+    return Result(True, message, {"engine": scene.render.engine, "key_light_only": others})
+
+
+def _with_defaults(name, **given):
+    op = REGISTRY.get(name)
+    return {p.name: p.default for p in op.params} | given
+
+
+def _studio(ctx, objects, style):
+    """A key light low enough not to drop the bangs over the whole face, a rim from behind, a film curve."""
+    defaults = {p.name: p.default for p in LIGHT_PARAMS}
+    _light(ctx, defaults | {"azimuth": 0.42, "elevation": 0.38, "background": ""})
+    points = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
+    low, high = (Vector(pick(axis) for axis in zip(*points, strict=True)) for pick in (min, max))
+    height = max(high.z - low.z, 0.001)
+    done = "主光放在斜前方"
+    if not any(o.type == "LIGHT" and o.name != SUN for o in ctx.scene.objects):
+        rim = bpy.data.objects.new(RIM, bpy.data.lights.new(RIM, "AREA"))
+        rim.data.shape, rim.data.size = "DISK", height * 0.6
+        rim.data.energy = 6 * height * height
+        way = Vector((-0.42, 0.9, 0.35)).normalized()
+        top = Vector(((low.x + high.x) / 2, (low.y + high.y) / 2, high.z - height * 0.12))
+        turn = way.to_track_quat("Z", "Y")
+        rim.matrix_world = Matrix.LocRotScale(top + way * height * 0.9, turn, None)
+        ctx.scene.collection.objects.link(rim)
+        done += "，背后补一盏轮廓光"
+    if style == "pbr" and ctx.scene.compositing_node_group is None:
+        film = {"bloom": 0.12, "exposure": 0.15, "saturation": 1.05, "vignette": 0.0, "tone": 1.0}
+        _post(ctx, _with_defaults("lookdev.toon_post", **film))
+        done += "，画面加上影调"
+    return done
+
+
+_SKIES = ("TEX_ENVIRONMENT", "TEX_SKY", "TEX_IMAGE", "TEX_COORD", "NEW_GEOMETRY")
+
+
+def _character(ctx, v):
+    """From an imported character to a toon one, in the order that works, and what is left to do by hand."""
+    names = v["objects"]
+    objects = (
+        _targets(ctx, names, SHAPES) if names.strip() else [o for o in ctx.scene.objects if o.type in SHAPES]
+    )
+    objects = [o for o in objects if not o.hide_render]
+    if not objects:
+        raise ValueError("场景里没有可处理的模型")
+    names = ",".join(o.name for o in objects)
+    sky, lit = ctx.scene.world, SUN in ctx.scene.objects
+    painted = sky and not _own_world(sky) and any(n.type in _SKIES for n in sky.node_tree.nodes)
+    applied = _apply(
+        ctx, _with_defaults("lookdev.toon_apply", objects=names, style=v["style"], outline=v["outline"])
+    )
+    if painted and ctx.scene.world != sky:
+        # The key light brought a plain backdrop: a sky or HDRI stays, the shade takes its colours from it.
+        plain, ctx.scene.world = ctx.scene.world, sky
+        if not plain.users:
+            bpy.data.worlds.remove(plain)
+    done, todo = [applied.message], []
+    parts = applied.outputs["parts"]
+    if applied.outputs["guessed"]:
+        todo.append(
+            f"这些物体的部位是猜的，用 toon_apply 的 part 指定：{'、'.join(applied.outputs['guessed'][:8])}"
+        )
+    faces = [n for n, p in parts.items() if "face" in p]
+    eyes = [n for n, p in parts.items() if set(p) & {"eye", "brow"} and "face" not in p]
+    hair = [n for n, p in parts.items() if "hair" in p]
+    if not faces:
+        todo.append("没认出脸：把脸的物体或材质名写上 face 或 脸，再跑一次")
+    if faces:
+        shadows = _with_defaults("lookdev.toon_shadows", objects=",".join(faces), self_shadow=0.0, near=0.7)
+        _shadows(ctx, shadows)
+        # The full shadow of the bangs leaves slivers of light on the cheeks. What lies close is enough.
+        slots = [m for n in faces for m in _materials(bpy.data.objects[n]) if npr_node(m)]
+        for mat in slots:
+            if mat.get(PART) == "face":
+                npr_node(mat).inputs["Cast Shadow"].default_value = 0.0
+        done.append("脸上只留刘海、眼皮贴近处的窄影；要整片头发影就调高脸材质的 Cast Shadow")
+    if eyes and hair and faces:
+        done.append(_through(ctx, _with_defaults("lookdev.toon_through", objects=",".join(eyes))).message)
+    elif hair:
+        todo.append("眼睛和脸是同一个物体或没认出来，透不过刘海：把眼睛、睫毛、眉毛拆成单独的物体")
+    if v["studio"] and not lit:  # a key light that is there already was placed by someone
+        done.append(_studio(ctx, objects, v["style"]))
+    if ctx.scene.world:
+        done.append(_ambient(ctx, _with_defaults("lookdev.toon_ambient")).message)
+    bare = [o.name for o in objects if o.type == "MESH" and not o.data.uv_layers]
+    if bare:
+        todo.append(f"没有 UV，贴图和发丝方向用不上：{'、'.join(bare[:8])}")
+    message = "；".join(done)
+    if todo:
+        message += "。还要处理：" + "；".join(todo)
+    return Result(True, message, {"parts": parts, "done": done, "todo": todo})
 
 
 def _lamps(ctx, names):
@@ -1376,8 +1673,7 @@ def _veil(ctx, name):
             image = node.image
             if image.channels != 4 or not len(image.pixels):
                 continue
-            seen = _at_corners(obj, index, _alphas(image))
-            count = int((seen < 0.5).sum())
+            count = _clear_area(obj, index, _alphas(image))
             if count:
                 found.append((count, obj, image, _shown_uv(obj.data).name))
     if name and not found:
@@ -1452,13 +1748,13 @@ def _post(ctx, v):
             current.use_fake_user = True
             scene["mrelay_npr_compositor"] = current
     scene.compositing_node_group = toon_nodes.post_group(
-        v["bloom"], v["exposure"], v["saturation"], v["vignette"]
+        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0)
     )
     scene.compositing_node_group["mrelay_values"] = json.dumps(v)  # read back by the export
     if _is_post(current) and not current.users:
         bpy.data.node_groups.remove(current)
     scene.render.use_compositing = True
-    return Result(True, "整帧后处理已接上：泛光、曝光、饱和度、暗角")
+    return Result(True, "整帧后处理已接上：泛光、曝光、影调、饱和度、暗角")
 
 
 def _modifier_values(obj, name):
@@ -1745,6 +2041,7 @@ def _export(ctx, v):
             "World Tint",
             "Metal Range",
             "Metal Shine",
+            "Metal Real",
             "Near Shadow",
             "Light Group",
         )
@@ -1821,6 +2118,8 @@ def _check_scene(settings):
     if settings["post"] is not None:
         for name in ("bloom", "exposure", "saturation", "vignette"):
             _numbers(settings["post"], name)
+        if "tone" in settings["post"]:  # files from before had none
+            _numbers(settings["post"], "tone")
     lines = settings.get("lines")
     if lines:
         for name in ("width", "crease", "taper", "wobble", "overshoot", "hidden"):
@@ -2037,6 +2336,8 @@ def _import(ctx, v):
                     path.parent,
                 )
             _show(obj, index, made[key])
+    # Only now: eyes that show through look at the material of the hair.
+    for obj, entry in todo.items():
         _restore_extras(ctx.scene, obj, entry, todo)
     _follow_head(ctx, todo)
     if settings["post"]:
@@ -2088,6 +2389,7 @@ def _remove(ctx, v):
         _drop_post(scene)
         for mark in [o for o in scene.objects if HEAD in o]:
             bpy.data.objects.remove(mark)
+        _restore_quality(scene)
         saved = scene.get(SAVED)
         if saved is not None:
             world = scene.world
@@ -2102,6 +2404,12 @@ def _remove(ctx, v):
         for key in (SAVED, VIEW, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
+        rim = scene.objects.get(RIM)
+        if rim is not None:
+            lamp = rim.data
+            bpy.data.objects.remove(rim)
+            if not lamp.users:
+                bpy.data.lights.remove(lamp)
         sun = scene.objects.get(SUN)
         if sun is not None:
             # Hidden, not deleted: other scenes' toon materials may still follow it.
@@ -2194,6 +2502,37 @@ LIGHT_PARAMS = (
 )
 
 for _op in (
+    Operation(
+        id="lookdev.toon_character",
+        label="三渲二一键处理",
+        description="把导入的角色一次处理好：换材质、布主光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色；"
+        "最后列出还要手动处理的地方",
+        params=(
+            Param("objects", "str", "物体名，逗号分隔；留空为场景里所有可渲染的模型", default=""),
+            STYLE_PARAM,
+            Param(
+                "outline", "float", "描边宽度，占总高的千分比；0 为不描边", default=1.5, min=0.0, max=100.0
+            ),
+            Param(
+                "studio",
+                "bool",
+                "布光：主光放到斜前方，没有别的灯时背后补轮廓光，pbr 再加影调；场景已有卡通主光时不动",
+                default=True,
+            ),
+        ),
+        run=_character,
+    ),
+    Operation(
+        id="lookdev.toon_quality",
+        label="出图画质",
+        description="出成片前用：eevee 是高画质实时渲染；cycles 用光线追踪算影子和反射，边缘最干净，较慢；"
+        "restore 恢复原来的渲染设置",
+        params=(
+            Param("engine", "enum", "渲染器", default="eevee", choices=("eevee", "cycles", "restore")),
+            Param("samples", "int", "采样数；0 为默认 128", default=0, min=0, max=4096),
+        ),
+        run=_quality,
+    ),
     Operation(
         id="lookdev.toon_apply",
         label="换成卡通材质",
@@ -2328,12 +2667,20 @@ for _op in (
     Operation(
         id="lookdev.toon_post",
         label="整帧后处理",
-        description="在合成器里加泛光、曝光、饱和度和暗角",
+        description="在合成器里加泛光、曝光、影调、饱和度和暗角",
         params=(
             Param("bloom", "float", "泛光", default=0.25, min=0.0, max=1.0),
             Param("exposure", "float", "曝光（档）", default=0.0, min=-10.0, max=10.0),
             Param("saturation", "float", "饱和度", default=1.05, min=0.0, max=2.0),
             Param("vignette", "float", "暗角", default=0.15, min=0.0, max=1.0),
+            Param(
+                "tone",
+                "float",
+                "影调：0 不动颜色，赛璐璐用；1 压沉暗部、收住高光，让皮肤不过曝，pbr 用",
+                default=0.0,
+                min=0.0,
+                max=1.0,
+            ),
         ),
         run=_post,
     ),
@@ -2386,7 +2733,7 @@ for _op in (
         description="材质包是一个文件夹：贴图加一份 pack.json，写明哪个部位用哪张图的哪个通道，以及材质参数。"
         "贴图尺寸和位深不限，换自己的图只改 pack.json",
         params=(
-            Param("folder", "path", "材质包文件夹，或里面的 pack.json"),
+            Param("folder", "path", "材质包文件夹，或里面的 pack.json", required=True),
             Param("objects", "str", "给哪些物体，逗号分隔；留空为所有卡通材质的物体", default=""),
         ),
         run=_pack,
@@ -2401,6 +2748,25 @@ for _op in (
             Param("range", "float", "认多宽；0 为关掉", default=0.25, min=0.0, max=1.0),
         ),
         run=_metal,
+    ),
+    Operation(
+        id="lookdev.toon_metal_kind",
+        label="换一种金属",
+        description="真实金属：没有漫反射，只靠反光显形。底下有宽窄两层高光、拉丝、金属漆碎片、清漆、旧化和氧化色膜；"
+        "还没有卡通材质的物体会先换成金属材质",
+        params=(
+            OBJECTS,
+            Param(
+                "kind",
+                "enum",
+                "gold 金、silver 银、copper 铜、chrome 镀铬、steel 拉丝钢、iron 黑铁、bronze 旧青铜、"
+                "titanium 烧蓝钛、paint 金属漆。底色有贴图时保留贴图",
+                default="gold",
+                choices=tuple(toon.METALS),
+            ),
+            Param("real", "float", "0 是画出来的卡通金属，1 是完全真实的金属", default=1.0, min=0.0, max=1.0),
+        ),
+        run=_metal_kind,
     ),
     Operation(
         id="lookdev.toon_shadows",

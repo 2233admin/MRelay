@@ -154,6 +154,37 @@ def test_the_alpha_of_the_bangs_says_where_eyes_show(enabled, tmp_path):
     assert not REGISTRY.invoke("lookdev.toon_through", given, bpy.context, actor="human").ok
 
 
+def test_a_hole_inside_a_hair_card_counts_and_comes_back_in_any_order(enabled, tmp_path):
+    _ball("Face", color=(0.9, 0.6, 0.5, 1))
+    _ball("Eye", (0, -0.95, 0), (0, 0, 1, 1)).scale = (0.2, 0.1, 0.2)
+    # One card, clear in the middle only: none of its corners is.
+    _painted_plane("Hair", (0, -1.3, 0), 1.8, lambda x: float(abs(x - 0.5) > 0.2), tmp_path)
+    _run("lookdev.toon_apply", objects="Face,Eye,Hair", outline=0.0)
+    assert _run("lookdev.toon_through", objects="Eye").outputs["hair"] == "Hair"
+    saved = _run("lookdev.toon_export", objects="Eye,Hair,Face").outputs["folder"]
+    look = Path(saved) / "look.json"
+    data = json.loads(look.read_text(encoding="utf8"))
+    # The eye first: when its turn comes, the hair has no toon material yet.
+    data["objects"] = {k: data["objects"][k] for k in ("Eye", "Hair", "Face")}
+    look.write_text(json.dumps(data), encoding="utf8")
+    _run("lookdev.toon_remove", objects="Face,Eye,Hair")
+    _run("lookdev.toon_import", file=str(look))
+    values = toon_ops._modifier_values(bpy.data.objects["Eye"], toon_nodes.THROUGH)
+    assert values["Hair"] == bpy.data.objects["Hair"]
+
+
+def test_the_pack_of_the_skill_is_valid(enabled, tmp_path):
+    from mrelay.lookdev import toon_pack
+
+    guide = Path(toon_ops.__file__).parents[1] / "agent/skills/bundled/toon-rendering/SKILL.md"
+    code = guide.read_text(encoding="utf8").split("## 材质包")[1].split("```json")[1].split("```")[0]
+    for name in ("hair", "hair_n", "mask", "lines", "ramp"):
+        (tmp_path / f"{name}.png").write_bytes(b"")
+    (tmp_path / "pack.json").write_text(code, encoding="utf8")
+    assert toon_pack.read(tmp_path)
+    assert not REGISTRY.invoke("lookdev.toon_pack", {}, bpy.context, actor="human").ok
+
+
 def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
     _ball("Buckle", color=(0.3, 0.3, 0.3, 1))
     _camera()
@@ -161,6 +192,7 @@ def test_metal_is_dark_with_a_sharp_spot(enabled, tmp_path):
     _run("lookdev.toon_light")
     core = toon_ops.npr_node(bpy.data.objects["Buckle"].material_slots[0].material)
     core.inputs["Reflection"].default_value = 0.0  # the lamp alone, without the surroundings
+    core.inputs["Metal Real"].default_value = 0.0  # the drawn kind of metal
     looks = []
     for amount in (0.0, 1.0):
         core.inputs["Metal Shine"].default_value = amount
@@ -186,6 +218,7 @@ def test_own_shadow_goes_and_the_shadow_of_others_stays(enabled, tmp_path):
     core = toon_ops.npr_node(head.material_slots[0].material)
     for name in ("Contact", "Edge Light"):
         core.inputs[name].default_value = 0.0
+    core.inputs["Shade Gain"].default_value = 1.0  # shade as deep as it comes
 
     def look(name, **params):
         _run("lookdev.toon_shadows", objects="Head", **params)
@@ -233,10 +266,201 @@ def test_a_lamp_can_be_kept_for_some_objects(enabled, tmp_path):
     assert abs(coat[0] - dark[0]) < 0.02 and abs(coat[1] - both[1]) < 0.02
     _run("lookdev.toon_light_group", lamps="Rim", objects="all")
     assert np.allclose(look("all"), both, atol=0.02)
+    # The key light kept for the coat adds nothing to the hair: as without it.
+    bpy.context.scene.collection.objects.unlink(lamp)
+    _run("lookdev.toon_light_group", lamps=toon_ops.SUN, objects="Coat")
+    kept = look("kept")
+    bpy.data.objects[toon_ops.SUN].hide_render = True
+    assert abs(kept[0] - look("off")[0]) < 0.01 and abs(kept[1] - dark[1]) < 0.01
+
+
+def test_cycles_traces_the_shadow_and_ignores_the_line(enabled, tmp_path):
+    _ball("Head", color=(0.6, 0.6, 0.6, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0.45, -1.5, 0.55))
+    bpy.context.object.scale.y = 0.1
+    _camera()
+    _run("lookdev.toon_apply", objects="Head", part="cloth", style="pbr", outline=3.0)
+    _run("lookdev.toon_light")
+    bpy.data.objects[toon_ops.SUN].matrix_world = (
+        Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    )
+    scene = bpy.context.scene
+    looks = {}
+    for engine in ("eevee", "cycles"):
+        before = (scene.render.engine, scene.cycles.samples, scene.eevee.taa_render_samples)
+        _run("lookdev.toon_quality", engine=engine, samples=8)
+        looks[engine] = _render(tmp_path / f"{engine}.exr")[..., :3].mean(axis=2)
+        _run("lookdev.toon_quality", engine="restore")
+        assert before == (scene.render.engine, scene.cycles.samples, scene.eevee.taa_render_samples)
+    for image in looks.values():
+        assert image[55, 60] < image[62, 28] * 0.7  # under the plate, and in the open
+    for at in ((55, 60), (62, 28), (40, 48)):
+        assert looks["cycles"][at] == pytest.approx(looks["eevee"][at], abs=0.08)
+
+
+def test_cycles_keeps_the_shadow_of_others_under_its_own(enabled, tmp_path):
+    head = _ball("Head", color=(0.8, 0.8, 0.8, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.3, location=(0, -1.05, 0))
+    head.select_set(True)
+    bpy.context.view_layer.objects.active = head
+    bpy.ops.object.join()
+    # On the way from the nose to the light: the same spot lies in both shadows.
+    bpy.ops.mesh.primitive_cube_add(size=0.6, location=(0.3, -1.65, 0.42))
+    plate = bpy.context.object
+    plate.scale.y = 0.1
+    _camera()
+    _run("lookdev.toon_apply", objects="Head", part="cloth", style="pbr", outline=0.0)
+    _run("lookdev.toon_light")
+    toward = Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    bpy.data.objects[toon_ops.SUN].matrix_world = toward
+    toon_ops.npr_node(head.material_slots[0].material).inputs["Shade Gain"].default_value = 1.0
+    _run("lookdev.toon_shadows", objects="Head", self_shadow=0.0)
+    _run("lookdev.toon_quality", engine="cycles", samples=8)
+    both = _render(tmp_path / "both.exr")[40, 41, :3].mean()
+    plate.hide_render = True
+    own = _render(tmp_path / "own.exr")[40, 41, :3].mean()
+    assert both < own * 0.7
+
+
+def test_shade_takes_the_light_of_the_side_it_faces(enabled, tmp_path):
+    world = bpy.data.worlds.new("sky")
+    tree = world.node_tree
+    back = next(n for n in tree.nodes if n.type == "BACKGROUND")
+    up = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["Generated"], up.inputs[0])
+    ramp = tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color, ramp.color_ramp.elements[1].color = (1, 0.2, 0.1, 1), (0.1, 0.3, 1, 1)
+    tree.links.new(up.outputs[2], ramp.inputs[0])
+    tree.links.new(ramp.outputs[0], back.inputs[0])
+    _ball("Coat", color=(0.7, 0.7, 0.7, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
+    bpy.context.scene.world = world
+    sun = bpy.data.objects[toon_ops.SUN]
+    sun.matrix_world = Vector((0, 1, 0)).to_track_quat("Z", "Y").to_matrix().to_4x4()  # all in shade
+    done = _run("lookdev.toon_ambient", amount=1.0)
+    sky, ground = (np.array(done.outputs["sides"][k]) for k in (4, 5))
+    assert sky[2] > sky[0] * 1.1 and ground[0] > ground[2] * 1.5
+    image = _render(tmp_path / "a.exr")
+    top, bottom = image[84, 48], image[12, 48]
+    assert top[2] / top[0] > 1.3 * bottom[2] / bottom[0]
+
+
+def test_a_face_without_a_map_gets_a_clean_shape(enabled, tmp_path):
+    _ball("Face", color=(0.8, 0.6, 0.5, 1))
+    for x in (-0.4, 0.4):
+        _ball(f"Eye{x}", (x, -0.9, 0), (0, 0, 1, 1)).scale = (0.1, 0.1, 0.1)
+    _camera()
+    _run("lookdev.toon_apply", objects="Face,Eye-0.4,Eye0.4", outline=0.0)
+    core = toon_ops.npr_node(bpy.data.objects["Face"].material_slots[0].material)
+    assert core.inputs["Eye Level"].default_value == pytest.approx(0.0, abs=0.05)
+    sun = bpy.data.objects[toon_ops.SUN]
+
+    def look(name, toward):
+        sun.matrix_world = Vector(toward).to_track_quat("Z", "Y").to_matrix().to_4x4()
+        return _render(tmp_path / f"{name}.exr")[..., :3].mean(axis=2)
+
+    high = look("high", (0.1, -0.5, 1))
+    assert abs(high[25, 48] - high[60, 48]) < 0.1  # light from above leaves the mouth as bright as the brow
+    side = look("side", (1, 0.05, 0.3))
+    cheek, beside, brow = side[34:42, 32:42].max(), side[37, 16], side[58:66, 32:42].max()
+    assert cheek > beside * 1.15 and cheek > brow * 1.15
+
+
+def test_one_step_takes_a_character_all_the_way(enabled, tmp_path):
+    _ball("Face", color=(0.9, 0.6, 0.5, 1))
+    _ball("Eye", (0, -0.95, 0), (0, 0, 1, 1)).scale = (0.2, 0.1, 0.2)
+    _painted_plane("Hair", (0, -1.3, 0), 1.8, lambda x: float(x > 0.9), tmp_path)
+    _camera()
+    scene = bpy.context.scene
+    scene.world = sky = bpy.data.worlds.new("hdri")
+    sky.node_tree.nodes.new("ShaderNodeTexEnvironment")
+    done = _run("lookdev.toon_character", style="pbr")
+    assert scene.world == sky  # not swapped for the plain backdrop
+    assert set(done.outputs["parts"]) == {"Face", "Eye", "Hair"} and done.outputs["todo"] == []
+    assert bpy.data.objects["Eye"].modifiers.get(toon_nodes.THROUGH)
+    core = toon_ops.npr_node(bpy.data.objects["Face"].material_slots[0].material)
+    assert core.inputs["Self Shadow"].default_value == 0.0
+    assert core.inputs["Cast Shadow"].default_value == 0.0  # no slivers of light under the bangs
+    assert toon_ops.RIM in scene.objects and scene.compositing_node_group
+    sun = scene.objects[toon_ops.SUN]
+    aim = sun.matrix_world.to_quaternion() @ Vector((0, 0, 1))
+    assert aim.y < -0.7 and 0.2 < aim.z < 0.5
+    sun.matrix_world = Matrix.Rotation(1.0, 4, "X")  # moved by hand: the next run keeps it
+    bpy.context.view_layer.update()
+    placed = sun.matrix_world.copy()
+    _run("lookdev.toon_character", style="pbr")
+    assert np.allclose(sun.matrix_world, placed, atol=1e-5)
+    _run("lookdev.toon_remove", objects="Face,Eye,Hair")
+    assert scene.world == sky
+    _run("lookdev.toon_remove")
+    assert toon_ops.RIM not in bpy.data.objects and scene.compositing_node_group is None
+
+
+def test_tone_sinks_the_dark_and_rolls_off_the_bright(enabled, tmp_path):
+    _ball("Shirt", color=(0.8, 0.8, 0.8, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    quiet = {"bloom": 0.0, "saturation": 1.0, "vignette": 0.0}
+    _run("lookdev.toon_post", **quiet)
+    plain = _render(tmp_path / "a.exr")[..., 1]
+    _run("lookdev.toon_post", tone=1.0, **quiet)
+    film = _render(tmp_path / "b.exr")[..., 1]
+    x = plain[48]
+    want = x * (x * 1.158 + 0.0515) / (x * (x + 0.293) + 0.474)
+    assert np.abs(film[48] - want).max() < 0.03  # the light is all but white: the colour hardly plays in
+    assert film[48].min() < plain[48].min() * 0.8
+
+
+def test_real_metal_only_mirrors(enabled, tmp_path):
+    ball, shirt = _ball("Badge"), _ball("Shirt", (0, 0, -9))
+    _camera()
+    with pytest.raises(AssertionError, match="没有金属"):
+        _run("lookdev.toon_apply", objects="Shirt")
+        _run("lookdev.toon_metal_kind", objects="Shirt", kind="gold")
+    _run("lookdev.toon_metal_kind", objects="Badge", kind="gold")
+    core = toon_ops.npr_node(ball.data.materials[0])
+    assert tuple(core.inputs["Base Color"].default_value)[:3] == pytest.approx((1.0, 0.766, 0.336))
+    world = bpy.data.worlds.new("night")
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0, 0, 0, 1)
+    bpy.context.scene.world = world
+    core.inputs["Metal Studio"].default_value = 0.0
+    lamp = bpy.data.objects.new("lamp", bpy.data.lights.new("lamp", "POINT"))
+    lamp.data.energy, lamp.data.shadow_soft_size, lamp.location = 900, 0.2, (-3, -4, 3)
+    bpy.context.scene.collection.objects.link(lamp)
+    disc = np.hypot(*(np.mgrid[:96, :96] - 47.5)) < 36
+    seen = _render(tmp_path / "m.exr")[..., 0][disc]
+    assert seen.max() > 1.0 and np.median(seen) < 0.12  # spots on black, no coat of paint
+    core.inputs["Metal Studio"].default_value = 1.0
+    assert np.median(_render(tmp_path / "s.exr")[..., 0][disc]) > 0.2  # something to mirror
+    assert shirt.data.materials[0]
+
+
+def test_shade_is_lit_by_the_sky(enabled, tmp_path):
+    ball = _ball("Shirt")
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    _run("lookdev.toon_light", azimuth=math.pi, elevation=0.0)  # from behind: all shade
+    core = toon_ops.npr_node(ball.data.materials[0])
+
+    def shade(**values):
+        for name, value in values.items():
+            core.inputs[name].default_value = value
+        pixels = _render(tmp_path / "s.exr")[..., 0]
+        return pixels[78, 48], pixels[18, 48]  # near the top, near the bottom
+
+    top, bottom = shade(**{"Sky Shade": 0.0})
+    assert top == pytest.approx(bottom, rel=0.05)
+    top, below = shade(**{"Sky Shade": 1.0})
+    assert top > below * 1.4 and below < bottom
+    assert shade(**{"Shade Gain": 0.5})[0] == pytest.approx(top * 0.5, rel=0.1)
 
 
 def _line(obj):
     """How far the hull stands off the surface, by point of the mesh. The hull follows the body."""
+    for mod in obj.modifiers:  # how far it also stands back from the camera is not its width
+        if mod.type == "NODES" and mod.node_group.name == toon_nodes.OUTLINE:
+            toon_ops._node_modifier(obj, mod.node_group, **{"Set Back": 0.0})
     bpy.context.view_layer.update()
     mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
     points = np.array([v.co for v in mesh.vertices])

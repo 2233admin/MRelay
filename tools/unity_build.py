@@ -450,7 +450,6 @@ class Paint:
 def dress(folder, objects, lamps=True):
     """The toon materials: MRelay's own operations, then the pack, then the scene's glow back on top."""
     from mrelay.core.ops import REGISTRY
-    from mrelay.lookdev import metal_ops, toon_ops
 
     def run(name, **values):
         result = REGISTRY.invoke(name, values, bpy.context, actor="human")
@@ -498,9 +497,6 @@ def dress(folder, objects, lamps=True):
                 n.feed(n.math("GREATER_THAN", alpha, mat[CUTOFF]), core.inputs["Alpha"])
         if glow and core:  # the pack put the bare picture there
             tree.links.new(glow.outputs[0], core.inputs["Emission"])
-    # Lamps light the toon metal like paint. Real metal mirrors them.
-    if any(metal_ops.is_metal(toon_ops.npr_node(m)) for m in set(toon.values()) if toon_ops.npr_node(m)):
-        run("lookdev.toon_pbr_metal", objects=names)
 
 
 # ---- things

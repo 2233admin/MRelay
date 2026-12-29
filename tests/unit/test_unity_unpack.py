@@ -167,6 +167,16 @@ def test_the_picture_of_a_sky_ball_keeps_its_directions():
     assert unpack.dome(ball * (1, 1, 0.2), uv, picture) is None
 
 
+def test_numbers_of_a_scene_come_with_or_without_a_profile(tmp_path):
+    file = tmp_path / "scene.json"
+    file.write_text('{"a": 1, "profiles": {"hall": {"b": 2}}}', encoding="utf-8")
+    assert unpack.read_mood(f"{file}:hall")["b"] == 2
+    with pytest.raises(SystemExit, match="hall"):
+        unpack.read_mood(str(file))
+    file.write_text('{"a": 1}', encoding="utf-8")
+    assert unpack.read_mood(str(file)) == {"a": 1}
+
+
 def test_pack_lines_are_ones_the_toon_pack_accepts(tmp_path):
     from mrelay.lookdev import toon_pack
 

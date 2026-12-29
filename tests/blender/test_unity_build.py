@@ -131,9 +131,9 @@ def test_toon_materials_reach_every_object_and_the_scene_keeps_its_light(enabled
     core = next(n for n in shown["a"].node_tree.nodes if n.type == "GROUP" and "Lit Gain" in n.inputs)
     assert core.inputs["Emission"].links[0].from_node.name == tool.GLOW
     assert core.inputs["Roughness"].is_linked and core.inputs["Rim"].default_value == 0
-    nodes = shown["b"].node_tree.nodes
-    assert nodes["MRelay Metal"].inputs["Metal"].default_value == 1
-    assert "MRelay Metal" not in shown["a"].node_tree.nodes
+    metal = next(n for n in shown["b"].node_tree.nodes if n.type == "GROUP" and "Lit Gain" in n.inputs)
+    assert metal.inputs["Metal"].default_value == 1 and metal.inputs["Metal Real"].default_value == 1
+    assert metal.inputs["Metal Studio"].default_value == 0
     scene = bpy.context.scene
     assert scene.world.name == "Sky"
     assert not [o for o in scene.objects if o.type == "LIGHT" and o.data.type == "SUN" and not o.hide_render]

@@ -166,6 +166,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
     ),
     "toon": (
+        _e("lookdev.toon_character", "三渲二一键处理", "ARMATURE_DATA"),
+        _e("lookdev.toon_quality", "出图画质", "RENDER_STILL"),
         _e("lookdev.toon_apply", "换成卡通材质", "MATERIAL"),
         _e("lookdev.toon_light", "布卡通主光", "LIGHT_SUN"),
         _e("lookdev.toon_outline", "调描边粗细", "MOD_THICKNESS"),
@@ -178,7 +180,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_pack", "换上材质包", "PACKAGE"),
         _e("lookdev.toon_ramp", "色带和阴影配色", "COLORSET_02_VEC"),
         _e("lookdev.toon_metal", "按颜色认金属", "EYEDROPPER"),
-        _e("lookdev.toon_pbr_metal", "PBR 金属", "NODE_MATERIAL"),
+        _e("lookdev.toon_metal_kind", "换一种金属", "SHADING_RENDERED"),
         _e("lookdev.toon_shadows", "自身阴影和近处阴影", "MOD_OPACITY"),
         _e("lookdev.toon_light_group", "灯只照选中的物体", "OUTLINER_OB_LIGHT"),
         _e("lookdev.toon_ambient", "暗部跟随环境色", "WORLD"),

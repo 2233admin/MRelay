@@ -13,7 +13,9 @@ from mathutils import Color
 from . import shader_nodes, toon_shaders
 
 LIGHT = "MRelay NPR 主光"
+WORLD_COLOR = "MRelay 环境色"
 LAMP_GROUPS = "mrelay_light_groups"  # on a lamp: the groups it lights, one bit each; none is everything
+METAL = "MRelay 金属"
 CORE = "MRelay NPR 着色"
 THROUGH = "MRelay 透刘海"
 FUR = "MRelay 毛发壳层"
@@ -21,14 +23,28 @@ OUTLINE = "MRelay 描边"
 POST = "MRelay NPR 后处理"
 THROUGH_ATTR = "mrelay_through"
 SEEN_ATTR = "mrelay_through_seen"
+HULL_ATTR = "mrelay_hull"  # 1 on the hull of the line
 VEIL_ATTR = "mrelay_through_veil"  # how solid the hair in front is painted: 1 lets nothing through
 SHELL_ATTR = "mrelay_shell"
 LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from the picture under it
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 8  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 10  # materials on an older core are moved over by toon_apply
 
+# The knobs of real metal, after the lobes of Pixar's PxrSurface: a wide lobe under the sharp one, a grain
+# that stretches the shine, a clear coat on top. The rest is wear.
+_METAL = (
+    ("Wide", 0.3, 0.0, 1.0),
+    ("Grain", 0.0, -1.0, 1.0),
+    ("Brushed", 0.0, 0.0, 1.0),
+    ("Flakes", 0.0, 0.0, 1.0),
+    ("Coat", 0.0, 0.0, 1.0),
+    ("Worn", 0.0, 0.0, 1.0),
+    ("Film", 0.0, 0.0, 1000.0),
+    ("Studio", 0.6, 0.0, 2.0),
+    ("Scale", 40.0, 0.0, 10000.0),
+)
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
     ("Softness", 0.03, 0.001, 0.5),
@@ -90,12 +106,18 @@ _FLOATS = (
     ("Iridescence Scale", 1.5, 0.0, 20.0),
     ("Scatter", 0.0, 0.0, 0.5),
     ("World Tint", 0.0, 0.0, 1.0),
+    ("Sky Shade", 0.0, 0.0, 1.0),
+    ("Shade Gain", 1.0, 0.0, 4.0),
     ("Metal Range", 0.0, 0.0, 1.0),
     ("Metal Shine", 0.0, 0.0, 1.0),
+    ("Metal Real", 0.0, 0.0, 1.0),
+    *((f"Metal {name}", default, low, high) for name, default, low, high in _METAL),
     ("Self Shadow", 1.0, 0.0, 1.0),
     ("Near Shadow", 0.0, 0.0, 1.0),
     ("Near Shadow Length", 0.02, 0.0, 100.0),
     ("Light Group", 0.0, 0.0, 20.0),
+    ("Face Shape", 0.0, 0.0, 1.0),
+    ("Eye Level", -0.1, -1.0, 1.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -291,7 +313,7 @@ def _surface(t, i):
     rest = t.node("ShaderNodeAttribute", attribute_name="rest_position").outputs
     s.coords = t.either(rest["Alpha"], t.node("ShaderNodeTexCoord").outputs["Object"], rest["Vector"])
     place = t.node("ShaderNodeNewGeometry").outputs
-    s.view = place["Incoming"]
+    s.view, s.place = place["Incoming"], place["Position"]
     s.normal = t.vec("NORMALIZE", i["Normal"])
 
     # Face: normals of a ball round the head and a flatter light, so nose and cheeks cast no dirty shading.
@@ -324,6 +346,12 @@ def _surface(t, i):
         table=i["Shade Table"],
         use=i["Shade Table Use"],
     )
+    # Shade is lit by the sky: what looks up is lighter than what looks down.
+    above = t.math("ADD", t.node("ShaderNodeSeparateXYZ", {0: s.normal}).outputs[2], 0.15, clamp=True)
+    above = t.math("MULTIPLY", t.math("MULTIPLY_ADD", above, 0.85, -0.13), i["Sky Shade"])
+    above = t.math("MULTIPLY", t.math("ADD", above, 1.0), i["Shade Gain"])
+    light = t.vec("SCALE", i["Shade Light"], above)
+    dark = {name: t.vec("MULTIPLY", color, light) for name, color in dark.items()}
     s.shade = t.mix(stripe, dark["shade"], dark["deep"])
     s.deeper = t.mix(
         i["Deep Shade"], s.shade, t.mix(stripe, dark["deep"], t.mix(1.0, dark["deep"], tint, "MULTIPLY"))
@@ -336,11 +364,15 @@ def _surface(t, i):
     sky = t.step(t.node("ShaderNodeSeparateXYZ", {0: mirrored}).outputs[2], -0.12, 0.3)
     sky = t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1))
     # With a shine from every lamp the metal itself is dark: the bright spots are the lamps.
-    sky = t.vec("SCALE", sky, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Metal Shine"], 0.55)))
+    sky = t.vec("SCALE", sky, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Metal Shine"], 0.8)))
     # One reflection picture for the whole character; its middle grey leaves the metal as it is.
     sky = t.mix(i["Matcap Strength"], sky, t.vec("SCALE", i["Matcap"], 2.0))
     metal = t.mix(1.0, s.base, sky, "MULTIPLY")
     s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
+    # Real metal has no colour of its own to light: it only mirrors, and metal_group does that.
+    s.real = t.math("MULTIPLY", s.is_metal, i["Metal Real"])
+    drawn = t.math("SUBTRACT", 1.0, i["Metal Real"])
+    s.metal = t.vec("SCALE", s.metal, drawn)
     s.dull = t.mix(1.0, s.metal, tint, "MULTIPLY")
 
     # Metal told by its colour shines although the cloth on the same picture does not.
@@ -420,17 +452,45 @@ def _floor(t, i, s, color):
     return t.mix(s.is_metal, low, s.dull)
 
 
-def _each_light(t, i, s, aim, floor, keep):
+def _traced(t, i, s, aim):
+    """How much of the key light arrives, by rays through the real scene. For Cycles: it keeps no shadow map.
+
+    The hull of the line and the copy of the eyes throw no shadow: a ray that meets one goes on.
+    """
+    start, dark = t.vec("ADD", s.place, t.vec("SCALE", s.normal, 0.0005)), 0.0
+    going = 1.0  # a ray that met nothing has no place to go on from
+    # What the object throws on itself fades by Self Shadow, and the ray goes on to look for others.
+    faint = t.math("SUBTRACT", 1.0, i["Self Shadow"])
+    for _ in range(6):
+        ray = t.node("ShaderNodeRaycast", {"Position": start, "Direction": aim, "Length": 10000.0})
+        for name in (HULL_ATTR, THROUGH_ATTR):
+            ray.sample_attribute_items.new("FLOAT", name)
+            ray.inputs[name].default_value = name
+        ghost = t.math("MAXIMUM", ray.outputs[HULL_ATTR], ray.outputs[THROUGH_ATTR])
+        hit = t.math("MULTIPLY", ray.outputs["Is Hit"], going)
+        ghost = t.math("GREATER_THAN", ghost, 0.5)
+        light = t.math("MAXIMUM", ghost, t.math("MULTIPLY", ray.outputs["Self Hit"], faint))
+        dark = t.math("MAXIMUM", dark, t.math("MULTIPLY", hit, t.math("SUBTRACT", 1.0, light)))
+        going = t.math("MULTIPLY", hit, t.math("GREATER_THAN", light, 0.0))
+        start = t.vec("ADD", ray.outputs["Hit Position"], t.vec("SCALE", aim, 0.0005))
+    return t.math("SUBTRACT", 1.0, dark)
+
+
+def _each_light(t, i, s, aim, floor, keep, key=None):
     """Runs once per light: every lamp has its own hard edge, its own traced shadow and its own shine.
 
     The key light swaps shade for lit colour. The others add theirs on top, by how strongly they arrive.
+    key: works that one light out by itself, for Cycles, which has no nodes that run once per light.
     """
-    lamp = t.node("ShaderNodeLightInfo").outputs
-    toward = t.node("ShaderNodeLightEvaluation").outputs["Direction"]
+    lamp = key or t.node("ShaderNodeLightInfo").outputs
+    toward = aim if key else t.node("ShaderNodeLightEvaluation").outputs["Direction"]
     # A surface facing the lamp squarely gets all there is: strength without the angle.
-    arrives = t.node("ShaderNodeLightEvaluation", {"Normal": toward}).outputs["Factor"]
+    arrives = 0.0 if key else t.node("ShaderNodeLightEvaluation", {"Normal": toward}).outputs["Factor"]
     # Never more than full light: a lamp held close would burn the colour out.
-    arrives = t.math("MULTIPLY", t.math("MULTIPLY", arrives, lamp["Power"], clamp=True), i["Fill"])
+    # The spot on metal is a mirror picture of the lamp, and a mirror does not stop at white.
+    whole = t.math("MULTIPLY", arrives, 0.0 if key else lamp["Power"])
+    whole = t.math("MULTIPLY", t.math("MINIMUM", whole, 20.0), i["Fill"])
+    arrives = t.math("MINIMUM", whole, i["Fill"])
     # A lamp kept for some groups leaves the others alone: bit n of its number is group n + 1.
     kept = t.node("ShaderNodeAttribute", attribute_type="LIGHT", attribute_name=LAMP_GROUPS).outputs["Factor"]
     bit = t.math("POWER", 2.0, t.math("SUBTRACT", i["Light Group"], 1.0))
@@ -439,7 +499,9 @@ def _each_light(t, i, s, aim, floor, keep):
         "MULTIPLY", t.math("GREATER_THAN", mine, 0.5), t.math("GREATER_THAN", i["Light Group"], 0.5)
     )
     mine = t.math("MAXIMUM", mine, t.math("LESS_THAN", kept, 0.5))
-    arrives = t.math("MULTIPLY", arrives, mine)
+    if key:
+        mine = 1.0
+    arrives, whole = (t.math("MULTIPLY", light, mine) for light in (arrives, whole))
     is_key = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", toward, aim), 0.99999)
 
     squash = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Round"], 0.7))
@@ -455,26 +517,41 @@ def _each_light(t, i, s, aim, floor, keep):
         t.put(side.inputs[k], v)
     ahead = t.vec("DOT_PRODUCT", flat_light, s.front)
     painted = shader_nodes.draw(t, toon_shaders.FACE, painted=side.outputs[0], ahead=ahead)["Result"]
+    # Without a map, a shape every face has in common: see DRAWN_FACE.
+    drawn = shader_nodes.draw(t, toon_shaders.DRAWN_FACE, point=s.from_head, left=left, eyes=i["Eye Level"])[
+        "Result"
+    ]
+    drawn = shader_nodes.draw(t, toon_shaders.FACE, painted=drawn, ahead=ahead)["Result"]
+    pick = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, i["Face Shape"]), (2, half), (3, drawn)):
+        t.put(pick.inputs[k], v)
+    half = pick.outputs[0]
     pick = t.node("ShaderNodeMix", data_type="FLOAT")
     for k, v in ((0, i["Face Map Use"]), (2, half), (3, painted)):
         t.put(pick.inputs[k], v)
     half = t.math("ADD", pick.outputs[0], s.wobble)
-    reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
+    if key:
+        reached = _traced(t, i, s, aim)
+    else:
+        reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
     # The blur round its own shadow would stay behind as a faint line: ask for more of the light to be gone.
     slack = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Self Shadow"]), 0.3)
     blocked = t.step(reached, t.math("SUBTRACT", 0.35, slack), t.math("SUBTRACT", 0.65, slack))
     blocked = t.math("SUBTRACT", 1.0, blocked)
-    # What the object throws on itself, told apart from what others throw on it.
-    own = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": 1000.0}, only_local=True)
-    own = t.math("MULTIPLY", own.outputs["Is Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
-    blocked = t.math("MULTIPLY", blocked, t.math("SUBTRACT", 1.0, own))
+    if key:
+        blocked = t.math("SUBTRACT", 1.0, reached)  # the rays know whose shadow it is
+    else:
+        # What the object throws on itself, told apart from what others throw on it. The shadow map does not
+        # say who threw it: where both do, both fade.
+        own = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": 1000.0}, only_local=True)
+        own = t.math("MULTIPLY", own.outputs["Is Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
+        blocked = t.math("MULTIPLY", blocked, t.math("SUBTRACT", 1.0, own))
     # Lids, bangs and collars lie so close that the shadow map loses them: look for those directly.
     near = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": i["Near Shadow Length"]})
     own = t.math("MULTIPLY", near.outputs["Self Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
     near = t.math("MULTIPLY", near.outputs["Is Hit"], t.math("SUBTRACT", 1.0, own))
     blocked = t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"]))
     cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
-    cast = t.math("MULTIPLY", cast, mine)
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])
@@ -490,7 +567,7 @@ def _each_light(t, i, s, aim, floor, keep):
         ramp=shader_nodes.ramp(i["Ramp"]),
         use=i["Ramp Use"],
         alpha=i["Ramp Alpha"],
-        at=half,
+        at=t.math("ADD", half, t.math("SUBTRACT", 0.5, i["Threshold"])),
         gate=gate,
         lit=lit,
         lit_color=lamp_base,
@@ -540,12 +617,22 @@ def _each_light(t, i, s, aim, floor, keep):
     gloss = t.step(t.vec("DOT_PRODUCT", s.normal, halfway), edge, t.math("ADD", edge, 0.01))
     gloss = t.math("MULTIPLY", t.math("MULTIPLY", gloss, i["Specular"]), lit)
     # Metal answers every lamp with a spot as sharp as it is polished, in its own colour.
+    # The spot leans towards the viewer, so a button or buckle shines under any light, not only from one side.
     polish = t.math("MULTIPLY", s.is_metal, i["Metal Shine"])
+    level = t.vec("NORMALIZE", t.vec("MULTIPLY", s.view, (1.0, 1.0, 0.0)))
+    leaning = t.vec("ADD", t.vec("SCALE", s.view, 3.0), t.vec("SCALE", level, 2.0))
+    leaning = t.vec("NORMALIZE", t.vec("ADD", toward, leaning))
     gloss = t.math("MULTIPLY", gloss, t.math("SUBTRACT", 1.0, polish))
     spot = shader_nodes.draw(
-        t, toon_shaders.METAL, normal=s.normal, halfway=halfway, view=s.view, rough=s.rough
+        t, toon_shaders.METAL, normal=s.normal, halfway=leaning, view=s.view, rough=s.rough
     )["Result"]
-    spot = t.vec("SCALE", lamp_base, t.math("MULTIPLY", t.math("MULTIPLY", spot, polish), lit))
+    drawn = t.math("SUBTRACT", 1.0, s.real)
+    gloss = t.math("MULTIPLY", gloss, drawn)
+    spot = t.vec(
+        "SCALE",
+        lamp_base,
+        t.math("MULTIPLY", t.math("MULTIPLY", spot, polish), t.math("MULTIPLY", lit, drawn)),
+    )
     # The ring sits where strands turn square to the half vector.
     off = t.math("ABSOLUTE", t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), s.jag))
     ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
@@ -562,11 +649,18 @@ def _each_light(t, i, s, aim, floor, keep):
     # Second lights live in the shade. On top of the key they would bleach the colour.
     room = t.step(t.vec("DOT_PRODUCT", s.smooth, aim), -0.1, 0.1)
     room = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", room, 0.8))
+    # Metal has no diffuse: a second lamp shows on it as a spot and never as a flat coat of paint.
+    room = t.math("MULTIPLY", room, t.math("SUBTRACT", 1.0, t.math("MAXIMUM", polish, s.real)))
     other = t.vec("SCALE", lamp_base, t.math("MULTIPLY", t.math("MULTIPLY", lit, arrives), room))
     glint = t.math("ADD", t.math("MULTIPLY", s.rim, lit), gloss)
     glint = t.vec("SCALE", lamp["Color"], glint)
     glint = t.vec("ADD", glint, t.vec("MULTIPLY", strands, lamp["Color"]))
-    glint = t.vec("SCALE", t.vec("ADD", glint, spot), arrives)
+    glint = t.vec("ADD", t.vec("SCALE", glint, arrives), t.vec("SCALE", spot, whole))
+    keep = t.math("MULTIPLY", keep, mine)  # a lamp kept for others adds nothing at all here
+    if key:
+        return t.node(
+            "ShaderNodeEmission", {"Color": t.vec("SCALE", t.vec("ADD", color, shine), keep)}
+        ).outputs[0]
     return t.node(
         "ShaderNodeLightAccumulation",
         {
@@ -605,6 +699,103 @@ def _see_through(t, i, s):
     return t.math("SUBTRACT", 1.0, t.math("MULTIPLY", through, t.math("SUBTRACT", 1.0, ghost)))
 
 
+def metal_group():
+    """Real metal by itself: no diffuse at all, light only from its shine. Any material may use it."""
+    group, new = _group(METAL, "ShaderNodeTree")
+    if not new:
+        return group
+    _socket(group, "Color", "NodeSocketColor", default=(1.0, 0.766, 0.336, 1))
+    _socket(group, "Edge Color", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Roughness", "NodeSocketFloat", default=0.2, low=0.0, high=1.0)
+    for name, default, low, high in _METAL:
+        _socket(group, name, "NodeSocketFloat", default=default, low=low, high=high)
+    for name in ("Normal", "Grain Direction", "Coordinates"):
+        _socket(group, name, "NodeSocketVector")
+        group.interface.items_tree[name].hide_value = True
+    _socket(group, "Shader", "NodeSocketShader", "OUTPUT")
+
+    t = _Tree(group)
+    i = t.node("NodeGroupInput").outputs
+    here = t.node("ShaderNodeNewGeometry").outputs
+    given = [t.math("GREATER_THAN", t.vec("LENGTH", i[n]), 0.00001) for n in ("Normal", "Grain Direction")]
+    normal = t.vec("NORMALIZE", t.either(given[0], here["Normal"], i["Normal"]))
+    along = t.vec("NORMALIZE", t.either(given[1], here["Tangent"], i["Grain Direction"]))
+    given = t.math("GREATER_THAN", t.vec("LENGTH", i["Coordinates"]), 0.00001)
+    at = t.either(given, t.node("ShaderNodeTexCoord").outputs["Object"], i["Coordinates"])
+
+    # Brushing: scratches run up and down the object, so the noise is squeezed flat that way.
+    flat = t.vec("MULTIPLY", at, (1.0, 1.0, 0.02))
+    fine = t.math("MULTIPLY", i["Scale"], 4.0)
+    lines = t.node("ShaderNodeTexNoise", {"Vector": flat, "Scale": fine, "Detail": 3.0}).outputs[0]
+    lines = t.math("MULTIPLY", t.math("SUBTRACT", lines, 0.5), i["Brushed"])
+    # Wear: dull, darker patches.
+    patch = t.node(
+        "ShaderNodeTexNoise", {"Vector": at, "Scale": t.math("MULTIPLY", i["Scale"], 0.08), "Detail": 6.0}
+    )
+    worn = t.math("MULTIPLY", t.step(patch.outputs[0], 0.48, 0.62), i["Worn"])
+    color = t.mix(
+        t.math("MULTIPLY", worn, 0.75), i["Color"], t.mix(1.0, i["Color"], (0.3, 0.22, 0.17, 1), "MULTIPLY")
+    )
+    color = t.vec("SCALE", color, t.math("MULTIPLY_ADD", lines, 1.8, 1.0))
+    seen = t.vec("DOT_PRODUCT", normal, here["Incoming"])
+    film = shader_nodes.draw(t, toon_shaders.FILM, film=i["Film"], facing=seen)["Result"]
+    color = t.vec("MULTIPLY", color, film)
+    rough = t.math("ADD", i["Roughness"], t.math("MULTIPLY", lines, 0.5))
+    rough = t.math("MAXIMUM", t.math("MULTIPLY_ADD", worn, 0.35, rough, clamp=True), 0.02)
+
+    def lobe(normal, rough):
+        given = {
+            "Base Color": color,
+            "Edge Tint": i["Edge Color"],
+            "Roughness": rough,
+            "Anisotropy": i["Grain"],
+            "Normal": normal,
+            "Tangent": along,
+        }
+        return t.node("ShaderNodeBsdfMetallic", given, fresnel_type="F82").outputs[0]
+
+    dull = t.math("MULTIPLY_ADD", rough, 1.6, 0.22, clamp=True)
+    metal = t.node(
+        "ShaderNodeMixShader",
+        {0: t.math("MULTIPLY", i["Wide"], 0.6), 1: lobe(normal, rough), 2: lobe(normal, dull)},
+    ).outputs[0]
+    # Flakes under the lacquer: small mirrors, each tilted its own way.
+    cells = t.node(
+        "ShaderNodeTexVoronoi", {"Vector": at, "Scale": t.math("MULTIPLY", i["Scale"], 5.0)}
+    ).outputs["Color"]
+    tilt = t.vec("SCALE", t.vec("SUBTRACT", cells, (0.5, 0.5, 0.5)), t.math("MULTIPLY", i["Flakes"], 0.9))
+    tilted = t.vec("NORMALIZE", t.vec("ADD", normal, tilt))
+    metal = t.node(
+        "ShaderNodeMixShader", {0: t.math("MULTIPLY", i["Flakes"], 0.5), 1: metal, 2: lobe(tilted, 0.15)}
+    ).outputs[0]
+
+    def studio(normal, rough):
+        mirrored = t.vec("REFLECT", t.vec("SCALE", here["Incoming"], -1.0), normal)
+        given = {"mirrored": mirrored, "view": here["Incoming"], "normal": normal, "rough": rough}
+        light = shader_nodes.draw(t, toon_shaders.STUDIO, **given)["Result"]
+        return t.math("MULTIPLY", light, i["Studio"])
+
+    room = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, i["Flakes"]), (2, studio(normal, rough)), (3, studio(tilted, 0.1))):
+        t.put(room.inputs[k], v)
+    facing = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", normal, here["Incoming"]), clamp=True)
+    edge = t.mix(t.math("POWER", facing, 5.0), color, i["Edge Color"])
+    room = t.node("ShaderNodeEmission", {"Color": edge, "Strength": room.outputs[0]}).outputs[0]
+    metal = t.node("ShaderNodeAddShader", {0: metal, 1: room}).outputs[0]
+
+    # The clear coat: a thin layer that mirrors more at the rim and hides what is under it by as much.
+    coat = t.math("MULTIPLY_ADD", t.math("POWER", facing, 5.0), 0.95, 0.05)
+    coat = t.math("MULTIPLY", coat, i["Coat"])
+    gloss = t.node(
+        "ShaderNodeBsdfAnisotropic", {"Color": (1, 1, 1, 1), "Roughness": 0.03, "Normal": normal}
+    ).outputs[0]
+    shown = t.node("ShaderNodeEmission", {"Color": (1, 1, 1, 1), "Strength": studio(normal, 0.03)}).outputs[0]
+    gloss = t.node("ShaderNodeAddShader", {0: gloss, 1: shown}).outputs[0]
+    metal = t.node("ShaderNodeMixShader", {0: coat, 1: metal, 2: gloss}).outputs[0]
+    t.put(t.node("NodeGroupOutput").inputs[0], metal)
+    return group
+
+
 def core_group():
     group, new = _group(CORE, "ShaderNodeTree", CORE_VERSION)
     if not new:
@@ -617,6 +808,8 @@ def core_group():
     _socket(group, "Head Turn", "NodeSocketVector")
     _socket(group, "Emission", "NodeSocketColor", default=(0, 0, 0, 1))
     _socket(group, "Metal Color", "NodeSocketColor", default=(0.8, 0.5, 0.2, 1))
+    _socket(group, "Shade Light", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Metal Edge", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "World Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Sheen Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Matcap", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
@@ -628,6 +821,7 @@ def core_group():
     for name, default, low, high in _FLOATS:
         _socket(group, name, "NodeSocketFloat", default=default, low=low, high=high)
     _socket(group, "Shader", "NodeSocketShader", "OUTPUT")
+    _socket(group, "Traced", "NodeSocketShader", "OUTPUT")
 
     t = _Tree(group)
     i = t.node("NodeGroupInput").outputs
@@ -644,6 +838,9 @@ def core_group():
     fur = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", is_shell, t.math("SUBTRACT", 1.0, strands)))
     dark = t.math("MULTIPLY", t.math("MULTIPLY", is_shell, t.math("SUBTRACT", 1.0, shell)), 0.35)
 
+    s.rim, s.ridge = (
+        t.math("MULTIPLY", light, t.math("SUBTRACT", 1.0, s.real)) for light in (s.rim, s.ridge)
+    )
     floor = _floor(t, i, s, key["Color"])
     keep = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Flat"]), t.math("SUBTRACT", 1.0, dark))
     lights = _each_light(t, i, s, key["Direction"], floor, keep)
@@ -653,12 +850,21 @@ def core_group():
     glow = t.node("ShaderNodeEmission", {"Color": color}).outputs[0]
 
     # The surroundings and lamps as a real mirror would show them.
-    mirror = t.vec("SCALE", t.mix(s.is_metal, (0.04, 0.04, 0.04, 1), s.base), s.wet)
+    # Metal with a shine from the lamps keeps a dark ground: a pale room would wash it out.
+    wet = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", t.math("MULTIPLY", s.is_metal, i["Metal Shine"]), 0.65))
+    mirror = t.mix(s.is_metal, (0.04, 0.04, 0.04, 1), s.base)
+    mirror = t.vec("SCALE", mirror, t.math("MULTIPLY", s.wet, wet))
     mirror = t.node(
         "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": s.rough, "Normal": s.normal}
     ).outputs[0]
-    shader = t.node("ShaderNodeAddShader", {0: glow, 1: lights}).outputs[0]
-    shader = t.node("ShaderNodeAddShader", {0: shader, 1: mirror}).outputs[0]
+    knobs = {name: i[f"Metal {name}"] for name, *_ in _METAL}
+    knobs |= {"Color": s.base, "Edge Color": i["Metal Edge"], "Roughness": s.rough, "Normal": s.normal}
+    knobs |= {"Grain Direction": s.strand, "Coordinates": s.coords}
+    real = t.node("ShaderNodeGroup", node_tree=metal_group())
+    for name, value in knobs.items():
+        t.put(real.inputs[name], value)
+    mirror = t.node("ShaderNodeMixShader", {0: s.real, 1: mirror, 2: real.outputs[0]}).outputs[0]
+    traced = _each_light(t, i, s, key["Direction"], floor, keep, key)
 
     # The clear layer over an eye only adds its light: it must not grey the iris behind it.
     through = t.node("ShaderNodeBsdfTransparent").outputs[0]
@@ -667,11 +873,16 @@ def core_group():
         "ShaderNodeAddShader", {0: through, 1: t.node("ShaderNodeEmission", {0: faint}).outputs[0]}
     )
     glass = t.node("ShaderNodeAddShader", {0: glass.outputs[0], 1: mirror}).outputs[0]
-    shader = t.node("ShaderNodeMixShader", {0: i["Clear"], 1: shader, 2: glass}).outputs[0]
     cover = t.math("MAXIMUM", i["Alpha"], i["Clear"])
     alpha = t.math("MULTIPLY", t.math("MULTIPLY", cover, fur), _see_through(t, i, s))
     clear = t.node("ShaderNodeBsdfTransparent").outputs[0]
-    t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: shader}).outputs[0]})
+    out = t.node("NodeGroupOutput")
+    for k, light in enumerate((lights, traced)):
+        shader = t.node("ShaderNodeAddShader", {0: glow, 1: light}).outputs[0]
+        shader = t.node("ShaderNodeAddShader", {0: shader, 1: mirror}).outputs[0]
+        shader = t.node("ShaderNodeMixShader", {0: i["Clear"], 1: shader, 2: glass}).outputs[0]
+        shader = t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: shader}).outputs[0]
+        t.put(out.inputs[k], shader)
     return group
 
 
@@ -940,7 +1151,7 @@ def outline_group():
     Width in metres, a painted mask and holding it over distance are what MToon and lilToon offer; thin tips
     and a heavier shaded side are what a pen does.
     """
-    group, new = _geometry_group(OUTLINE, 2)
+    group, new = _geometry_group(OUTLINE, 3)
     if not new:
         return group
     _socket(group, "Material", "NodeSocketMaterial")
@@ -949,6 +1160,7 @@ def outline_group():
     _socket(group, "Light", "NodeSocketFloat", default=0.35, low=0.0, high=1.0)
     _socket(group, "Distance", "NodeSocketFloat", default=0.0, low=0.0, high=1.0)
     _socket(group, "Reference", "NodeSocketFloat", default=0.0, low=0.0, high=100000.0)
+    _socket(group, "Set Back", "NodeSocketFloat", default=0.0, low=0.0, high=100.0)
     t = _Tree(group)
     i = t.node("NodeGroupInput").outputs
     place = t.node("GeometryNodeInputPosition").outputs[0]
@@ -988,9 +1200,8 @@ def outline_group():
     width = t.math("MULTIPLY", width, t.math("SUBTRACT", 1.0, lit))
 
     camera = t.node("GeometryNodeInputActiveCamera").outputs[0]
-    seat = t.node("GeometryNodeObjectInfo", {"Object": camera}, transform_space="RELATIVE").outputs[
-        "Location"
-    ]
+    eye = t.node("GeometryNodeObjectInfo", {"Object": camera}, transform_space="RELATIVE").outputs
+    seat = eye["Location"]
     lens = t.node("GeometryNodeCameraInfo", {"Camera": camera}).outputs["Is Orthographic"]
     known = t.math("MULTIPLY", t.math("GREATER_THAN", i["Reference"], 0.0), t.math("SUBTRACT", 1.0, lens))
     away = t.math("DIVIDE", t.vec("DISTANCE", seat, place), t.math("MAXIMUM", i["Reference"], 1e-6))
@@ -1000,9 +1211,22 @@ def outline_group():
 
     painted = named(WEIGHT)
     mask = t.node("GeometryNodeSwitch", {0: painted["Exists"], 1: 1.0, 2: painted[0]}, input_type="FLOAT")
-    offset = t.vec("SCALE", normal, t.math("MULTIPLY", width, mask.outputs[0]))
+    width = t.math("MULTIPLY", width, mask.outputs[0])
+    offset = t.vec("SCALE", normal, width)
+    # Pushed away along the view, the hull keeps its place in the picture but no longer pokes through a lock
+    # that lies against its own.
+    look = t.node("GeometryNodeSwitch", input_type="VECTOR")
+    axis = t.node("FunctionNodeRotateVector", {"Vector": (0, 0, -1), "Rotation": eye["Rotation"]}).outputs[0]
+    for k, v in enumerate((lens, t.vec("SUBTRACT", place, seat), axis)):
+        t.put(look.inputs[k], v)
+    there = t.math("GREATER_THAN", t.vec("LENGTH", eye["Scale"]), 0.0)
+    back = t.math("MULTIPLY", t.math("MULTIPLY", width, i["Set Back"]), there)
+    offset = t.vec("ADD", offset, t.vec("SCALE", t.vec("NORMALIZE", look.outputs[0]), back))
     hull = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": offset}).outputs[0]
     hull = t.node("GeometryNodeFlipFaces", {0: hull}).outputs[0]
+    hull = t.node(
+        "GeometryNodeStoreNamedAttribute", {"Geometry": hull, "Name": HULL_ATTR, "Value": 1.0}
+    ).outputs[0]
     hull = t.node("GeometryNodeSetMaterial", {"Geometry": hull, "Material": i["Material"]}).outputs[0]
     join = t.node("GeometryNodeJoinGeometry")
     for part in (i["Geometry"], hull):
@@ -1011,7 +1235,34 @@ def outline_group():
     return group
 
 
-def post_group(bloom, exposure, saturation, vignette):
+SIDES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+
+
+def world_group(world, colors):
+    """The light of a World from six sides, mixed by where a surface faces. Each World has one."""
+    name = f"{WORLD_COLOR} {world.name}"
+    group = next((g for g in bpy.data.node_groups if g.get("mrelay_world") == world), None)
+    if group is None:
+        group = bpy.data.node_groups.new(name, "ShaderNodeTree")
+        group["mrelay_world"] = world
+        _socket(group, "Color", "NodeSocketColor", "OUTPUT")
+        t = _Tree(group)
+        normal = t.vec("NORMALIZE", t.node("ShaderNodeNewGeometry").outputs["Normal"])
+        parts = t.node("ShaderNodeSeparateXYZ", {0: normal}).outputs
+        total = None
+        for k, side in enumerate(SIDES):
+            color = t.node("ShaderNodeRGB", name=side)
+            faces = t.math("MAXIMUM", t.math("MULTIPLY", parts[k // 2], 1.0 - 2.0 * (k % 2)), 0.0)
+            part = t.vec("SCALE", color.outputs[0], t.math("MULTIPLY", faces, faces))
+            total = part if total is None else t.vec("ADD", total, part)
+        t.node("NodeGroupOutput", {0: total})
+        shader_nodes.tidy(group)
+    for side, color in zip(SIDES, colors, strict=True):
+        group.nodes[side].outputs[0].default_value = color
+    return group
+
+
+def post_group(bloom, exposure, saturation, vignette, tone=0.0):
     """Whole-frame chain, a new one each time: every scene has its own."""
     group = bpy.data.node_groups.new(POST, "CompositorNodeTree")
     group["mrelay_npr"] = VERSION
@@ -1022,6 +1273,8 @@ def post_group(bloom, exposure, saturation, vignette):
     image = t.node("CompositorNodeGlare", glare).outputs[0]
     image = t.node("CompositorNodeExposure", {"Image": image, "Exposure": exposure}).outputs[0]
     image = t.node("CompositorNodeHueSat", {"Image": image, "Saturation": saturation}).outputs[0]
+    if tone:
+        image = shader_nodes.draw(t, toon_shaders.TONE, color=image, amount=tone)["Result"]
     if vignette:
         mask = t.node("CompositorNodeEllipseMask", {"Size": (0.95, 0.95)}).outputs[0]
         soft = t.node("CompositorNodeBlur", {"Image": mask, "Size": (220.0, 220.0)}).outputs[0]

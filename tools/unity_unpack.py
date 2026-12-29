@@ -35,6 +35,8 @@ WATTS = 4 * math.pi**2  # a Unity point light of 1 lights a white wall 1 m away 
 # are sized for a figure and wash over floors; floors and metal mirror in full. Fill makes up for the share
 # that lamps leave to a key light, which is not there.
 BAKED = {"Shade Tint": "#000000", "Rim": 0.0, "Contact": 0.0, "Fill": 1.6667, "Reflection": 1.0}
+# Metal as the game has it: one sharp lobe, and the scene itself to mirror instead of a painted studio.
+BAKED |= {"Metal Real": 1.0, "Metal Wide": 0.0, "Metal Studio": 0.0}
 
 
 # ---- geometry
@@ -815,6 +817,15 @@ def _backdrop(unity, out, notes, mood):
             Image.fromarray(pixels).save(out / "textures/grade.png")
 
 
+def read_mood(text):
+    """scene_xxx.json, or scene_xxx.json:profile. Told apart by the end: to Windows the second exists too."""
+    file, profile = (text, "") if text.lower().endswith(".json") else text.rsplit(":", 1)
+    mood = json.loads(Path(file).read_text(encoding="utf-8"))
+    if "profiles" in mood and profile not in mood["profiles"]:
+        raise SystemExit("--mood 要写明用哪一套：" + "，".join(f"{file}:{p}" for p in mood["profiles"]))
+    return mood | (mood["profiles"][profile] if profile else {})
+
+
 def main():
     parser = argparse.ArgumentParser(prog="unity_unpack.py", description=__doc__)
     parser.add_argument("source", type=Path, help="the .zipmod or .unity3d")
@@ -825,14 +836,7 @@ def main():
     args = parser.parse_args()
     mood = None
     if args.mood:
-        file, profile = args.mood, None
-        if not Path(file).exists():
-            file, _, profile = args.mood.rpartition(":")
-        mood = json.loads(Path(file).read_text(encoding="utf-8"))
-        if profile:
-            mood |= mood["profiles"][profile]
-        elif "profiles" in mood:
-            raise SystemExit("--mood 后面要写用哪一套：" + "，".join(f"{file}:{p}" for p in mood["profiles"]))
+        mood = read_mood(args.mood)
     scene = unpack(args.source, args.out, mood)
     kinds = [m["kind"] for m in scene["materials"]]
     drawn = sum("mesh" in n for n in scene["nodes"])

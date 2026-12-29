@@ -114,15 +114,31 @@ EXTRAS = {
     "Iridescence Scale": 1.5,
     "Scatter": 0.0,
     "World Tint": 0.0,
+    "Sky Shade": 0.0,
+    "Shade Gain": 1.0,
     "Metal Range": 0.0,
     "Metal Shine": 0.0,
+    "Metal Real": 0.0,
+    "Metal Wide": 0.3,
+    "Metal Grain": 0.0,
+    "Metal Brushed": 0.0,
+    "Metal Flakes": 0.0,
+    "Metal Coat": 0.0,
+    "Metal Worn": 0.0,
+    "Metal Film": 0.0,
+    "Metal Studio": 0.6,
+    "Metal Scale": 40.0,
     "Self Shadow": 1.0,
     "Near Shadow": 0.0,
     "Near Shadow Length": 0.02,
     "Light Group": 0.0,
+    "Face Shape": 0.0,
+    "Eye Level": -0.1,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
+    "Metal Edge": (1.0, 1.0, 1.0),
+    "Shade Light": (1.0, 1.0, 1.0),
     "World Color": (1.0, 1.0, 1.0),
     "Shine Color": (1.0, 1.0, 1.0),
     "Second Color": (1.0, 1.0, 1.0),
@@ -149,6 +165,7 @@ PRESETS: dict[str, dict] = {
         "Round": 0.85,
         "Rim": 0.0,
         "Contact": 0.0,
+        "Face Shape": 1.0,
     },
     "hair": _BASE | {"Hair Ring": 0.45, "Rim": 0.18},
     "cloth": _BASE | {"Specular": 0.08, "Specular Size": 0.45},
@@ -175,9 +192,16 @@ _PBR = {
     "Contact": 0.8,
     "Rim": 0.1,
     "Metal Shine": 1.0,
+    "Sky Shade": 0.8,
+    "Shade Gain": 1.4,
+    "Metal Real": 0.25,
+    "Shade Light": (0.95, 0.99, 1.08, 1.0),  # the sky fills the shade
 }
 _PBR_PARTS: dict[str, dict] = {
     "skin": {
+        "Threshold": 0.58,
+        "Sky Shade": 0.3,
+        "Shade Gain": 1.85,
         "Softness": 0.16,
         "Edge Glow": 0.2,
         "Ramp Use": 0.9,
@@ -187,6 +211,8 @@ _PBR_PARTS: dict[str, dict] = {
         "Roughness": 0.45,
     },
     "face": {
+        "Sky Shade": 0.0,  # it would show every bump of the normals
+        "Shade Gain": 1.85,
         "Softness": 0.1,
         "Edge Glow": 0.2,
         "Ramp Use": 0.7,
@@ -199,8 +225,10 @@ _PBR_PARTS: dict[str, dict] = {
     "hair": {
         "Softness": 0.14,
         "Hair Ring": 0.0,
-        "Lit Gain": 2.0,
-        "Strand Shine": 0.6,
+        "Lit Gain": 1.45,
+        "Shade Gain": 2.0,
+        "Line Scale": 150.0,
+        "Strand Shine": 0.5,
         "Strand Width": 0.1,
         "Strand Detail": 0.12,
         "Shine Shift": 0.18,
@@ -211,15 +239,47 @@ _PBR_PARTS: dict[str, dict] = {
         "Second Color": (1.0, 0.9, 0.65, 1.0),
         "Strand Lines": 0.3,
         "Ramp Use": 0.8,
-        "Shade Tint": (0.52, 0.44, 0.47, 1.0),
+        "Shade Tint": (0.5, 0.48, 0.52, 1.0),
+        "Shade Light": (0.93, 1.12, 1.3, 1.0),
         "Keep Hue": 0.7,
         "Reflection": 0.05,
         "Roughness": 0.4,
     },
-    "cloth": {"Reflection": 0.4, "Ramp Use": 0.6, "Keep Hue": 0.9, "Lit Gain": 1.9},
-    "metal": {"Roughness": 0.25, "Rim": 0.2, "Edge Light": 0.4},
+    "cloth": {"Threshold": 0.62, "Reflection": 0.4, "Ramp Use": 0.6, "Keep Hue": 0.9, "Lit Gain": 1.9},
+    "metal": {"Roughness": 0.25, "Rim": 0.2, "Metal Real": 0.8},
     "eye": {"Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
     "brow": {"Reflection": 0.0, "Contact": 0.0, "Rim": 0.0},
+}
+
+
+# Measured colours of clean metal head on, linear Rec.709, and what the surface adds to it.
+METALS: dict[str, dict] = {
+    "gold": {"color": (1.0, 0.766, 0.336), "Metal Edge": (1.0, 0.98, 0.78), "Roughness": 0.18},
+    "silver": {"color": (0.972, 0.96, 0.915), "Roughness": 0.14},
+    "copper": {"color": (0.955, 0.638, 0.538), "Metal Edge": (1.0, 0.95, 0.9), "Roughness": 0.2},
+    "chrome": {"color": (0.55, 0.556, 0.554), "Roughness": 0.03, "Metal Wide": 0.0},
+    "steel": {
+        "color": (0.56, 0.57, 0.58),
+        "Roughness": 0.32,
+        "Metal Grain": 0.75,
+        "Metal Brushed": 0.75,
+        "Metal Scale": 12.0,
+    },
+    "iron": {"color": (0.13, 0.13, 0.14), "Roughness": 0.42, "Metal Wide": 0.7, "Metal Worn": 0.25},
+    "bronze": {
+        "color": (0.71, 0.47, 0.26),
+        "Metal Edge": (1.0, 0.9, 0.7),
+        "Roughness": 0.3,
+        "Metal Worn": 0.7,
+    },
+    "titanium": {"color": (0.54, 0.5, 0.45), "Roughness": 0.22, "Metal Film": 88.0},
+    "paint": {
+        "color": (0.45, 0.02, 0.03),
+        "Roughness": 0.38,
+        "Metal Flakes": 0.6,
+        "Metal Coat": 1.0,
+        "Metal Scale": 60.0,
+    },
 }
 
 

@@ -8,10 +8,11 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色和头发高光的算法是看它的终末地材质节点图学的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，真实金属的分层参考皮克斯 RenderMan 的 PxrSurface，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
+   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、布光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色。布光是斜前方的低主光加背后一盏轮廓光，`pbr` 再接上影调；场景里已有卡通主光时灯光不动，不想要就写 `studio=false`。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
 2. `lookdev.toon_apply`（`objects`）：按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
    - 风格 `style`：`cel` 是赛璐璐，硬边分色；`pbr` 是 NPR+PBR（《明日方舟：终末地》一类），过渡柔和，沿用原材质的金属度、粗糙度和它们的贴图，反射真实环境。用户没说就先问要哪一套，整个角色用同一套。
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
@@ -27,23 +28,25 @@ metadata:
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
 7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。`pbr` 的金属底子暗，每盏灯各有一道反光，反光多锐利看材质节点上的 `Roughness`，强弱调 `Metal Shine`。
-   - `lookdev.toon_pbr_metal`：要真实金属的质感时用，铠甲、扣子、建筑和道具都行。金属部分没有漫反射，只有灯的高光和环境反射。放在 `toon_metal` 和 `toon_pack` 之后；换过贴图要重跑，`strength=0` 换回卡通金属。金属靠环境才好看，World 太暗时先补环境光或 HDRI。
+   - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
-   - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod` 要改成 `texture`。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
-   - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子不受影响；眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
+   - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod(图, uv, 层级)` 要改成 `texture(图, uv)`，层级参数一起去掉，由 Blender 自己选。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
+   - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子保留；但同一处若既被脸自己挡住、又被头发挡住，EEVEE 分不开，会一起变淡，Cycles 能分开。眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
    - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
-9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
+9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。朝上的面取天空的颜色，朝下的面取地面的颜色。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
-12. `lookdev.toon_post`：最后做。
-13. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
+12. `lookdev.toon_post`：最后做。`tone` 是影调：`pbr` 用 1，压沉暗部、收住高光，材质的层次才显得出来；`cel` 用 0，颜色和原画一样。
+13. `lookdev.toon_quality`：出成片前用。`eevee` 是高画质实时渲染；`cycles` 用光线追踪算主光的影子和反射，边缘最干净，但卡通材质在 Cycles 里只算主光，补光、分组灯和近处阴影不起作用。出完用 `restore` 恢复设置。
+14. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
 
 重跑 `toon_apply` 会把该部位的参数恢复成预设，手调过的物体不要再跑。
 
 ## 哪里不对调哪里
 在材质的“MRelay NPR”节点上改：
-- 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。
+- 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。用了色带时 `Threshold` 也一样移动交界。
+- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。
 - 脸上有脏阴影：`Round` 调高；只是不要鼻梁投影：`Self Shadow` 调低；连刘海的投影也不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
@@ -57,6 +60,7 @@ metadata:
 - 棱边提亮：`Edge Light`，范围跟 `Contact Distance`。
 - 某盏灯只照某些物体：用 Blender 灯光属性里的灯光链接，卡通材质照样生效。
 - 二级阴影：`Deep Shade` 是深浅，`Deep Step` 是离明暗分界多远。
+- 真实金属：`Metal Real` 是真实程度；`Metal Edge` 是掠射角的颜色，`Metal Wide` 是锐高光底下那层宽高光，`Metal Grain` 把高光沿纹理拉长，`Metal Brushed` 是拉丝，`Metal Flakes` 和 `Metal Coat` 是金属漆的碎片和清漆，`Metal Worn` 是旧化，`Metal Film` 是烧蓝的色膜（纳米，80 到 300），`Metal Scale` 是这些纹理的疏密。`Metal Studio` 是自带的影棚反光，场景里有 HDRI 或很多灯时调低。
 - 金属：`Metal`、`Specular`；`Reflection` 反射真实环境和灯，`Roughness` 是模糊程度，布料、漆皮也能用。
 - 边缘光：`Rim` 是强弱；`Rim Reach` 是宽度（米），各处等宽，设 0 改回按角度（`Rim Width`）。
 - 缝隙、贴合处的暗部：`Contact`，范围是 `Contact Distance`。
@@ -74,7 +78,8 @@ metadata:
   "materials": [
     {
       "match": "*hair*", "part": "hair",
-      "maps": {"base": "hair.png", "shine_normal": "hair_n.png:ba", "occlusion": "mask.png:b", "shine_mask": "mask.png:g"},
+      "maps": {"base": "hair.png", "shine_normal": "hair_n.png:ba", "occlusion": "mask.png:b", "shine_mask": "mask.png:g",
+               "lines": "lines.png:r", "ramp": "ramp.png"},
       "tile": {"lines": [7, 1]},
       "linear": ["ramp"],
       "values": {"Lit Gain": 2.2, "Shine Color": "#C8D8FF"}

@@ -29,7 +29,6 @@ from .geometry import interactive as _geometry_tools
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
 from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
-from .lookdev import metal_ops as _metal_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
