@@ -195,3 +195,34 @@ def test_exchange_specs_cover_every_target():
     assert set(logic.EXCHANGE_SPECS) == {"UE", "Maya", "Houdini", "Live2D"}
     assert logic.EXCHANGE_SPECS["UE"]["up"] == "Z" and logic.EXCHANGE_SPECS["UE"]["forward"] == "-Y"
     assert logic.EXCHANGE_SPECS["Houdini"]["suffix"] == "obj"
+
+
+def test_shared_expressions_get_one_name(tmp_path):
+    pytest.importorskip("pxr")
+    from pxr import Usd, UsdGeom, UsdSkel
+
+    path = tmp_path / "face.usda"
+    stage = Usd.Stage.CreateNew(str(path))
+    for mesh, names in {"Head": ["blinkL", "jawOpen"], "Teeth": ["jawOpen2"]}.items():
+        prim = UsdGeom.Mesh.Define(stage, f"/Root/{mesh}").GetPrim()
+        shapes = [UsdSkel.BlendShape.Define(stage, f"/Root/{mesh}/{n.rstrip('2')}").GetPath() for n in names]
+        binding = UsdSkel.BindingAPI.Apply(prim)
+        binding.CreateBlendShapesAttr(names)
+        binding.CreateBlendShapeTargetsRel().SetTargets(shapes)
+    animation = UsdSkel.Animation.Define(stage, "/Root/Anim")
+    animation.CreateBlendShapesAttr(["jawOpen2", "blinkL", "jawOpen"])
+    weights = animation.CreateBlendShapeWeightsAttr()
+    for time, jaw in ((1, 0.0), (2, 0.5)):
+        weights.Set([jaw, 0.25, jaw], time)
+    stage.GetRootLayer().Save()
+    del stage, animation, weights, binding, prim
+
+    logic.share_blend_shapes(path)
+    done = Usd.Stage.Open(str(path))
+    for mesh, names in {"Head": ["blinkL", "jawOpen"], "Teeth": ["jawOpen"]}.items():
+        assert (
+            list(UsdSkel.BindingAPI(done.GetPrimAtPath(f"/Root/{mesh}")).GetBlendShapesAttr().Get()) == names
+        )
+    animation = UsdSkel.Animation(done.GetPrimAtPath("/Root/Anim"))
+    assert list(animation.GetBlendShapesAttr().Get()) == ["jawOpen", "blinkL"]
+    assert list(animation.GetBlendShapeWeightsAttr().Get(2)) == [0.5, 0.25]
