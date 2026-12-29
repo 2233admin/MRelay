@@ -255,10 +255,14 @@ def _slot_center(obj, index):
 
 
 def _face(scene, objects=()):
-    """The first mesh named like a face, the given objects first; None without one."""
-    for obj in (*objects, *scene.objects):
-        if obj.type == "MESH" and toon.detect_part(obj.name) == "face":
-            return obj
+    """The mesh named like a face, the given objects first; None without one.
+
+    Of several the largest: teeth and lashes often carry the word too.
+    """
+    for some in (objects, scene.objects):
+        named = [o for o in some if o.type == "MESH" and toon.detect_part(o.name) == "face"]
+        if named:
+            return max(named, key=lambda o: o.dimensions.length)
     return None
 
 
@@ -1315,6 +1319,9 @@ def _ambient(ctx, v):
         core.inputs["World Tint"].default_value = v["amount"] * (
             0.35 if mat[PART] in ("skin", "face") else 1.0
         )
+    # Blender 5.3 crashes in the next render when a mesh is read while these changes still wait,
+    # once another scene was rendered as _world_light does.
+    ctx.view_layer.update()
     return Result(
         True,
         f"{len(mats)} 个材质的暗部跟随环境色",
@@ -1485,7 +1492,10 @@ def _character(ctx, v):
                 npr_node(mat).inputs["Cast Shadow"].default_value = 0.0
         done.append("脸上只留刘海、眼皮贴近处的窄影；要整片头发影就调高脸材质的 Cast Shadow")
         cores = [
-            npr_node(m) for m in _materials(ctx.scene.objects[faces[0]]) if npr_node(m) and m[PART] == "face"
+            npr_node(m)
+            for n in faces
+            for m in _materials(ctx.scene.objects[n])
+            if npr_node(m) and m[PART] == "face"
         ]
         if not any(c.inputs["Face Map"].is_linked for c in cores):
             try:

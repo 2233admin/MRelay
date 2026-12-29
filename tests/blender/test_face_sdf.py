@@ -203,3 +203,36 @@ def test_half_a_face_is_refused_before_anything_changes(head):
     head.modifiers.new("half", "MIRROR")
     result = REGISTRY.invoke("lookdev.toon_face_sdf", {"objects": "Face"}, bpy.context, actor="human")
     assert not result.ok and "镜像" in result.message and len(head.data.uv_layers) == 1
+
+
+def test_a_small_part_named_like_a_face_is_not_taken_for_it(head, tmp_path):
+    """Teeth and lashes often carry the word, and may come first in the scene."""
+    teeth = _ball("Face.Aaa", (0, -0.5, -0.5), (0.2, 0.1, 0.1))
+    assert toon_ops._face(bpy.context.scene, [teeth, head]) == head
+    home = head.users_collection[0]
+    home.objects.unlink(head)
+    home.objects.link(head)  # now the last one
+    _run("lookdev.toon_apply", objects="Face.Aaa", part="face", outline=0.0)
+    assert _run("lookdev.toon_through", objects="Eye.L,Eye.R").outputs["face"] == "Face"
+    own = bpy.data.images.new("own", 8, 8)
+    own.filepath_raw, own.file_format = str(tmp_path / "own.png"), "PNG"
+    own.save()
+    _run("lookdev.toon_maps", objects="Face", face_map=str(tmp_path / "own.png"))
+    _run("lookdev.toon_character")
+    assert not face_sdf.is_hooked(_core(head).id_data)
+
+
+def test_ambient_leaves_no_change_waiting(head):
+    """Reading a mesh while changes wait crashed the next render of a large character."""
+    _run("lookdev.toon_ambient")
+    late = []
+
+    def note(scene, graph):
+        late.extend(u.id.name for u in graph.updates)
+
+    bpy.app.handlers.depsgraph_update_post.append(note)
+    try:
+        bpy.context.view_layer.update()
+    finally:
+        bpy.app.handlers.depsgraph_update_post.remove(note)
+    assert not late
