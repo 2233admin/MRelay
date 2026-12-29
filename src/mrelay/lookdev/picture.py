@@ -13,6 +13,9 @@ from itertools import pairwise
 import numpy as np
 
 WIDTH = 560  # both pictures are brought to this width first
+# What two renders of the same scene may differ by in one cell before it counts. The same code run twice stays
+# under 0.003, 0.9 and 1.06; the faintest part of the film look moves a cell by 0.010.
+COLOR_MOVED, DETAIL_LOST, DETAIL_ADDED = 0.006, 0.8, 1.35
 GRID = (6, 4)
 SPOT = 0.03  # how much lighter than its surroundings a spot of light is, in OKLab lightness
 
@@ -256,6 +259,67 @@ def _colors(want, have, keep):
     return sorted(out, key=lambda c: -c["off"])
 
 
+def _busy(lightness: np.ndarray, tall: int, wide: int, cell: int) -> np.ndarray:
+    """How much fine drawing each cell holds: what two small blurs differ by."""
+    fine = np.abs(blur(lightness, 1.4) - blur(lightness, 2.8))
+    return fine[: tall * cell, : wide * cell].reshape(tall, cell, wide, cell).mean(axis=(1, 3))
+
+
+def detail(want: np.ndarray, have: np.ndarray, area=None, ignore=()) -> dict:
+    """Where the reference is drawn finely and the render is bare. An average hides it: a noisy wall makes
+    up for a blank slab. short: the share of finely drawn cells that hold less than half."""
+    cell, width = 32, 1280
+    height = max(cell, round(want.shape[0] * width / want.shape[1]))
+    want, have = (oklab(small(p[..., :3].astype(np.float64), width, height))[..., 0] for p in (want, have))
+    tall, wide = height // cell, width // cell
+    keep = kept(height, width, area, ignore)[: tall * cell, : wide * cell]
+    keep = keep.reshape(tall, cell, wide, cell).mean(axis=(1, 3)) > 0.9
+    one, two = (_busy(p, tall, wide, cell) for p in (want, have))
+    drawn = keep & (one > 0.006)
+    if not drawn.any():
+        return {"short": 0.0, "where": "", "bare": []}
+    short = drawn & (two < 0.5 * one)
+    # The emptiest patch of three by three cells, to say where to look first.
+    lack = np.where(short, one - two, 0.0)
+    patch = sum(np.roll(np.roll(np.pad(lack, 1), y, 0), x, 1) for y in (-1, 0, 1) for x in (-1, 0, 1))
+    row, column = np.unravel_index(np.argmax(patch[1:-1, 1:-1]), lack.shape)
+    bare = [[int(x), int(y)] for y, x in zip(*np.nonzero(short), strict=True)]
+    where = f"({(column + 0.5) / wide:.2f}, {(row + 0.5) * cell / height:.2f})" if bare else ""
+    return {"short": round(float(short.sum() / drawn.sum()), 3), "where": where, "bare": bare}
+
+
+def changed(base: np.ndarray, have: np.ndarray) -> list[dict]:
+    """What a render of the same scene has lost or shifted since the one kept. Both are the same size."""
+    if base.shape != have.shape:
+        raise ValueError(
+            f"两张图大小不同：{base.shape[1]}x{base.shape[0]} 和 {have.shape[1]}x{have.shape[0]}"
+        )
+    cell = max(8, base.shape[1] // 40)
+    tall, wide = base.shape[0] // cell, base.shape[1] // cell
+    one, two = oklab(base[..., :3]), oklab(have[..., :3])
+
+    def cells(p):
+        return p[: tall * cell, : wide * cell].reshape(tall, cell, wide, cell, 3).mean(axis=(1, 3))
+
+    off = np.linalg.norm(cells(one) - cells(two), axis=2)
+    before, after = (_busy(p[..., 0], tall, wide, cell) for p in (one, two))
+    floor = 0.003
+    ratio = (after + floor) / (before + floor)
+    found = []
+    for what, bad, size in (
+        ("颜色变了", off > COLOR_MOVED, off),
+        ("细节少了", ratio < DETAIL_LOST, 1 - ratio),
+        ("细节或噪点多了", ratio > DETAIL_ADDED, ratio - 1),
+    ):
+        if bad.any():
+            row, column = np.unravel_index(np.argmax(np.where(bad, size, 0)), bad.shape)
+            place = f"({(column + 0.5) / wide:.2f}, {(row + 0.5) / tall:.2f})"
+            text = f"{what}：{int(bad.sum())} 格，占 {bad.mean():.1%}，最重在 {place}"
+            found.append({"what": what, "cells": int(bad.sum()), "share": round(float(bad.mean()), 4),
+                        "worst": round(float(size[row, column]), 3), "at": place, "text": text})  # fmt: skip
+    return found
+
+
 def kept(height: int, width: int, area=None, ignore=()) -> np.ndarray:
     """Which pixels count. ignore: boxes, or a picture that is light where nothing counts."""
 
@@ -279,6 +343,7 @@ def kept(height: int, width: int, area=None, ignore=()) -> np.ndarray:
 def compare(want: np.ndarray, have: np.ndarray, area=None, ignore=()) -> dict:
     """want: the reference, have: the render, both rows from the top, 0..1. area and the boxes to ignore are
     (x, y, width, height) in parts of the frame. Problems come worst first, each with both numbers."""
+    fine = detail(want, have, area, ignore)
     height = max(1, round(want.shape[0] * WIDTH / want.shape[1]))
     want, have = (small(p[..., :3].astype(np.float64), WIDTH, height) for p in (want, have))
     keep = kept(height, WIDTH, area, ignore)
@@ -334,6 +399,10 @@ def compare(want: np.ndarray, have: np.ndarray, area=None, ignore=()) -> dict:
         )
         tell(3 * (1 - max(held, 0)), text, 1.0, round(held, 2))
 
+    if fine["short"] > 0.12:
+        text = f"细节不够：参考里画得细的地方有 {fine['short']:.0%} 是空的，先看 {fine['where']}"
+        tell(1 + 4 * fine["short"], text, 0.0, fine["short"])
+
     one, two = lines(a[..., 0], keep), lines(b[..., 0], keep)
     for name, more, less in (
         ("share", "细亮线太多", "细亮线太少"),
@@ -369,6 +438,7 @@ def compare(want: np.ndarray, have: np.ndarray, area=None, ignore=()) -> dict:
         "cells_off": round(float(np.mean([c["off"] for c in cells])) * 100, 2) if cells else 0.0,
         "spots": {"reference": len(first), "ours": len(second), "matched": len(pairs), "size_ratio": ratio},
         "lines": {"reference": one, "ours": two},
+        "detail": {"short": fine["short"], "where": fine["where"]},
         "outlines": {"held": round(held, 3), "meant": round(meant, 3), "missed": missed},
         "surfaces": {"reference": here, "ours": there},
         "problems": problems,

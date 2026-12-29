@@ -186,3 +186,37 @@ def test_an_error_names_the_field_that_is_wrong(enabled, tmp_path):
     given = {"shape": "circle", "points": "[[1, 2], [3, 4], [5, 6], [7, 8], [9, 9], [2, 8]]"}
     result = _run("picture_camera", reference=_blank(tmp_path / "r.png"), across="[1, 2, 3, 4]", **given)
     assert not result.ok and result.message.count("across") and "points" not in result.message
+
+
+def _drawn(bare=()):
+    """Fine strokes everywhere, but for the columns named."""
+    y, x = np.mgrid[:720, :1280]
+    rgb = 0.5 + 0.1 * np.sin(x * 0.9) * np.sin(y * 0.8)
+    for start in bare:
+        rgb[:, start : start + 320] = 0.5
+    return np.repeat(rgb[..., None], 3, axis=2)
+
+
+def test_a_bare_part_is_named_even_if_the_average_holds():
+    want, have = _drawn(), _drawn(bare=[320])
+    have[:, 640:] = 0.5 + (have[:, 640:] - 0.5) * 1.6  # busier elsewhere, so that the mean says nothing
+    found = picture.detail(want, have)
+    assert found["short"] == pytest.approx(0.25, abs=0.03)
+    assert 0.25 < float(found["where"][1:].split(",")[0]) < 0.5
+    assert "细节不够" in _said(picture.compare(want, have))
+    assert picture.detail(want, want)["short"] == 0.0
+    assert picture.detail(want, have, ignore=[(0.25, 0.0, 0.25, 1.0)])["short"] == 0.0
+
+
+def test_a_render_is_held_against_the_one_kept():
+    base = _drawn()
+    noise = np.random.default_rng(3).normal(0, 0.004, base.shape)
+    assert picture.changed(base, base) == [] == picture.changed(base, base + noise)
+    warmer = base.copy()
+    warmer[:120, :160] *= [1.1, 1.0, 0.9]
+    (said,) = picture.changed(base, warmer)
+    assert said["what"] == "颜色变了" and said["cells"] < 40
+    assert "细节少了" in [c["what"] for c in picture.changed(base, _drawn(bare=[640]))]
+    assert "细节或噪点多了" in [c["what"] for c in picture.changed(_drawn(bare=[640]), base)]
+    with pytest.raises(ValueError, match="大小不同"):
+        picture.changed(base, base[:360])
