@@ -34,10 +34,10 @@ import unity_build
 SHADE = "场景的光"
 UNDER = "脚下阴影"
 CALM = {"skin": 0.5, "face": 0.5}  # how much of the light's colour skin loses: all of it looks ill
-ASIDE = range(-39, 40, 13)  # further round and half the face is black
+ASIDE = (-62, -49, -36, -23, 23, 36, 49, 62)  # never straight ahead: that leaves no shade to draw
 LIFT = 0.4  # the eye gets used to a dim room: a tenth of the light shows as 0.4
 DIMMEST = 0.35  # in the darkest corner a figure can still be read
-BOUNCE = 0.3  # what floor and walls throw back into the shade, of the key light
+BOUNCE = 0.2  # what floor and walls throw back into the shade, of the key light
 # Drawn on at full strength whatever the key light is, or mixed towards the bare paint.
 SHINES = ("Rim", "Hair Ring", "Edge Light", "Strand Shine", "Edge Glow", "Scatter")
 
@@ -112,9 +112,9 @@ def key_light(light, front):
     front = Vector((front[0], front[1], 0)).normalized()
     weight = np.array((0.2126, 0.7152, 0.0722))
     ways = [Quaternion((0, 0, 1), math.radians(a)) @ front for a in ASIDE]
-    ways = [(way + Vector((0, 0, 0.45))).normalized() for way in ways]
-    # In even light the classic place, 26 degrees aside, wins.
-    liking = [1 - 0.15 * abs(abs(a) - 26) / 39 for a in ASIDE]
+    ways = [(way + Vector((0, 0, 0.6))).normalized() for way in ways]
+    # In even light the classic place, 49 degrees aside, wins.
+    liking = [1 - 0.15 * abs(abs(a) - 49) / 39 for a in ASIDE]
     best = int(np.argmax([(light(w) @ weight + 1e-6) * k for w, k in zip(ways, liking, strict=True)]))
     round_ = [Quaternion((0, 0, 1), math.radians(a)) @ front for a in range(0, 360, 30)]
     round_ = [(w + Vector((0, 0, z))).normalized() for w in round_ for z in (0.0, 0.6, 1.7)]

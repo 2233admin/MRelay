@@ -8,6 +8,10 @@ normals the author drew, and expressions as shape keys with one set of sliders f
 rotations bones hand on to each other work; inverse kinematics, physics and bone or material morphs do not
 come along, and the tool says how many there were.
 
+A .pmx has colour pictures only, so cloth, leather and gold are told apart by colour. --pack takes a folder
+with your own maps instead (its pack.json is that of lookdev.toon_pack). --flat leaves the figure as the toon
+steps make it: no guess, and none of the light and tones of tools/figure_look.py.
+
 --look plain keeps the bare pictures without light: what the author painted, to set the toon version beside.
 --asset packs the pictures inside and marks the figure as an asset, for a library folder that
 tools/unity_build.py --library may share.
@@ -28,6 +32,9 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import figure_look
 
 SCALE = 0.08  # one MMD unit in metres
 SLIDERS = "表情"
@@ -338,7 +345,7 @@ def _soft(image):
     return bool((pixels[3::4] < 0.98).mean() > 1e-4)
 
 
-def _material(info, folder, name, look, images, notes):
+def _material(info, folder, name, look, images, notes, sort=False):
     mat = bpy.data.materials.new(name)
     mat.use_backface_culling = not info["two_sided"]
     tree = mat.node_tree
@@ -358,6 +365,8 @@ def _material(info, folder, name, look, images, notes):
             node.image, paint = image, node.outputs[0]
             clear = node.outputs[1] if soft else None
             tree.links.new(paint, shader.inputs["Base Color"])
+            if sort:
+                figure_look.feed_guess(mat, image)
             if clear:
                 tree.links.new(clear, shader.inputs["Alpha"])
         else:
@@ -437,7 +446,7 @@ def _piece(model, info, mat, rig, names, shelf):
     return obj
 
 
-def build(path, look="toon", style="pbr", outline=1.5, parts=None):
+def build(path, look="toon", style="pbr", outline=1.5, parts=None, pack=None, flat=False):
     """The figure in the open scene. Gives its armature, its objects and what is worth telling."""
     path = Path(path).resolve()
     try:
@@ -452,12 +461,15 @@ def build(path, look="toon", style="pbr", outline=1.5, parts=None):
     notes, images, objects = [], {}, []
     names_shown = [m["name"] for m in model["materials"]]
     if look == "toon":
+        from mrelay.lookdev.toon import detect_part
+
         names_shown = telling(names_shown, parts)
     for info, shown in zip(model["materials"], names_shown, strict=True):
         if info["color"][3] <= 0:
             notes.append(f"{info['name']} 原本就是隐藏的，没有转")
             continue
-        mat = _material(info, path.parent, shown.replace(",", "_"), look, images, notes)
+        sort = look == "toon" and not flat and detect_part(shown) in (None, "cloth", "metal")
+        mat = _material(info, path.parent, shown.replace(",", "_"), look, images, notes, sort)
         obj = _piece(model, info, mat, rig, names, shelf)
         if obj:
             objects.append(obj)
@@ -475,6 +487,14 @@ def build(path, look="toon", style="pbr", outline=1.5, parts=None):
             raise SystemExit(f"lookdev.toon_character：{result.message}")
         _open_lines(objects)
         notes.append(result.message)
+        if not flat:
+            notes.append(figure_look.dress(objects, style))
+        if pack:
+            given = {"folder": str(Path(pack).resolve()), "objects": given["objects"]}
+            packed = REGISTRY.invoke("lookdev.toon_pack", given, bpy.context, actor="human")
+            if not packed.ok:
+                raise SystemExit(f"lookdev.toon_pack：{packed.message}")
+            notes.append(packed.message)
         notes.append("部位：" + "，".join(f"{n}={'/'.join(p)}" for n, p in result.outputs["parts"].items()))
     return rig, objects, notes
 
@@ -515,7 +535,6 @@ def shoot(objects, file, turn=0.0, part="body", size=(900, 1200)):
 
 def shelve(rig, picture, folder):
     """The whole figure as one asset, with a picture of it."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from unity_build import _catalog
 
     whole = rig.users_collection[0]
@@ -540,6 +559,10 @@ def main():
     parser.add_argument("--look", choices=("toon", "plain"), default="toon")
     parser.add_argument("--style", choices=("pbr", "cel"), default="pbr")
     parser.add_argument("--outline", type=float, default=1.5, help="width in thousandths of the height")
+    parser.add_argument("--pack", type=Path, help="a folder with your own maps and a pack.json")
+    parser.add_argument(
+        "--flat", action="store_true", help="no guessed maps, no light or tones for the style"
+    )
     parser.add_argument("--save", type=Path, required=True, help="where to write the .blend")
     parser.add_argument("--shot", action="append", nargs=2, default=[], metavar=("NAME", "DEGREES"),
                         help='a picture from that side; a NAME starting with "head" comes close')  # fmt: skip
@@ -563,7 +586,9 @@ def main():
         bpy.context.scene.world = bpy.data.worlds.new("Plain")
         bpy.context.scene.view_settings.view_transform = "Standard"
     try:
-        rig, objects, notes = build(args.file, args.look, args.style, args.outline, parts)
+        rig, objects, notes = build(
+            args.file, args.look, args.style, args.outline, parts, args.pack, args.flat
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from None
     print(f"{len(objects)} 个物体，{len(rig.data.bones)} 根骨骼，{len(rig.keys())} 个表情")
