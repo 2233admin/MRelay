@@ -49,11 +49,24 @@ def _corners(obj, slots):
     return vertex.reshape(-1, 3)[mine], loop.reshape(-1, 3)[mine]
 
 
+def vertices(mesh):
+    """Where the vertices are, three numbers each.
+
+    Read from a copy: Blender 5.3 takes such a read for a write, and once the mesh itself was read a
+    later render of a large character crashes.
+    """
+    copy = mesh.copy()
+    try:
+        co = np.empty(len(copy.vertices) * 3, np.float32)
+        copy.vertices.foreach_get("co", co)
+    finally:
+        bpy.data.meshes.remove(copy)
+    return co.reshape(-1, 3)
+
+
 def _points(obj, space=None):
     """The vertices as modelled, before bones and shape keys, in the object's own space or another."""
-    co = np.empty(len(obj.data.vertices) * 3, np.float32)
-    obj.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3).astype(float)
+    co = vertices(obj.data).astype(float)
     if space is None:
         return co
     move = np.array(space.matrix_world.inverted() @ obj.matrix_world)

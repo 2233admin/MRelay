@@ -238,7 +238,8 @@ def _slot_center(obj, index):
     """Middle of the faces on one slot, in object space: the ball the face normals follow."""
     mesh = obj.data
     if obj.type == "MESH" and len(mesh.materials) > 1 and mesh.polygons:
-        points = [mesh.vertices[v].co for p in mesh.polygons if p.material_index == index for v in p.vertices]
+        used = {v for p in mesh.polygons if p.material_index == index for v in p.vertices}
+        points = face_sdf.vertices(mesh)[sorted(used)].tolist()
     else:
         points = [Vector(c) for c in obj.bound_box]
     if not points:
@@ -358,8 +359,7 @@ def _strand_uv(obj, index):
     mesh.loop_triangles.foreach_get("loops", corner)
     mesh.loop_triangles.foreach_get("material_index", slot)
     corner = corner.reshape(-1, 3)[slot == index if len(mesh.materials) > 1 else slice(None)]
-    point = np.empty(len(mesh.vertices) * 3, np.float32)
-    mesh.vertices.foreach_get("co", point)
+    point = face_sdf.vertices(mesh)
     vertex = np.empty(len(mesh.loops), np.int32)
     mesh.loops.foreach_get("vertex_index", vertex)
     uv = np.empty(len(mesh.loops) * 2, np.float32)
@@ -398,7 +398,7 @@ def _slot_box(obj, index):
     if obj.type == "MESH" and len(obj.material_slots) > 1:
         mesh = obj.data
         used = {v for p in mesh.polygons if p.material_index == index for v in p.vertices}
-        points = [mesh.vertices[v].co for v in used] or points
+        points = face_sdf.vertices(mesh)[sorted(used)].tolist() or points
     return Vector(map(min, zip(*points, strict=True))), Vector(map(max, zip(*points, strict=True)))
 
 
@@ -903,7 +903,7 @@ def _set_eye_level(objects):
         if obj.type == "MESH" and slots:
             mesh = obj.data
             used = {v for p in mesh.polygons if p.material_index in slots for v in p.vertices}
-            eyes += [obj.matrix_world @ mesh.vertices[v].co for v in used]
+            eyes += [obj.matrix_world @ Vector(co) for co in face_sdf.vertices(mesh)[sorted(used)].tolist()]
     if not eyes:
         return
     for obj in objects:
@@ -1322,8 +1322,7 @@ def _ambient(ctx, v):
         core.inputs["World Tint"].default_value = v["amount"] * (
             0.35 if mat[PART] in ("skin", "face") else 1.0
         )
-    # Blender 5.3 crashes in the next render when a mesh is read while these changes still wait,
-    # once another scene was rendered as _world_light does.
+    # A script that reads a mesh while these wait makes a later render crash, see face_sdf.vertices.
     ctx.view_layer.update()
     return Result(
         True,

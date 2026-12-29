@@ -2,6 +2,8 @@
 
 import itertools
 import math
+import re
+from pathlib import Path
 
 import bpy
 import numpy as np
@@ -266,3 +268,14 @@ def test_a_second_piece_on_the_same_uvs_is_refused(head):
             spot.vector.x = low + spot.vector.x / 2
     result = REGISTRY.invoke("lookdev.toon_face_sdf", given, bpy.context, actor="human")
     assert result.ok and len(result.outputs["faces"][0]["objects"]) == 2, result.message
+
+
+def test_vertices_are_read_from_a_copy_alone(head):
+    """Read from the mesh itself, a later render of a large character crashes; no small scene shows it."""
+    before = len(bpy.data.meshes)
+    want = np.array([v.co[:] for v in head.data.vertices])
+    assert np.abs(face_sdf.vertices(head.data) - want).max() < 1e-6 and len(bpy.data.meshes) == before
+    for module in (toon_ops, face_sdf):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        reads = re.findall(r'(\w+)\.vertices(?:\[[^\]]*\]\.co|\.foreach_get\("co")', source)
+        assert set(reads) <= {"copy"}, f"{module.__name__}: use face_sdf.vertices(mesh)"
