@@ -8,7 +8,7 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。节点和参数是 MRelay 自己写的，不含它的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明。节点和参数是 MRelay 自己写的，不含它的着色器、贴图和游戏素材。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
@@ -18,6 +18,7 @@ metadata:
    - 眼睛、眉毛要是单独的物体，它们不描边。
 3. `lookdev.toon_light`：角色正面朝 -Y。主光放斜前上方；`from_light` 可照抄已有的灯。之后直接转这盏灯，材质会跟着变。
 4. `lookdev.toon_outline`：调描边，不动材质参数。整个角色选中也可以，眼睛和眉毛会自动跳过。
+   - `color` 留空时，描边跟着各处贴图的颜色走（粉发描深玫红，不是死黑）；写了颜色就全身一个色。`pbr` 风格用细线，`width` 1.2 左右。
    - `width` 是占角色总高的千分比；`taper` 让发梢、指尖收细；`light` 让受光面细、背光面粗；`distance` 让镜头拉远拉近时画面上的粗细不变（角色特写和全身来回切时开到 1）。
    - `paint=true` 建顶点组“描边粗细”，用户在权重绘制里画：1 全宽，0 没有线。嘴角、鼻底、关节这些要断线的地方用它。
    - 出成片用 `lookdev.toon_lines` 代替描边壳：外轮廓、内轮廓、结构线各一支笔，两端有笔压；`hidden=true` 画隐藏线，`wobble` 手抖，`overshoot` 出头。它按相机算，先摆好相机；每帧重算，预览动画时用描边壳更快。
@@ -25,9 +26,12 @@ metadata:
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
 7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
-8. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
-9. `lookdev.toon_post`：最后做。
-10. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
+8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。
+9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
+10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
+11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
+12. `lookdev.toon_post`：最后做。
+13. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
 
 重跑 `toon_apply` 会把该部位的参数恢复成预设，手调过的物体不要再跑。
 
@@ -37,6 +41,10 @@ metadata:
 - 脸上有脏阴影：`Round` 调高；鼻梁或刘海投影不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄。
+- 发丝纹理：`Strand Detail` 是强弱，`Strand Scale` 是疏密，高光会跟着散开。
+- 眼睛：`Eye Shade` 是上方眼皮的暗部，`Eye Glow` 是下方的亮光；角膜层 `Clear` 为 1 时只加反光，不盖住虹膜。
+- 皮肤明暗交界的红晕：`Scatter` 是宽度，`Edge Glow` 是交界线上的强弱。
+- 镭射、珠光：`Iridescence` 是强弱，`Iridescence Scale` 是变色快慢。
 - 丝袜、绒面：`Sheen` 让边缘偏向 `Sheen Color`。
 - 棱边提亮：`Edge Light`，范围跟 `Contact Distance`。
 - 某盏灯只照某些物体：用 Blender 灯光属性里的灯光链接，卡通材质照样生效。
@@ -64,6 +72,8 @@ metadata:
 返回的 `split` 列出用了多个材质的物体。MaterialX 里按“/物体/材质”指定，对方软件的模型要有同名的面组，没有就手动指定；Blender 里用 look.json 还原不受影响。
 
 `lookdev.toon_import`（`file` 指向 **look.json**）按物体名在 Blender 里还原。
+
+上面这些只在 Blender 里有的效果（发丝纹理、眼睛深度、红晕、镭射、环境色、按颜色认金属）存在 **look.json** 里，在 Blender 里能还原，不进 MaterialX。
 
 ## 边界
 - 只支持 EEVEE，Cycles 里不出卡通明暗。

@@ -18,10 +18,11 @@ POST = "MRelay NPR 后处理"
 THROUGH_ATTR = "mrelay_through"
 SEEN_ATTR = "mrelay_through_seen"
 SHELL_ATTR = "mrelay_shell"
+LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from the picture under it
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 3  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 4  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -57,6 +58,18 @@ _FLOATS = (
     ("Face Map Use", 0.0, 0.0, 1.0),
     ("Face Map", 0.5, 0.0, 1.0),
     ("Face Map Flipped", 0.5, 0.0, 1.0),
+    ("Strand Detail", 0.0, 0.0, 1.0),
+    ("Strand Scale", 40.0, 0.0, 1000.0),
+    ("Eye Shade", 0.0, 0.0, 1.0),
+    ("Eye Glow", 0.0, 0.0, 4.0),
+    ("Eye Height", 1.0, 0.0001, 1000.0),
+    ("Clear", 0.0, 0.0, 1.0),
+    ("Iridescence", 0.0, 0.0, 1.0),
+    ("Iridescence Scale", 1.5, 0.0, 20.0),
+    ("Scatter", 0.0, 0.0, 0.5),
+    ("World Tint", 0.0, 0.0, 1.0),
+    ("Metal Range", 0.0, 0.0, 1.0),
+    ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
     ("Fur Density", 60.0, 1.0, 2000.0),
@@ -111,6 +124,21 @@ class _Tree:
             convert_from=source,
             convert_to=target,
         ).outputs[0]
+
+    def either(self, which, a, b):
+        """Vector a, or b where which is 1."""
+        n = self.node("ShaderNodeMix", data_type="VECTOR")
+        for k, v in ((0, which), (4, a), (5, b)):
+            self.put(n.inputs[k], v)
+        return n.outputs[1]
+
+    def headward(self, i, value):
+        """A direction of the resting head in the world: by the object, or by the head bone if it follows."""
+        still = self.turn(value, "NORMAL", "OBJECT", "WORLD")
+        turned = self.node(
+            "ShaderNodeVectorRotate", {"Vector": value, "Rotation": i["Head Turn"]}, rotation_type="EULER_XYZ"
+        ).outputs[0]
+        return self.either(i["Head Follow"], still, turned)
 
     def mix(self, factor, a, b, blend="MIX"):
         n = self.node("ShaderNodeMix", data_type="RGBA", blend_type=blend)
@@ -176,17 +204,60 @@ def light_group(sun):
     return group
 
 
+def _metal_key(t, i):
+    """1 where the picture shows the picked metal colour: one texture often holds cloth and gold alike."""
+
+    def pure(color):
+        parts = t.node("ShaderNodeSeparateColor", {0: color}).outputs
+        most = t.math("MAXIMUM", t.math("MAXIMUM", parts[0], parts[1]), parts[2])
+        return t.vec("SCALE", color, t.math("DIVIDE", 1.0, t.math("MAXIMUM", most, 0.02)))
+
+    off = t.vec("DISTANCE", pure(i["Base Color"]), pure(i["Metal Color"]))
+    near = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Metal Range"], 0.7), i["Metal Range"]))
+    return t.math("MULTIPLY", near, t.math("GREATER_THAN", i["Metal Range"], 0.0))
+
+
+def _patterns(t, i, s, away, base):
+    """What lies on the base colour itself: strands, the depth of an eye, a film that turns with the view."""
+    # Strands run down from the crown, so they are the same all along one meridian of the head.
+    line = t.vec("NORMALIZE", t.vec("MULTIPLY", s.from_head, (1, 1, 0)))
+    streak = t.node(
+        "ShaderNodeTexNoise", {"Vector": line, "Scale": i["Strand Scale"], "Detail": 3.0}
+    ).outputs[0]
+    # Below the crown locks curl away from the meridians, where the pattern would swirl.
+    crown = t.step(t.node("ShaderNodeSeparateXYZ", {0: s.from_head}).outputs[2], -0.35, 0.25)
+    streak = t.math("MULTIPLY", t.math("SUBTRACT", streak, 0.5), crown)
+    s.streak = t.math("MULTIPLY", streak, i["Strand Detail"])
+    base = t.vec("SCALE", base, t.math("ADD", 1.0, s.streak))
+
+    # An iris lies deep: the lid shades its top, and light gathers at the bottom.
+    height = t.node("ShaderNodeSeparateXYZ", {0: t.vec("SUBTRACT", s.coords, i["Head Center"])}).outputs[2]
+    height = t.math("MULTIPLY_ADD", t.math("DIVIDE", height, i["Eye Height"]), 1.0, 0.5)
+    lid = t.math("MULTIPLY", t.step(height, 0.45, 0.95), i["Eye Shade"])
+    base = t.mix(lid, base, t.mix(1.0, base, (0.25, 0.2, 0.35, 1), "MULTIPLY"))
+    pool = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, t.step(height, 0.1, 0.6)), i["Eye Glow"])
+    base = t.vec("SCALE", base, t.math("ADD", 1.0, pool))
+
+    phase = t.math("MULTIPLY", away, i["Iridescence Scale"])
+    waves = [t.math("MULTIPLY_ADD", t.math("ADD", phase, k / 3), math.tau, 0.0) for k in range(3)]
+    waves = [t.math("MULTIPLY_ADD", t.math("COSINE", w), 0.45, 0.5) for w in waves]
+    film = t.node("ShaderNodeCombineColor", dict(enumerate(waves))).outputs[0]
+    return t.mix(i["Iridescence"], base, film)
+
+
 def _surface(t, i):
     """What a surface point is before any light is asked: directions, tones, creases, rim."""
     s = SimpleNamespace()
-    s.coords = t.node("ShaderNodeTexCoord").outputs["Object"]
+    # Where the point was before bones and shape keys moved it, so patterns stay on the skin.
+    rest = t.node("ShaderNodeAttribute", attribute_name="rest_position").outputs
+    s.coords = t.either(rest["Alpha"], t.node("ShaderNodeTexCoord").outputs["Object"], rest["Vector"])
     place = t.node("ShaderNodeNewGeometry").outputs
     s.view = place["Incoming"]
     s.normal = t.vec("NORMALIZE", i["Normal"])
 
     # Face: normals of a ball round the head and a flatter light, so nose and cheeks cast no dirty shading.
     s.from_head = t.vec("NORMALIZE", t.vec("SUBTRACT", s.coords, i["Head Center"]))
-    ball = t.turn(s.from_head, "NORMAL", "OBJECT", "WORLD")
+    ball = t.headward(i, s.from_head)
     ball = t.vec("SCALE", t.vec("NORMALIZE", ball), i["Round"])
     own = t.vec("SCALE", s.normal, t.math("SUBTRACT", 1.0, i["Round"]))
     s.smooth = t.vec("NORMALIZE", t.vec("ADD", own, ball))
@@ -195,13 +266,17 @@ def _surface(t, i):
     away = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", s.normal, s.view))
     # Stockings and velvet: another colour towards the edge, where one looks through more thread.
     veil = t.math("MULTIPLY", t.math("POWER", t.math("MAXIMUM", away, 0.0), 2.0), i["Sheen"])
-    s.base = t.mix(veil, i["Base Color"], i["Sheen Color"])
+    base = _patterns(t, i, s, away, i["Base Color"])
+    s.base = t.mix(veil, base, i["Sheen Color"])
+    s.is_metal = t.math("MAXIMUM", i["Metal"], _metal_key(t, i))
     stripe = t.math("FRACT", t.math("MULTIPLY", t.vec("DOT_PRODUCT", s.coords, HATCH), i["Hatch Scale"]))
     stripe = t.math("ABSOLUTE", t.math("MULTIPLY_ADD", stripe, 2.0, -1.0))
     stripe = t.math("MULTIPLY", t.step(stripe, 0.55, 0.7), i["Hatch"])
 
+    tint = t.mix(1.0, i["Shade Tint"], t.mix(i["World Tint"], (1, 1, 1, 1), i["World Color"]), "MULTIPLY")
+
     def darker(color):
-        return t.mix(1.0, color, i["Shade Tint"], "MULTIPLY")
+        return t.mix(1.0, color, tint, "MULTIPLY")
 
     shade = darker(s.base)
     s.shade = t.mix(stripe, shade, darker(shade))
@@ -252,8 +327,8 @@ def _surface(t, i):
     s.rim = t.math("MULTIPLY", even.outputs[0], i["Rim"])
 
     # Hair: strands running down the head.
-    up = s.up = t.turn((0, 0, 1), "NORMAL", "OBJECT", "WORLD")
-    s.right, s.front = (t.turn(v, "NORMAL", "OBJECT", "WORLD") for v in ((1, 0, 0), (0, -1, 0)))
+    up = s.up = t.headward(i, (0, 0, 1))
+    s.right, s.front = (t.headward(i, v) for v in ((1, 0, 0), (0, -1, 0)))
     along = t.vec("SCALE", s.normal, t.vec("DOT_PRODUCT", up, s.normal))
     s.strand = t.vec("NORMALIZE", t.vec("SUBTRACT", up, along))
     around = t.vec("MULTIPLY", t.vec("NORMALIZE", s.coords), (1, 1, 0))
@@ -268,7 +343,7 @@ def _floor(t, i, s, color):
     """The darkest the key light can leave a point. Shown with no light at all; lights only add to it."""
     low = t.vec("MINIMUM", s.deeper, t.mix(1.0, s.base, color, "MULTIPLY"))
     low = t.vec("MINIMUM", low, t.mix(i["Edge Glow"], low, s.warm))
-    return t.mix(i["Metal"], low, s.dull)
+    return t.mix(s.is_metal, low, s.dull)
 
 
 def _each_light(t, i, s, aim, floor, keep):
@@ -316,7 +391,12 @@ def _each_light(t, i, s, aim, floor, keep):
     # Light bleeding through skin: a warm band only where light turns into shade.
     band = t.math("MULTIPLY", lit, t.math("SUBTRACT", 1.0, lit))
     color = t.mix(t.math("MULTIPLY", band, t.math("MULTIPLY", i["Edge Glow"], 4.0)), color, s.warm)
-    color = t.mix(i["Metal"], color, t.mix(lit, s.dull, s.metal))
+    # Skin again: red travels further into the shade than the edge itself.
+    far = t.step(half, t.math("SUBTRACT", low, i["Scatter"]), high)
+    far = t.math("MULTIPLY", t.math("MULTIPLY", far, t.math("SUBTRACT", 1.0, far)), 1.2)
+    far = t.math("MULTIPLY", far, t.math("GREATER_THAN", i["Scatter"], 0.0))
+    color = t.mix(far, color, s.warm)
+    color = t.mix(s.is_metal, color, t.mix(lit, s.dull, s.metal))
     color = t.vec("SUBTRACT", color, floor)
 
     halfway = t.vec("NORMALIZE", t.vec("ADD", toward, s.view))
@@ -332,7 +412,7 @@ def _each_light(t, i, s, aim, floor, keep):
     square = t.math("DIVIDE", 1.0, t.math("MULTIPLY", i["Strand Width"], i["Strand Width"]))
 
     def gleam(shift):
-        lean = t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), shift)
+        lean = t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), t.math("ADD", s.streak, shift))
         lean = t.math("MULTIPLY", t.math("MULTIPLY", lean, lean), t.math("MULTIPLY", square, -1.0))
         return t.math("MULTIPLY", t.math("EXPONENT", lean), t.math("MULTIPLY", i["Strand Shine"], lit))
 
@@ -364,7 +444,7 @@ def _each_light(t, i, s, aim, floor, keep):
     ).outputs[0]
 
 
-def _see_through(t, i, view):
+def _see_through(t, i, s):
     """How much shows of the eyes' copy in front of the bangs: see-through and without a shadow of its own."""
     through = t.math(
         "GREATER_THAN", t.node("ShaderNodeAttribute", attribute_name=THROUGH_ATTR).outputs["Factor"], 0.5
@@ -375,7 +455,7 @@ def _see_through(t, i, view):
     # would fade the one in front of it. The jitter of the render samples evens the pattern out.
     # The pattern hangs on the ray, not on the pixel, for that jitter to reach it.
     spot = t.node("ShaderNodeSeparateXYZ", {0: t.node("ShaderNodeTexCoord").outputs["Camera"]}).outputs
-    ray = t.turn(view, "VECTOR", "WORLD", "CAMERA")
+    ray = t.turn(s.view, "VECTOR", "WORLD", "CAMERA")
     sideways = t.vec("LENGTH", t.vec("MULTIPLY", ray, (1.0, 1.0, 0.0)))
     # Rays of an orthographic camera all run straight ahead: there the place itself tells them apart.
     depth = t.node("ShaderNodeMix", data_type="FLOAT")
@@ -383,7 +463,9 @@ def _see_through(t, i, view):
         t.put(depth.inputs[k], v)
     place = t.math("MULTIPLY_ADD", spot[0], 10007.0, t.math("MULTIPLY", spot[1], 8111.0))
     door = t.math("FRACT", t.math("DIVIDE", place, depth.outputs[0]))
-    door = t.math("LESS_THAN", door, i["Through Alpha"])
+    # Gone once the head is seen from the side, where eyes in front of the hair look wrong.
+    facing = t.step(t.vec("DOT_PRODUCT", s.view, s.front), 0.09, 0.5)
+    door = t.math("LESS_THAN", door, t.math("MULTIPLY", i["Through Alpha"], facing))
     ghost = t.math("MULTIPLY", t.math("MULTIPLY", door, seen), t.math("SUBTRACT", 1.0, shadow))
     return t.math("SUBTRACT", 1.0, t.math("MULTIPLY", through, t.math("SUBTRACT", 1.0, ghost)))
 
@@ -396,7 +478,10 @@ def core_group():
     _socket(group, "Shade Tint", "NodeSocketColor", default=(0.62, 0.58, 0.74, 1))
     _socket(group, "Normal", "NodeSocketVector")
     _socket(group, "Head Center", "NodeSocketVector")
+    _socket(group, "Head Turn", "NodeSocketVector")
     _socket(group, "Emission", "NodeSocketColor", default=(0, 0, 0, 1))
+    _socket(group, "Metal Color", "NodeSocketColor", default=(0.8, 0.5, 0.2, 1))
+    _socket(group, "World Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Sheen Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Matcap", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
     for name, default, low, high in _FLOATS:
@@ -427,14 +512,33 @@ def core_group():
     glow = t.node("ShaderNodeEmission", {"Color": color}).outputs[0]
 
     # The surroundings and lamps as a real mirror would show them.
-    mirror = t.vec("SCALE", t.mix(i["Metal"], (0.04, 0.04, 0.04, 1), s.base), i["Reflection"])
+    # Metal told by its colour shines although the cloth on the same picture does not.
+    keyed = _metal_key(t, i)
+    wet, rough = (t.node("ShaderNodeMix", data_type="FLOAT") for _ in range(2))
+    for n, own, metal in (
+        (wet, i["Reflection"], t.math("MAXIMUM", i["Reflection"], 0.6)),
+        (rough, i["Roughness"], t.math("MINIMUM", i["Roughness"], 0.3)),
+    ):
+        for k, v in ((0, keyed), (2, own), (3, metal)):
+            t.put(n.inputs[k], v)
+    rough = rough.outputs[0]
+    mirror = t.vec("SCALE", t.mix(s.is_metal, (0.04, 0.04, 0.04, 1), s.base), wet.outputs[0])
     mirror = t.node(
-        "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": i["Roughness"], "Normal": s.normal}
+        "ShaderNodeBsdfAnisotropic", {"Color": mirror, "Roughness": rough, "Normal": s.normal}
     ).outputs[0]
     shader = t.node("ShaderNodeAddShader", {0: glow, 1: lights}).outputs[0]
     shader = t.node("ShaderNodeAddShader", {0: shader, 1: mirror}).outputs[0]
 
-    alpha = t.math("MULTIPLY", t.math("MULTIPLY", i["Alpha"], fur), _see_through(t, i, s.view))
+    # The clear layer over an eye only adds its light: it must not grey the iris behind it.
+    through = t.node("ShaderNodeBsdfTransparent").outputs[0]
+    faint = t.vec("SCALE", s.base, t.math("MULTIPLY", i["Alpha"], 0.35))
+    glass = t.node(
+        "ShaderNodeAddShader", {0: through, 1: t.node("ShaderNodeEmission", {0: faint}).outputs[0]}
+    )
+    glass = t.node("ShaderNodeAddShader", {0: glass.outputs[0], 1: mirror}).outputs[0]
+    shader = t.node("ShaderNodeMixShader", {0: i["Clear"], 1: shader, 2: glass}).outputs[0]
+    cover = t.math("MAXIMUM", i["Alpha"], i["Clear"])
+    alpha = t.math("MULTIPLY", t.math("MULTIPLY", cover, fur), _see_through(t, i, s))
     clear = t.node("ShaderNodeBsdfTransparent").outputs[0]
     t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: shader}).outputs[0]})
     return group

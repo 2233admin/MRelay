@@ -29,6 +29,14 @@ _WORDS: tuple[tuple[str, frozenset[str], tuple[str, ...]], ...] = (
         ("眼", "瞳"),
     ),
     (
+        "cloth",
+        _set(
+            "cloth clothes shirt skirt dress glove gloves sleeve sleeves sock socks stocking stockings shoe "
+            "shoes boot boots hat cap ribbon bow belt coat jacket pants bag lace collar"
+        ),
+        ("衣", "裙", "裤", "袜", "鞋", "靴", "手套", "袖", "帽", "饰", "领", "腰带", "丝带", "蝴蝶结"),
+    ),
+    (
         "hair",
         _set("hair bangs fringe ponytail ahoge braid braids twintail"),
         ("发", "刘海", "辫"),
@@ -77,6 +85,21 @@ _BASE = {
     "Flat": 0.0,
     "Fill": 1.0,
 }
+# What only the Blender material does, and its neutral value. Kept in look.json, not in the MaterialX graph.
+EXTRAS = {
+    "Strand Detail": 0.0,
+    "Strand Scale": 40.0,
+    "Eye Shade": 0.0,
+    "Eye Glow": 0.0,
+    "Eye Height": 1.0,
+    "Clear": 0.0,
+    "Iridescence": 0.0,
+    "Iridescence Scale": 1.5,
+    "Scatter": 0.0,
+    "World Tint": 0.0,
+    "Metal Range": 0.0,
+}
+EXTRA_COLORS = {"Metal Color": (0.8, 0.5, 0.2), "World Color": (1.0, 1.0, 1.0)}
 PRESETS: dict[str, dict] = {
     "skin": _BASE
     | {"Shade Tint": (0.86, 0.6, 0.58, 1.0), "Softness": 0.05, "Edge Glow": 0.35, "Deep Shade": 0.12},
@@ -109,9 +132,22 @@ PRESETS: dict[str, dict] = {
 STYLES = ("cel", "pbr")
 _PBR = {"Softness": 0.12, "Specular": 0.0, "Reflection": 1.0, "Roughness": 0.5, "Contact": 0.8, "Rim": 0.1}
 _PBR_PARTS: dict[str, dict] = {
-    "skin": {"Softness": 0.16, "Edge Glow": 0.5, "Reflection": 0.6, "Roughness": 0.45},
-    "face": {"Softness": 0.1, "Edge Glow": 0.45, "Reflection": 0.3, "Contact": 0.0, "Rim": 0.0},
-    "hair": {"Hair Ring": 0.0, "Strand Shine": 0.8, "Reflection": 0.3, "Roughness": 0.4},
+    "skin": {"Softness": 0.16, "Edge Glow": 0.5, "Scatter": 0.2, "Reflection": 0.6, "Roughness": 0.45},
+    "face": {
+        "Softness": 0.1,
+        "Edge Glow": 0.45,
+        "Scatter": 0.12,
+        "Reflection": 0.3,
+        "Contact": 0.0,
+        "Rim": 0.0,
+    },
+    "hair": {
+        "Hair Ring": 0.0,
+        "Strand Shine": 0.8,
+        "Strand Detail": 0.5,
+        "Reflection": 0.3,
+        "Roughness": 0.4,
+    },
     "cloth": {"Sheen": 0.15},
     "metal": {"Roughness": 0.25, "Rim": 0.2, "Edge Light": 0.4},
     "eye": {"Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
@@ -125,6 +161,28 @@ def preset(part: str, style: str = "cel") -> dict:
 
 # These draw their own lines or sit flush on the face, where a hull would show as a dark blob.
 NO_OUTLINE = frozenset({"eye", "brow"})
+
+
+_IRIS = (_set("iris pupil eye eyes eyeball"), ("瞳", "虹膜", "眼珠"))
+_WHITE = (_set("sclera white"), ("眼白", "巩膜"))
+_CORNEA = (_set("cornea lens"), ("角膜",))
+_SHINE = (_set("shine highlight spark sparkle glint shadow lash lashes"), ("高光", "睫", "影"))
+
+
+def eye_layer(name: str) -> dict:
+    """What a layer of the eye does besides its colour, told from the name of its material."""
+    tokens = _tokens(name)
+
+    def named(words):
+        return bool(tokens & words[0] or any(c in name for c in words[1]))
+
+    if named(_CORNEA):
+        return {"Clear": 1.0}
+    if named(_SHINE):
+        return {}
+    if named(_WHITE):
+        return {"Eye Shade": 0.35}
+    return {"Eye Shade": 0.45, "Eye Glow": 0.5} if named(_IRIS) else {}
 
 
 def _tokens(name: str) -> set[str]:

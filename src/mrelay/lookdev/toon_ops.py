@@ -31,6 +31,9 @@ VIEW = "mrelay_npr_view"  # the scene's colour management was set by toon_color
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
 MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
+HEAD = "mrelay_npr_head"  # an empty that turns with this bone
+HEAD_BONES = ("head", "頭", "头", "j_bip_c_head", "bip001 head")
+RESTED = "mrelay_npr_rested"  # had the object its rest positions before toon_apply
 SHAPES = ("MESH", "CURVE", "SURFACE", "FONT", "META")
 LINE = {"taper": 0.7, "light": 0.35, "distance": 0.0}
 
@@ -216,7 +219,85 @@ def _hair_center(obj, head):
     return tuple(middle)
 
 
-def _outline_material(color):
+def _slot_box(obj, index):
+    """Lowest and highest corner of what a slot covers, in object space."""
+    points = [Vector(c) for c in obj.bound_box]
+    if obj.type == "MESH" and len(obj.material_slots) > 1:
+        mesh = obj.data
+        used = {v for p in mesh.polygons if p.material_index == index for v in p.vertices}
+        points = [mesh.vertices[v].co for v in used] or points
+    return Vector(map(min, zip(*points, strict=True))), Vector(map(max, zip(*points, strict=True)))
+
+
+def _head_bone(obj):
+    """The armature that moves an object and its head bone."""
+    for mod in obj.modifiers:
+        if mod.type == "ARMATURE" and mod.object:
+            named = [b.name for b in mod.object.data.bones if b.name.lower().split(".")[-1] in HEAD_BONES]
+            if named:
+                return mod.object, named[0]
+    return None
+
+
+def _follow_head(ctx, objects, rig=None, bone=None):
+    """Shading of face, hair and eyes turns with the head bone. Returns how many materials do."""
+    count = 0
+    for obj in objects:
+        found = (rig, bone) if rig else _head_bone(obj)
+        mats = [m for m in _materials(obj) if npr_node(m) and m[PART] in ("face", "hair", "eye", "brow")]
+        if not found or not mats:
+            continue
+        arm, name = found
+        # How the object stands in its armature: the bone's turn is counted from there.
+        stand = (arm.matrix_world.inverted() @ obj.matrix_world).to_quaternion()
+        mark = next(
+            (
+                c
+                for c in arm.children
+                if c.get(HEAD) == name and c.rotation_quaternion.rotation_difference(stand).angle < 1e-3
+            ),
+            None,
+        )
+        if mark is None:
+            mark = bpy.data.objects.new(f"MRelay 头部朝向 {arm.name}", None)
+            ctx.scene.collection.objects.link(mark)
+            mark[HEAD] = name
+            mark.hide_viewport = mark.hide_render = True
+            mark.parent, mark.parent_type, mark.parent_bone = arm, "BONE", name
+            hinge = arm.data.bones[name]
+            # A bone's children hang from its tail.
+            tail = hinge.matrix_local @ Matrix.Translation((0, hinge.length, 0))
+            mark.matrix_parent_inverse = tail.inverted()
+            mark.rotation_mode, mark.rotation_quaternion = "QUATERNION", stand
+        for mat in mats:
+            socket = npr_node(mat).inputs["Head Turn"]
+            socket.driver_remove("default_value")
+            for axis in range(3):
+                driver = socket.driver_add("default_value", axis).driver
+                driver.type = "AVERAGE"
+                var = driver.variables.new()
+                var.type = "TRANSFORMS"
+                var.targets[0].id = mark
+                var.targets[0].transform_type = f"ROT_{'XYZ'[axis]}"
+                var.targets[0].rotation_mode = "XYZ"
+                var.targets[0].transform_space = "WORLD_SPACE"
+            npr_node(mat).inputs["Head Follow"].default_value = 1.0
+            count += 1
+    return count
+
+
+def _head(ctx, v):
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    rig = ctx.scene.objects.get(v["armature"]) if v["armature"] else None
+    if v["armature"] and (rig is None or rig.type != "ARMATURE" or v["bone"] not in rig.data.bones):
+        raise ValueError(f"找不到骨架 {v['armature']} 或骨骼 {v['bone']}")
+    count = _follow_head(ctx, objects, rig, v["bone"])
+    if not count:
+        raise ValueError("没找到头部骨骼，请写 armature 和 bone；只对脸、头发、眼睛、眉毛有效")
+    return Result(True, f"{count} 个材质的明暗会跟着头转", {"materials": count})
+
+
+def _outline_material(color, local=False):
     mat = bpy.data.materials.new(OUTLINE)
     mat.use_backface_culling = True
     mat.use_transparent_shadow = True
@@ -225,6 +306,10 @@ def _outline_material(color):
     glow = tree.nodes.new("ShaderNodeEmission")
     glow.name = "color"
     glow.inputs["Color"].default_value = color
+    if local:
+        own = tree.nodes.new("ShaderNodeAttribute")
+        own.attribute_name = toon_nodes.LINE_ATTR
+        tree.links.new(own.outputs["Color"], glow.inputs["Color"])
     clear = tree.nodes.new("ShaderNodeBsdfTransparent")
     path = tree.nodes.new("ShaderNodeLightPath")
     mix = tree.nodes.new("ShaderNodeMixShader")
@@ -242,8 +327,68 @@ def _strip_outline(obj):
     if old is None:
         return
     obj.modifiers.remove(obj.modifiers[OUTLINE])
+    colors = obj.data.attributes.get(toon_nodes.LINE_ATTR)
+    if colors and obj.data.users == 1:
+        obj.data.attributes.remove(colors)
     if old["Material"] and not old["Material"].users:
         bpy.data.materials.remove(old["Material"])
+
+
+def _small_picture(image, size=256):
+    """The picture as linear colours of this file, shrunk so that one stray pixel does not colour a line."""
+    small = image.copy()
+    try:
+        small.scale(size, size)
+        pixels = np.empty(size * size * small.channels, np.float32)
+        small.pixels.foreach_get(pixels)
+    finally:
+        bpy.data.images.remove(small)
+    rgb = pixels.reshape(size, size, -1)[..., :3]
+    if image.colorspace_settings.name == "sRGB" and not image.is_float:
+        rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        rgb = rgb @ np.linalg.inv(_to_rec709()).T
+    return rgb
+
+
+def _paint_lines(obj):
+    """Colours the line like what it goes round, dark rose round pink hair. False without a picture."""
+    mesh = obj.data
+    if obj.type != "MESH" or not mesh.uv_layers.active or not mesh.polygons:
+        return False
+    cores = [npr_node(m) for m in _materials(obj)]
+    nodes = [_image_node(c.inputs["Base Color"]) if c else None for c in cores]
+    if not any(nodes):
+        return False
+    corner, uv = np.empty(len(mesh.loops), int), np.empty(len(mesh.loops) * 2, np.float32)
+    mesh.loops.foreach_get("vertex_index", corner)
+    mesh.uv_layers.active.uv.foreach_get("vector", uv)
+    slot, total = np.empty(len(mesh.polygons), int), np.empty(len(mesh.polygons), int)
+    mesh.polygons.foreach_get("material_index", slot)
+    mesh.polygons.foreach_get("loop_total", total)
+    slot, uv = np.repeat(slot, total), uv.reshape(-1, 2)
+    colors = np.zeros((len(corner), 3))
+    pictures = {}
+    for index, (core, node) in enumerate(zip(cores, nodes, strict=True)):
+        mine = slot == index
+        if node and node.image.size[0]:
+            if node.image not in pictures:
+                pictures[node.image] = _small_picture(node.image)
+            picture = pictures[node.image]
+            size = len(picture)
+            at = (np.nan_to_num(uv[mine] % 1.0) * size).astype(int).clip(0, size - 1)
+            colors[mine] = picture[at[:, 1], at[:, 0]]
+        elif core:
+            colors[mine] = tuple(core.inputs["Base Color"].default_value)[:3]
+    points = np.zeros((len(mesh.vertices), 4))
+    np.add.at(points, corner, np.c_[colors, np.ones(len(corner))])
+    rgb = points[:, :3] / np.maximum(points[:, 3:], 1)
+    rgb = 0.14 * rgb * rgb / np.maximum(rgb.max(axis=1, keepdims=True), 1e-4)  # darker and stronger in hue
+    old = mesh.attributes.get(toon_nodes.LINE_ATTR)
+    if old:
+        mesh.attributes.remove(old)
+    layer = mesh.attributes.new(toon_nodes.LINE_ATTR, "FLOAT_COLOR", "POINT")
+    layer.data.foreach_set("color", np.c_[rgb, np.ones(len(rgb))].astype(np.float32).ravel())
+    return True
 
 
 def _scale(obj):
@@ -261,6 +406,7 @@ def _outline_width(scene, objects, share):
 
 def _add_outline(scene, obj, width, color=None, **style):
     """style: taper, light and distance; `reference` is the camera distance the width is meant for."""
+    local = color is None and _paint_lines(obj)
     if color is None:
         core = next(filter(None, map(npr_node, _materials(obj))))
         base = core.inputs["Base Color"]
@@ -275,7 +421,7 @@ def _add_outline(scene, obj, width, color=None, **style):
         obj,
         toon_nodes.outline_group(),
         Length=width / _scale(obj),
-        Material=_outline_material(color),
+        Material=_outline_material(color, local),
         Sun=bpy.data.objects.get(SUN),
         Taper=style["taper"],
         Light=style["light"],
@@ -462,7 +608,7 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
     """Puts the toon material on one slot. Returns the name of a source whose base colour was unreadable."""
     current, unread = obj.material_slots[index].material, None
     # A head centre belongs to one object, so faces and hair do not share.
-    key = (current, part, obj if part in ("face", "hair") else None)
+    key = (current, part, obj if part in ("face", "hair", "eye") else None)
     if key not in made:
         if npr_node(current):
             made[key] = (
@@ -472,6 +618,8 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
             made[key], known = _convert(current, part)
             unread = None if known else current.name
     mat = made[key]
+    source = mat.get(SOURCE)
+    source = f"{source.name if source else ''} {obj.name if len(obj.material_slots) == 1 else ''}"
     _preset(mat, part, style)
     core = npr_node(mat)
     core.inputs["Rim Reach"].default_value = height * 0.003
@@ -480,8 +628,20 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
         npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
     elif part == "hair":
         npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
+    elif part == "eye":
+        for name, value in toon.eye_layer(source).items():
+            core.inputs[name].default_value = value
+        low, high = _slot_box(obj, index)
+        core.inputs["Head Center"].default_value = (low + high) / 2
+        core.inputs["Eye Height"].default_value = max(high.z - low.z, 0.0001)
     _show(obj, index, mat)
     return unread
+
+
+def _keep_rest(obj):
+    if RESTED not in obj:
+        obj[RESTED] = obj.add_rest_position_attribute
+        obj.add_rest_position_attribute = True
 
 
 def _apply(ctx, v):
@@ -497,6 +657,7 @@ def _apply(ctx, v):
     report, guessed, unknown, plain = {}, [], [], []
     for obj in objects:
         _strip_outline(obj)
+        _keep_rest(obj)
         if not obj.data.materials:
             obj.data.materials.append(None)
         parts = report[obj.name] = []
@@ -514,6 +675,7 @@ def _apply(ctx, v):
                 _add_outline(ctx.scene, obj, width, color)
             else:
                 plain.append(obj.name)
+    _follow_head(ctx, objects)
     message = f"{len(objects)} 个物体已换成卡通材质"
     if guessed:
         message += f"；名字看不出部位、按布料处理：{'、'.join(guessed[:8])}"
@@ -587,6 +749,78 @@ def _feed_map(mat, name, image):
             tree.links.new(place.outputs["Vector"], node.inputs["Vector"])
         tree.links.new(node.outputs["Color"], socket)
     node.image = image
+
+
+def _metal(ctx, v):
+    """Metal by colour: gold and cloth painted on one picture."""
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    color = _hex(v["color"])
+    mats = _own_materials(objects, lambda c: True)
+    for mat in mats:
+        _upgrade(mat.node_tree, npr_node(mat))
+        core = npr_node(mat)
+        core.inputs["Metal Color"].default_value = color
+        core.inputs["Metal Range"].default_value = v["range"]
+    return Result(True, f"{len(mats)} 个材质里接近 {v['color']} 的地方按金属渲染", {"materials": len(mats)})
+
+
+def _world_light(scene):
+    """The colour the World gives a white surface, its brightest part 1. Rendered, so any nodes will do."""
+    from tempfile import TemporaryDirectory
+
+    shot = bpy.data.scenes.new("world")
+    ball = bpy.data.meshes.new("world")
+    ball.from_pydata([(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)], [], [(0, 1, 2, 3)])
+    white = bpy.data.materials.new("world")
+    white.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (1, 1, 1, 1)
+    white.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.0
+    ball.materials.append(white)
+    eye = bpy.data.cameras.new("world")
+    eye.type, eye.ortho_scale = "ORTHO", 1.0
+    made = [bpy.data.objects.new("world", ball), bpy.data.objects.new("world", eye)]
+    image = None
+    try:
+        for obj in made:
+            shot.collection.objects.link(obj)
+        made[1].location, made[1].rotation_euler = (0, -3, 0), (np.pi / 2, 0, 0)
+        shot.camera, shot.world, shot.render.engine = made[1], scene.world, "BLENDER_EEVEE"
+        shot.render.resolution_x = shot.render.resolution_y = 8
+        shot.render.image_settings.file_format = "OPEN_EXR"
+        with TemporaryDirectory() as folder:
+            shot.render.filepath = str(Path(folder) / "world.exr")
+            bpy.ops.render.render(write_still=True, scene=shot.name)
+            image = bpy.data.images.load(shot.render.filepath)
+            color = np.array(image.pixels[:]).reshape(-1, image.channels)[:, :3].mean(axis=0)
+    finally:
+        bpy.data.scenes.remove(shot)
+        for obj in made:
+            bpy.data.objects.remove(obj)
+        for store, item in ((bpy.data.meshes, ball), (bpy.data.cameras, eye), (bpy.data.materials, white)):
+            store.remove(item)
+        if image:
+            bpy.data.images.remove(image)
+    return (*(color / max(color.max(), 1e-6)), 1.0) if color.max() > 1e-6 else (1.0, 1.0, 1.0, 1.0)
+
+
+def _ambient(ctx, v):
+    objects = (
+        _npr_objects(ctx, v["objects"], SHAPES) if v["objects"].strip() else _all_toon(ctx.scene, SHAPES)
+    )
+    if ctx.scene.world is None:
+        raise ValueError("场景没有 World，没有环境色可以跟随")
+    color = _world_light(ctx.scene)
+    mats = _own_materials(objects, lambda c: True)
+    for mat in mats:
+        _upgrade(mat.node_tree, npr_node(mat))
+        core = npr_node(mat)
+        core.inputs["World Color"].default_value = color
+        # Skin that takes on the surroundings looks ill.
+        core.inputs["World Tint"].default_value = v["amount"] * (
+            0.35 if mat[PART] in ("skin", "face") else 1.0
+        )
+    return Result(
+        True, f"{len(mats)} 个材质的暗部跟随环境色", {"materials": len(mats), "color": list(color)[:3]}
+    )
 
 
 def _maps(ctx, v):
@@ -832,7 +1066,16 @@ def _export_material(mat, name, folder, images, lost):
     if bsdf:
         for target, socket in (("base_metalness", "Metallic"), ("specular_roughness", "Roughness")):
             pbr[target] = bsdf.inputs[socket].default_value
-    return {"name": name, "values": values, "textures": textures, "pbr": pbr, "procedural": procedural}
+    extra = {n: core.inputs[n].default_value for n in toon.EXTRAS}
+    extra |= {n: tuple(core.inputs[n].default_value)[:3] for n in toon.EXTRA_COLORS}
+    return {
+        "name": name,
+        "values": values,
+        "textures": textures,
+        "pbr": pbr,
+        "procedural": procedural,
+        "extra": extra,
+    }
 
 
 def _export(ctx, v):
@@ -867,6 +1110,7 @@ def _export(ctx, v):
             entry["outline"] = {
                 "width": hull["Length"] * _scale(obj),
                 "color": list(hull["Material"].node_tree.nodes["color"].inputs["Color"].default_value),
+                "local": hull["Material"].node_tree.nodes["color"].inputs["Color"].is_linked,
                 "taper": hull["Taper"],
                 "light": hull["Light"],
                 "distance": hull["Distance"],
@@ -908,6 +1152,7 @@ def _export(ctx, v):
         "view": scene.view_settings.view_transform,
         "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
         "lines": json.loads(line[toon_lines.OWN]) if line else None,
+        "extra": {m["name"]: m["extra"] for m in materials},
         "procedural": {k: sockets for k, sockets in procedural.items() if sockets},
         "objects": listed,
     }
@@ -934,6 +1179,22 @@ def _export(ctx, v):
     ):
         inside(folder / name, root).write_text(text, encoding="utf-8")
     message = f"已导出 {len(materials)} 个材质到 {folder}"
+    shown = [
+        n
+        for n in (
+            "Strand Detail",
+            "Eye Shade",
+            "Eye Glow",
+            "Clear",
+            "Iridescence",
+            "Scatter",
+            "World Tint",
+            "Metal Range",
+        )
+        if any(m["extra"][n] > 0 for m in materials)
+    ]
+    if shown:
+        message += f"；这些效果只在 Blender 里有，MaterialX 里没有：{'、'.join(shown)}"
     if split:
         message += (
             "；这些物体用了多个材质，MaterialX 里按“/物体/材质”分面，"
@@ -1058,6 +1319,10 @@ def _match_space(settings, surfaces, todo):
     for surface in surfaces.values():
         for name in toon_mtlx.COLORS:
             surface["values"][name] = moved(surface["values"][name])
+    for values in settings.get("extra", {}).values():
+        for name in toon.EXTRA_COLORS:
+            if name in values:
+                values[name] = moved(values[name])
     for entry in todo.values():
         if entry.get("outline"):
             entry["outline"]["color"] = moved(entry["outline"]["color"])
@@ -1078,6 +1343,11 @@ def _read_look(path, scene):
         _check_scene(settings)
         surfaces = toon_mtlx.parse(inside(folder / settings["materials"], folder).read_text(encoding="utf-8"))
         _check_surfaces(surfaces, folder)
+        for values in settings.get("extra", {}).values():
+            for name in values:
+                if name not in toon.EXTRAS and name not in toon.EXTRA_COLORS:
+                    raise ValueError(f"不认识的参数 {name}")
+                _numbers(values, name, 3 if name in toon.EXTRA_COLORS else 1)
         for name, entry in settings["objects"].items():
             for slot in entry["slots"]:
                 index = slot["index"]
@@ -1113,7 +1383,7 @@ def _restore_light(ctx, light, background):
         back.inputs["Color"].default_value = background
 
 
-def _restore_material(current, slot, surface, procedural, folder):
+def _restore_material(current, slot, surface, procedural, extra, folder):
     if npr_node(current):  # nodes added to it since are kept, and so is the way back to the original
         mat = current.copy()
         mat[PART] = slot["part"]
@@ -1125,6 +1395,8 @@ def _restore_material(current, slot, surface, procedural, folder):
     for name, value in surface["values"].items():
         socket = core.inputs[name]
         socket.default_value = (*value, 1.0) if socket.type == "RGBA" else value
+    for name, value in extra.items():
+        core.inputs[name].default_value = (*value, 1.0) if name in toon.EXTRA_COLORS else value
     _load_textures(mat, surface["textures"], procedural, folder)
     _load_maps(mat, surface["textures"], folder)
     return mat
@@ -1137,7 +1409,8 @@ def _restore_extras(scene, obj, entry):
             obj.modifiers.remove(obj.modifiers[name])
     if outline:
         style = {k: outline[k] for k in (*LINE, "reference")}
-        _add_outline(scene, obj, outline["width"], outline["color"], **style)
+        color = None if outline.get("local") else outline["color"]
+        _add_outline(scene, obj, outline["width"], color, **style)
     if through:
         face = scene.objects.get(through["face"]) if through["face"] else None
         length = through["distance"] / _scale(obj)
@@ -1153,9 +1426,10 @@ def _import(ctx, v):
     settings, surfaces, todo, missing = _read_look(path, ctx.scene)
     _restore_light(ctx, settings["light"], settings["background"])
     toon_nodes.core_group()
-    made = {}
+    made, extra = {}, settings.get("extra", {})
     for obj, entry in todo.items():
         _strip_outline(obj)
+        _keep_rest(obj)
         for slot in entry["slots"]:
             index, name = slot["index"], slot["material"]
             while len(obj.material_slots) <= index:
@@ -1164,9 +1438,12 @@ def _import(ctx, v):
             key = (name, target.material)  # each original must find its own way back
             if key not in made:
                 own = settings.get("procedural", {}).get(name, [])
-                made[key] = _restore_material(target.material, slot, surfaces[name], own, path.parent)
+                made[key] = _restore_material(
+                    target.material, slot, surfaces[name], own, extra.get(name, {}), path.parent
+                )
             _show(obj, index, made[key])
         _restore_extras(ctx.scene, obj, entry)
+    _follow_head(ctx, todo)
     if settings["post"]:
         _post(ctx, settings["post"])
     else:
@@ -1194,6 +1471,9 @@ def _remove(ctx, v):
     count = 0
     for obj in objects:
         _strip_outline(obj)
+        if RESTED in obj:
+            obj.add_rest_position_attribute = bool(obj[RESTED])
+            del obj[RESTED]
         for name in (toon_nodes.THROUGH, toon_nodes.FUR):
             mod = obj.modifiers.get(name)
             if mod is not None:
@@ -1205,6 +1485,8 @@ def _remove(ctx, v):
     if everything:
         toon_lines.remove(scene)
         _drop_post(scene)
+        for mark in [o for o in scene.objects if HEAD in o]:
+            bpy.data.objects.remove(mark)
         saved = scene.get(SAVED)
         if saved is not None:
             world = scene.world
@@ -1328,7 +1610,7 @@ for _op in (
                 min=0.0,
                 max=100.0,
             ),
-            Param("outline_color", "str", "描边颜色 #RRGGBB；留空按底色压暗", default=""),
+            Param("outline_color", "str", "描边颜色 #RRGGBB；留空跟着各处贴图的颜色压暗", default=""),
         ),
         run=_apply,
     ),
@@ -1346,7 +1628,7 @@ for _op in (
         params=(
             OBJECTS,
             Param("width", "float", "宽度，占角色总高的千分比；0 为去掉", default=2.0, min=0.0, max=100.0),
-            Param("color", "str", "颜色 #RRGGBB；留空按底色压暗", default=""),
+            Param("color", "str", "颜色 #RRGGBB；留空跟着各处贴图的颜色压暗", default=""),
             Param("taper", "float", "发梢、指尖等薄处收细的程度", default=LINE["taper"], min=0.0, max=1.0),
             Param("light", "float", "受光面变细、背光面变粗的程度", default=LINE["light"], min=0.0, max=1.0),
             Param(
@@ -1458,6 +1740,40 @@ for _op in (
             Param("strength", "float", "强度", default=1.0, min=0.0, max=1.0),
         ),
         run=_maps,
+    ),
+    Operation(
+        id="lookdev.toon_metal",
+        label="按颜色认金属",
+        description="一张贴图里又有布又有金时，点选金属的颜色，接近它的地方按金属渲染",
+        params=(
+            OBJECTS,
+            Param("color", "str", "金属的颜色 #RRGGBB，从贴图上取", default="#E0B060"),
+            Param("range", "float", "认多宽；0 为关掉", default=0.25, min=0.0, max=1.0),
+        ),
+        run=_metal,
+    ),
+    Operation(
+        id="lookdev.toon_ambient",
+        label="暗部跟随环境色",
+        description="按场景 World 的颜色给卡通材质的暗部染色，支持任何 World 节点和 HDRI；皮肤和脸只跟一点。"
+        "换了 World 要重跑",
+        params=(
+            Param("objects", "str", "物体名，逗号分隔；留空为全部卡通材质的物体", default=""),
+            Param("amount", "float", "跟随多少；0 为不跟", default=0.5, min=0.0, max=1.0),
+        ),
+        run=_ambient,
+    ),
+    Operation(
+        id="lookdev.toon_head",
+        label="明暗跟着头转",
+        description="脸、头发、眼睛的明暗跟随头部骨骼转动。"
+        "toon_apply 会自动找名叫 head、头 的骨骼，找不到时在这里指定",
+        params=(
+            OBJECTS,
+            Param("armature", "str", "骨架物体名；留空自动找", default=""),
+            Param("bone", "str", "头部骨骼名", default=""),
+        ),
+        run=_head,
     ),
     Operation(
         id="lookdev.toon_color",

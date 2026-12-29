@@ -9,6 +9,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 import pytest
+from mathutils import Matrix
 
 from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import toon, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_ops
@@ -378,8 +379,10 @@ def test_export_and_import_restore_the_look(enabled):
         settings = json.loads((f / "look.json").read_text("utf-8"))
         for entry in settings["objects"].values():
             for slot in entry["slots"]:  # names count up, what they hold must not change
-                surface = surfaces[slot.pop("material")]
-                slot |= {"values": surface["values"], "textures": sorted(surface["textures"])}
+                name = slot.pop("material")
+                slot |= {"values": surfaces[name]["values"], "textures": sorted(surfaces[name]["textures"])}
+                slot["extra"] = settings["extra"][name]
+        del settings["extra"]
         looks.append(settings)
     assert _differences(*looks) == []
 
@@ -669,6 +672,147 @@ def test_outline_skips_eyes_and_export_names_split_meshes(enabled):
     assert len(set(places)) == 3 and "/Eye" in places
 
 
+def _core(obj):
+    return toon_ops.npr_node(obj.material_slots[0].material)
+
+
+def _textured(obj, file):
+    mat = obj.data.materials[0]
+    node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    node.image = bpy.data.images.load(file)
+    mat.node_tree.links.new(
+        node.outputs["Color"], mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"]
+    )
+    layer = obj.data.uv_layers.active.data
+    for loop in obj.data.loops:  # seen from the front: u from left to right
+        layer[loop.index].uv = (obj.data.vertices[loop.vertex_index].co.x / 2.02 + 0.5, 0.5)
+
+
+def test_metal_is_found_by_colour_on_a_shared_picture(enabled, tmp_path):
+    coat = _ball("Coat")
+    _camera()
+    gold, cloth = (0.88, 0.69, 0.38), (0.2, 0.25, 0.7)
+    _textured(
+        coat,
+        _picture(
+            tmp_path / "a.png",
+            lambda u, v: [np.where(u > 0.5, g, c) for g, c in zip(gold, cloth, strict=True)],
+        ),
+    )
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    _core(coat).inputs["Reflection"].default_value = 0.0
+    before = _render(tmp_path / "b.exr", 64)
+    _run("lookdev.toon_metal", objects="Coat", color="#E0B060")
+    change = np.abs(_render(tmp_path / "c.exr", 64) - before).max(axis=2)
+    assert change[20:44, 38:56].mean() > 0.05 and change[20:44, 8:26].max() < 0.01
+
+
+def test_line_takes_the_colour_of_the_picture_under_it(enabled, tmp_path):
+    coat = _ball("Coat")
+    _camera()
+    _textured(coat, _picture(tmp_path / "a.png", lambda u, v: (1.0 * (u > 0.5), 0 * u, 1.0 * (u <= 0.5))))
+    _run("lookdev.toon_apply", objects="Coat", outline=80.0)
+    pixels = _render(tmp_path / "b.exr", 96)
+    at = np.argwhere(np.abs(pixels[48, :, :3] - pixels[0, 0, :3]).max(axis=1) > 0.05).ravel()
+    left, right = pixels[48, at[2]], pixels[48, at[-3]]
+    assert left[2] > 3 * left[0] and right[0] > 3 * right[2]
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    assert toon_nodes.LINE_ATTR not in coat.data.attributes
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert toon_nodes.LINE_ATTR in coat.data.attributes
+    _run("lookdev.toon_outline", objects="Coat", color="#00FF00")
+    assert toon_nodes.LINE_ATTR not in coat.data.attributes
+
+
+def test_shade_follows_the_world(enabled):
+    coat, skin = _ball("Coat"), _ball("Skin")
+    _run("lookdev.toon_apply", objects="Coat,Skin", outline=0.0)
+    world = bpy.context.scene.world
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.1, 0.4, 0.2, 1)
+    count = len(bpy.data.scenes), len(bpy.data.objects), len(bpy.data.materials)
+    _run("lookdev.toon_ambient", amount=1.0)
+    assert tuple(_core(coat).inputs["World Color"].default_value)[:3] == pytest.approx(
+        (0.25, 1, 0.5), abs=0.02
+    )
+    assert _core(coat).inputs["World Tint"].default_value > _core(skin).inputs["World Tint"].default_value > 0
+    assert count == (len(bpy.data.scenes), len(bpy.data.objects), len(bpy.data.materials))
+
+
+def test_clear_layer_does_not_hide_the_iris(enabled, tmp_path):
+    iris, cornea = _ball("Iris", color=(0.1, 0.2, 0.8, 1)), _ball("Cornea", color=(0.4, 0.4, 0.4, 1))
+    cornea.scale = (1.02, 1.02, 1.02)
+    for obj in (iris, cornea):
+        obj.data.materials[0].name = obj.name
+    _camera()
+    _run("lookdev.toon_apply", objects="Iris,Cornea", part="eye", outline=0.0)
+    cornea.hide_render = True
+    alone = _render(tmp_path / "a.exr", 64)[32, 32]
+    cornea.hide_render = False
+    both = _render(tmp_path / "b.exr", 64)[32, 32]
+    assert _core(cornea).inputs["Clear"].default_value == 1.0
+    assert both[2] >= alone[2] - 0.01 and both[2] > 1.5 * both[0]
+
+
+def _rigged(obj):
+    arm = bpy.data.objects.new("Rig", bpy.data.armatures.new("Rig"))
+    bpy.context.scene.collection.objects.link(arm)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    bone = arm.data.edit_bones.new("Head")
+    bone.head, bone.tail = (0, 0, -1), (0, 0.3, 1)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    obj.vertex_groups.new(name="Head").add(range(len(obj.data.vertices)), 1.0, "REPLACE")
+    mod = obj.modifiers.new("Rig", "ARMATURE")
+    mod.object = arm
+    obj.parent = arm
+    return arm
+
+
+def test_face_shading_and_patterns_turn_with_the_head_bone(enabled, tmp_path):
+    face = _ball("Face")
+    arm = _rigged(face)
+    _camera()
+    _run("lookdev.toon_apply", objects="Face", part="face", outline=0.0)
+    core = _core(face)
+    core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 1.0, 6.0
+    core.inputs["Reflection"].default_value = 0.0
+    assert core.inputs["Head Follow"].default_value == 1.0
+    still = _render(tmp_path / "a.exr", 64)
+    # Turning the character and turning its head bone by as much must look the same.
+    bone = arm.pose.bones["Head"]
+    turn = math.radians(50)
+    arm.rotation_euler.z = turn
+    whole = _render(tmp_path / "b.exr", 64)
+    arm.rotation_euler.z = 0.0
+    bpy.context.view_layer.update()
+    pivot = bone.matrix.copy()
+    spin = Matrix.Translation(pivot.translation) @ Matrix.Rotation(turn, 4, "Z")
+    bone.matrix = spin @ Matrix.Translation(-pivot.translation) @ pivot
+    bpy.context.view_layer.update()
+    head = _render(tmp_path / "c.exr", 64)
+    assert np.quantile(np.abs(head - whole), 0.99) < 0.02
+    assert np.abs(head - still).max() > 0.05
+    _run("lookdev.toon_remove")
+    assert not [o for o in bpy.data.objects if toon_ops.HEAD in o]
+    assert not face.add_rest_position_attribute
+
+
+def test_blender_only_effects_come_back(enabled):
+    hair = _ball("Hair")
+    _run("lookdev.toon_apply", objects="Hair", style="pbr")
+    _core(hair).inputs["Iridescence"].default_value = 0.4
+    _core(hair).inputs["Metal Color"].default_value = (0.1, 0.2, 0.3, 1)
+    result = _run("lookdev.toon_export")
+    assert "Iridescence" in result.message
+    _run("lookdev.toon_remove")
+    _run("lookdev.toon_import", file=str(Path(result.outputs["folder"]) / "look.json"))
+    core = _core(hair)
+    assert core.inputs["Iridescence"].default_value == pytest.approx(0.4)
+    assert core.inputs["Strand Detail"].default_value == pytest.approx(0.5)
+    assert tuple(core.inputs["Metal Color"].default_value)[:3] == pytest.approx((0.1, 0.2, 0.3))
+
+
 def _picture(path, function, size=64):
     """A picture whose pixel at (u, v) is function(u, v)."""
     at = (np.arange(size) + 0.5) / size
@@ -824,6 +968,9 @@ def test_unreal_source_compiles():
     assert result == 0, said
 
 
+EXTRA_OFF = [name for name in toon.EXTRAS if name != "Eye Height"]
+
+
 def _differences(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]
@@ -903,7 +1050,7 @@ def test_materialx_graph_matches_the_render(enabled, tmp_path, part, style):
     _run("lookdev.toon_light", azimuth=0.7, elevation=0.6, color="#FFD0A0")
     core = toon_ops.npr_node(ball.data.materials[0])
     core.inputs["Hair Ring"].default_value = 0.0  # its noise differs between the two by nature
-    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection", "Edge Light"):
+    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection", "Edge Light", *EXTRA_OFF):
         core.inputs[name].default_value = 0.0  # the host's to supply
     core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 0.8, 2.0
     core.inputs["Head Center"].default_value = (0, 0, 0)

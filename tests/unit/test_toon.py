@@ -13,7 +13,7 @@ from mrelay.lookdev import toon, toon_mtlx
         (("Doll.Head",), "face"),
         (("左眼睫毛",), "brow"),
         (("刘海",), "hair"),
-        (("BrownCoat",), None),
+        (("BrownCoat",), "cloth"),
         (("Cube", "Skin.001"), "skin"),
     ],
 )
@@ -21,8 +21,30 @@ def test_part_from_names(names, part):
     assert toon.detect_part(*names) == part
 
 
+@pytest.mark.parametrize(
+    "names, part",
+    [
+        (("阿芙.手套袖口", "Body01_A"), "cloth"),
+        (("阿芙.头饰", "Hat01"), "cloth"),
+        (("阿芙.丝袜", "Body01"), "cloth"),
+        (("Hair_Ribbon",), "cloth"),
+        (("阿芙.身体", "Skin01"), "skin"),
+        (("手",), "skin"),
+        (("金属扣",), "metal"),
+    ],
+)
+def test_clothes_are_not_taken_for_the_body_under_them(names, part):
+    assert toon.detect_part(*names) == part
+
+
+def test_eye_layers_are_told_apart():
+    assert toon.eye_layer("afu.Cornea01_A") == {"Clear": 1.0}
+    assert "Eye Glow" in toon.eye_layer("afu.Pupil01_A") and "Eye Glow" not in toon.eye_layer("Sclera")
+    assert toon.eye_layer("eye shine") == {} == toon.eye_layer("LashShadow")
+
+
 def test_presets_set_only_known_sockets():
-    known = {*toon_mtlx.COLORS, *toon_mtlx.FLOATS}
+    known = {*toon_mtlx.COLORS, *toon_mtlx.FLOATS, *toon.EXTRAS}
     assert set(toon.PRESETS) == set(toon.PARTS)
     assert all(set(toon.preset(p, s)) <= known for p in toon.PARTS for s in toon.STYLES)
 

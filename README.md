@@ -41,9 +41,9 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 ## 卡通渲染
 
-`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
+`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、按颜色认金属、暗部跟随环境色、明暗跟头骨转、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
 
-效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122），供研究学习；节点和参数自己写，不含它的着色器、贴图和游戏素材。
+效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122）和 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明，供研究学习；节点和参数自己写，不含它的着色器、贴图和游戏素材。
 
 ## 联网与数据
 
