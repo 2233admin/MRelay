@@ -1,51 +1,61 @@
 # KKS 资产转到 Blender
 
-查证日期 2026-12-29。写的是路线、缺的文件和着色能力缺口。转换代码还没写，要先拿到真实文件。
+`.zipmod` 场景包可以转成带 MRelay 卡通材质的 `.blend`，不需要装游戏。已用总桩办公室（`EndField.Map.Dg005Office` v1.3.0）跑通：1239 个物体，189 个材质，14 盏灯。
 
-## 帖子是什么
-[free KKS scene](https://www.patreon.com/HongShanSoftware/posts/free-kks-scene-178968830) 没能打开：Claude 的浏览器不能访问 patreon.com。
-内容是从 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122）的说明推出来的，它直接链接了这个帖子：
+## 怎么用
+两步，中间是一个文件夹。换材质、调参数只要重跑第二步。
 
-- “可选场景 MOD：总桩办公室与雪祀木屋”，免费下载。
-- 两个场景包自包含，不用另装场景着色器。
-- 同作者的角色着色器另外发布：主包 `Talos_EndFieldStudio_v2.0.0.zip`（5,485,087 字节，GitHub Release），贴图包约 840 MB（Google Drive）。
+```bash
+# 1. 拆包：普通 Python，装 unitypy、numpy、pillow。约 40 秒
+python tools/unity_unpack.py 办公室.zipmod 输出文件夹 --mood scene_dg005.json:hall
 
-帖子的文件名、大小、条款和署名要求都还没看到。TalosShader 自己的声明是“仅供学习使用”，仓库没有许可证文件，所以它的代码、着色器和贴图都不进本仓库。
+# 2. 搭建：Blender 5.3。约 15 秒，每张图另加几秒
+blender -b --python tools/unity_build.py -- 输出文件夹 --save 办公室.blend --shot hall 26,-2,5 0,0,5
+```
 
-## 三条路线
+- `--mood` 可省。它是 Talos 主包 zip 里的天气数值，不给就用默认的天光。
+- `--look plain` 出一版原理化材质：同样的贴图、灯和烘焙光，用来和卡通版并排比。
+- `--shot 名字 相机 目标` 可以写多次，图存到 `输出文件夹/shots`，已套用场景自带的调色表。在视口里看到的是没调色的颜色。
+- 换成自己的图：改输出文件夹里的 `pack.json` 和贴图，重跑第二步。
+- `.blend` 里的贴图是链接，不要单独挪走 `textures`。
 
-| 资产 | 文件 | 怎么读 | 要不要游戏 |
-|---|---|---|---|
-| 场景、道具模组 | `.zipmod`（就是 zip）里的 `manifest.xml` 和 `abdata/**/*.unity3d` | UnityPy 直接读网格、层级、材质参数、贴图、灯 | 自包含的包不要；引用了游戏公共资源的包要游戏的 `abdata` |
-| 角色卡 | 带数据的 PNG。卡里只有编号、颜色和滑杆，没有网格 | 游戏里装 KKBP 导出器，得到一个文件夹（`.glb`、`materials.json`、贴图） | 要，还要卡片用到的所有模组 |
-| 工作室场景卡 | 带数据的 PNG。只记录摆放和引用 | KK2Blender 在 CharaStudio 里导出 | 要，还要引用的全部模组 |
+别人的模型、贴图和拆出来的文件只放在 `.tmp` 下，不进仓库。Talos 的声明是“仅供学习使用”，包里写着素材取自游戏数据。Patreon 帖子的条款还没看到，对外使用前要先确认。
 
-帖子若如说明所写是场景包，走第一条，不需要安装游戏。
+## 转了什么
 
-## 现成工具
+| 内容 | 怎么转 |
+|---|---|
+| 网格、摆放 | 位置、法线、两套 UV、顶点色、多材质槽、共用网格都保留。坐标 `(x, y, z)` 变 `(−x, −z, y)`，三角面反序 |
+| 不透明材质 | `lookdev.toon_apply`（布料、pbr）加 `lookdev.toon_pack` |
+| 玻璃 | 原理化材质，透明度取底色贴图的 alpha。没做折射 |
+| 特效（光柱、全息、光树） | 按原着色器公式接节点：遮罩、叠加、溶解、菲涅尔、近处淡出、极坐标和屏幕坐标取图。停在第 0 秒 |
+| 灯 | 场景没有 Unity 灯，灯写在一张 16×14 的数值图里。转成点光和聚光，灯管用 3 个点光串起来；每盏灯的影响范围盒用灯光链接实现 |
+| 烘焙光 | 三张立体图（一阶球谐，86×57×56）接成节点组 `MRelay Baked Light`，按位置和法线取光，作为暗部 |
+| 天空 | 天光、云、远山合成一张全景图 |
+| 调色 | 1024×32 的表，出图时套用 |
 
-| 工具 | 许可 | 用法 |
-|---|---|---|
-| [UnityPy](https://github.com/K0lb3/UnityPy) 1.25.4 | MIT | 读 `.unity3d`，有 Python 3.13 的 Windows 包 |
-| [kkbp-maps](https://github.com/kkbp-dev/kkbp-maps) | MIT | 从游戏目录建地图资产库，支持 KK 和 KKS。读模组里的地图还在它的计划里（第 9 阶段），不能直接用；坐标换算和材质读法可参考 |
-| [kkbp](https://github.com/kkbp-dev/kkbp) | MIT | 角色导出器和导入器，支持 KKS 和 Blender 5.2 以上。旧地址 FlailingFog/KK-Blender-Porter-Pack 已失效 |
-| [KK2Blender](https://github.com/Juwan-Hwang/KK2Blender) | MIT | 工作室场景导出。说明里写着还没在游戏里跑过 |
-| [KKShadersPlus](https://github.com/xukmi/KKShadersPlus) | MIT | KK 着色器的可读源码 |
-| [KoikatuCharaLoader](https://github.com/great-majority/KoikatuCharaLoader) | GitHub 没识别出许可 | 读卡片数据。确认许可前只参考，不引入 |
+没有转，工具会报出来的：带骨骼的网格只转静止形状；引用包外的资源会列出文件名。办公室包里有 4 个这样的物体，是装着色器的占位方块，不影响画面。
 
-## 要做的转换
-两步分开，中间留一个文件夹，换了材质可以只重跑第二步。
+没有转，也还没做的：体积雾、反射探针（用 Blender 的光线追踪代替）、烘焙的灯光可见度（用实时阴影代替）、视差发光、贴图动画、51 个材质的扰动、8 个材质的高度裁切。
 
-1. 拆包（普通 Python）：解开 `.zipmod`，用 UnityPy 读网格、层级、骨骼、权重、UV、材质参数和贴图，坐标换到 Blender（右手、Z 向上、米），写出网格、贴图、`scene.json` 和 `pack.json`。
-2. 进 Blender 5.3：建物体和层级，先 `lookdev.toon_apply`，再 `lookdev.toon_pack`。
+### 参数对应：EndField/SceneLit
 
-要留意的地方：
-- Unity 是左手坐标，镜像后三角面的顺序也要反过来。
-- 法线图可能压成 DXT5nm，X 存在 alpha 里，要先还原。
-- 编译过的着色器读不出源码，能读到的是着色器名、参数和贴图槽。
-- 引用了包外资源时，报出缺哪个文件，不能悄悄留空。
+| 原参数 | 我们 |
+|---|---|
+| `_BaseColorMap` × `_BaseColor` × `_BaseColorBrighterScale`，再按 `_BaseColorTintCover` 盖色 | `base`，拆包时算进图里 |
+| `_NrmMap` 的 RG，乘 `_NormalScale` | `normal` |
+| 粗糙度：`_BaseTextureMapCount` ≥ 1 取 `_NrmMap` 的 B，等于 0 取 `_MROMap` 的 G，再映射到 `_RoughnessMin..Max` | `roughness` |
+| 遮蔽：`_NrmMap` 的 A 或 `_MROMap` 的 B，按 `_OcclusionStrength` | `occlusion` |
+| 金属度：1 时取底色 alpha，2 时取 `_Metallic`，0 时取 `_MROMap` 的 R | `metal` |
+| `_EmissiveMap` 或 `_EmissiveMaskChannel` 指的通道，乘 `_EmissiveColor` 和 `_EmissionScale` | `emission`。超过白色的倍数存在 `scene.json`，搭建时乘回去 |
+| `_EnableAlphaTest`、`_AlphaClipThreshold` | `alpha` |
 
-### 参数对应（KKBP 导出的角色）
+### 参数对应：Unity Standard
+读 `_MainTex`、`_BumpMap`、`_MetallicGlossMap`、`_OcclusionMap`、`_EmissionMap` 和对应数值。只有单元测试，还没用真实的包验证。
+
+### 参数对应：KKBP 导出的角色
+角色还没转过，这是计划。
+
 | KK 的槽 | `pack.json` |
 |---|---|
 | `_MainTex`（取 KKBP 的 `light` 版） | `base` |
@@ -54,10 +64,31 @@
 | `_LineMask`、`_DetailMask` | 没有直接对应，通道含义要看着色器后再接 |
 | `_ColorMask`、`_overtex*` | 不接，KKBP 的 `light` 版已经合成进去 |
 
-场景包的参数表要看到它的着色器名和参数名后再补。
 
-## 着色能力缺口
-Talos 一侧来自 KK2Blender 的 [endfield-look.md](https://github.com/Juwan-Hwang/KK2Blender/blob/HEAD/docs/endfield-look.md)，它分析的是预览版 v0.1.8，不是 v2.0.0。我们一侧对照了 `ccf2d0b` 的 `toon_nodes.py` 和 `toon_ops.py`。公式按说明重写，不抄代码。
+## 三条路线
+
+| 资产 | 文件 | 怎么读 | 要不要游戏 |
+|---|---|---|---|
+| 场景、道具模组 | `.zipmod` 里的 `.unity3d` | 本文的两个工具 | 自包含的包不要；引用了游戏公共资源的包要 |
+| 角色卡 | 带数据的 PNG，只有编号、颜色和滑杆，没有网格 | 游戏里装 KKBP 导出器 | 要，还要卡片用到的所有模组 |
+| 工作室场景卡 | 带数据的 PNG，只记录摆放和引用 | KK2Blender 在 CharaStudio 里导出 | 要，还要引用的全部模组 |
+
+## 着色能力缺口：场景
+来自办公室包的着色器和这次的并排图，对照的是 `d294ffd`。前三条这次用现有参数绕过了，绕法在 `unity_unpack.py` 的 `BAKED` 和 `unity_build.py` 的 `dress`。
+
+| 顺序 | 能力 | 效果和原理 | 我们现在 | 建议接入 |
+|---|---|---|---|---|
+| 1 | 没有主光的场景 | 室内只有十几盏灯，没有太阳。每盏灯按真实强度相加 | 核心按“一盏主光加补光”设计。`toon_apply` 会自己加太阳和灰背景；次级灯在朝主光的面上只留两成 | `toon_apply` 加 `light="keep"`，不加主光也不换背景；`_each_light` 在没有主光时把 `room` 当 1 |
+| 2 | 金属接次级灯 | 金属只有高光和反射，没有漫反射 | `Metal Shine` 已经给了每盏灯一道反光；次级灯仍会给金属加上 `底色 × 灯色`，金色顶饰发白 | `_each_light` 的 `other` 乘 `1 − is_metal` |
+| 3 | 暗部取自外部光照 | 暗部跟着位置变：离窗近的墙偏蓝，角落暗。取烘焙光乘底色，再乘遮蔽 | 暗部是 `Shade Tint` 一个颜色，没灯也亮 | 核心加颜色输入 `Ambient`，代替 `_floor`；默认沿用现在的暗部 |
+| 4 | 场景的部位 | 大平面不需要边缘光、缝隙阴影和描边，反射要满 | 部位只有人物的七种，接触阴影的距离按整个场景高度算，办公室里得到 9.8 米 | `toon.py` 加部位 `scene`；距离改用固定的米数 |
+| 5 | 清楚的高光 | 光滑地面上有灯的拉长倒影。GGX，`0.5 / (可见项)`，封顶 2048 | 只有金属有灯的反光；地面这类光滑的非金属只靠环境反射，比参照平 | 和下面第 2 条角色缺口一起做 |
+| 6 | 视差发光 | 地面纹路像埋在玻璃下。沿视线在高度图里走几步再取发光图 | 没有 | 单独的节点组，接在贴图的 UV 前 |
+| 7 | 高度雾和体积雾 | 远处和低处泛青。沿视线查立体雾图，加指数高度雾 | 没有 | 世界的体积，或合成器用深度算；不进材质核心 |
+| 8 | 玻璃折射 | 展柜和窗有轻微错位。按法线偏移背后的画面，再乘 `_RefractTint` | 我们的玻璃只有透明 | 单独的场景玻璃材质 |
+
+## 着色能力缺口：角色
+Talos 一侧来自 KK2Blender 的 [endfield-look.md](https://github.com/Juwan-Hwang/KK2Blender/blob/HEAD/docs/endfield-look.md)，它分析的是预览版 v0.1.8，不是 v2.0.0。我们一侧对照的是 `ccf2d0b`；之后加的 `Metal Shine`、按灯分组和近处阴影没有重新核对，第 2、7 条可能已部分解决。公式按说明重写，不抄代码。
 
 | 顺序 | 能力 | 效果和原理 | 我们现在 | 建议接入 |
 |---|---|---|---|---|
@@ -72,12 +103,23 @@ Talos 一侧来自 KK2Blender 的 [endfield-look.md](https://github.com/Juwan-Hw
 | 9 | 亮部饱和度 | 亮处不发白。亮度超过 0.5 后，饱和度乘 `1 + (亮度 − 0.5)²`，差值封顶 0.5 | 没有 | `BAND` 之后，默认关 |
 | 10 | 头和身体的肤色匹配 | 换头后脖子没有色差。统计两张贴图的肤色，给身体乘一个修正 | 没有 | 单独的操作，改 `Base Color`，不动核心 |
 
-已经有的不列：明暗色带、阴影配色表、脸部阴影图、头发两道高光、眼睛透刘海、毛发壳层、描边、缝隙阴影、自阴影。清漆、视差、丝袜和花式菲涅尔在它的游戏材质里默认关着，也不列。
+已经有的不列：明暗色带、阴影配色表、脸部阴影图、头发两道高光、眼睛透刘海、毛发壳层、描边、缝隙阴影、自阴影。清漆、丝袜和花式菲涅尔在它的角色材质里默认关着，也不列。第 4 条的公式已在 `unity_build.py` 的 `grade` 里写出来并有测试，可以直接搬。
 
-## 现在缺什么
-1. 帖子的附件，由用户登录 Patreon 后下载，放进 `D:/projects/MRelay/.tmp/kks-scene/dl/`。
-2. 帖子正文里的使用条款和署名要求，截图或复制文字。
-3. 帖子的预览图，用来做并排对比。
-4. 同意安装 UnityPy：PyPI 的 `unitypy-1.25.4-cp313-cp313-win_amd64.whl`，438,393 字节，另有 Pillow、lz4、texture2ddecoder 等依赖。
+## 现成工具和参考
 
-要转角色时另外需要：装好 HF Patch 的 KKS，以及卡片用到的模组。这台机器的 C、D、E 盘五层目录以内没找到游戏。
+| 工具 | 许可 | 用法 |
+|---|---|---|
+| [UnityPy](https://github.com/K0lb3/UnityPy) 1.25.4 | MIT | 读 `.unity3d`，有 Python 3.13 的 Windows 包 |
+| [kkbp-maps](https://github.com/kkbp-dev/kkbp-maps) | MIT | 从游戏目录建地图资产库，支持 KK 和 KKS。读模组里的地图还在它的计划里（第 9 阶段），不能直接用；坐标换算和材质读法可参考 |
+| [kkbp](https://github.com/kkbp-dev/kkbp) | MIT | 角色导出器和导入器，支持 KKS 和 Blender 5.2 以上。旧地址 FlailingFog/KK-Blender-Porter-Pack 已失效 |
+| [KK2Blender](https://github.com/Juwan-Hwang/KK2Blender) | MIT | 工作室场景导出。说明里写着还没在游戏里跑过 |
+| [KKShadersPlus](https://github.com/xukmi/KKShadersPlus) | MIT | KK 着色器的可读源码 |
+| [KoikatuCharaLoader](https://github.com/great-majority/KoikatuCharaLoader) | GitHub 没识别出许可 | 读卡片数据。确认许可前只参考，不引入 |
+
+| [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122） | GitHub 没识别出许可 | 通道含义、灯光表和特效公式是对照它的场景包读出来的。代码自己写，不收它的文件 |
+
+## 还缺什么
+1. 帖子的预览图。现在的并排图是和“按原公式搭的原理化版本”比，不是和游戏画面比。
+2. 帖子的使用条款和署名要求。
+3. 雪祀木屋的包。工具应该能直接读，还没试。
+4. 转角色要装好 HF Patch 的 KKS 和卡片用到的模组。这台机器的 C、D、E 盘五层目录以内没找到游戏。
