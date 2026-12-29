@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import film_ops, shelf, shelf_ops, toon_nodes, toon_ops
+from mrelay.lookdev import face_sdf, film_ops, shelf, shelf_ops, toon_nodes, toon_ops
 from mrelay.project import catalogs
 
 
@@ -456,3 +456,32 @@ def test_a_film_look_made_for_one_camera_is_not_stored(no_preview, base):
     _run("lookdev.toon_take", asset="傍晚")
     post = bpy.context.scene.compositing_node_group
     assert toon_ops._is_post(post) and not json.loads(post["mrelay_values"]).get("film")
+
+
+def test_a_baked_face_map_stays_with_the_face_it_was_drawn_for(no_preview, base):
+    def bake():
+        obj = bpy.data.objects["Face"]
+        mat, image = obj.material_slots[0].material, bpy.data.images.new("阴影图", 4, 4)
+        image[face_sdf.PICTURE] = True
+        face_sdf.hook(mat.node_tree, toon_ops.npr_node(mat), image, face_sdf.LAYER)
+        obj.data.uv_layers.new(name=face_sdf.LAYER)
+        obj.data[face_sdf.OWN_UV] = face_sdf.LAYER
+
+    _ball("Face")
+    _run("lookdev.toon_apply", objects="Face")
+    bake()
+    _run("lookdev.toon_store", objects="Face", name="脸")
+    kept = bpy.data.objects["Face"].material_slots[0].material.node_tree
+    assert face_sdf.is_hooked(kept) and kept.nodes[face_sdf.NODES[1]].image
+
+    result = _run("lookdev.toon_take", asset="脸", objects="Face")
+    face = bpy.data.objects["Face"]
+    assert not face_sdf.is_hooked(face.material_slots[0].material.node_tree)
+    assert _core("Face")["Face Map Use"].default_value == 0
+    assert face_sdf.LAYER not in face.data.uv_layers
+    assert "toon_face_sdf" in result.message
+
+    bake()
+    result = _run("lookdev.toon_take", asset="脸", objects="Face", textures="own")
+    assert face_sdf.is_hooked(face.material_slots[0].material.node_tree)
+    assert face_sdf.LAYER in face.data.uv_layers and "toon_face_sdf" not in result.message

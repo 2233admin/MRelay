@@ -14,7 +14,7 @@ from mathutils import Color, Matrix, Vector
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..project import library
 from ..project import ops as project_ops
-from . import film_ops, shelf, toon, toon_balls, toon_nodes, toon_ops
+from . import face_sdf, film_ops, shelf, toon, toon_balls, toon_nodes, toon_ops
 
 PICTURE = 256
 EYE = ("Clear", "Eye Shade", "Eye Glow")  # what toon.eye_layer tells by name
@@ -150,6 +150,9 @@ def _bare_copy(mat, extra):
     if toon_ops.SOURCE in copy:
         del copy[toon_ops.SOURCE]
     core = toon_ops.npr_node(copy).inputs
+    if face_sdf.is_hooked(copy.node_tree):  # drawn for the shape of this one face
+        face_sdf.unhook(copy.node_tree)
+        core["Face Map Use"].default_value = 0.0
     core["Head Turn"].driver_remove("default_value")
     core["Head Turn"].default_value = (0, 0, 0)
     core["Head Center"].default_value = (0, 0, 0)  # until it is on a model again
@@ -517,6 +520,10 @@ def _seat(mat, obj, index, look, note, head, height):
                 core[key].default_value = layer.get(key, plain.get(key, 0.0))
 
 
+def _has_baked_face(obj):
+    return any(m and m.node_tree and face_sdf.is_hooked(m.node_tree) for m in toon_ops._materials(obj))
+
+
 def _take_materials(ctx, v, paths):
     parts = {}
     for path in paths:
@@ -536,6 +543,7 @@ def _take_materials(ctx, v, paths):
     world = ctx.scene.world
     around = next((g for g in bpy.data.node_groups if world and g.get("mrelay_world") == world), None)
     made, report, skipped, turned = {}, {}, set(), []
+    baked = [o for o in dict.fromkeys(p[0] for p in plan) if _has_baked_face(o)]
     for obj, index, part, path in plan:
         look, note = looks[path]
         toon_ops._keep_rest(obj)
@@ -592,6 +600,12 @@ def _take_materials(ctx, v, paths):
             c.inputs["Head Follow"].default_value for c in map(toon_ops.npr_node, toon_ops._materials(o)) if c
         )
     ]
+    bare = [o for o in baked if not _has_baked_face(o)]
+    for obj in bare:
+        toon_ops._drop_face_layer(obj)
+    if bare:
+        names = "、".join(o.name for o in bare[:8])
+        message += f"；烘焙的脸部阴影图没有了，请再跑一次 lookdev.toon_face_sdf：{names}"
     if still:
         message += f"；明暗不再跟头转，请再跑一次 lookdev.toon_head：{'、'.join(still[:8])}"
     return Result(True, message, {"objects": report})

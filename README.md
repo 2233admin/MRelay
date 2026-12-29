@@ -45,6 +45,8 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122）和 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（开发者：新杨XIYAG、死夢めぐり）的功能说明。明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。都供研究学习；节点和代码自己写，不含它们的着色器、贴图和游戏素材。
 
+脸部阴影图的五官识别和 SDF 合成直接用了 [Anime Face SDF Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker) 1.2.0（作者 Timeless0720，GPL-3.0-or-later）的源码，在 `src/mrelay/lookdev/afsb/`，改动写在各文件开头。
+
 ## 联网与数据
 
 - 默认不联网：不检查更新、不拉公告、不上传设备信息、不在云端保留生成图片，问题反馈默认不附带提示词与日志。

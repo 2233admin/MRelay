@@ -8,11 +8,11 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，真实金属的分层参考皮克斯 RenderMan 的 PxrSurface，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，`lookdev/goo` 里的距离形状、六边形、旋涡着色器直接取自它（GPL；公式出自 Inigo Quilez 和 Mercury，MIT），都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，真实金属的分层参考皮克斯 RenderMan 的 PxrSurface，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，`lookdev/goo` 里的距离形状、六边形、旋涡着色器直接取自它（GPL；公式出自 Inigo Quilez 和 Mercury，MIT），都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。脸部阴影图的五官识别和 SDF 合成直接用了 [Anime Face SDF Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（Timeless0720，GPL-3.0-or-later）的源码。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
-   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、布光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色。布光是斜前方的低主光加背后一盏轮廓光，`pbr` 再接上影调；场景里已有卡通主光时灯光不动，不想要就写 `studio=false`。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
+   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、布光、去掉脸上的脏影、烘焙脸部阴影图（脸已经接了图就不动）、眼睛透过刘海、暗部跟环境色。布光是斜前方的低主光加背后一盏轮廓光，`pbr` 再接上影调；场景里已有卡通主光时灯光不动，不想要就写 `studio=false`。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
 2. `lookdev.toon_apply`（`objects`）：跑过 `toon_character` 就不要对整个角色再跑，只对部位认错的物体单独跑；对脸重跑会把 `Cast Shadow` 恢复成 1，要再调回 0。没跑过 `toon_character` 才对全部物体跑。按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
    - 风格 `style`：`cel` 是赛璐璐，硬边分色；`pbr` 是 NPR+PBR（《明日方舟：终末地》一类），过渡柔和，沿用原材质的金属度、粗糙度和它们的贴图，反射真实环境。用户没说就先问要哪一套，整个角色用同一套。
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
@@ -26,7 +26,12 @@ metadata:
    - `lookdev.toon_balls`：渲染一张材质球对照图。调完参数先看球，再看角色；写 `objects` 就用这些物体上的材质。
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。刘海贴图的透明通道画了透光区时会自动照它来（返回里的 `hair` 写着用了哪个物体），不想用就写 `hair=none`。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
-7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
+7. `lookdev.toon_face_sdf`：给脸烘焙阴影图（SDF），自动找眼睛、鼻子、嘴；灯转动时眼下三角光、鼻影、唇影和脸颊的明暗交界连续移动，左右对称，跟着头转。
+   - `triangle`、`nose`、`lip` 是三处的大小，写 0 就去掉那一块；位置不准用 `triangle_move`、`nose_move`、`lip_move` 上下挪；`edge` 是额头和脸颊的交界弯多少，0 为直线。
+   - 默认另建一层 UV，原有的 UV 不动。`uv=original` 烘焙到脸原有的 UV，给别的引擎用；原 UV 左右重叠时会报错。
+   - 图片红通道是灯在 +X 侧，绿通道是另一侧，蓝通道是覆盖范围。`format=exr` 存 32 位浮点；`supersample` 是超采样，出 4K 成品时用 `resolution=4096`、`supersample=4`，较慢：阴影场画细 4 倍；`uv=original` 用 Cycles 烘焙，有显卡就用显卡，每个像素采 16 次，相当于从 16K 缩到 4K。
+   - `remove=true` 去掉图和它的 UV 层，脸回到公式画的明暗。半边脸加镜像修改器时要先应用镜像。
+   - `lookdev.toon_maps`：有现成的脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。`pbr` 的金属底子暗，每盏灯各有一道反光，反光多锐利看材质节点上的 `Roughness`，强弱调 `Metal Shine`。
    - `lookdev.toon_film`：场景、道具、空镜要动画电影的画面时用这一个就够，先摆好相机再调用。没换过材质的物体会自动换上；`mood` 选 `sunset`（夕照）、`spring`（逆光）、`dream`（彩光）。它压深阴影、给投影加一条过渡色、给凸边加亮线、接缝加压线、表面加手绘色块和窗光倒影。光束、星芒、漏光、光点、远处的空气、分色、柔光这些叠加层默认关，先把物体本身看准，再开 `overlay=true`，或者只写要的那一项，例如 `beams=0.5`。光滑的塑料把 `wear` 写 0，石头和铸铁写高；雨后的地面和铸铁写 `wet`，会有映着天空的水洼；`sink` 让近处地面沉进冷色；这几项是整幅画面的，按物体分开要靠各自的材质；花瓣、树叶、窗帘写进 `thin` 才会透光。有自己的主光就写 `light=false`。`mood=remove` 全部拿掉。改了相机角度或分辨率要重新运行。
    - 用户给了一张参考图、要照着做时，按这个顺序，不要凭印象搭：
@@ -113,7 +118,7 @@ metadata:
 - 取材质：`asset` 可以用逗号写几个，各去各的部位，对不上的材质槽不动；`part=all` 才不管部位全换。模型有自己的底色贴图时默认保留，只换质感，要连贴图一起换写 `textures=asset`。头的中心、眼睛高度、描边粗细会按新模型重算。
 - 从资产浏览器直接拖的材质会跟着这个场景的主光走，但不会按新模型重算；脸、头发、眼睛要用 `toon_take`。
 - 取布光：选中或写明被照的角色，灯的距离、大小和亮度按它的个头换算。上次取的灯会被换掉，场景里原有的灯不动，返回的 `others` 是还亮着的，问用户要不要关。
-- 场景没有卡通主光时，用存的时候那盏。眼睛透刘海、毛发、灯光分组不跟着单个材质走，取完再跑对应的操作；环境不同就重跑 `toon_ambient`。
+- 场景没有卡通主光时，用存的时候那盏。眼睛透刘海、毛发、灯光分组、烘焙的脸部阴影图（`toon_face_sdf`）不跟着单个材质走，取完再跑对应的操作；环境不同就重跑 `toon_ambient`。
 - 链接来的数据、丢了文件的贴图、视频和缓存存不进去，按提示先处理。
 
 ## 带去别的软件
