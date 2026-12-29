@@ -162,6 +162,33 @@ def test_export_and_import_restore_the_look(enabled):
     assert _differences(*looks) == []
 
 
+def test_import_keeps_slots_that_are_not_toon_in_place(enabled):
+    coat = _ball("Coat")
+    plain = bpy.data.materials.new("plain")
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    toon_mat = coat.data.materials[0]
+    coat.data.materials[0] = plain
+    coat.data.materials.append(toon_mat)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert coat.data.materials[0] == plain and toon_ops.npr_node(coat.data.materials[1])
+
+
+def test_import_of_a_broken_file_leaves_the_scene_alone(enabled):
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    file = Path(_run("lookdev.toon_export").outputs["folder"]) / "look.json"
+    _run("lookdev.toon_remove")
+    before = coat.data.materials[0]
+    settings = json.loads(file.read_text("utf-8"))
+    del settings["objects"]["Coat"]["slots"]
+    file.write_text(json.dumps(settings), "utf-8")
+    result = REGISTRY.invoke("lookdev.toon_import", {"file": str(file)}, bpy.context, actor="human")
+    assert not result.ok and "不完整" in result.message
+    assert coat.data.materials[0] == before
+
+
 def _differences(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]
