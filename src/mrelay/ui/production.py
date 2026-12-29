@@ -207,6 +207,8 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
             return
         for keys in (
             (
+                "lookdev.toon_character",
+                "lookdev.toon_quality",
                 "lookdev.toon_apply",
                 "lookdev.toon_light",
                 "lookdev.toon_outline",

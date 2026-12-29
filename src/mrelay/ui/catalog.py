@@ -166,6 +166,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
     ),
     "toon": (
+        _e("lookdev.toon_character", "三渲二一键处理", "ARMATURE_DATA"),
+        _e("lookdev.toon_quality", "出图画质", "RENDER_STILL"),
         _e("lookdev.toon_apply", "换成卡通材质", "MATERIAL"),
         _e("lookdev.toon_light", "布卡通主光", "LIGHT_SUN"),
         _e("lookdev.toon_outline", "调描边粗细", "MOD_THICKNESS"),

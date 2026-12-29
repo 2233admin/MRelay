@@ -152,3 +152,24 @@ float main(vec3 normal, vec3 halfway, vec3 view, float rough)
     return min(a * a / (d * d * max(across * across, 0.1) * (4.0 * a + 2.0)), 6.0);
 }
 """
+# What a face shadow map would say, for faces that have none: how far round the light may go before a point
+# falls into shade. Height does not count, so light from above leaves no smear on the mouth. The far side of
+# the nose goes first; a triangle under the far eye holds out longest. point: from the middle of the head,
+# front is -Y. eyes: how high they sit, as the z of a direction.
+DRAWN_FACE = """
+float main(vec3 point, float left, float eyes)
+{
+    vec3 p = normalize(point);
+    float below = eyes - p.z;
+    float across = p.x / max(length(vec2(p.x, p.y)), 0.05) * mix(-1.0, 1.0, left);
+    float map = 0.5 + 0.5 * across;
+    float front = smoothstep(0.2, 0.6, -p.y);
+    float nose = smoothstep(0.17, 0.05, abs(across + 0.07)) * smoothstep(0.13, 0.05, abs(below - 0.26));
+    map -= 0.12 * nose * front;
+    float down = clamp((below - 0.18) / 0.28, 0.0, 1.0);
+    float wide = mix(0.24, 0.03, down);
+    float cheek = smoothstep(wide + 0.05, wide - 0.03, abs(across + 0.46));
+    cheek *= smoothstep(0.14, 0.2, below) * smoothstep(0.48, 0.42, below);
+    return max(map, mix(map, 0.6, cheek * front));
+}
+"""

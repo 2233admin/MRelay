@@ -120,6 +120,8 @@ EXTRAS = {
     "Near Shadow": 0.0,
     "Near Shadow Length": 0.02,
     "Light Group": 0.0,
+    "Face Shape": 0.0,
+    "Eye Level": -0.1,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
@@ -149,6 +151,7 @@ PRESETS: dict[str, dict] = {
         "Round": 0.85,
         "Rim": 0.0,
         "Contact": 0.0,
+        "Face Shape": 1.0,
     },
     "hair": _BASE | {"Hair Ring": 0.45, "Rim": 0.18},
     "cloth": _BASE | {"Specular": 0.08, "Specular Size": 0.45},

@@ -12,6 +12,7 @@ metadata:
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
+   - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、主光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
 2. `lookdev.toon_apply`（`objects`）：按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
    - 风格 `style`：`cel` 是赛璐璐，硬边分色；`pbr` 是 NPR+PBR（《明日方舟：终末地》一类），过渡柔和，沿用原材质的金属度、粗糙度和它们的贴图，反射真实环境。用户没说就先问要哪一套，整个角色用同一套。
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
@@ -32,11 +33,12 @@ metadata:
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod` 要改成 `texture`。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
    - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子不受影响；眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
    - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
-9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
+9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。朝上的面取天空的颜色，朝下的面取地面的颜色。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
 12. `lookdev.toon_post`：最后做。
-13. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
+13. `lookdev.toon_quality`：出成片前用。`eevee` 是高画质实时渲染；`cycles` 用光线追踪算主光的影子和反射，边缘最干净，但卡通材质在 Cycles 里只算主光，补光、分组灯和近处阴影不起作用。出完用 `restore` 恢复设置。
+14. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
 
 重跑 `toon_apply` 会把该部位的参数恢复成预设，手调过的物体不要再跑。
 

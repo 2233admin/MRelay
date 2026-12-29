@@ -235,8 +235,98 @@ def test_a_lamp_can_be_kept_for_some_objects(enabled, tmp_path):
     assert np.allclose(look("all"), both, atol=0.02)
 
 
+def test_cycles_traces_the_shadow_and_ignores_the_line(enabled, tmp_path):
+    _ball("Head", color=(0.6, 0.6, 0.6, 1))
+    bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0.45, -1.5, 0.55))
+    bpy.context.object.scale.y = 0.1
+    _camera()
+    _run("lookdev.toon_apply", objects="Head", part="cloth", style="pbr", outline=3.0)
+    _run("lookdev.toon_light")
+    bpy.data.objects[toon_ops.SUN].matrix_world = (
+        Vector((0.5, -1.0, 0.7)).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    )
+    scene = bpy.context.scene
+    looks = {}
+    for engine in ("eevee", "cycles"):
+        before = (scene.render.engine, scene.cycles.samples, scene.eevee.taa_render_samples)
+        _run("lookdev.toon_quality", engine=engine, samples=8)
+        looks[engine] = _render(tmp_path / f"{engine}.exr")[..., :3].mean(axis=2)
+        _run("lookdev.toon_quality", engine="restore")
+        assert before == (scene.render.engine, scene.cycles.samples, scene.eevee.taa_render_samples)
+    for image in looks.values():
+        assert image[55, 60] < image[62, 28] * 0.7  # under the plate, and in the open
+    for at in ((55, 60), (62, 28), (40, 48)):
+        assert looks["cycles"][at] == pytest.approx(looks["eevee"][at], abs=0.08)
+
+
+def test_shade_takes_the_light_of_the_side_it_faces(enabled, tmp_path):
+    world = bpy.data.worlds.new("sky")
+    tree = world.node_tree
+    back = next(n for n in tree.nodes if n.type == "BACKGROUND")
+    up = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["Generated"], up.inputs[0])
+    ramp = tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color, ramp.color_ramp.elements[1].color = (1, 0.2, 0.1, 1), (0.1, 0.3, 1, 1)
+    tree.links.new(up.outputs[2], ramp.inputs[0])
+    tree.links.new(ramp.outputs[0], back.inputs[0])
+    _ball("Coat", color=(0.7, 0.7, 0.7, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
+    bpy.context.scene.world = world
+    sun = bpy.data.objects[toon_ops.SUN]
+    sun.matrix_world = Vector((0, 1, 0)).to_track_quat("Z", "Y").to_matrix().to_4x4()  # all in shade
+    done = _run("lookdev.toon_ambient", amount=1.0)
+    sky, ground = (np.array(done.outputs["sides"][k]) for k in (4, 5))
+    assert sky[2] > sky[0] * 1.1 and ground[0] > ground[2] * 1.5
+    image = _render(tmp_path / "a.exr")
+    top, bottom = image[84, 48], image[12, 48]
+    assert top[2] / top[0] > 1.3 * bottom[2] / bottom[0]
+
+
+def test_a_face_without_a_map_gets_a_clean_shape(enabled, tmp_path):
+    _ball("Face", color=(0.8, 0.6, 0.5, 1))
+    for x in (-0.4, 0.4):
+        _ball(f"Eye{x}", (x, -0.9, 0), (0, 0, 1, 1)).scale = (0.1, 0.1, 0.1)
+    _camera()
+    _run("lookdev.toon_apply", objects="Face,Eye-0.4,Eye0.4", outline=0.0)
+    core = toon_ops.npr_node(bpy.data.objects["Face"].material_slots[0].material)
+    assert core.inputs["Eye Level"].default_value == pytest.approx(0.0, abs=0.05)
+    sun = bpy.data.objects[toon_ops.SUN]
+
+    def look(name, toward):
+        sun.matrix_world = Vector(toward).to_track_quat("Z", "Y").to_matrix().to_4x4()
+        return _render(tmp_path / f"{name}.exr")[..., :3].mean(axis=2)
+
+    high = look("high", (0.1, -0.5, 1))
+    assert abs(high[25, 48] - high[60, 48]) < 0.1  # light from above leaves the mouth as bright as the brow
+    side = look("side", (1, 0.05, 0.3))
+    cheek, beside, brow = side[34:42, 32:42].max(), side[37, 16], side[58:66, 32:42].max()
+    assert cheek > beside * 1.15 and cheek > brow * 1.15
+
+
+def test_one_step_takes_a_character_all_the_way(enabled, tmp_path):
+    _ball("Face", color=(0.9, 0.6, 0.5, 1))
+    _ball("Eye", (0, -0.95, 0), (0, 0, 1, 1)).scale = (0.2, 0.1, 0.2)
+    _painted_plane("Hair", (0, -1.3, 0), 1.8, lambda x: float(x > 0.9), tmp_path)
+    _camera()
+    scene = bpy.context.scene
+    scene.world = sky = bpy.data.worlds.new("hdri")
+    sky.node_tree.nodes.new("ShaderNodeTexEnvironment")
+    done = _run("lookdev.toon_character", style="pbr")
+    assert scene.world == sky  # not swapped for the plain backdrop
+    assert set(done.outputs["parts"]) == {"Face", "Eye", "Hair"} and done.outputs["todo"] == []
+    assert bpy.data.objects["Eye"].modifiers.get(toon_nodes.THROUGH)
+    core = toon_ops.npr_node(bpy.data.objects["Face"].material_slots[0].material)
+    assert core.inputs["Self Shadow"].default_value == 0.0
+    _run("lookdev.toon_remove", objects="Face,Eye,Hair")
+    assert scene.world == sky
+
+
 def _line(obj):
     """How far the hull stands off the surface, by point of the mesh. The hull follows the body."""
+    for mod in obj.modifiers:  # how far it also stands back from the camera is not its width
+        if mod.type == "NODES" and mod.node_group.name == toon_nodes.OUTLINE:
+            toon_ops._node_modifier(obj, mod.node_group, **{"Set Back": 0.0})
     bpy.context.view_layer.update()
     mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
     points = np.array([v.co for v in mesh.vertices])
