@@ -27,6 +27,7 @@ MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections", 
 PENS = "mrelay_pens"  # on the scene: pens by name, for kinds of line that want their own
 NAME = "MRelay · 笔"
 PEN = "笔"  # the modifier that draws
+BEHIND = "hidden_line"  # in `pens`: the pen of what is hidden, whatever its kind
 SEEN, UNSEEN = "看得见的线", "被挡住的线"
 SWITCHES = ("use_contour", "use_loose", "use_crease", "use_material", "use_edge_mark", "use_intersection")
 SWITCHES += ("use_light_contour", "use_shadow")
@@ -67,7 +68,8 @@ def _group(scene, camera, v, sources, mats, inks, tints):
         parts = [(behind, True), (before, False)]
     for some, hidden in parts:
         for name, ink in inks.items():
-            keys = [key for key, _ in wanted if v["pens"].get(key, {}).get("name", "") == name]
+            own = v["pens"].get(BEHIND) if hidden else None  # hidden lines may have a pen of their own
+            keys = [key for key, _ in wanted if (own or v["pens"].get(key, {})).get("name", "") == name]
             if not keys:
                 continue
             test = g.math("MAXIMUM", *(g.same(g.named("kind"), float(NUMBER[k])) for k in keys[:2]), 0.0)
@@ -78,12 +80,13 @@ def _group(scene, camera, v, sources, mats, inks, tints):
             wide = 0.0
             for key in keys:
                 here = g.same(g.named("kind"), float(NUMBER[key]))
-                wide = g.either(here, wide, g.times(into[dict(KINDS)[key]], show))
+                full = (own and own.get("width")) or into[dict(KINDS)[key]]
+                wide = g.either(here, wide, g.times(show, full))
             mine = g.store(mine, "px", wide)
             pen = v | next((p for p in v["pens"].values() if p["name"] == name), {})
             mine = g.nest(f"{title} · 断笔", lambda g, ways, pen=pen: pencil_pen.shape(g, pen, ways), mine)
 
-            def draw(g, ways, mesh, pen=pen, ink=ink, hidden=hidden):
+            def draw(g, ways, mesh, pen=pen, ink=ink, hidden=hidden and not own):
                 return pencil_pen.draw(g, pen, camera, ways, mesh, ink, mats, tints, hidden, height)
 
             drawn.append(g.nest(f"{title} · 上笔", draw, mine, mesh))
@@ -168,9 +171,7 @@ def _draw(scene, camera, v, own, walls, masks, mats, tints):
     for pen in ({"name": ""}, *v["pens"].values()):
         if pen["name"] not in inks:
             how = v | pen
-            ink = pencil_brush.ink(
-                f"{name} {pen['name']}".strip(), how["brush"], how["brush_map"], how["brush_length"]
-            )
+            ink = pencil_brush.ink(f"{name} {pen['name']}".strip(), how)
             inks[pen["name"]] = ink
             data.materials.append(ink)
     obj = bpy.data.objects.new(name, data)
@@ -251,7 +252,12 @@ def _draw_all(scene, sets, targets, chosen, tints):
         for o in scene.objects
         if not o.hide_render and (o.type == "MESH" or (o.type == "EMPTY" and o.instance_type == "COLLECTION"))
     ]
-    mine = {name: [o for o in targets[name] if v["objects"] or o not in named] for name, v in sets.items()}
+    mine, claimed = {}, set()
+    for name, v in sorted(sets.items(), key=lambda item: -item[1]["priority"]):
+        here = [o for o in targets[name] if v["objects"] or o not in named]
+        mine[name] = [o for o in here if o not in claimed]
+        if v["priority"] > 0:
+            claimed |= set(here)
     for name, v in sets.items():
         only = chosen[name]["only"]
         without = [] if only else sorted(taken, key=lambda m: m.name)

@@ -17,6 +17,7 @@ from . import (
     painted,
     pencil,
     pencil_brush,
+    pencil_more,
     pencil_out,
     pencil_paint,
     pencil_pen,
@@ -129,11 +130,15 @@ def _filled(v, params):
 
 
 def _check_pen(v):
-    for key in ("brush_map", "width_image", "color_image"):
+    for key in ("brush_map", "width_image", "color_image", *pencil_more.PICTURES):
         if v[key].strip():  # Blender would look for it where the program was started
             v[key] = str(prefs.project_root() / bpy.path.abspath(v[key].strip()))
-    pencil_pen.curve_of(v["pressure_curve"])
-    for key in ("width_image", "color_image"):
+    for key in ("pressure_curve", *pencil_more.CURVES):
+        pencil_pen.curve_of(v[key])
+    pencil_more.ranges(v["color_range"])
+    if v["alpha_measure"] and v["alpha_measure"] not in bpy.data.objects:
+        raise ValueError(f"没有这个物体：{v['alpha_measure']}")
+    for key in ("width_image", "color_image", *pencil_more.PICTURES):
         if v[key].strip():
             toon_ops._picture(v[key])  # says so if it is not there
 
@@ -141,11 +146,12 @@ def _check_pen(v):
 def _pens(scene, text):
     """{kind: pen} out of "外轮廓=粗笔, 硬边=细笔"."""
     known, labels = json.loads(scene.get(pencil.PENS, "{}")), {label: key for key, label in pencil.KINDS}
+    labels["隐藏线"] = pencil.BEHIND
     known = {name: _filled(pen, _PEN) for name, pen in known.items()}
     out = {}
     for part in _names(text):
         kind, _, name = (x.strip() for x in part.partition("="))
-        if labels.get(kind, kind) not in pencil.NUMBER:
+        if labels.get(kind, kind) not in {*pencil.NUMBER, pencil.BEHIND}:
             raise ValueError(f"没有这种线：{kind}；可用：{'、'.join(labels)}")
         if name not in known:
             raise ValueError(
@@ -178,7 +184,7 @@ def _redraw(ctx, sets):
         # An object named long ago may be gone by now; the rest of its set is still drawn.
         there = [n for n in _names(s["objects"]) if n in scene.objects]
         gone = s["objects"].strip() and not there
-        targets[name] = [] if gone else _objects(ctx, s | {"objects": ",".join(there)})
+        targets[name] = [] if gone or not s["on"] else _objects(ctx, s | {"objects": ",".join(there)})
         if s["materials"].strip():  # none left of its materials: nothing to draw, rather than everything
             found = {m for o in targets[name] for m in toon_ops._materials(o) if m}
             targets[name] = targets[name] if _chosen(s["materials"], found) else []
@@ -403,13 +409,18 @@ def _render(ctx, v):
                 file, scene, bpy.context.evaluated_depsgraph_get(), picks, kinds, v["which"]
             )
         return Result(True, f"{count} 笔已存成矢量图 {file}", {"file": str(file), "strokes": count})
+    if v["depth"] and v["depth_near"] >= v["depth_far"]:
+        raise ValueError("depth_near 要小于 depth_far")
+    span = (v["depth_near"], v["depth_far"]) if v["depth"] else None
     path = scene.render.filepath
     try:
-        with pencil_out.alone(scene, picks, kinds, v["which"]):
+        with pencil_out.alone(scene, picks, kinds, v["which"]), pencil_out.by_depth(scene, picks, span):
             scene.render.filepath = str(file)
             bpy.ops.render.render(write_still=True, scene=scene.name)
     finally:
         scene.render.filepath = path
+    if v["background"].strip():
+        pencil_out.fill(file, toon.linear(v["background"]))
     return Result(True, f"已单独出线，存在 {file}", {"file": str(file)})
 
 
@@ -494,6 +505,7 @@ _PEN = (
     Param("brush", "enum", "笔刷", default="平滑", choices=pencil_brush.BRUSHES),
     Param("brush_map", "path", "自己的笔触图，横向沿着线走；写了就代替笔刷", default=""),
     Param("brush_length", "float", "笔触图沿线拉长的倍数", default=1.0, min=0.01, max=100.0),
+    *pencil_more.PARAMS,
     Param("redraw", "int", "每隔几帧重画一次，手抖和错开跟着变；0 为不变", default=0, min=0, max=1000),
     Param("seed", "int", "随机种子", default=0, min=0, max=100000),
 )
@@ -513,7 +525,7 @@ _LINES = (
     Param(
         "pens",
         "str",
-        "给某几种线换笔，如 外轮廓=粗笔,硬边=棕笔；笔用 lookdev.pencil_pen 做",
+        "给某几种线换笔，如 外轮廓=粗笔,隐藏线=虚笔；笔用 lookdev.pencil_pen 做",
         default="",
     ),
     Param("open_outline", "bool", "没有厚度的面，边算不算外轮廓", default=True),
@@ -530,6 +542,10 @@ _LINES = (
     Param("hidden", "float", "被挡住的线，粗细是看得见的几倍；0 为不画", default=0.0, min=0.0, max=10.0),
     Param("hidden_dash", "float", "被挡住的线每段虚线的像素；0 为实线", default=8.0, min=0.0, max=1000.0),
     Param("mask_hidden", "bool", "这个线集的物体挡住别的线集的隐藏线", default=False),
+    Param("on", "bool", "画不画这个线集；关掉时设置还留着", default=True),
+    Param(
+        "priority", "int", "优先：大于 0 时，它的物体别的线集不再画，数大的先挑", default=0, min=0, max=100
+    ),
     Param("number", "int", "线集编号，单独出线时按它挑", default=1, min=1, max=8),
     *_PEN,
 )
@@ -572,6 +588,10 @@ for _op in (
             Param("sets", "str", "线集的名字，逗号分隔；留空为全部", default=""),
             Param("number", "int", "只出这个编号的线集；0 为不限", default=0, min=0, max=8),
             Param("kinds", "str", "线的种类，如 外轮廓,相交；留空为全部", default=""),
+            Param("depth", "bool", "线用灰度表示远近，近处白远处黑；只对 PNG", default=False),
+            Param("depth_near", "float", "多近算白", default=0.0, min=0.0, max=1e6),
+            Param("depth_far", "float", "多远算黑", default=20.0, min=0.0, max=1e6),
+            Param("background", "str", "垫一个底色 #RRGGBB；留空为透明", default=""),
             Param(
                 "which",
                 "enum",

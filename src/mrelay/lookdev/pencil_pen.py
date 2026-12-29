@@ -10,9 +10,10 @@ import math
 
 import bpy
 
-from . import pencil_find, toon_nodes
+from . import pencil_find, pencil_more, pencil_stamp, toon_nodes
 from .pencil_graph import RELATIVE, Eye
 
+SOFT = 0.12  # of Blender's softness; beyond that only a hair is left of a stroke
 # How hard the pen is pressed from one end of a stroke to the other.
 PRESSURES = {
     "平": ((0.0, 1.0), (1.0, 1.0)),
@@ -64,7 +65,7 @@ def _surface(g, eye, mesh):
     return ask, here
 
 
-def _picture(g, ask, file, uv, data):
+def _picture(g, ask, v, file, data):
     """What a picture shows on the surface nearest to the line."""
     image = next((i for i in bpy.data.images if i.filepath == file and i.get("mrelay_data") == data), None)
     if image is None:
@@ -72,8 +73,18 @@ def _picture(g, ask, file, uv, data):
         image["mrelay_data"] = data
         if data:
             image.colorspace_settings.name = "Non-Color"
-    where = ask(g.named(uv, "FLOAT_VECTOR"), "FLOAT_VECTOR")
-    return g.node("GeometryNodeImageTexture", {"Image": image, "Vector": where})
+    if v["uv"] == pencil_more.SCREEN:  # square, as high as the picture, whatever its shape
+        flat = g.vec("SCALE", g.node("GeometryNodeInputPosition"), 1.0 / RELATIVE)
+        where = g.vec("ADD", flat, (0.5, 0.5, 0.0))
+    else:
+        where = ask(g.named(v["uv"], "FLOAT_VECTOR"), "FLOAT_VECTOR")
+    where = g.vec("MULTIPLY", where, (v["tile_x"], v["tile_y"], 1.0))
+    where = g.vec("ADD", where, (v["tile_move_x"], v["tile_move_y"], 0.0))
+    how = {
+        "extension": pencil_more.WRAPS[v["tile_wrap"]],
+        "interpolation": pencil_more.FILTERS[v["tile_filter"]],
+    }
+    return g.node("GeometryNodeImageTexture", {"Image": image, "Vector": where}, **how)
 
 
 def _of_materials(g, eye, ways, mesh, only, without):
@@ -104,9 +115,10 @@ def _color(g, v, ask, tints):
             near = g.either(g.node("GeometryNodeMaterialSelection", {0: mat}), near, shade, "RGBA")
         color = g.either(v["tint"], color, ask(near, "FLOAT_COLOR"), "RGBA")
     if v["color_map"]:
-        color = ask(g.named(v["color_map"], "FLOAT_COLOR"), "FLOAT_COLOR")
+        found = ask(g.named(v["color_map"], "FLOAT_COLOR"), "FLOAT_COLOR")
+        color = g.either(v["color_map_amount"], color, found, "RGBA")
     if v["color_image"]:
-        color = _picture(g, ask, v["color_image"], v["uv"], False)
+        color = g.either(v["color_map_amount"], color, _picture(g, ask, v, v["color_image"], False), "RGBA")
     if v["color_vary"] > 0:
         who = g.node("GeometryNodeCurveOfPoint")
         gain = g.random(1.0 - 0.8 * v["color_vary"], 1.0 + 1.2 * v["color_vary"], v["seed"] + 21, who)
@@ -127,6 +139,9 @@ def _copies(g, v, ways):
         node.inputs["Amount"].default_value = v["copies"]
         ways = g.store(node.outputs[0], "copy", node.outputs[1], "CURVE", "INT")
         copy = g.named("copy", "INT")
+        if v["copies_vary"] > 0:  # the first is always there
+            left = g.random(0.0, 1.0, v["seed"] + 71)
+            ways = g.drop(ways, g.times(g.less(left, v["copies_vary"]), g.more(copy, 0.5)), "CURVE")
     seed = g.math("MULTIPLY_ADD", copy, 977.0, float(v["seed"]))
     if v["redraw"] > 0:  # as if every few frames were drawn by hand again
         frame = g.node("GeometryNodeInputSceneTime", out="Frame")
@@ -144,43 +159,68 @@ def _hand(g, v, ways, seed, dice):
         out = g.math("SUBTRACT", g.times(g.more(way, 0.5), 2.0), 1.0)
         far = g.times(tip, out, v["extend"], dice(1.0 - v["extend_vary"], 1.0, 5))
         ways = g.move(ways, g.vec("ADD", place, g.vec("SCALE", tangent, far)))
-    if v["shift"]:
+    if v["shift"] or v["shift_vary"] > 0:
         # Outlines know their outer side; other lines go to one side, the same for all of a stroke.
         side = g.vec("CROSS_PRODUCT", tangent, (0.0, 0.0, 1.0))
         leans = g.vec("DOT_PRODUCT", side, g.named("aside", "FLOAT_VECTOR"))
         leans = g.count(leans, g.node("GeometryNodeCurveOfPoint"))[1]
-        far = g.either(g.less(leans, 0.0), v["shift"], -v["shift"])
+        far = g.either(g.less(leans, 0.0), 1.0, -1.0)
+        far = g.times(far, g.add(v["shift"], dice(-v["shift_vary"], v["shift_vary"], 72)))
         ways = g.move(ways, g.vec("ADD", place, g.vec("SCALE", g.vec("NORMALIZE", side), far)))
     if v["shift_x"] or v["shift_y"]:
         ways = g.move(ways, g.vec("ADD", place, (v["shift_x"], v["shift_y"], 0.0)))
-    if v["wobble"] <= 0 and v["copies"] < 2:
+    if v["shift_x_vary"] > 0 or v["shift_y_vary"] > 0:
+        far = [dice(-v[key], v[key], salt) for key, salt in (("shift_x_vary", 73), ("shift_y_vary", 74))]
+        ways = g.move(ways, g.vec("ADD", place, g.xyz(*far)))
+    if v["wobble"] <= 0 and v["copies"] < 2 and not v["wobble_map"]:
         return ways
     across = g.vec("NORMALIZE", g.vec("CROSS_PRODUCT", tangent, (0.0, 0.0, 1.0)))
     whose = g.math("MULTIPLY_ADD", g.node("GeometryNodeCurveOfPoint"), 7.31, g.times(seed, 0.173))
+    long = g.times(
+        v["wobble_length"], dice(1.0 - 0.8 * v["wobble_length_vary"], 1.0 + v["wobble_length_vary"], 75)
+    )
+    turns = g.add(g.math("DIVIDE", run, long), v["wobble_phase"])
     swing = g.node(
         "ShaderNodeTexNoise",
-        {"Vector": g.xyz(g.math("DIVIDE", run, v["wobble_length"]), whose), "Scale": 1.0, "Detail": 1.0},
+        {"Vector": g.xyz(turns, whose), "Scale": 1.0, "Detail": 1.0},
     )
-    swing = g.times(g.math("SUBTRACT", swing, 0.5), v["wobble"] * 2.0)
+    swing = g.times(g.math("SUBTRACT", swing, 0.5), v["wobble"] * 2.0, dice(1.0 - v["wobble_vary"], 1.0, 76))
     # The two ends of a closed stroke have to meet again.
     ends = g.math("MINIMUM", g.times(g.math("MINIMUM", way, g.no(way)), 10.0), 1.0)
     swing = g.times(swing, g.either(g.named("smooth"), 1.0, ends))
     if v["copies"] > 1:
-        swing = g.add(swing, dice(-v["spread"], v["spread"], 31))
+        if v["copies_even"]:  # the teeth of a comb
+            tooth = g.math("DIVIDE", g.named("copy", "INT"), float(v["copies"] - 1))
+            swing = g.add(swing, g.times(g.math("SUBTRACT", tooth, 0.5), 2.0 * v["spread"]))
+        else:
+            swing = g.add(swing, dice(-v["spread"], v["spread"], 31))
+    if v["wobble_map"]:
+        pushed = g.math("SUBTRACT", g.named("pushed"), 0.5)
+        swing = g.add(swing, g.times(pushed, 2.0 * v["wobble_map_amount"]))
     return g.move(ways, g.vec("ADD", place, g.vec("SCALE", across, swing)))
 
 
 def _far_off(g, v, eye, here):
     """How much of the width and of the opacity is left at this distance."""
-    if v["far"] <= v["near"]:
-        return 1.0, 1.0
-    goal, thing = eye.place, bpy.data.objects.get(v["measure"])
-    if thing is not None:  # it may be gone since the set was made: then it is the camera again
-        goal = g.node("GeometryNodeObjectInfo", {0: thing}, "Location", transform_space="ORIGINAL")
-    away = g.between(g.vec("DISTANCE", here, goal), v["near"], v["far"])
-    if v["far_curve"] != 1.0:
-        away = g.math("POWER", away, v["far_curve"])
-    return g.either(away, 1.0, v["far_width"]), g.either(away, 1.0, v["far_opacity"])
+
+    def left(near, far, measure, points, least):
+        if far <= near or least >= 1.0:
+            return 1.0
+        goal, thing = eye.place, bpy.data.objects.get(measure)
+        if thing is not None:  # it may be gone since the set was made: then it is the camera again
+            goal = g.node("GeometryNodeObjectInfo", {0: thing}, "Location", transform_space="ORIGINAL")
+        away = g.between(g.vec("DISTANCE", here, goal), near, far)
+        if curve_of(points):
+            return g.either(g.curve(away, curve_of(points)), least, 1.0)
+        if v["far_curve"] != 1.0:
+            away = g.math("POWER", away, v["far_curve"])
+        return g.either(away, 1.0, least)
+
+    span = (v["alpha_near"], v["alpha_far"]) if v["alpha_far"] > 0 else (v["near"], v["far"])
+    return (
+        left(v["near"], v["far"], v["measure"], v["far_points"], v["far_width"]),
+        left(*span, v["alpha_measure"] or v["measure"], v["alpha_points"], v["far_opacity"]),
+    )
 
 
 def shape(g, v, ways):
@@ -205,7 +245,9 @@ def draw(g, v, camera, ways, mesh, ink, mats, tints, hidden, height):
     if v["width_map"]:
         ways = g.store(ways, "map", ask(g.named(v["width_map"])))
     if v["width_image"]:
-        ways = g.store(ways, "picture", _picture(g, ask, v["width_image"], v["uv"], True))
+        ways = g.store(ways, "picture", _picture(g, ask, v, v["width_image"], True))
+    if v["wobble_map"]:
+        ways = g.store(ways, "pushed", _picture(g, ask, v, v["wobble_map"], True))
     thin, fade = _far_off(g, v, eye, here)
     ways, seed = _copies(g, v, ways)
     index = g.node("GeometryNodeCurveOfPoint")
@@ -222,12 +264,14 @@ def draw(g, v, camera, ways, mesh, ink, mats, tints, hidden, height):
         press = g.times(press, g.either(v["flat"], 1.0, g.math("ABSOLUTE", broad)))
     wide = g.times(g.named("px"), press, thin, dice(1.0 - 0.7 * v["uneven"], 1.0, 9))
     if v["width_map"]:
-        wide = g.times(wide, g.named("map"))
+        wide = g.times(wide, g.either(v["width_map_amount"], 1.0, g.named("map")))
     if v["width_image"]:
-        wide = g.times(wide, g.named("picture"))
+        wide = g.times(wide, g.either(v["width_map_amount"], 1.0, g.named("picture")))
     if v["fixed"]:  # as many pixels in a large picture as in a small one
         wide = g.times(wide, RELATIVE / height)
     alpha = g.times(fade, v["opacity"])
+    if curve_of(v["fade_curve"]):
+        alpha = g.times(alpha, g.curve(g.named("along"), curve_of(v["fade_curve"])))
     if v["fade"] > 0:
         alpha = g.times(alpha, g.either(v["fade"], 1.0, g.curve(g.named("along"), PRESSURES["两头尖"])))
     ways = g.store(ways, "wide", g.times(wide, v["hidden"]) if hidden else wide)
@@ -245,12 +289,30 @@ def draw(g, v, camera, ways, mesh, ink, mats, tints, hidden, height):
             g.add(seed, 43.0),
             g.add(each, g.times(index, 1013.0)),
         )
-        ways = pencil_find.cut(
-            g, ways, g.more(g.math("FLOORED_MODULO", run, dash + blank), g.times(long, dash))
-        )
+        here_in = g.math("FLOORED_MODULO", run, dash + blank)
+        if v["dash_gap_vary"] > 0:  # a dash begins later or sooner in its own stretch
+            late = g.random(0.0, v["dash_gap_vary"], g.add(seed, 44.0), g.add(each, g.times(index, 1013.0)))
+            here_in = g.math("SUBTRACT", here_in, g.times(late, blank))
+        out = g.math("MAXIMUM", g.more(here_in, g.times(long, dash)), g.less(here_in, 0.0))
+        ways = pencil_find.cut(g, ways, out)
     ways = g.drop(ways, g.less(g.each(g.named("px")), 1e-4), "CURVE")
+    if v["color_range"]:
+        ways = g.store(
+            ways,
+            "ink",
+            pencil_more.spread_color(g, v, g.named("ink", "FLOAT_COLOR"), dice),
+            "POINT",
+            "FLOAT_COLOR",
+        )
+    if v["stamp"] != "不用":
+        ways = pencil_stamp.lay(g, v, ways, seed)
+    if v["soft"] > 0 and dash <= 0 and v["stamp"] == "不用":  # or a soft end would lie on the soft beginning
+        whole = {0: ways, 1: g.more(g.each(g.named("smooth")), 0.5), 2: True}
+        ways = g.node("GeometryNodeSetSplineCyclic", whole)
     ways = g.move(ways, here)  # back into the world
-    radius = g.times(g.named("wide"), 0.5, eye.pixel(eye.depth()))
+    # A soft stroke loses most of its body: measured, it takes this much more width to hold as much ink.
+    body = 1.0 + 2.3 * v["soft"]
+    radius = g.times(g.named("wide"), 0.5 * body, eye.pixel(eye.depth()))
     ways = g.node("GeometryNodeSetCurveRadius", {0: ways, "Radius": radius})
     drawn = g.node("GeometryNodeCurvesToGreasePencil", {0: ways, "Instances as Layers": False})
     drawn = g.node(
@@ -258,4 +320,6 @@ def draw(g, v, camera, ways, mesh, ink, mats, tints, hidden, height):
         {0: drawn, "Color": g.named("ink", "FLOAT_COLOR"), "Opacity": g.named("alpha")},
         mode="STROKE",
     )
+    if v["soft"] > 0:
+        drawn = g.node("GeometryNodeSetGreasePencilSoftness", {0: drawn, "Softness": SOFT * v["soft"]})
     return g.node("GeometryNodeSetMaterial", {0: drawn, "Material": ink})

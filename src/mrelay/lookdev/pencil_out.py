@@ -12,6 +12,7 @@ import numpy as np
 from mathutils import Color
 
 from . import pencil
+from .pencil_graph import Eye, Graph
 
 
 def _read(attributes, name, count, width=1):
@@ -141,3 +142,51 @@ def alone(scene, picks, kinds, which):
         for put, value in turned:
             put(value)
         bpy.context.view_layer.update()
+
+
+@contextmanager
+def by_depth(scene, picks, span):
+    """While it lasts the lines are grey: white at the near end of the span, black at the far one."""
+    if span is None:
+        yield
+        return
+    g = Graph("MRelay · 远近")
+    g.tree.interface.new_socket("0", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.tree.interface.new_socket("0", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    _, depth = Eye(g, scene.camera).seen(g.node("GeometryNodeInputPosition"))
+    # Written to be read back: the number in the file is the share of the way, not a brightness.
+    grey = g.math("POWER", g.no(g.between(depth, *span)), 2.2)
+    color = g.node("FunctionNodeCombineColor", {0: grey, 1: grey, 2: grey})
+    drawn = g.node("NodeGroupInput")
+    drawn = g.node(
+        "GeometryNodeSetGreasePencilColor", {0: drawn, "Color": color, "Opacity": 1.0}, mode="STROKE"
+    )
+    g.node("NodeGroupOutput", {0: drawn}, None)
+    objects, added = [obj for obj, *_ in picks], []
+    try:
+        for obj in objects:
+            mod = obj.modifiers.new("MRelay · 远近", "NODES")
+            mod.node_group = g.tree
+            added.append((obj, mod))
+        yield
+    finally:
+        for obj, mod in added:
+            obj.modifiers.remove(mod)
+        bpy.data.node_groups.remove(g.tree)
+
+
+def fill(file, color):
+    """Lays a picture with a clear ground on a colour."""
+    image = bpy.data.images.load(str(file))
+    try:
+        pixels = np.empty(len(image.pixels), np.float32)
+        image.pixels.foreach_get(pixels)
+        pixels = pixels.reshape(-1, 4)
+        ground = np.array(Color(color[:3]).from_scene_linear_to_srgb())
+        pixels[:, :3] = pixels[:, :3] * pixels[:, 3:] + ground * (1 - pixels[:, 3:])
+        pixels[:, 3] = 1.0
+        image.pixels.foreach_set(pixels.ravel())
+        image.file_format = "PNG"
+        image.save()
+    finally:
+        bpy.data.images.remove(image)
