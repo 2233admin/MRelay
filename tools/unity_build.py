@@ -919,7 +919,7 @@ def grade(pixels, table):
     return out
 
 
-def shoot(folder, name, eye, target, lens=24.0, size=(1280, 720)):
+def shoot(folder, name, eye, target, lens=24.0, size=(1280, 720), fine=False):
     scene = bpy.context.scene
     camera = scene.camera or bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
     if not camera.users_scene:
@@ -933,10 +933,10 @@ def shoot(folder, name, eye, target, lens=24.0, size=(1280, 720)):
     render = scene.render
     render.engine = "BLENDER_EEVEE"
     scene.eevee.shadow_pool_size = "1024"
-    scene.eevee.shadow_resolution_scale = 0.25
+    scene.eevee.shadow_resolution_scale = 1.0 if fine else 0.25  # a figure needs clean edges
     render.resolution_x, render.resolution_y, render.resolution_percentage = *size, 100
     scene.eevee.use_raytracing = True
-    scene.eevee.taa_render_samples = 32
+    scene.eevee.taa_render_samples = 128 if fine else 32
     render.image_settings.file_format = "OPEN_EXR"
     render.image_settings.color_depth = "16"
     (folder / "shots").mkdir(exist_ok=True)
