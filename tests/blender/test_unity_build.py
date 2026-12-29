@@ -232,3 +232,32 @@ def test_a_folder_of_something_else_is_refused(enabled, tmp_path):
     (tmp_path / "scene.json").write_text("{}", encoding="utf-8")
     with pytest.raises(SystemExit):
         tool.build(tmp_path)
+
+
+def test_a_library_works_in_a_file_that_has_nothing_of_the_scene(enabled, folder, tmp_path):
+    """What stands far from its own origin comes back to it; the scene's lamps and baked light stay behind."""
+    with np.load(folder / "meshes/0000.npz") as kept:
+        data = dict(kept)
+    np.savez(folder / "meshes/0000.npz", **data | {"co": data["co"] + np.array((90, 0, 0), np.float32)})
+    file = tmp_path / "library" / "small.blend"
+    mats, things = tool.library(folder, file, thumbs=16)
+    assert {m.name for m in mats} == {"NPR·M_wall", "NPR·M_plain"}
+    assert {o.name for o in things} == {"a", "b", "c"}  # e is a again, d draws nothing
+    assert max(abs(v.co.x) for v in things[0].data.vertices) == pytest.approx(1)
+    assert all(t.asset_data and any(t.preview.image_pixels_float) for t in (*mats, *things))
+    shelves = (file.parent / "blender_assets.cats.txt").read_text(encoding="utf-8")
+    assert all(t.asset_data.catalog_id in shelves for t in (*mats, *things))
+    tool._catalog(file.parent, "small/材质")  # asked again: no second shelf
+    assert (file.parent / "blender_assets.cats.txt").read_text(encoding="utf-8") == shelves
+    wall = next(m for m in mats if m.name == "NPR·M_wall")
+    core = tool._core(wall)
+    assert max(core.inputs["Shade Tint"].default_value[:3]) > 0 and core.inputs["Roughness"].is_linked
+    assert not [n for n in wall.node_tree.nodes if getattr(n, "uv_map", "")]
+    bpy.ops.file.pack_all()
+    bpy.ops.wm.save_as_mainfile(filepath=str(file))
+    bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)
+    with bpy.data.libraries.load(str(file)) as (_, into):
+        into.materials = ["NPR·M_wall"]
+    assert into.materials[0] and not [o for o in bpy.data.objects if o.name.startswith("Lamp")]
+    pictures = [i for i in bpy.data.images if i.source == "FILE"]
+    assert pictures and all(i.packed_file for i in pictures)

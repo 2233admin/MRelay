@@ -7,6 +7,9 @@ blender -b --python tools/unity_build.py -- FOLDER --save scene.blend --shot hal
 the toon version is set beside. Also runs in a Python that has the bpy module. A shot goes to FOLDER/shots,
 graded with the scene's own colour table when it has one.
 
+--library writes the materials and things as assets instead, to drag into any other file: no lamps, no
+baked light, pictures packed inside. Several scenes may share one library folder.
+
 How the baked light, the lamps and the colour table are read follows the scene shaders of TalosShader
 (nekochan1122); the code is our own.
 """
@@ -17,6 +20,8 @@ import argparse
 import json
 import math
 import sys
+import tempfile
+import uuid
 from itertools import product
 from pathlib import Path
 
@@ -213,11 +218,11 @@ def glow_group(baked):
 class Paint:
     """Blender materials for the materials of a scene.json."""
 
-    def __init__(self, folder, scene):
+    def __init__(self, folder, scene, lit=True):
         self.folder = folder
         self.images = {}
         baked = folder / "baked.npz"
-        self.glow = glow_group(baked_group(baked if baked.exists() else None))
+        self.glow = glow_group(baked_group(baked if lit and baked.exists() else None))
         self.made = [self._material(m) for m in scene["materials"]]
 
     def _image(self, file, color):
@@ -447,6 +452,20 @@ class Paint:
         n.feed(joined, out.inputs["Surface"])
 
 
+# What pack.json sets because the scene has baked light and no key light.
+SCENE_ONLY = ("Shade Tint", "Fill", "Metal Studio")
+
+
+def _core(mat):
+    return next((x for x in mat.node_tree.nodes if x.type == "GROUP" and "Lit Gain" in x.inputs), None)
+
+
+def _knobs(mat):
+    core = _core(mat)
+    values = {name: core.inputs[name].default_value for name in SCENE_ONLY} if core else {}
+    return {name: v if isinstance(v, float) else tuple(v) for name, v in values.items()}
+
+
 def dress(folder, objects, lamps=True):
     """The toon materials: MRelay's own operations, then the pack, then the scene's glow back on top."""
     from mrelay.core.ops import REGISTRY
@@ -469,8 +488,13 @@ def dress(folder, objects, lamps=True):
     scene = bpy.context.scene
     world, there = scene.world, set(scene.objects)
     run("lookdev.toon_apply", objects=names, part="cloth", style="pbr", outline=0.0)
+    worn = {s.material for o in chosen for s in o.material_slots if s.material}
+    figure = {} if lamps else {m: _knobs(m) for m in worn}
     if (folder / "pack.json").exists():
         run("lookdev.toon_pack", folder=str(folder), objects=names)
+    for mat, values in figure.items():  # the pack is set for a scene that brings its own light
+        for name, value in values.items():
+            _core(mat).inputs[name].default_value = value
     if lamps:  # the scene has its own: the key light and grey backdrop toon_apply brings are for figures
         scene.world = world
         for sun in set(scene.objects) - there:
@@ -686,11 +710,16 @@ def _world(folder):
     n.feed(back.outputs[0], out.inputs[0])
 
 
-def build(folder, look="toon"):
+def _open(folder):
     folder = Path(folder).resolve()
     scene = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
     if (scene.get("format"), scene.get("version")) != FORMAT:
         raise SystemExit(f"{folder} 不是 unity_unpack.py 拆出来的文件夹")
+    return folder, scene
+
+
+def build(folder, look="toon"):
+    folder, scene = _open(folder)
     paint = Paint(folder, scene)
     objects = _things(folder, scene, paint)
     _lamps(scene, objects)
@@ -701,6 +730,172 @@ def build(folder, look="toon"):
         if solid:
             dress(folder, solid, bool(scene["lights"]))
     return objects
+
+
+# ---- the asset library
+
+
+def library(folder, file, thumbs=128):
+    """Every material and every different thing of a scene as an asset, no lamps, no baked light."""
+    folder, scene = _open(folder)
+    paint = Paint(folder, scene, lit=False)
+    # An effect is drawn by its mesh's colours and UVs as much as by its material: they go together.
+    looks = {
+        mat: json.dumps({k: v for k, v in info.items() if k != "name"})
+        if info["kind"] == "effect"
+        else mat.name
+        for mat, info in zip(paint.made, scene["materials"], strict=True)
+    }
+    seen, things = set(), []
+    for obj in _things(folder, scene, paint):
+        key = (obj.data.name, *(looks.get(s.material) for s in obj.material_slots))
+        if key in seen:
+            bpy.data.objects.remove(obj)
+            continue
+        seen.add(key)
+        obj.hide_render = False
+        obj.hide_set(False)
+        things.append(obj)
+    solid = [o for o in things if o["unity_kind"] == "surface"]
+    if solid:
+        dress(folder, solid, lamps=False)
+    solid = [o for o in things if o["unity_kind"] != "effect"]
+    mats = sorted({s.material for o in solid for s in o.material_slots if s.material}, key=lambda m: m.name)
+    for mat in mats:  # by name the first UVs are found on these meshes only; without one, on any
+        for node in mat.node_tree.nodes:
+            if getattr(node, "uv_map", "") == "UV0":
+                node.uv_map = ""
+    _to_origin(things)
+    file = Path(file)
+    shelves = {part: _catalog(file.parent, f"{file.stem}/{part}") for part in ("材质", "特效", "零件")}
+    for thing in (*mats, *things):
+        thing.asset_mark()
+        part = "材质" if thing.id_type == "MATERIAL" else "特效" if thing not in solid else "零件"
+        thing.asset_data.catalog_id = shelves[part]
+        thing.asset_data.description = f"{scene['source']}，只供学习"
+    if thumbs:
+        empty = _thumbnails(mats, things, thumbs)
+        for obj in empty:  # an effect that shows nothing by itself, like one that only fades in up close
+            things.remove(obj)
+            bpy.data.objects.remove(obj)
+    return mats, things
+
+
+def _span(mesh):
+    co = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    return co.min(0), co.max(0)
+
+
+def _corners(obj, matrix):
+    low, high = _span(obj.data)
+    return [matrix @ Vector(c) for c in product(*zip(low.tolist(), high.tolist(), strict=True))]
+
+
+def _to_origin(things):
+    """In a row on the floor. A mesh stored where it stood in the scene gets its origin back."""
+    moved, at = set(), 0.0
+    for obj in things:
+        low, high = _span(obj.data)
+        off = np.linalg.norm(np.maximum(np.maximum(low, -high), 0))
+        if obj.data.name not in moved and off > np.linalg.norm(high - low):
+            obj.data.transform(Matrix.Translation(-Vector(((low + high) / 2).tolist())))
+        moved.add(obj.data.name)
+        turned = obj.matrix_world.to_3x3().to_4x4()
+        corners = np.array(_corners(obj, turned))
+        low, high = corners.min(0), corners.max(0)
+        obj.matrix_world = Matrix.Translation((at - low[0], 0, -low[2])) @ turned
+        at += (high - low)[0] * 1.1 + 0.1
+    bpy.context.view_layer.update()
+
+
+def _catalog(folder, path):
+    """The id of a shelf in the asset browser. The same path gets the same id each time."""
+    file = folder / "blender_assets.cats.txt"
+    lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else ["VERSION 1", ""]
+    known = {line.split(":")[1]: line.split(":")[0] for line in lines if line.count(":") == 2}
+    if path not in known:
+        known[path] = str(uuid.uuid5(uuid.NAMESPACE_URL, "mrelay/" + path))
+        folder.mkdir(parents=True, exist_ok=True)
+        lines.append(f"{known[path]}:{path}:{path.replace('/', '-')}")
+        file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return known[path]
+
+
+def _ball():
+    import bmesh  # there once bpy is
+
+    mesh = bpy.data.meshes.new("thumbnails")
+    mesh.uv_layers.new(name="UV0")
+    shape = bmesh.new()
+    shape.from_mesh(mesh)
+    bmesh.ops.create_uvsphere(shape, u_segments=48, v_segments=24, radius=1, calc_uvs=True)
+    for face in shape.faces:
+        face.smooth = True
+    shape.to_mesh(mesh)
+    shape.free()
+    mesh.materials.append(None)
+    return bpy.data.objects.new("thumbnails", mesh)
+
+
+def _thumbnails(mats, things, size):
+    """Blender draws no previews without a window, so they are rendered: a ball for a material.
+
+    Effects add light, so they stand before black. The ones that show nothing are returned.
+    """
+    empty = []
+    scene = bpy.data.scenes.new("thumbnails")
+    scene.world = bpy.data.worlds.new("thumbnails")
+    scene.world.node_tree.nodes["Background"].inputs[0].default_value = (0.25, 0.25, 0.25, 1)
+    for sun in [o for o in bpy.context.scene.objects if o.type == "LIGHT"]:
+        scene.collection.objects.link(sun)
+    camera = bpy.data.objects.new("thumbnails", bpy.data.cameras.new("thumbnails"))
+    scene.collection.objects.link(camera)
+    scene.camera, camera.data.type = camera, "ORTHO"
+    ball = _ball()
+    render = scene.render
+    render.engine = "BLENDER_EEVEE"
+    render.resolution_x = render.resolution_y = size
+    scene.eevee.taa_render_samples = 8
+    scene.view_settings.view_transform = "Standard"
+    render.image_settings.file_format = "PNG"
+    way = Vector((0.5, -1, 0.45)).normalized()
+    turn = way.to_track_quat("Z", "Y").to_matrix().to_4x4()
+    with tempfile.TemporaryDirectory() as temp:
+        render.filepath = str(Path(temp) / "a.png")
+        for thing in (*mats, *things):
+            shown = thing if thing.id_type == "OBJECT" else ball
+            if shown is ball:
+                ball.data.materials[0] = thing
+            scene.collection.objects.link(shown)
+            corners = _corners(shown, shown.matrix_world)
+            middle = sum(corners, Vector((0, 0, 0))) / 8
+            wide = max((c - middle).length for c in corners) or 1.0
+            effect = shown.get("unity_kind") == "effect"
+            render.film_transparent = not effect
+            scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.0 if effect else 1.0
+            camera.data.ortho_scale = wide * (1.25 if shown is ball else 2.0)
+            camera.data.clip_start, camera.data.clip_end = 0.01, wide * 8
+            camera.matrix_world = Matrix.Translation(middle + way * wide * 4) @ turn
+            bpy.ops.render.render(write_still=True, scene=scene.name)
+            scene.collection.objects.unlink(shown)
+            image = bpy.data.images.load(render.filepath)
+            pixels = np.empty(len(image.pixels), np.float32)
+            image.pixels.foreach_get(pixels)
+            bpy.data.images.remove(image)
+            if effect and pixels.reshape(-1, 4)[:, :3].max() < 0.1:
+                empty.append(thing)
+                continue
+            preview = thing.preview_ensure()
+            preview.image_size = (size, size)
+            preview.image_pixels_float.foreach_set(pixels)
+    mesh, lens, world = ball.data, camera.data, scene.world
+    bpy.data.scenes.remove(scene)
+    bpy.data.meshes.remove(mesh)
+    bpy.data.cameras.remove(lens)
+    bpy.data.worlds.remove(world)
+    return empty
 
 
 # ---- pictures
@@ -793,6 +988,7 @@ def main():
     parser.add_argument("folder", type=Path, help="what unity_unpack.py made")
     parser.add_argument("--look", choices=("toon", "plain"), default="toon")
     parser.add_argument("--save", type=Path, help="where to write the .blend")
+    parser.add_argument("--library", type=Path, help="write materials and things as assets to this .blend")
     parser.add_argument("--shot", action="append", nargs=3, default=[], metavar=("NAME", "EYE", "TARGET"),
                         help="a picture from x,y,z towards x,y,z in Blender's axes")  # fmt: skip
     parser.add_argument("--lens", type=float, default=24.0)
@@ -804,6 +1000,15 @@ def main():
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
         if addon_utils.enable("mrelay", default_set=True) is None:
             raise SystemExit("MRelay 插件没有启用成功")
+    if args.library:
+        if args.save or args.shot or args.look != "toon":
+            parser.error("--library 单独用，不和 --save、--shot、--look plain 一起")
+        mats, things = library(args.folder, args.library.resolve())
+        bpy.ops.outliner.orphans_purge(do_recursive=True)
+        bpy.ops.file.pack_all()
+        bpy.ops.wm.save_as_mainfile(filepath=str(args.library.resolve()), compress=True)
+        print(f"{len(mats)} 个材质，{len(things)} 个零件")
+        return
     objects = build(args.folder, args.look)
     print(f"{len(objects)} 个物体，{len(bpy.data.materials)} 个材质")
     if args.save:
