@@ -151,8 +151,8 @@ def refresh(ctx, gone):
 
 
 def _catch_up(ctx):
-    """Draws the sets again if materials changed under them. Without a camera that waits for the next time."""
-    if ctx.scene.camera and any(STALE in obj for obj in pencil.objects_of(ctx.scene)):
+    """Draws the sets again if materials changed under them; if their camera is gone, once there is one."""
+    if pencil.camera_of(ctx.scene) and any(STALE in obj for obj in pencil.objects_of(ctx.scene)):
         _redraw(ctx, pencil.owned(ctx.scene))
 
 
@@ -178,7 +178,7 @@ def _remove(ctx, v):
     if name and name not in sets:
         raise ValueError(f"没有这个线集：{name}；现有：{'、'.join(sets) or '无'}")
     rest = {key: s for key, s in sets.items() if name and key != name}
-    if rest and scene.camera:  # what the removed one had claimed goes back to the others
+    if rest and pencil.camera_of(scene):  # what the removed one had claimed goes back to the others
         _redraw(ctx, rest)
     else:
         pencil.remove(scene, name or None)

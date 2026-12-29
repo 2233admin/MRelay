@@ -418,10 +418,10 @@ def test_a_failed_redraw_keeps_the_sets(enabled, monkeypatch):
     before, had = _sets(), [sorted(i.name for i in kind) for kind in kinds]
     real = pencil._draw
 
-    def draw(scene, v, *rest):
+    def draw(scene, camera, v, *rest):
         if v["name"] == "乙":
             raise ValueError("画到一半")
-        return real(scene, v, *rest)
+        return real(scene, camera, v, *rest)
 
     monkeypatch.setattr(pencil, "_draw", draw)
     assert "画到一半" in _says("lookdev.pencil_lines", name="丙", outline=1.0)
@@ -478,8 +478,25 @@ def test_a_set_of_a_material_follows_it_into_ours_and_back(enabled, surface):
     assert not _strokes()  # its material is gone: it draws nothing, not everything
 
 
+def _line_share(tmp_path):
+    """How much of a plain render of the scene changes when the lines are hidden."""
+    scene, seen = bpy.context.scene, []
+    for hide in (False, True):
+        for obj in pencil.objects_of(scene):
+            obj.hide_render = hide
+        scene.render.filepath = str(tmp_path / "whole.png")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(scene.render.filepath, check_existing=False)
+        seen.append(np.array(image.pixels[:]).reshape(-1, 4))
+        bpy.data.images.remove(image)
+    for obj in pencil.objects_of(scene):
+        obj.hide_render = False
+    return float((np.abs(seen[0] - seen[1]).max(1) > 0.1).mean())
+
+
 @pytest.mark.parametrize("ours", [False, True])
-def test_a_change_without_a_camera_is_drawn_once_there_is_one(enabled, ours):
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_change_without_a_camera_reaches_the_lines(enabled, tmp_path, ours, lost):
     _camera()
     _cube("Box")
     scene = bpy.context.scene
@@ -487,14 +504,21 @@ def test_a_change_without_a_camera_is_drawn_once_there_is_one(enabled, ours):
     if ours:
         _run("lookdev.pencil_zones", objects="Box")
     name = bpy.data.objects["Box"].material_slots[0].material.name
-    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials=name))
+    _run("lookdev.pencil_lines", **_bare(outline=8.0, color="#00FF00", materials=name))
     count = len(_strokes())
+    before = _line_share(tmp_path)
+    if lost:
+        bpy.data.objects.remove(cam)
     scene.camera = None
     _run("lookdev.pencil_zones", objects="Box", remove=ours, stroke_size=0.0, edge=0.0)
-    scene.camera = cam
     assert pencil.owned(scene)["主线"]["materials"] == "Box.mat"
-    _run("lookdev.pencil_render")
+    if lost:  # lines for another camera are drawn when they are asked for
+        _camera()
+        _run("lookdev.pencil_render")
+    else:  # the plain render of the scene finds them drawn already
+        scene.camera = cam
     assert count and len(_strokes()) == count
+    assert before > 0.005 and _line_share(tmp_path) > 0.7 * before  # what lies under them has changed too
 
 
 def test_zones_that_make_no_sense_leave_the_scene_alone(enabled):

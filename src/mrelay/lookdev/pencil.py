@@ -537,6 +537,8 @@ def _loose(g, v, cam, seed, index, dice, tangent):
     return g.vec("SCALE", across, g.math("MULTIPLY", swing, cam["pixel"]))
 
 
+SEEN = OWN + "_camera"
+
 # What a line set is made of, in the order it can be taken apart.
 MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections")
 
@@ -561,6 +563,12 @@ def objects_of(scene, name=None):
 
 def remove(scene, name=None):
     _delete(objects_of(scene, name))
+
+
+def camera_of(scene):
+    """The camera of the scene, or while it has none the one the lines were last drawn for."""
+    kept = (obj.get(SEEN) for obj in objects_of(scene))
+    return scene.camera or next((cam for cam in kept if cam and cam.name in scene.objects), None)
 
 
 def _delete(objects):
@@ -589,7 +597,7 @@ def _traces():
     ]
 
 
-def _draw(scene, v, source, only, without, tints, hidden):
+def _draw(scene, camera, v, source, only, without, tints, hidden):
     name = f"{NAME} · {v['name']}" + (" · 隐藏线" if hidden else "")
     data = bpy.data.grease_pencils.new(name)
     ink = pencil_brush.ink(name, v["brush"], v["brush_map"], v["brush_length"])
@@ -622,8 +630,9 @@ def _draw(scene, v, source, only, without, tints, hidden):
         if hidden:
             mod.use_multiple_levels, mod.level_start, mod.level_end = True, 1, 8
     pen = obj.modifiers.new("笔", "NODES")
-    pen.node_group = _group(v, scene.camera, source, ink, only, without, tints, hidden)
+    pen.node_group = _group(v, camera, source, ink, only, without, tints, hidden)
     obj[OWN] = json.dumps(v, ensure_ascii=False)
+    obj[SEEN] = camera
     if hidden:
         obj[OWN + "_hidden"] = True
     return obj
@@ -653,6 +662,7 @@ def rebuild(scene, sets, targets, chosen, tints):
 
 
 def _draw_all(scene, sets, targets, chosen, tints):
+    camera = camera_of(scene)
     named = {o for v in sets.values() if v["objects"] for o in targets[v["name"]]}
     taken = {m for mats in chosen.values() for m in mats}
     for v in sets.values():
@@ -663,4 +673,4 @@ def _draw_all(scene, sets, targets, chosen, tints):
         only = chosen[v["name"]]
         without = [] if only else sorted(taken, key=lambda m: m.name)
         for hidden in (False, True) if v["hidden"] > 0 else (False,):
-            _draw(scene, v, source, only, without, tints, hidden)
+            _draw(scene, camera, v, source, only, without, tints, hidden)
