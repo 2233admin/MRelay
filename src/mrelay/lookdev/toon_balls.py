@@ -37,6 +37,17 @@ def _ball(scene, name, mat, place, radius=1.0):
     scene.collection.objects.link(obj)
 
 
+def stage(scene):
+    """A plain grey backdrop and colours shown as they are."""
+    world = scene.world = bpy.data.worlds.new("balls")
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = toon_nodes.scene_color(
+        toon.linear("#C9CEDA")
+    )
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.eevee.use_raytracing = True
+    scene.view_settings.view_transform, scene.view_settings.look = "Standard", "None"
+
+
 def build(scene, materials):
     """materials: name -> material. One column each; rows: key light, plus a blue lamp, plus a small ball."""
     columns, rows = len(materials), 3
@@ -58,13 +69,7 @@ def build(scene, materials):
     camera.rotation_euler = (math.pi / 2, 0, 0)
     scene.collection.objects.link(camera)
     scene.camera = camera
-    world = scene.world = bpy.data.worlds.new("balls")
-    world.node_tree.nodes["Background"].inputs["Color"].default_value = toon_nodes.scene_color(
-        toon.linear("#C9CEDA")
-    )
-    scene.render.engine = "BLENDER_EEVEE"
-    scene.eevee.use_raytracing = True
-    scene.view_settings.view_transform, scene.view_settings.look = "Standard", "None"
+    stage(scene)
     scene.render.resolution_x, scene.render.resolution_y = 240 * columns, 240 * rows
 
 

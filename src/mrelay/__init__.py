@@ -31,6 +31,8 @@ from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
+from .lookdev import shelf as _shelf
+from .lookdev import shelf_ops as _shelf_ops  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
@@ -78,6 +80,7 @@ def register():
     _geometry_tools.register()
     operators.register()
     _drop.register()
+    _shelf.register()
     _library_ops.register_timers()
     ui.register()
     rust_host.register()
@@ -90,6 +93,7 @@ def unregister():
     rust_host.unregister()
     ui.unregister()
     _library_ops.unregister_timers()
+    _shelf.unregister()
     _drop.unregister()
     operators.unregister()
     _geometry_tools.unregister()

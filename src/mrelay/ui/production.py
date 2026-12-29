@@ -229,6 +229,7 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_tool",
                 "lookdev.shader_nodes",
             ),
+            ("lookdev.toon_store", "lookdev.toon_take"),
             ("lookdev.toon_balls", "lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
         ):
             col = layout.column(align=True)
