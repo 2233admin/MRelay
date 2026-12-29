@@ -637,8 +637,6 @@ def _material(unity, pid, out, done, notes, taken):
 
 
 def unpack(source, out, mood=None):
-    from PIL import Image
-
     source, out = Path(source), Path(out)
     if (out / "scene.json").exists():
         for old in [*(out / "meshes").glob("*.npz"), *(out / "textures").glob("*.png"), *out.glob("*.npz")]:
@@ -721,6 +719,8 @@ def unpack(source, out, mood=None):
         used = [materials[m] for m in node.get("materials", ()) if m[1] is not None]
         if len(used) == 1 and set(used[0]["files"]) == {"emission"} and not (out / "sky.npz").exists():
             data = np.load(out / meshes[node["mesh"]]["file"])
+            from PIL import Image
+
             picture = Image.open(out / used[0]["files"]["emission"]).convert("RGB")
             picture = np.asarray(picture, np.float32) / 255
             turned = np.asarray(node["matrix"])
