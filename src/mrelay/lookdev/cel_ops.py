@@ -16,9 +16,11 @@ from . import (
     cel_colors,
     cel_nodes,
     cel_stand,
+    cel_surface,
     cel_time,
     pencil,
     pencil_hand,
+    pencil_ops,
     pencil_zones,
     toon_nodes,
     toon_ops,
@@ -102,7 +104,7 @@ def _painted_material(source, v, chosen, reach):
 def _paint(ctx, v):
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
     if v["remove"]:
-        return _strip(objects)
+        return _strip(ctx, objects)
     toon_ops.check_slots(objects)
     chosen = {k: toon_ops._hex(v[k]) for k in ("base", *cel_colors.TONES) if v[k].strip()}
     only = set(_names(v["materials"]))
@@ -112,7 +114,7 @@ def _paint(ctx, v):
         raise ValueError(f"这些物体上没有材质 {lacking}；现有：{there or '无'}")
     toon_ops._ensure_light(ctx)
     ctx.scene.view_settings.view_transform = "Standard"  # another curve would change every chosen colour
-    made = {}
+    made, gone = {}, {}
     for obj in objects:
         # A pipe is as large as it is thick, however long; a floor has no forms that a ray should leave out.
         thin, middle, _ = sorted(obj.dimensions)
@@ -129,9 +131,14 @@ def _paint(ctx, v):
             key = (source, round(reach, 4))
             if key not in made:
                 made[key] = _painted_material(source, v, chosen, reach)
+                if source is not current:
+                    cel_surface.carry(current, made[key])
+            if current is not None and source is not None and source is not current:
+                gone[current.name] = source.name
             toon_ops._show(obj, index, made[key])
     _relay(ctx.scene)
     cel_nodes.view(ctx.scene, cel_stand.node_of(ctx.scene) is not None)
+    pencil_ops.refresh(ctx, gone)
     return Result(
         True,
         f"{len(objects)} 个物体上了赛璐璐色，{len(made)} 个材质",
@@ -139,14 +146,18 @@ def _paint(ctx, v):
     )
 
 
-def _strip(objects):
-    count = 0
+def _strip(ctx, objects):
+    count, gone = 0, {}
     for obj in objects:
         cel_nodes.set_form(obj, None)
         for index, mat in enumerate(toon_ops._materials(obj)):
             if cel_nodes.cel_node(mat):
-                toon_ops._put_back(obj, index, mat.get(cel_nodes.SOURCE))
+                source = mat.get(cel_nodes.SOURCE)
+                if source:
+                    gone[mat.name] = source.name
+                toon_ops._put_back(obj, index, source)
                 count += 1
+    pencil_ops.refresh(ctx, gone)
     return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
 
 

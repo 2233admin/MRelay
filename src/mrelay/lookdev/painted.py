@@ -253,6 +253,7 @@ def _grass(t, scene, c, v, place, near):
     # Far flowers are paint on the ground. The painter does not count them either.
     bloom = t.node("ShaderNodeAttribute", attribute_name=BLOOM, attribute_type="GEOMETRY").outputs
     ragged = t.math("SUBTRACT", t.noise(place, 1.1, 5.0, 14.0, (4.0, 1.0, 1.0), 0.65), 0.5)
+    ragged = t.math("MULTIPLY", ragged, t.step(bloom["Alpha"], 0.0, 0.1))  # frays an edge, sows none itself
     there = t.math("ADD", bloom["Alpha"], t.math("MULTIPLY", ragged, 2.4))
     there = t.math("MULTIPLY", t.patch(there, 0.42, hard=0.09), t.step(calm, 0.0, 0.5))
     dabs = t.math("MULTIPLY_ADD", t.noise(place, 0.5, 3.0, 15.0, (3.0, 1.0, 1.0)), 0.7, 0.62)

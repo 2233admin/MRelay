@@ -8,6 +8,7 @@ import pytest
 
 bpy = pytest.importorskip("bpy")
 
+from mrelay.blender import prefs  # noqa: E402
 from mrelay.core.ops import REGISTRY  # noqa: E402
 from mrelay.lookdev import (  # noqa: E402
     pencil,
@@ -593,3 +594,211 @@ def test_pressure_can_be_written_as_points():
     radii = _loop(pressure_curve="0=0.2,0.5=1,1=0.2", taper=1.0)[0][2]
     assert radii[len(radii) // 2] / radii[0] == pytest.approx(5, rel=0.05)
     assert "0=0.2,0.5=1,1=0" in _says("lookdev.pencil_lines", pressure_curve="重,轻")
+
+
+def _sets():
+    return {name: s["order"] for name, s in pencil.owned(bpy.context.scene).items()}
+
+
+def test_a_failed_redraw_keeps_the_sets(enabled, monkeypatch):
+    _camera()
+    _cube("Box")
+    _run("lookdev.pencil_lines", name="甲", outline=2.0)
+    _run("lookdev.pencil_lines", name="乙", outline=3.0)
+    kinds = [getattr(bpy.data, kind) for kind in pencil.MADE]
+    before, had = _sets(), [sorted(i.name for i in kind) for kind in kinds]
+    real = pencil._draw
+
+    def draw(scene, camera, v, *rest):
+        if v["name"] == "乙":
+            raise ValueError("画到一半")
+        return real(scene, camera, v, *rest)
+
+    monkeypatch.setattr(pencil, "_draw", draw)
+    assert "画到一半" in _says("lookdev.pencil_lines", name="丙", outline=1.0)
+    assert "画到一半" in _says("lookdev.pencil_remove", name="甲")
+    assert _sets() == before and [sorted(i.name for i in kind) for kind in kinds] == had
+    monkeypatch.undo()
+    _run("lookdev.pencil_lines", name="甲", outline=1.0)
+    assert [sorted(i.name for i in kind) for kind in kinds] == had  # no numbers are left on the names
+    assert _strokes("甲")
+
+
+def test_a_set_outlives_the_thing_it_measures_from(enabled):
+    _camera()
+    _cube("Box")
+    goal = bpy.data.objects.new("Goal", None)
+    bpy.context.scene.collection.objects.link(goal)
+    _run("lookdev.pencil_lines", name="甲", measure="Goal", near=1.0, far=20.0)
+    bpy.data.objects.remove(goal)
+    _run("lookdev.pencil_lines", name="乙")
+    assert list(_sets()) == ["甲", "乙"] and _strokes("甲")
+
+
+@pytest.mark.parametrize("surface", ["zones", "painted"])
+def test_a_set_of_a_material_follows_it_into_ours_and_back(enabled, surface):
+    _camera()
+    _cube("Box")
+    _cube("Other", at=(1.4, 0, 0))
+    if surface == "zones":
+        cover = ("lookdev.pencil_zones", {"objects": "Box"})
+    else:
+        sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+        bpy.context.scene.collection.objects.link(sun)
+        cover = ("lookdev.painted_surface", {"objects": "Box", "kind": "木"})
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials="Box.mat"))
+    count = len(_strokes())
+    assert count
+    _run(cover[0], **cover[1])
+    assert len(_strokes()) == count
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials="Box.mat"))
+    assert len(_strokes()) == count
+    _run(cover[0], **cover[1], remove=True)
+    assert len(_strokes()) == count
+    # The same when it was asked for by the name of ours: painted again, and taken off.
+    _run(cover[0], **cover[1])
+    ours = bpy.data.objects["Box"].material_slots[0].material.name
+    assert ours != "Box.mat"
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials=ours))
+    _run(cover[0], **cover[1])
+    assert len(_strokes()) == count
+    _run(cover[0], **cover[1], remove=True)
+    assert len(_strokes()) == count
+    bpy.data.objects.remove(bpy.data.objects["Box"])
+    _run("lookdev.pencil_lines", name="乙", objects="Other")
+    assert not _strokes()  # its material is gone: it draws nothing, not everything
+
+
+def _line_share(tmp_path):
+    """How much of a plain render of the scene changes when the lines are hidden."""
+    scene, seen = bpy.context.scene, []
+    for hide in (False, True):
+        for obj in pencil.objects_of(scene):
+            obj.hide_render = hide
+        scene.render.filepath = str(tmp_path / "whole.png")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(scene.render.filepath, check_existing=False)
+        seen.append(np.array(image.pixels[:]).reshape(-1, 4))
+        bpy.data.images.remove(image)
+    for obj in pencil.objects_of(scene):
+        obj.hide_render = False
+    return float((np.abs(seen[0] - seen[1]).max(1) > 0.1).mean())
+
+
+@pytest.mark.parametrize("ours", [False, True])
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_change_without_a_camera_reaches_the_lines(enabled, tmp_path, ours, lost):
+    _camera()
+    _cube("Box")
+    scene = bpy.context.scene
+    cam = scene.camera
+    if ours:
+        _run("lookdev.pencil_zones", objects="Box")
+    name = bpy.data.objects["Box"].material_slots[0].material.name
+    _run("lookdev.pencil_lines", **_bare(outline=8.0, color="#00FF00", materials=name))
+    count = len(_strokes())
+    before = _line_share(tmp_path)
+    if lost:
+        bpy.data.objects.remove(cam)
+    scene.camera = None
+    _run("lookdev.pencil_zones", objects="Box", remove=ours, stroke_size=0.0, edge=0.0)
+    assert pencil.owned(scene)["主线"]["materials"] == "Box.mat"
+    if lost:  # lines for another camera are drawn when they are asked for
+        _camera()
+        _run("lookdev.pencil_render")
+    else:  # the plain render of the scene finds them drawn already
+        scene.camera = cam
+    assert count and len(_strokes()) == count
+    assert before > 0.005 and _line_share(tmp_path) > 0.7 * before  # what lies under them has changed too
+
+
+def test_zones_that_make_no_sense_leave_the_scene_alone(enabled):
+    _camera()
+    _cube("Box")
+    scene = bpy.context.scene
+    world, count = scene.world, len(scene.objects)
+    assert "从小到大" in _says("lookdev.pencil_zones", cuts="0.6,0.2")
+    assert scene.world == world and len(scene.objects) == count
+
+
+def test_a_brush_picture_is_looked_for_in_the_project(enabled, tmp_path, monkeypatch):
+    _camera()
+    _cube("Box")
+    home, away = tmp_path / "project", tmp_path / "elsewhere"
+    for folder, side in ((home, 8), (away, 4)):
+        folder.mkdir()
+        image = bpy.data.images.new("dab", side, side)
+        image.filepath_raw, image.file_format = str(folder / "dab.png"), "PNG"
+        image.save()
+        bpy.data.images.remove(image)
+    monkeypatch.chdir(away)
+    monkeypatch.setattr(prefs, "project_root", lambda *_: home)
+    _run("lookdev.pencil_lines", brush_map="dab.png")
+    ink = pencil.objects_of(bpy.context.scene)[0].data.materials[0].grease_pencil
+    assert ink.stroke_image.size[0] == 8
+
+
+def test_paper_leaves_what_was_built_on_it(enabled):
+    _camera()
+    scene = bpy.context.scene
+    _run("lookdev.pencil_paint", style="水彩")
+    _run("lookdev.pencil_paint", style="去掉")
+    assert scene.compositing_node_group is None
+    _run("lookdev.pencil_paint", style="水彩")
+    tree = scene.compositing_node_group
+    out = next(n for n in tree.nodes if n.type == "GROUP_OUTPUT")
+    blur = tree.nodes.new("CompositorNodeBlur")
+    paper = out.inputs[0].links[0].from_node
+    tree.links.new(paper.outputs[0], blur.inputs[0])
+    tree.links.new(blur.outputs[0], out.inputs[0])
+    _run("lookdev.pencil_paint", style="水粉")
+    _run("lookdev.pencil_paint", style="去掉")
+    assert scene.compositing_node_group == tree
+    assert out.inputs[0].links[0].from_node == blur and blur.inputs[0].links[0].from_node.type == "R_LAYERS"
+
+
+@pytest.mark.parametrize("change", ["bypass", "mute", "layer"])
+def test_paper_sees_that_the_wires_were_changed(enabled, change):
+    _camera()
+    scene = bpy.context.scene
+    _run("lookdev.pencil_paint", style="水彩")
+    tree = scene.compositing_node_group
+    out = next(n for n in tree.nodes if n.type == "GROUP_OUTPUT")
+    paper = out.inputs[0].links[0].from_node
+    layers = paper.inputs[0].links[0].from_node
+    if change == "bypass":  # as many wires as before, but the paper leads nowhere
+        tree.links.new(layers.outputs["Image"], out.inputs[0])
+        assert len(tree.links) == 2
+    elif change == "mute":
+        paper.mute = True
+    else:
+        scene.view_layers.new("更多")
+        layers.layer = "更多"
+    _run("lookdev.pencil_paint", style="去掉")
+    assert scene.compositing_node_group == tree
+    assert [n.type for n in tree.nodes if n not in (layers, out)] == []
+    assert out.inputs[0].links[0].from_node == layers
+
+
+def test_paper_that_was_taken_out_of_use_can_go(enabled):
+    _camera()
+    _run("lookdev.pencil_paint", style="水彩")
+    tree = bpy.context.scene.compositing_node_group
+    out = next(n for n in tree.nodes if n.type == "GROUP_OUTPUT")
+    paper = out.inputs[0].links[0].from_node
+    layers = paper.inputs[0].links[0].from_node
+    tree.links.new(layers.outputs["Image"], out.inputs[0])
+    tree.links.remove(paper.inputs[0].links[0])
+    _run("lookdev.pencil_paint", style="去掉")
+    assert out.inputs[0].links[0].from_node == layers and len(tree.nodes) == 2
+
+
+def test_lines_alone_put_the_output_back(enabled):
+    _camera(size=32)
+    _cube("Box")
+    _run("lookdev.pencil_lines")
+    image = bpy.context.scene.render.image_settings
+    image.file_format, image.color_depth, image.color_mode = "OPEN_EXR", "32", "RGB"
+    result = _run("lookdev.pencil_render")
+    assert (image.file_format, image.color_depth, image.color_mode) == ("OPEN_EXR", "32", "RGB")
+    assert Path(result.outputs["file"]).name in result.message

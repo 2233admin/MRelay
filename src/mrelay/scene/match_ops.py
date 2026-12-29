@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import math
+
 import bpy
 from mathutils import Matrix, Vector
 
+from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import match
 
@@ -15,8 +18,10 @@ def _numbers(text, count, what):
     for part in (p.strip() for p in text.split(";") if p.strip()):
         try:
             values = tuple(float(n) for n in part.split(","))
+            if not all(map(math.isfinite, values)):
+                raise ValueError
         except ValueError:
-            raise ValueError(f"{what} 里“{part}”不是数字") from None
+            raise ValueError(f"{what} 里“{part}”不是普通的数字") from None
         if len(values) != count:
             raise ValueError(f"{what} 每组要 {count} 个数，“{part}”有 {len(values)} 个")
         out.append(values)
@@ -41,16 +46,27 @@ def set_camera(scene, view, name="参考机位"):
 
 
 def view_of(scene, camera):
-    """The same view read back from a camera that was set by set_camera."""
-    size = scene.render.resolution_x, scene.render.resolution_y
+    """What the camera sees, and by how many pixels its lens is shifted: (view, (right, down))."""
+    data, render = camera.data, scene.render
+    if data.type != "PERSP" or render.pixel_aspect_x != render.pixel_aspect_y:
+        raise ValueError("只能按透视相机、方形像素算，请换相机，或用 scene.match_camera 重新对机位")
+    size = render.resolution_x, render.resolution_y
+    fit = data.sensor_fit
+    if fit == "AUTO":
+        side, sensor = max(size), data.sensor_width
+    else:
+        side, sensor = (size[0], data.sensor_width) if fit == "HORIZONTAL" else (size[1], data.sensor_height)
     turn = match.np.array(camera.matrix_world.to_3x3().normalized())
     place = match.np.array(camera.matrix_world.translation)
-    return match.View(turn, place, camera.data.lens / camera.data.sensor_width * size[0], size)
+    view = match.View(turn, place, data.lens / sensor * side, size)
+    return view, (-data.shift_x * side, data.shift_y * side)
 
 
 def _match(ctx, v):
     scene = ctx.scene
-    image = bpy.data.images.load(v["image"], check_existing=True)
+    image = bpy.data.images.load(
+        str(prefs.project_root() / bpy.path.abspath(v["image"])), check_existing=True
+    )
     if not image.has_data and not image.size[0]:
         raise ValueError("图片读不出来")
     size = tuple(image.size)
@@ -85,11 +101,13 @@ def _drop(ctx, v):
     pixels = _numbers(v["points"], 2, "points")
     if not pixels:
         raise ValueError("points 至少写一个点")
-    found = view_of(ctx.scene, camera).on_plane(pixels, offset=v["height"])
+    view, shift = view_of(ctx.scene, camera)
+    found = view.on_plane(match.np.subtract(pixels, shift), offset=v["height"])
     if match.np.isnan(found).any():
         raise ValueError("有的点在地平线以上，落不到这个高度的平面上")
     points = [[round(float(c), 4) for c in p] for p in found]
-    return Result(True, f"{len(points)} 个点落在高 {v['height']} 米的平面上", {"points": points})
+    told = "；".join(f"({x:.3f}, {y:.3f}, {z:.3f})" for x, y, z in points)
+    return Result(True, f"{len(points)} 个点落在高 {v['height']} 米的平面上：{told}", {"points": points})
 
 
 for _op in (

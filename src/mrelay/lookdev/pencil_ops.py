@@ -13,6 +13,8 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
 from . import (
+    cel_nodes,
+    painted,
     pencil,
     pencil_brush,
     pencil_out,
@@ -59,6 +61,13 @@ def _tint(mat):
         base = _mean(image)
     top = max(*base, 1e-4)
     return (*(DEEP * c * (c / top) ** 0.8 for c in base), 1.0)
+
+
+# Where a material of ours keeps the one it stands in for.
+SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE, cel_nodes.SOURCE)
+
+
+STALE = pencil.OWN + "_stale"  # on a line set whose materials have changed since it was drawn
 
 
 def _objects(ctx, v):
@@ -119,6 +128,9 @@ def _filled(v, params):
 
 
 def _check_pen(v):
+    for key in ("brush_map", "width_image", "color_image"):
+        if v[key].strip():  # Blender would look for it where the program was started
+            v[key] = str(prefs.project_root() / bpy.path.abspath(v[key].strip()))
     pencil_pen.curve_of(v["pressure_curve"])
     for key in ("width_image", "color_image"):
         if v[key].strip():
@@ -166,10 +178,10 @@ def _redraw(ctx, sets):
         there = [n for n in _names(s["objects"]) if n in scene.objects]
         gone = s["objects"].strip() and not there
         targets[name] = [] if gone else _objects(ctx, s | {"objects": ",".join(there)})
+        if s["materials"].strip():  # none left of its materials: nothing to draw, rather than everything
+            found = {m for o in targets[name] for m in toon_ops._materials(o) if m}
+            targets[name] = targets[name] if _chosen(s["materials"], found) else []
     everything = {o for objects in targets.values() for o in objects}
-    toon_lines.remove(scene)
-    for obj in everything:
-        toon_ops._strip_outline(obj)
     mats = {m for o in everything for m in toon_ops._materials(o) if m}
     walls = mats | {m for o in scene.objects if o.type == "MESH" for m in toon_ops._materials(o) if m}
     sets = {
@@ -192,13 +204,46 @@ def _redraw(ctx, sets):
         for name, s in sets.items()
     }
     pencil.rebuild(scene, sets, targets, chosen, tints)
+    toon_lines.remove(scene)
+    for obj in everything:
+        toon_ops._strip_outline(obj)
+
+
+def refresh(ctx, gone):
+    """Line sets hold on to materials. To be called when objects have been given others.
+
+    gone: {name of a material of ours that was taken off: name of the one it stood in for}. A set that asked
+    for the first asks for the second from now on.
+    """
+    for obj in pencil.objects_of(ctx.scene):
+        s = json.loads(obj[pencil.OWN])
+        s["materials"] = ",".join(dict.fromkeys(gone.get(n, n) for n in _names(s["materials"])))
+        obj[pencil.OWN] = json.dumps(s, ensure_ascii=False)
+        if s["materials"] or s["tint"] > 0:
+            obj[STALE] = True
+    _catch_up(ctx)
+
+
+def _catch_up(ctx):
+    """Draws the sets again if materials changed under them; if their camera is gone, once there is one."""
+    if pencil.camera_of(ctx.scene) and any(STALE in obj for obj in pencil.objects_of(ctx.scene)):
+        _redraw(ctx, pencil.owned(ctx.scene))
 
 
 def _chosen(names, mats):
-    """The materials of that name; a toon material also answers to the name of the one it replaced."""
+    """The materials of that name; one we made also answers to the name of the one it replaced."""
     wanted = set(_names(names))
-    out = [m for m in mats if m.name in wanted or getattr(m.get(toon_ops.SOURCE), "name", None) in wanted]
-    return sorted(out, key=lambda m: m.name)
+    return sorted((m for m in mats if wanted & _called(m)), key=lambda m: m.name)
+
+
+def _called(mat):
+    out, left = set(), [mat]
+    while left:
+        mat = left.pop()
+        if mat.name not in out:
+            out.add(mat.name)
+            left += [m for key in SOURCES if isinstance(m := mat.get(key), bpy.types.Material)]
+    return out
 
 
 def _remove(ctx, v):
@@ -206,10 +251,11 @@ def _remove(ctx, v):
     sets = pencil.owned(scene)
     if name and name not in sets:
         raise ValueError(f"没有这个线集：{name}；现有：{'、'.join(sets) or '无'}")
-    pencil.remove(scene, name or None)
-    rest = pencil.owned(scene)
-    if rest:  # what the removed one had claimed goes back to the others
+    rest = {key: s for key, s in sets.items() if name and key != name}
+    if rest and pencil.camera_of(scene):  # what the removed one had claimed goes back to the others
         _redraw(ctx, rest)
+    else:
+        pencil.remove(scene, name or None)
     return Result(True, "已去掉线集", {"sets": list(rest)})
 
 
@@ -242,21 +288,49 @@ def _zone_table(v):
     return list(zip([0.0, *cuts], gains, strict=True))
 
 
+def _zones_off(objects):
+    """Gives back the materials under the zones: how many slots, {name of the zones: of what they covered}."""
+    count, gone = 0, {}
+    for obj in objects:
+        for index, mat in enumerate(toon_ops._materials(obj)):
+            if pencil_zones.zone_node(mat):
+                source = mat.get(pencil_zones.SOURCE)
+                if source:
+                    gone[mat.name] = source.name
+                toon_ops._put_back(obj, index, source)
+                count += 1
+    return count, gone
+
+
+def _zones_on(objects, make):
+    """Puts zones in every slot, `make(source)` for each material they cover. (made, gone as `_zones_off`)"""
+    made, gone = {}, {}
+    for obj in objects:
+        if not obj.data.materials:
+            obj.data.materials.append(None)
+        for index, current in enumerate(toon_ops._materials(obj)):
+            old = pencil_zones.zone_node(current)
+            source = current.get(pencil_zones.SOURCE) if old else current
+            if old and source:
+                gone[current.name] = source.name
+            if source not in made:
+                made[source] = make(source)
+            toon_ops._show(obj, index, made[source])
+    return made, gone
+
+
 def _zones(ctx, v):
     scene = ctx.scene
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
     if v["remove"]:
-        count = 0
-        for obj in objects:
-            for index, mat in enumerate(toon_ops._materials(obj)):
-                if pencil_zones.zone_node(mat):
-                    toon_ops._put_back(obj, index, mat.get(pencil_zones.SOURCE))
-                    count += 1
+        count, gone = _zones_off(objects)
+        refresh(ctx, gone)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
     if scene.camera is None and (v["edge"] > 0 or v["stroke_size"] > 0):
         raise ValueError("笔触和边缘扰动按相机画面算，场景里要先有相机")
-    toon_ops._ensure_light(ctx)
+    style = v | {"zones": _zone_table(v), "stroke_gain": toon_ops._hex(v["stroke_color"])}
+    toon_ops._ensure_light(ctx)  # changes the scene, so only once all that was asked for makes sense
     lens, flat = 1.0, False
     if scene.camera is not None:
         shape = scene.camera.calc_matrix_camera(
@@ -265,17 +339,9 @@ def _zones(ctx, v):
             y=scene.render.resolution_y,
         )
         lens, flat = shape[1][1], scene.camera.data.type == "ORTHO"
-    style = v | {"zones": _zone_table(v), "stroke_gain": toon_ops._hex(v["stroke_color"])}
-    made = {}
-    for obj in objects:
-        if not obj.data.materials:
-            obj.data.materials.append(None)
-        for index, current in enumerate(toon_ops._materials(obj)):
-            old = pencil_zones.zone_node(current)
-            source = current.get(pencil_zones.SOURCE) if old else current
-            if source not in made:
-                made[source] = _zone_material(source, style, lens * pencil_zones.HIGH / 2, flat)
-            toon_ops._show(obj, index, made[source])
+    scale = lens * pencil_zones.HIGH / 2
+    made, gone = _zones_on(objects, lambda source: _zone_material(source, style, scale, flat))
+    refresh(ctx, gone)
     return Result(
         True,
         f"{len(objects)} 个物体换成 {len(style['zones'])} 级色阶",
@@ -311,6 +377,7 @@ def _render(ctx, v):
     scene = ctx.scene
     if scene.camera is None:
         raise ValueError("场景里要先有相机")
+    _catch_up(ctx)
     labels = {label: key for key, label, *_ in pencil.KINDS}
     kinds = {labels.get(k, k) for k in _names(v["kinds"])}
     if unknown := kinds - set(labels.values()):
@@ -334,7 +401,7 @@ def _render(ctx, v):
             count = pencil_out.write_svg(
                 file, scene, bpy.context.evaluated_depsgraph_get(), picks, kinds, v["which"]
             )
-        return Result(True, f"{count} 笔已存成矢量图", {"file": str(file), "strokes": count})
+        return Result(True, f"{count} 笔已存成矢量图 {file}", {"file": str(file), "strokes": count})
     path = scene.render.filepath
     try:
         with pencil_out.alone(scene, picks, kinds, v["which"]):
@@ -342,7 +409,7 @@ def _render(ctx, v):
             bpy.ops.render.render(write_still=True, scene=scene.name)
     finally:
         scene.render.filepath = path
-    return Result(True, "已单独出线", {"file": str(file)})
+    return Result(True, f"已单独出线，存在 {file}", {"file": str(file)})
 
 
 def _paint(ctx, v):

@@ -5,6 +5,8 @@ import pytest
 
 bpy = pytest.importorskip("bpy")
 
+from mathutils import Vector  # noqa: E402
+
 from mrelay.core.ops import REGISTRY  # noqa: E402
 from mrelay.lookdev import painted, painted_meadow, painted_scene  # noqa: E402
 from mrelay.scene import match_ops  # noqa: E402
@@ -138,6 +140,22 @@ def test_far_flowers_are_paint_on_the_ground(enabled, tmp_path):
     assert right[0] > 1.5 * right[1] and left[1] > left[0]
 
 
+def test_no_flowers_means_none_on_the_ground_either(enabled, tmp_path):
+    ground = _stage()
+    ground.scale = (4, 4, 1)
+    bpy.context.scene.camera.location.z = 80
+    bloom = ground.data.attributes.new(painted.BLOOM, "FLOAT_COLOR", "POINT")
+    seen = []
+    for name, color in (("red", (1.0, 0.0, 0.0, 0.0)), ("blue", (0.0, 0.0, 1.0, 0.0))):
+        for spot in bloom.data:
+            spot.color = color
+        _run("lookdev.painted_surface", objects="Ground", clouds=0.0, far=5.0)
+        bloom = ground.data.attributes[painted.BLOOM]
+        ground.data.update()
+        seen.append(_shot(tmp_path, name))
+    assert np.abs(seen[0] - seen[1]).max() < 0.02
+
+
 def test_lines_are_drawn_where_two_forms_meet(enabled, tmp_path):
     _stage()
     bpy.ops.mesh.primitive_cube_add(size=4, location=(0, 0, 2))
@@ -230,7 +248,7 @@ def test_match_camera_sets_the_shot_up(enabled, tmp_path):
 def test_the_cottage_lies_on_the_still(enabled):
     parts = painted_scene.build(bpy.context.scene, 320)
     assert set(parts) == set(painted_scene.KINDS)
-    seen = match_ops.view_of(bpy.context.scene, bpy.context.scene.camera)
+    seen, _ = match_ops.view_of(bpy.context.scene, bpy.context.scene.camera)
     scale = 320 / painted_scene.SIZE[0]
     roof = bpy.data.objects["顶.0"]
     corners = [roof.matrix_world @ v.co for v in roof.data.vertices]
@@ -285,3 +303,30 @@ def test_grass_on_a_moved_ground_knows_where_it_stands(enabled):
     assert len(root) and np.allclose(up, normal, atol=1e-3)
     assert np.allclose((root - np.array(ground.location)) @ normal, 0, atol=1e-3)
     assert np.abs(root - np.array(ground.location)).max() < 8  # 10 metres to a side, not 20
+
+
+@pytest.mark.parametrize("fit", ["AUTO", "HORIZONTAL", "VERTICAL"])
+@pytest.mark.parametrize("size", [(320, 180), (180, 320)])
+def test_points_land_where_the_lens_shows_them(enabled, fit, size):
+    from bpy_extras.object_utils import world_to_camera_view
+
+    _stage()
+    scene = bpy.context.scene
+    cam = scene.camera
+    cam.location, cam.rotation_euler = (2, -9, 6), (1.0, 0.0, 0.2)
+    cam.data.sensor_fit, cam.data.shift_x, cam.data.shift_y = fit, 0.1, -0.06
+    scene.render.resolution_x, scene.render.resolution_y = size
+    bpy.context.view_layer.update()
+    result = _run("scene.picture_points", points="100,120; 60,150", height=0.5)
+    for (x, y), place in zip(((100, 120), (60, 150)), result.outputs["points"], strict=True):
+        seen = world_to_camera_view(scene, cam, Vector(place))
+        assert (seen.x * size[0], (1 - seen.y) * size[1]) == pytest.approx((x, y), abs=0.05)
+        assert f"{place[0]:.3f}" in result.message  # the panel shows nothing but the message
+
+
+def test_points_need_a_camera_that_can_be_read_and_real_numbers(enabled):
+    _stage()
+    for bad in ("nan,1", "1,inf"):
+        assert "普通的数字" in _says("scene.picture_points", points=bad)
+    bpy.context.scene.camera.data.type = "ORTHO"
+    assert "透视" in _says("scene.picture_points", points="1,1")

@@ -465,3 +465,14 @@ def test_surface_errors_name_the_way_out():
     assert "0.12=#401830" in _says("lookdev.cel_surface", objects="球", shades="暗")
     assert "找不到图片" in _says("lookdev.cel_surface", objects="球", base_map="D:/没有.png")
     assert "mirror_map" in _says("lookdev.cel_surface", objects="球", mirror=0.5)
+
+
+def test_painting_again_keeps_the_fine_settings_and_the_lines(tmp_path):
+    _, after, _ = _fine(tmp_path, metal=True)
+    _run("lookdev.pencil_lines", materials="球.mat")
+    _run("lookdev.cel_paint", objects="球", look="数码", trace_width=0.0, deep_start=0.3)
+    node = cel_nodes.cel_node(bpy.data.objects["球"].material_slots[0].material)
+    assert node.inputs["Metal"].default_value == 1.0
+    assert len(pencil.objects_of(bpy.context.scene)[0].modifiers) == 2
+    _run("lookdev.pencil_remove")
+    assert np.abs(_shot(tmp_path, "again") - after).max() < 0.02

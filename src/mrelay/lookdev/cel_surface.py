@@ -7,6 +7,7 @@ map, reflection and light colour; the nodes are our own.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import bpy
@@ -16,6 +17,7 @@ from . import cel_nodes, toon_nodes, toon_ops
 
 DETAIL = "mrelay_cel_detail"  # marks the nodes put before the paint, so that they can be taken away again
 KEPT = "mrelay_cel_colors"
+DETAILS = "mrelay_cel_surface"
 PLAIN = (  # parameter, socket: numbers that go straight in
     ("shade_soft", "Shade Soft"),
     ("deep_soft", "Deep Soft"),
@@ -31,6 +33,12 @@ PLAIN = (  # parameter, socket: numbers that go straight in
     ("lamp_color", "Lamp Color"),
 )
 TONE_MAPS = (("base_map", "Base"), ("shade_map", "Shade"), ("deep_map", "Deep"), ("light_map", "Light"))
+
+
+def carry(old, new):
+    """The settings of one cel material on the one that takes its place."""
+    if text := old.get(DETAILS):
+        dress(new, json.loads(text))
 
 
 def _path(file):
@@ -135,9 +143,11 @@ def _mirrored(t, file, kind):
     return t.picture(file, vector=t.vec("ADD", t.vec("SCALE", normal, 0.49), (0.5, 0.5, 0.0)))
 
 
-def _dress(mat, v, shades):
+def dress(mat, v):
+    shades = _shades(v["shades"])
     node = cel_nodes.cel_node(mat)
     _clear(mat, node)
+    mat[DETAILS] = json.dumps(v, ensure_ascii=False)
     t = _Before(mat.node_tree)
     for name, key in PLAIN:
         node.inputs[key].default_value = v[name]
@@ -168,13 +178,13 @@ def _run(ctx, v):
         raise ValueError("这些物体上没有赛璐璐材质，请先运行 lookdev.cel_paint")
     if v["mirror"] > 0 and not v["mirror_map"].strip():
         raise ValueError("要反射就在 mirror_map 里给一张图；只想要手绘金属的明暗条，用 metal")
-    shades = _shades(v["shades"])
+    _shades(v["shades"])
     for name in ("base_map", "shade_map", "deep_map", "light_map", "shift_map", "bump_map", "light_bump_map",
                  "light_mask", "mirror_map"):  # fmt: skip
         if v[name].strip():
             _path(v[name])  # says so before anything changes
     for mat in mats:
-        _dress(mat, v, shades)
+        dress(mat, v)
     return Result(True, f"{len(mats)} 个材质改好了", {"materials": sorted(m.name for m in mats)})
 
 

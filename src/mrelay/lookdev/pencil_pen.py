@@ -174,14 +174,9 @@ def _far_off(g, v, eye, here):
     """How much of the width and of the opacity is left at this distance."""
     if v["far"] <= v["near"]:
         return 1.0, 1.0
-    goal = eye.place
-    if v["measure"]:
-        goal = g.node(
-            "GeometryNodeObjectInfo",
-            {0: bpy.data.objects[v["measure"]]},
-            "Location",
-            transform_space="ORIGINAL",
-        )
+    goal, thing = eye.place, bpy.data.objects.get(v["measure"])
+    if thing is not None:  # it may be gone since the set was made: then it is the camera again
+        goal = g.node("GeometryNodeObjectInfo", {0: thing}, "Location", transform_space="ORIGINAL")
     away = g.between(g.vec("DISTANCE", here, goal), v["near"], v["far"])
     if v["far_curve"] != 1.0:
         away = g.math("POWER", away, v["far_curve"])

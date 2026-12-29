@@ -9,6 +9,7 @@ Pencil+ 4 manual (docs.psoft.co.jp); none of its code is used. docs/线条对照
 from __future__ import annotations
 
 import json
+import re
 
 import bpy
 
@@ -19,6 +20,10 @@ from .pencil_graph import RELATIVE
 __all__ = ["KINDS", "NUMBER", "RELATIVE"]
 
 OWN = "mrelay_pencil"  # marks the objects and holds the settings of the set
+KEPT_CAMERA = OWN + "_camera"
+SOURCES = ("own", "walls", "masks")  # the collections a set is found in
+# What a line set is made of, in the order it can be taken apart.
+MADE = ("objects", "grease_pencils", "node_groups", "materials", "collections")
 PENS = "mrelay_pens"  # on the scene: pens by name, for kinds of line that want their own
 NAME = "MRelay · 笔"
 PEN = "笔"  # the modifier that draws
@@ -27,16 +32,16 @@ SWITCHES = ("use_contour", "use_loose", "use_crease", "use_material", "use_edge_
 SWITCHES += ("use_light_contour", "use_shadow")
 
 
-def _picture(scene):
+def _picture(scene, camera):
     """Width and height of the picture in pixels of a picture 480 high, and where its middle lies."""
-    render, lens = scene.render, scene.camera.data
+    render, lens = scene.render, camera.data
     wide = RELATIVE * render.resolution_x * render.pixel_aspect_x
     wide /= render.resolution_y * render.pixel_aspect_y
     fit = {"HORIZONTAL": wide, "VERTICAL": RELATIVE}.get(lens.sensor_fit, max(wide, RELATIVE))
     return wide, RELATIVE, lens.shift_x * fit, lens.shift_y * fit
 
 
-def _group(scene, v, sources, mats, inks, tints):
+def _group(scene, camera, v, sources, mats, inks, tints):
     """The nodes of a line set. `mats` are lists of materials, `inks` the stroke material of every pen."""
     g = pencil_find.graph(f"{NAME} · {v['name']}")
     face = g.tree.interface
@@ -52,7 +57,7 @@ def _group(scene, v, sources, mats, inks, tints):
         dial(label, v["pens"].get(key, {}).get("width") or v[key], 200.0)
     into = g.node("NodeGroupInput", None, None).outputs
     title = f"{NAME} · {v['name']}"
-    ways, mesh = pencil_find.find(g, v, scene.camera, into[0], _picture(scene), sources, mats, title)
+    ways, mesh = pencil_find.find(g, v, camera, into[0], _picture(scene, camera), sources, mats, title)
     ways = g.store(ways, "kind", g.math("ROUND", g.named("kind")))
     drawn = []
     height = scene.render.resolution_y * scene.render.resolution_percentage / 100
@@ -79,7 +84,7 @@ def _group(scene, v, sources, mats, inks, tints):
             mine = g.nest(f"{title} · 断笔", lambda g, ways, pen=pen: pencil_pen.shape(g, pen, ways), mine)
 
             def draw(g, ways, mesh, pen=pen, ink=ink, hidden=hidden):
-                return pencil_pen.draw(g, pen, scene.camera, ways, mesh, ink, mats, tints, hidden, height)
+                return pencil_pen.draw(g, pen, camera, ways, mesh, ink, mats, tints, hidden, height)
 
             drawn.append(g.nest(f"{title} · 上笔", draw, mine, mesh))
     g.node("NodeGroupOutput", {0: g.join(drawn)}, None)
@@ -123,14 +128,24 @@ def objects_of(scene, name=None):
     ]
 
 
+def camera_of(scene):
+    """The camera of the scene, or while it has none the one the lines were last drawn for."""
+    kept = (obj.get(KEPT_CAMERA) for obj in objects_of(scene))
+    return scene.camera or next((cam for cam in kept if cam and cam.name in scene.objects), None)
+
+
 def remove(scene, name=None):
-    for obj in objects_of(scene, name):
+    _delete(objects_of(scene, name))
+
+
+def _delete(objects):
+    for obj in objects:
         data = obj.data
         inks = [m for m in data.materials if m]
         tops = {m.node_group for m in obj.modifiers if m.type == "NODES"} - {None}
         nested = {n.node_tree for tree in tops for n in tree.nodes if n.type == "GROUP"} - {None}
         trees = [*tops, *nested]  # the outer ones first, or the inner still have users
-        sources = {p for p in obj.get(OWN + "_sources", "").split("\n") if p}
+        sources = [c for key in SOURCES if (c := obj.get(f"{OWN}_{key}"))]
         bpy.data.objects.remove(obj)
         if not data.users:
             bpy.data.grease_pencils.remove(data)
@@ -141,13 +156,12 @@ def remove(scene, name=None):
             if not ink.users:
                 bpy.data.materials.remove(ink)
         for source in sources:
-            if source := bpy.data.collections.get(source):
-                for child in list(source.children):
-                    bpy.data.collections.remove(child)
-                bpy.data.collections.remove(source)
+            for child in list(source.children):
+                bpy.data.collections.remove(child)
+            bpy.data.collections.remove(source)
 
 
-def _draw(scene, v, own, walls, masks, mats, tints):
+def _draw(scene, camera, v, own, walls, masks, mats, tints):
     name = f"{NAME} · {v['name']}"
     data = bpy.data.grease_pencils.new(name)
     inks = {}
@@ -164,7 +178,7 @@ def _draw(scene, v, own, walls, masks, mats, tints):
     # What is hidden has been worked out already, so nothing may cut into a stroke again.
     obj.show_in_front = True
     obj.pass_index = v["number"]
-    groups = {"own": own, "walls": walls, "masks": masks}
+    groups = dict(zip(SOURCES, (own, walls, masks), strict=True))
     made = {key: pencil_find.collection(f"{name} · {key}", g) if g else None for key, g in groups.items()}
     if own:
         if v["intersection"] > 0:
@@ -181,11 +195,14 @@ def _draw(scene, v, own, walls, masks, mats, tints):
             )  # hidden or not is told later
             mod.split_angle, mod.radius, mod.stroke_depth_offset = 0.0, 0.001, 0.0
         pen = obj.modifiers.new(PEN, "NODES")
-        pen.node_group = _group(scene, v, made, mats, inks, tints)
+        pen.node_group = _group(scene, camera, v, made, mats, inks, tints)
     kept = {k: x for k, x in v.items() if k != "pens"} | {"pens": v["pens_text"]}
     kept.pop("pens_text")
     obj[OWN] = json.dumps(kept, ensure_ascii=False)
-    obj[OWN + "_sources"] = "\n".join(c.name for c in made.values() if c)
+    obj[KEPT_CAMERA] = camera
+    for key, source in made.items():
+        if source:
+            obj[f"{OWN}_{key}"] = source
     return obj
 
 
@@ -203,8 +220,30 @@ def _parted(objects, v):
 
 
 def rebuild(scene, sets, targets, chosen, tints):
-    """Draws all line sets again. `targets` and `chosen` map a set's name to its objects and materials."""
-    remove(scene)
+    """Draws all line sets again. `targets` and `chosen` map a set's name to its objects and materials.
+
+    The old ones go only when all the new ones are there; if one fails, nothing has changed.
+    """
+    old = objects_of(scene)
+    owners = [getattr(bpy.data, kind) for kind in MADE]
+    before = [set(owner) for owner in owners]
+    try:
+        _draw_all(scene, sets, targets, chosen, tints)
+    except Exception:
+        for owner, had in zip(owners, before, strict=True):
+            for item in set(owner) - had:
+                owner.remove(item)
+        raise
+    fresh = [(owner, item) for owner, had in zip(owners, before, strict=True) for item in set(owner) - had]
+    _delete(old)
+    for owner, item in fresh:  # named beside the old ones, they had to take a number
+        name = re.sub(r"\.\d{3}$", "", item.name)
+        if name not in owner:
+            item.name = name
+
+
+def _draw_all(scene, sets, targets, chosen, tints):
+    camera = camera_of(scene)
     named = {o for v in sets.values() if v["objects"] for o in targets[v["name"]]}
     taken = {m for mats in chosen.values() for m in mats["only"]}
     solid = [
@@ -220,6 +259,7 @@ def rebuild(scene, sets, targets, chosen, tints):
         mats = chosen[name] | {"without": without, "culled": pencil_find.culled(solid)}
         _draw(
             scene,
+            camera,
             v,
             _parted(mine[name], v) if mine[name] else [],
             [[o] for o in solid],
