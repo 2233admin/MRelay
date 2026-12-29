@@ -186,6 +186,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_ambient", "暗部跟随环境色", "WORLD"),
         _e("lookdev.toon_head", "明暗跟着头转", "BONE_DATA"),
         _e("lookdev.toon_color", "设色彩管理", "COLOR"),
+        _e("lookdev.toon_tool", "形状、纹理、曲率", "TEXTURE"),
         _e("lookdev.shader_nodes", "着色器代码转节点", "NODETREE"),
         _e("lookdev.toon_export", "导出 MaterialX", "EXPORT"),
         _e("lookdev.toon_import", "从 MaterialX 还原", "IMPORT"),

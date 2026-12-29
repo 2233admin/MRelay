@@ -30,7 +30,7 @@ LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from th
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 10  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 11  # materials on an older core are moved over by toon_apply
 
 # The knobs of real metal, after the lobes of Pixar's PxrSurface: a wide lobe under the sharp one, a grain
 # that stretches the shine, a clear coat on top. The rest is wear.
@@ -249,7 +249,15 @@ def light_group(sun):
     for i in range(3):  # driver paths index the matrix column first
         drive(nodes["aim"].inputs[i], sun, f"matrix_world[2][{i}]")
         drive(nodes["color"].inputs[i], sun, f"data.color[{i}]")
-    drive(nodes["key"].outputs[0], sun, "data.energy", f"max(v, 0.001) / {math.pi:.6f}")
+    drive(nodes["key"].outputs[0], sun, "data.energy", f"max(v * (1 - off), 0.001) / {math.pi:.6f}")
+    off = (
+        nodes["key"]
+        .outputs[0]
+        .id_data.animation_data.drivers.find(nodes["key"].outputs[0].path_from_id("default_value"))
+        .driver.variables.new()
+    )
+    off.name = "off"
+    off.targets[0].id, off.targets[0].data_path = sun, "hide_render"
     return group
 
 
@@ -550,8 +558,9 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     near = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": i["Near Shadow Length"]})
     own = t.math("MULTIPLY", near.outputs["Self Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
     near = t.math("MULTIPLY", near.outputs["Is Hit"], t.math("SUBTRACT", 1.0, own))
-    blocked = t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"]))
-    cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
+    # On its own: a face may leave out the broad shadow of the hair and keep the thin one under the bangs.
+    blocked = t.math("MULTIPLY", i["Cast Shadow"], blocked)
+    cast = t.math("SUBTRACT", 1.0, t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"])))
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])
@@ -658,6 +667,8 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     glint = t.vec("ADD", t.vec("SCALE", glint, arrives), t.vec("SCALE", spot, whole))
     keep = t.math("MULTIPLY", keep, mine)  # a lamp kept for others adds nothing at all here
     if key:
+        # Nothing runs per light here, so ask whether the sun is on. Its Key is never quite 0.
+        keep = t.math("MULTIPLY", keep, t.math("GREATER_THAN", key["Key"], 0.0004))
         return t.node(
             "ShaderNodeEmission", {"Color": t.vec("SCALE", t.vec("ADD", color, shine), keep)}
         ).outputs[0]

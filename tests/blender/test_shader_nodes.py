@@ -110,6 +110,23 @@ def _number(code, **given):
         ("float g = 0.0; float t() { g += 1.0; return g; }"
          " float main() { float a = saturate(true ? 0.5 : t()); return g; }", 1.0),
         ("void f(out float Result) { Result = 0.25; }", 0.25),
+        ("float g(float x) { return x; } float g(vec2 x) { return x.x + x.y; }"
+         " float f() { return g(1.0) * 10.0 + g(vec2(2.0, 3.0)); }", 15.0),
+        ("float g(int x) { return 1.0; } float g(float x) { return 2.0; }"
+         " float f() { return g(3) * 10.0 + g(3.0); }", 12.0),
+        ("void g(inout float x) { x += 1.0; } void g(inout vec2 x) { x += 5.0; }"
+         " float f() { vec2 v = vec2(1.0); g(v); return v.y; }", 6.0),
+        ("float f() { mat2 m = mat2(1.0, 2.0, 3.0, 4.0); return (m * vec2(1.0, 10.0)).x; }", 31.0),
+        ("float f() { mat2 m = mat2(1.0, 2.0, 3.0, 4.0); return (vec2(1.0, 10.0) * m).x; }", 21.0),
+        ("float f() { mat2 m = mat2(1.0, 2.0, 3.0, 4.0);"
+         " return (m * m)[1].y + (transpose(m) * 2.0)[0].y; }", 28.0),
+        ("float f() { mat3 m = mat3(2.0); return dot(m * vec3(1.0, 2.0, 3.0), vec3(1.0)); }", 12.0),
+        ("void g(out vec2 v) { v.x = 3.0; } float f() { vec2 v; g(v); return v.x + v.y; }", 3.0),
+        ("int at = 0; void put(out float x) { at = 1; x = 9.0; }"
+         " float main() { vec2 a = vec2(1.0, 2.0); put(a[at]); return a.x; }", 9.0),
+        ("int n = 0; int next() { n += 1; return 0; } void add(inout float x) { x += 1.0; }"
+         " float main() { vec2 a = vec2(1.0); add(a[next()]); return float(n) * 10.0 + a.x; }", 12.0),
+        ("float f() { vec3 a = vec3(1.0, 2.0, 3.0); return float(a == vec3(1.0, 0.0, 3.0)); }", 0.0),
     ],
 )  # fmt: skip
 def test_the_rules_of_the_language(enabled, code, want):
@@ -118,6 +135,22 @@ def test_the_rules_of_the_language(enabled, code, want):
             _number(code)
     else:
         assert _number(code) == pytest.approx(want)
+
+
+@pytest.mark.parametrize(
+    "how, want",
+    [
+        ("dot(float3(a == b), float3(1, 10, 100))", 101.0),
+        ("dot(float3(a != b), float3(1, 10, 100))", 10.0),
+        ("(all(a == b) ? 1.0 : 0.0) + (any(a == b) ? 10.0 : 0.0)", 10.0),
+        ("all(a.xz == b.xz) ? 1.0 : 0.0", 1.0),
+    ],
+)
+def test_hlsl_compares_each_component(enabled, how, want):
+    code = f"float f() {{ float3 a = float3(1, 2, 3); float3 b = float3(1, 0, 3); return {how}; }}"
+    t = toon_nodes._Tree(bpy.data.node_groups.new("shader", "ShaderNodeTree"))
+    program = shader_lang.parse(code, "hlsl")
+    assert next(iter(shader_nodes.draw(t, program).values())) == pytest.approx(want)
 
 
 def test_the_language_can_be_said(enabled, tmp_path):
@@ -208,6 +241,16 @@ def _shot(mat, folder):
             "套得太深",
         ),
         ("float f(float x) {\n vec3 a = vec3(x);\n a[true] = 9.0; return a.x; }", 3, "下标"),
+        ("float g(float x) { return x; }\nfloat g(float y) { return y; }", 2, "写了两次"),
+        (
+            "float g(float x) { return x; } float g(vec2 x) { return x.x; }\n"
+            "float f(float x) { return g(vec3(x)); }",
+            2,
+            "对得上",
+        ),
+        ("float f(float x) {\n return (mat3(1.0) * vec2(x)).x; }", 2, "算不了"),
+        ("float f(mat3 x) { return x[0].x; }", 1, "矩阵"),
+        ("void put(out float x) { x = 9.0; }\nfloat main(float x) {\n put(); return x; }", 3, "少了参数"),
     ],
 )
 def test_mistakes_name_their_line(enabled, code, line, says):

@@ -8,16 +8,16 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，真实金属的分层参考皮克斯 RenderMan 的 PxrSurface，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，真实金属的分层参考皮克斯 RenderMan 的 PxrSurface，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，`lookdev/goo` 里的距离形状、六边形、旋涡着色器直接取自它（GPL；公式出自 Inigo Quilez 和 Mercury，MIT），都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
    - 导入的角色先跑 `lookdev.toon_character`：一次做完换材质、布光、去掉脸上的脏影、眼睛透过刘海、暗部跟环境色。布光是斜前方的低主光加背后一盏轮廓光，`pbr` 再接上影调；场景里已有卡通主光时灯光不动，不想要就写 `studio=false`。返回的 `todo` 是还要手动处理的地方，再用下面的操作细调。
-2. `lookdev.toon_apply`（`objects`）：按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
+2. `lookdev.toon_apply`（`objects`）：跑过 `toon_character` 就不要对整个角色再跑，只对部位认错的物体单独跑；对脸重跑会把 `Cast Shadow` 恢复成 1，要再调回 0。没跑过 `toon_character` 才对全部物体跑。按物体名和材质名认部位，保留原来的底色、贴图、法线和透明。看返回的 `parts` 和 `guessed`，认错的用 `part` 单独重跑。
    - 风格 `style`：`cel` 是赛璐璐，硬边分色；`pbr` 是 NPR+PBR（《明日方舟：终末地》一类），过渡柔和，沿用原材质的金属度、粗糙度和它们的贴图，反射真实环境。用户没说就先问要哪一套，整个角色用同一套。
    - 部位：`skin`、`face`、`hair`、`cloth`、`metal`、`eye`、`brow`。
    - 眼睛、眉毛要是单独的物体，它们不描边。
-3. `lookdev.toon_light`：角色正面朝 -Y。主光放斜前上方；`from_light` 可照抄已有的灯。之后直接转这盏灯，材质会跟着变。
+3. `lookdev.toon_light`：角色正面朝 -Y。主光放斜前上方；`from_light` 可照抄已有的灯。`background` 默认换成纯色背景；跑过 `toon_character` 或场景里有 HDRI、天空时写 `background=""` 保留原来的 World，只有要纯色背景才填颜色。之后直接转这盏灯，材质会跟着变。
 4. `lookdev.toon_outline`：调描边，不动材质参数。整个角色选中也可以，眼睛和眉毛会自动跳过。
    - `color` 留空时，描边跟着各处贴图的颜色走（粉发描深玫红，不是死黑）；写了颜色就全身一个色。`pbr` 风格用细线，`width` 1.2 左右。
    - `width` 是占角色总高的千分比；`taper` 让发梢、指尖收细；`light` 让受光面细、背光面粗；`distance` 让镜头拉远拉近时画面上的粗细不变（角色特写和全身来回切时开到 1）。
@@ -31,13 +31,14 @@ metadata:
    - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
+   - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，例如 `kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod(图, uv, 层级)` 要改成 `texture(图, uv)`，层级参数一起去掉，由 Blender 自己选。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
    - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子保留；但同一处若既被脸自己挡住、又被头发挡住，EEVEE 分不开，会一起变淡，Cycles 能分开。眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
    - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
 9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。朝上的面取天空的颜色，朝下的面取地面的颜色。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
-12. `lookdev.toon_post`：最后做。`tone` 是影调：`pbr` 用 1，压沉暗部、收住高光，材质的层次才显得出来；`cel` 用 0，颜色和原画一样。
+12. `lookdev.toon_post`：最后做。`tone` 是影调：`pbr` 用 1，压沉暗部、收住高光，材质的层次才显得出来；`cel` 要颜色和原画一样，就写 `tone=0`、`bloom=0`、`exposure=0`、`saturation=1`、`vignette=0`。
 13. `lookdev.toon_quality`：出成片前用。`eevee` 是高画质实时渲染；`cycles` 用光线追踪算主光的影子和反射，边缘最干净，但卡通材质在 Cycles 里只算主光，补光、分组灯和近处阴影不起作用。出完用 `restore` 恢复设置。
 14. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
 
@@ -118,8 +119,10 @@ metadata:
 
 上面这些只在 Blender 里有的效果（色带、阴影配色、高光带细线、发丝纹理、眼睛深度、红晕、镭射、环境色、按颜色认金属）存在 **look.json** 里，在 Blender 里能还原，不进 MaterialX。
 
+材质包里的遮罩（`lines`、遮蔽、高光蒙版、高光法线等）`toon_import` 不还原，还原后再跑一次 `lookdev.toon_pack`。
+
 ## 边界
-- 只支持 EEVEE，Cycles 里不出卡通明暗。
+- EEVEE 才有完整的卡通明暗。Cycles 只算主光；补光、分组灯和近处阴影不起作用。
 - 每盏灯各有自己的明暗分界、投影和高光。主光决定亮部颜色，其他灯主要照亮暗部，用 `Fill` 调强弱，0 为不受影响。
 - 旧版做的卡通材质重跑一次 `toon_apply` 就换成新的着色。
 - `toon_lines` 只画网格，默认跳过眼睛和眉毛。
