@@ -471,6 +471,7 @@ for _op in (
             _times("dilute", "掺水，露出纸色"),
             _times("pure", "薄涂时颜色更纯"),
             _times("dry", "干笔痕"),
+            _times("smear", "碎点并成笔触（各向异性 Kuwahara）"),
             Param("paper", "float", "纸的颜色和纹理", default=1.0, min=0.0, max=1.0),
             Param(
                 "border",

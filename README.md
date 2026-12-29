@@ -81,6 +81,7 @@ blender --enable-event-simulate --python tools/headless.py -- --project <目录>
 - [功能清单与出网审计](docs/功能完整性对照.md)（明细见 `docs/inventory/`）
 - [设计规范](docs/设计规范.md)
 - [线条和手绘材质：与 Pencil+ 4 的对照](docs/线条对照.md)
+- [手绘背景：反推机位、花田小屋和逐项消融](docs/手绘背景.md)
 - 原版文件出处：`docs/provenance/原包文件索引.csv`
 
 ## 开发

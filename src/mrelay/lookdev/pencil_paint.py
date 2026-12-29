@@ -27,6 +27,7 @@ STYLES = {
         "dilute": 0.28,
         "pure": 0.35,
         "dry": 0.0,
+        "smear": 0.0,
     },
     "水粉": {
         "tremor": 0.8,
@@ -37,6 +38,7 @@ STYLES = {
         "dilute": 0.03,
         "pure": 0.0,
         "dry": 0.09,
+        "smear": 1.3,
     },
 }
 PAPER = (0.94, 0.91, 0.85)
@@ -98,6 +100,11 @@ def _paint(t, image, v):
         swirl = [t.math("MULTIPLY", t.around(t.noise(14.0, 3.0, 11.0 + k)), v["bleed"]) for k in range(2)]
         run = t.shift(run, *swirl)
         image = t.mix(t.math("MULTIPLY", wet, 0.85), image, run)
+    if v["smear"] > 0:  # small specks run together into strokes that follow the shapes
+        size = v["smear"] * t.unit
+        image = t.node(
+            "CompositorNodeKuwahara", {"Image": image, "Size": size, "Type": "Anisotropic"}
+        ).outputs[0]
     color = image
     if v["dry"] > 0:  # bristles: long marks, each a little lighter or darker than the next
         # Not all one way: here the wrist turned to the left, there to the right.
