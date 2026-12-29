@@ -317,6 +317,7 @@ def test_paper_turns_compositing_on_for_as_long_as_it_lies(enabled, was):
     for style in ("水彩", "水粉"):
         _run("lookdev.pencil_paint", style=style)
         assert render.use_compositing
+        render.use_compositing = False  # switched off by hand to look without it
     _run("lookdev.pencil_paint", style="去掉")
     assert render.use_compositing == was
 

@@ -205,8 +205,8 @@ def remove(scene):
     if node is None:
         return False
     inner = node.node_tree
-    if not node.get(WAS, True):
-        scene.render.use_compositing = False
+    if WAS in node:
+        scene.render.use_compositing = bool(node[WAS])
     if _untouched(scene, tree, node):  # there was no compositing before
         scene.compositing_node_group = None
         if not tree.users:
