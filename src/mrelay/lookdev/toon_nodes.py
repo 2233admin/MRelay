@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import bpy
 from mathutils import Color
 
+from . import shader_nodes, toon_shaders
+
 LIGHT = "MRelay NPR 主光"
 CORE = "MRelay NPR 着色"
 THROUGH = "MRelay 透刘海"
@@ -22,7 +24,7 @@ LINE_ATTR = "mrelay_line"  # the colour of the line at each point, taken from th
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 4  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 5  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -58,6 +60,18 @@ _FLOATS = (
     ("Face Map Use", 0.0, 0.0, 1.0),
     ("Face Map", 0.5, 0.0, 1.0),
     ("Face Map Flipped", 0.5, 0.0, 1.0),
+    ("Lit Gain", 1.0, 1.0, 4.0),
+    ("Keep Hue", 0.0, 0.0, 1.0),
+    ("Shade Table Use", 0.0, 0.0, 1.0),
+    ("Ramp Use", 0.0, 0.0, 1.0),
+    ("Ramp Alpha", 0.0, 0.0, 1.0),
+    ("Shine Shift", 0.0, -1.0, 1.0),
+    ("Second Shift", 0.2, -1.0, 1.0),
+    ("Shine Fade", 0.0, 0.0, 1.0),
+    ("Second Gap", 0.0, 0.0, 1.0),
+    ("Shine Ramp Use", 0.0, 0.0, 1.0),
+    ("Strand Lines", 0.0, 0.0, 1.0),
+    ("Line Scale", 90.0, 0.0, 1000.0),
     ("Strand Detail", 0.0, 0.0, 1.0),
     ("Strand Scale", 40.0, 0.0, 1000.0),
     ("Eye Shade", 0.0, 0.0, 1.0),
@@ -228,6 +242,8 @@ def _patterns(t, i, s, away, base):
     crown = t.step(t.node("ShaderNodeSeparateXYZ", {0: s.from_head}).outputs[2], -0.35, 0.25)
     streak = t.math("MULTIPLY", t.math("SUBTRACT", streak, 0.5), crown)
     s.streak = t.math("MULTIPLY", streak, i["Strand Detail"])
+    pen = t.node("ShaderNodeTexNoise", {"Vector": line, "Scale": i["Line Scale"], "Detail": 0.0}).outputs[0]
+    s.bars = t.math("MULTIPLY", t.step(pen, 0.56, 0.64), crown)
     base = t.vec("SCALE", base, t.math("ADD", 1.0, s.streak))
 
     # An iris lies deep: the lid shades its top, and light gathers at the bottom.
@@ -273,14 +289,22 @@ def _surface(t, i):
     stripe = t.math("ABSOLUTE", t.math("MULTIPLY_ADD", stripe, 2.0, -1.0))
     stripe = t.math("MULTIPLY", t.step(stripe, 0.55, 0.7), i["Hatch"])
 
-    tint = t.mix(1.0, i["Shade Tint"], t.mix(i["World Tint"], (1, 1, 1, 1), i["World Color"]), "MULTIPLY")
-
-    def darker(color):
-        return t.mix(1.0, color, tint, "MULTIPLY")
-
-    shade = darker(s.base)
-    s.shade = t.mix(stripe, shade, darker(shade))
-    s.deeper = t.mix(i["Deep Shade"], s.shade, darker(s.shade))
+    world = t.mix(i["World Tint"], (1, 1, 1, 1), i["World Color"])
+    tint = t.mix(1.0, i["Shade Tint"], world, "MULTIPLY")
+    dark = shader_nodes.draw(
+        t,
+        toon_shaders.SHADE,
+        base=s.base,
+        raw=i["Base Color"],
+        tint=tint,
+        keep=i["Keep Hue"],
+        table=i["Shade Table"],
+        use=i["Shade Table Use"],
+    )
+    s.shade = t.mix(stripe, dark["shade"], dark["deep"])
+    s.deeper = t.mix(
+        i["Deep Shade"], s.shade, t.mix(stripe, dark["deep"], t.mix(1.0, dark["deep"], tint, "MULTIPLY"))
+    )
     s.warm = t.mix(1.0, s.base, (1.0, 0.5, 0.38, 1), "MULTIPLY")
     s.pale = t.mix(0.5, s.base, (1, 1, 1, 1))
 
@@ -292,7 +316,7 @@ def _surface(t, i):
     sky = t.mix(i["Matcap Strength"], sky, t.vec("SCALE", i["Matcap"], 2.0))
     metal = t.mix(1.0, s.base, sky, "MULTIPLY")
     s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
-    s.dull = darker(s.metal)
+    s.dull = t.mix(1.0, s.metal, tint, "MULTIPLY")
 
     noise = t.node("ShaderNodeTexNoise", {"Vector": s.coords, "Scale": i["Wobble Scale"]}).outputs[0]
     s.wobble = t.math("MULTIPLY", t.math("SUBTRACT", noise, 0.5), i["Wobble"])
@@ -343,6 +367,10 @@ def _floor(t, i, s, color):
     """The darkest the key light can leave a point. Shown with no light at all; lights only add to it."""
     low = t.vec("MINIMUM", s.deeper, t.mix(1.0, s.base, color, "MULTIPLY"))
     low = t.vec("MINIMUM", low, t.mix(i["Edge Glow"], low, s.warm))
+    # A ramp and pen lines may take a channel below the shade; what they leave comes back with the light.
+    room = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Ramp Use"], 0.7))
+    lines = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Strand Lines"], s.bars))
+    low = t.vec("SCALE", low, t.math("MULTIPLY", room, lines))
     return t.mix(s.is_metal, low, s.dull)
 
 
@@ -382,12 +410,26 @@ def _each_light(t, i, s, aim, floor, keep):
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])
-    lit = t.math("MULTIPLY", t.math("MULTIPLY", t.step(half, low, high), cast), s.open)
+    gate = t.math("MULTIPLY", cast, s.open)
+    lit = t.math("MULTIPLY", t.step(half, low, high), gate)
     deep = t.step(half, t.math("SUBTRACT", low, i["Deep Step"]), t.math("SUBTRACT", high, i["Deep Step"]))
     deep = t.math("MULTIPLY", deep, s.open)
 
     lamp_base = t.mix(1.0, s.base, lamp["Color"], "MULTIPLY")
-    color = t.mix(lit, t.mix(deep, s.deeper, s.shade), lamp_base)
+    band = shader_nodes.draw(
+        t,
+        toon_shaders.BAND,
+        ramp=shader_nodes.ramp(i["Ramp"]),
+        use=i["Ramp Use"],
+        alpha=i["Ramp Alpha"],
+        at=half,
+        gate=gate,
+        lit=lit,
+        lit_color=lamp_base,
+        gain=i["Lit Gain"],
+        shade=t.mix(deep, s.deeper, s.shade),
+    )
+    color, lit = band["color"], band["reached"]
     # Light bleeding through skin: a warm band only where light turns into shade.
     band = t.math("MULTIPLY", lit, t.math("SUBTRACT", 1.0, lit))
     color = t.mix(t.math("MULTIPLY", band, t.math("MULTIPLY", i["Edge Glow"], 4.0)), color, s.warm)
@@ -397,9 +439,34 @@ def _each_light(t, i, s, aim, floor, keep):
     far = t.math("MULTIPLY", far, t.math("GREATER_THAN", i["Scatter"], 0.0))
     color = t.mix(far, color, s.warm)
     color = t.mix(s.is_metal, color, t.mix(lit, s.dull, s.metal))
-    color = t.vec("SUBTRACT", color, floor)
 
     halfway = t.vec("NORMALIZE", t.vec("ADD", toward, s.view))
+    hair = shader_nodes.draw(
+        t,
+        toon_shaders.HAIR,
+        normal=s.normal,
+        strand=s.strand,
+        halfway=halfway,
+        view=s.view,
+        up=s.up,
+        streak=s.streak,
+        bars=s.bars,
+        width=i["Strand Width"],
+        shift=i["Shine Shift"],
+        shift2=i["Second Shift"],
+        fade=i["Shine Fade"],
+        gap=i["Second Gap"],
+        lines=i["Strand Lines"],
+        ramp=shader_nodes.ramp(i["Shine Ramp"]),
+        use=i["Shine Ramp Use"],
+        pale=s.pale,
+        base=s.base,
+        tint=i["Shine Color"],
+        tint2=i["Second Color"],
+    )
+    color = t.vec("SCALE", color, t.math("SUBTRACT", 1.0, hair["dark"]))
+    color = t.vec("SUBTRACT", color, floor)
+
     edge = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Specular Size"], 0.15))
     gloss = t.step(t.vec("DOT_PRODUCT", s.normal, halfway), edge, t.math("ADD", edge, 0.01))
     gloss = t.math("MULTIPLY", t.math("MULTIPLY", gloss, i["Specular"]), lit)
@@ -408,16 +475,7 @@ def _each_light(t, i, s, aim, floor, keep):
     ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
     ring = t.math("MULTIPLY", t.math("MULTIPLY", ring, s.crown), i["Hair Ring"])
     ring = t.math("MULTIPLY", ring, t.math("MULTIPLY_ADD", lit, 0.8, 0.2), clamp=True)
-    # Kajiya and Kay's two highlights across the strands: a pale one, and a coloured one further down.
-    square = t.math("DIVIDE", 1.0, t.math("MULTIPLY", i["Strand Width"], i["Strand Width"]))
-
-    def gleam(shift):
-        lean = t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), t.math("ADD", s.streak, shift))
-        lean = t.math("MULTIPLY", t.math("MULTIPLY", lean, lean), t.math("MULTIPLY", square, -1.0))
-        return t.math("MULTIPLY", t.math("EXPONENT", lean), t.math("MULTIPLY", i["Strand Shine"], lit))
-
-    strands = t.vec("SCALE", s.pale, t.math("MULTIPLY", gleam(0.0), 0.5))
-    strands = t.vec("ADD", strands, t.vec("SCALE", s.base, t.math("MULTIPLY", gleam(0.2), 0.6)))
+    strands = t.vec("SCALE", hair["shine"], t.math("MULTIPLY", i["Strand Shine"], lit))
     strands = t.vec("ADD", strands, t.vec("SCALE", s.pale, t.math("MULTIPLY", s.ridge, lit)))
     rim = t.math("MULTIPLY", s.rim, t.math("MULTIPLY_ADD", lit, 0.75, 0.25), clamp=True)
     rim = t.math("SUBTRACT", rim, t.math("MULTIPLY", s.rim, 0.25, clamp=True))
@@ -484,6 +542,11 @@ def core_group():
     _socket(group, "World Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Sheen Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Matcap", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
+    _socket(group, "Shade Table", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
+    _socket(group, "Shine Color", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Second Color", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Ramp", "NodeSocketClosure")
+    _socket(group, "Shine Ramp", "NodeSocketClosure")
     for name, default, low, high in _FLOATS:
         _socket(group, name, "NodeSocketFloat", default=default, low=low, high=high)
     _socket(group, "Shader", "NodeSocketShader", "OUTPUT")
@@ -544,6 +607,86 @@ def core_group():
     return group
 
 
+def feed_ramp(tree, socket, source, extension="EXTEND"):
+    """Hands a ramp to a closure input of the core. source: an image, or stops of (place, linear colour)."""
+    t = _Tree(tree)
+    clear_ramp(tree, socket)
+    begin, end = tree.nodes.new("NodeClosureInput"), tree.nodes.new("NodeClosureOutput")
+    begin.pair_with_output(end)
+    end.input_items.new("VECTOR", "Vector")
+    end.output_items.new("RGBA", "Color")
+    end.output_items.new("FLOAT", "Alpha")
+    if isinstance(source, bpy.types.Image):
+        read = t.node("ShaderNodeTexImage", {"Vector": begin.outputs["Vector"]}, extension=extension)
+        read.image = source
+    else:
+        across = t.node("ShaderNodeSeparateXYZ", {0: begin.outputs["Vector"]}).outputs[0]
+        read = t.node("ShaderNodeValToRGB", {0: across})
+        stops = read.color_ramp.elements
+        while len(stops) < len(source):
+            stops.new(1.0)
+        for stop, (place, color) in zip(stops, source, strict=True):
+            stop.position, stop.color = place, scene_color(color)
+    for name in ("Color", "Alpha"):
+        t.put(end.inputs[name], read.outputs[name])
+    t.put(socket, end.outputs[0])
+    at = socket.node.location
+    for k, n in enumerate((end, read, begin)):
+        n.name = f"MRelay {socket.name} {k}"
+        n.location = (at.x - 300 * (k + 1), at.y - (900 if socket.name == "Ramp" else 1200))
+
+
+def ramp_source(socket):
+    """The image or the stops a closure input reads; None without a ramp."""
+    if not socket.is_linked or not socket.links[0].from_node.inputs["Color"].is_linked:
+        return None
+    read = socket.links[0].from_node.inputs["Color"].links[0].from_node
+    if read.type == "TEX_IMAGE":
+        return read.image
+    if read.type != "VALTORGB":
+        return None
+    return [
+        (e.position, tuple(Color(e.color[:3]).from_scene_linear_to_rec709_linear()))
+        for e in read.color_ramp.elements
+    ]
+
+
+def clear_ramp(tree, socket):
+    if not socket.is_linked:
+        return
+    todo, gone = [socket.links[0].from_node], []
+    while todo:  # the closure and all that feeds it; it feeds nothing else
+        node = todo.pop()
+        if node not in gone:
+            gone.append(node)
+            todo += [link.from_node for s in node.inputs for link in s.links]
+    for node in gone:
+        tree.nodes.remove(node)
+
+
+def table_group(image, rows, size, upward):
+    """Looks a colour up in a strip of size squares. rows: from the scene's colours to Rec.709."""
+    group, new = _group(f"MRelay 阴影表 {image.name}", "ShaderNodeTree")
+    if new:
+        _socket(group, "Color", "NodeSocketColor")
+        _socket(group, "Color", "NodeSocketColor", "OUTPUT")
+        t = _Tree(group)
+        color = t.node("NodeGroupInput").outputs[0]
+        given = {f"row{k}": tuple(row) for k, row in enumerate(rows)}
+        found = shader_nodes.draw(
+            t,
+            toon_shaders.TABLE,
+            color=color,
+            table=shader_nodes.picture(image),
+            n=float(size),
+            upward=float(upward),
+            **given,
+        )
+        t.node("NodeGroupOutput", {0: found["result"]})
+        shader_nodes.tidy(group)
+    return group
+
+
 def matcap_group():
     """Where a point looks up a reflection picture: its normal as the eye sees it. As in toon_mtlx."""
     group, new = _group("MRelay NPR 反射图坐标", "ShaderNodeTree")
@@ -563,8 +706,8 @@ def matcap_group():
     return group
 
 
-def _geometry_group(name):
-    group, new = _group(name, "GeometryNodeTree")
+def _geometry_group(name, version=VERSION):
+    group, new = _group(name, "GeometryNodeTree", version)
     if new:
         _socket(group, "Geometry", "NodeSocketGeometry")
         _socket(group, "Length", "NodeSocketFloat", default=0.05, low=0.0, high=1000.0)
@@ -636,13 +779,48 @@ def fur_group(shells=8):
     return group
 
 
+def _joined_normal(t, body, length):
+    """The normal of the shape itself, one for all points in one place.
+
+    A model splits its points along seams and hard edges, each with a normal of its own; a hull pushed out
+    along those tears open there. The welded copy has Blender's angle-weighted normals. It is welded after
+    bones and shape keys, so parts that move apart come apart. Two sheets back to back cancel out: each
+    keeps its own.
+    """
+    place = t.node("GeometryNodeInputPosition").outputs[0]
+    own = t.node("GeometryNodeInputNormal").outputs["True Normal"]
+    weld = t.node(
+        "GeometryNodeMergeByDistance", {"Geometry": body, "Distance": t.math("MULTIPLY", length, 0.001)}
+    ).outputs[0]
+    seat = t.node("GeometryNodeSampleNearest", {"Geometry": weld, "Sample Position": place}, domain="POINT")
+    joined = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
+    for key, value in (("Geometry", weld), ("Value", own), ("Index", seat.outputs[0])):
+        t.put(joined.inputs[key], value)
+    total = t.node("GeometryNodeAccumulateField", data_type="FLOAT_VECTOR", domain="POINT")
+    count = t.node("GeometryNodeAccumulateField", {"Value": 1.0}, data_type="FLOAT", domain="POINT")
+    t.put(total.inputs["Value"], own)
+    for n in (total, count):
+        t.put(n.inputs["Group ID"], seat.outputs[0])
+    left = t.math("DIVIDE", t.vec("LENGTH", total.outputs["Total"]), count.outputs["Total"])
+    # Fields read what is asked for: held on the points here, not on the hull they are later used on.
+    pick = t.node(
+        "GeometryNodeSwitch",
+        {"Switch": t.math("GREATER_THAN", left, 0.02), "False": own, "True": joined.outputs[0]},
+        input_type="VECTOR",
+    ).outputs[0]
+    held = t.node("GeometryNodeCaptureAttribute", {"Geometry": body}, domain="POINT")
+    held.capture_items.new("VECTOR", "Normal")
+    t.put(held.inputs["Normal"], pick)
+    return held.outputs["Geometry"], held.outputs["Normal"]
+
+
 def outline_group():
     """A hull turned inside out, with a width of its own at every point.
 
     Width in metres, a painted mask and holding it over distance are what MToon and lilToon offer; thin tips
     and a heavier shaded side are what a pen does.
     """
-    group, new = _geometry_group(OUTLINE)
+    group, new = _geometry_group(OUTLINE, 2)
     if not new:
         return group
     _socket(group, "Material", "NodeSocketMaterial")
@@ -653,7 +831,6 @@ def outline_group():
     _socket(group, "Reference", "NodeSocketFloat", default=0.0, low=0.0, high=100000.0)
     t = _Tree(group)
     i = t.node("NodeGroupInput").outputs
-    normal = t.node("GeometryNodeInputNormal").outputs[0]
     place = t.node("GeometryNodeInputPosition").outputs[0]
 
     # Fur shells and the eyes in front of the bangs carry no line of their own.
@@ -663,6 +840,8 @@ def outline_group():
     extra = t.math("ADD", named(SHELL_ATTR)[0], named(THROUGH_ATTR)[0])
     extra = t.math("GREATER_THAN", extra, 0.0)
     body = t.node("GeometryNodeDeleteGeometry", {"Geometry": i["Geometry"], "Selection": extra}).outputs[0]
+
+    body, normal = _joined_normal(t, body, i["Length"])
 
     # Thin where the body itself is thin: lock tips, fingers. Open sheets have no far side: full width.
     inward = t.vec("SCALE", normal, -1.0)

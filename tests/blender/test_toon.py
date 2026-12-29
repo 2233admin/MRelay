@@ -725,6 +725,138 @@ def test_line_takes_the_colour_of_the_picture_under_it(enabled, tmp_path):
     assert toon_nodes.LINE_ATTR not in coat.data.attributes
 
 
+def _neutral(core):
+    """Turns off what would hide a small change of colour."""
+    for name in ("Reflection", "Sheen", "Rim", "Edge Light", "Contact", "Keep Hue", "Specular", "Deep Shade"):
+        core.inputs[name].default_value = 0.0
+
+
+def test_ramp_tints_the_edge_of_the_light_and_nothing_else(enabled, tmp_path):
+    coat = _ball("Coat", color=(0.5, 0.5, 0.5, 1))
+    _camera()
+    _run("lookdev.toon_light")
+    _run("lookdev.toon_apply", objects="Coat", style="cel", outline=0.0)
+    _neutral(_core(coat))
+    _core(coat).inputs["Softness"].default_value = 0.5
+    before = _render(tmp_path / "a.exr", 64)[..., :3]
+    # Grey, a red band across the edge, grey again.
+    file = _picture(
+        tmp_path / "ramp.png",
+        lambda u, v: (0 * u + 1.0, 1.0 - (abs(u - 0.5) < 0.12), 1.0 - (abs(u - 0.5) < 0.12)),
+    )
+    _run("lookdev.toon_ramp", objects="Coat", ramp=file)
+    after = _render(tmp_path / "b.exr", 64)[..., :3]
+    redder = (after[..., 0] - after[..., 2]) - (before[..., 0] - before[..., 2])
+    assert (redder > 0.1).sum() > 40  # the band is there
+    ball = np.abs(before - before[0, 0]).max(axis=2) > 0.02
+    assert (np.abs(after - before).max(axis=2)[ball] < 0.01).mean() > 0.3  # and is only a band
+    _run("lookdev.toon_ramp", objects="Coat", ramp="none")
+    assert np.abs(_render(tmp_path / "c.exr", 64)[..., :3] - before).max() < 0.01
+    assert not [n for n in coat.data.materials[0].node_tree.nodes if n.type.startswith("CLOSURE")]
+
+
+def test_shade_table_says_the_shade_of_each_colour(enabled, tmp_path):
+    coat = _ball("Coat", color=(0.6, 0.2, 0.2, 1))
+    _camera()
+    _run("lookdev.toon_apply", objects="Coat", style="cel", outline=0.0)
+    _neutral(_core(coat))
+    _run("lookdev.toon_light", azimuth=math.pi, elevation=0.0)  # from behind: all in the shade
+    size = 16
+    image = bpy.data.images.new("table", size * size, size)
+    pixels = np.ones((size, size * size, 4), np.float32)
+    row, column = np.mgrid[0:size, 0 : size * size]
+    red, green, blue = column % size, size - 1 - row, column // size  # green runs down, as games store it
+    # Red becomes blue: the channels change places.
+    pixels[..., 0], pixels[..., 1], pixels[..., 2] = blue / 15, green / 15, red / 15
+    image.pixels.foreach_set(pixels.ravel())
+    image.file_format, file = "PNG", str(tmp_path / "table.png")
+    image.save(filepath=file)
+    bpy.data.images.remove(image)
+    _run("lookdev.toon_ramp", objects="Coat", table=file)
+    middle = _render(tmp_path / "a.exr", 64)[32, 32, :3]
+    assert middle == pytest.approx((0.2, 0.2, 0.6), abs=0.03)
+
+
+def test_keep_hue_leaves_greys_to_the_tint(enabled):
+    from mrelay.lookdev import shader_nodes, toon_shaders
+
+    group = bpy.data.node_groups.new("shade", "ShaderNodeTree")
+
+    def shade(base, keep):
+        given = dict(base=base, raw=base, tint=(0.6, 0.6, 0.8), keep=keep, table=(0.5,) * 3, use=0.0)
+        return np.array(shader_nodes.draw(toon_nodes._Tree(group), toon_shaders.SHADE, **given)["shade"])
+
+    grey, red = (0.5, 0.5, 0.5), (0.7, 0.1, 0.1)
+    assert shade(grey, 1.0) == pytest.approx(shade(grey, 0.0))
+    kept, plain = shade(red, 1.0), shade(red, 0.0)
+    assert kept[0] / kept[2] > 1.3 * plain[0] / plain[2]
+
+
+def test_hair_shines_twice_and_lines_darken_it(enabled, tmp_path):
+    hair = _ball("Hair", color=(0.3, 0.12, 0.1, 1))
+    _camera()
+    _run("lookdev.toon_light")
+    _run("lookdev.toon_apply", objects="Hair", style="pbr", outline=0.0)
+    core = _core(hair)
+    _neutral(core)
+    for name in ("Ramp Use", "Strand Detail", "Strand Lines", "Strand Shine"):
+        core.inputs[name].default_value = 0.0
+    core.inputs["Shine Color"].default_value = (0, 1, 0, 1)
+    core.inputs["Second Color"].default_value = (0, 0, 8, 1)
+    dull = _render(tmp_path / "a.exr", 64)[..., :3]
+    core.inputs["Strand Shine"].default_value = 1.0
+    shiny = _render(tmp_path / "b.exr", 64)[..., :3] - dull
+    first, second = (np.argwhere(shiny[..., k] > 0.5 * shiny[..., k].max()).mean(axis=0)[0] for k in (1, 2))
+    assert min(shiny[..., 1].max(), shiny[..., 2].max()) > 0.1
+    assert second > first + 2  # rows run upwards: the coloured one lies nearer to the roots
+    core.inputs["Strand Shine"].default_value = 0.0
+    core.inputs["Strand Lines"].default_value = 1.0
+    lined = _render(tmp_path / "c.exr", 64)[..., :3] - dull
+    assert lined.min() < -0.03 and lined.max() < 0.01
+
+
+def test_ramps_and_table_come_back_and_bad_ones_are_refused(enabled, tmp_path):
+    hair, skin = _ball("Hair"), _ball("Skin")
+    _run("lookdev.toon_apply", objects="Hair,Skin", style="pbr", outline=0.0)
+    file = _picture(tmp_path / "ramp.png", lambda u, v: (u, v, 0 * u))
+    image = bpy.data.images.new("strip", 256, 16)
+    image.file_format, table = "PNG", str(tmp_path / "strip.png")
+    image.save(filepath=table)
+    _run("lookdev.toon_ramp", objects="Hair", shine=file, table=table, strength=0.6, keep_hue=0.3)
+    stops = toon_nodes.ramp_source(_core(skin).inputs["Ramp"])
+    assert len(stops) == len(toon.RAMPS["skin"])
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    _run("lookdev.toon_remove")
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    core = _core(hair)
+    assert toon_nodes.ramp_source(core.inputs["Shine Ramp"]).size[:] == (64, 64)
+    assert toon_ops._table_image(core).size[:] == (256, 16)
+    assert core.inputs["Shine Ramp Use"].default_value == pytest.approx(0.6)
+    assert core.inputs["Keep Hue"].default_value == pytest.approx(0.3)
+    for (a, x), (b, y) in zip(stops, toon_nodes.ramp_source(_core(skin).inputs["Ramp"]), strict=True):
+        assert a == pytest.approx(b) and x == pytest.approx(y, abs=1e-4)
+    for params in ({"table": file}, {"ramp": str(tmp_path / "none.png")}, {}):
+        result = REGISTRY.invoke(
+            "lookdev.toon_ramp", {"objects": "Hair", **params}, bpy.context, actor="human"
+        )
+        assert not result.ok
+
+
+def test_outline_stays_closed_where_the_mesh_is_split(enabled):
+    bpy.ops.mesh.primitive_cube_add()
+    box = bpy.context.object
+    box.name = "Coat"
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.edge_split()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert len(box.data.vertices) == 24
+    _run("lookdev.toon_apply", objects="Coat", outline=20.0)
+    mesh = box.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    hull = {tuple(round(x, 4) for x in v.co) for v in mesh.vertices if max(map(abs, v.co)) > 1.001}
+    assert len(hull) == 8
+
+
 def test_shade_follows_the_world(enabled):
     coat, skin = _ball("Coat"), _ball("Skin")
     _run("lookdev.toon_apply", objects="Coat,Skin", outline=0.0)
@@ -809,7 +941,9 @@ def test_blender_only_effects_come_back(enabled):
     _run("lookdev.toon_import", file=str(Path(result.outputs["folder"]) / "look.json"))
     core = _core(hair)
     assert core.inputs["Iridescence"].default_value == pytest.approx(0.4)
-    assert core.inputs["Strand Detail"].default_value == pytest.approx(0.5)
+    assert core.inputs["Strand Detail"].default_value == pytest.approx(
+        toon.preset("hair", "pbr")["Strand Detail"]
+    )
     assert tuple(core.inputs["Metal Color"].default_value)[:3] == pytest.approx((0.1, 0.2, 0.3))
 
 
@@ -968,9 +1102,6 @@ def test_unreal_source_compiles():
     assert result == 0, said
 
 
-EXTRA_OFF = [name for name in toon.EXTRAS if name != "Eye Height"]
-
-
 def _differences(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]
@@ -1050,8 +1181,12 @@ def test_materialx_graph_matches_the_render(enabled, tmp_path, part, style):
     _run("lookdev.toon_light", azimuth=0.7, elevation=0.6, color="#FFD0A0")
     core = toon_ops.npr_node(ball.data.materials[0])
     core.inputs["Hair Ring"].default_value = 0.0  # its noise differs between the two by nature
-    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection", "Edge Light", *EXTRA_OFF):
+    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection", "Edge Light"):
         core.inputs[name].default_value = 0.0  # the host's to supply
+    for name, value in toon.EXTRAS.items():  # what MaterialX cannot say, at rest
+        core.inputs[name].default_value = value
+    for name, value in toon.EXTRA_COLORS.items():
+        core.inputs[name].default_value = (*value, 1.0)
     core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 0.8, 2.0
     core.inputs["Head Center"].default_value = (0, 0, 0)
     # Wide enough to be measured.

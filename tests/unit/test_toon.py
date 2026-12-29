@@ -44,7 +44,7 @@ def test_eye_layers_are_told_apart():
 
 
 def test_presets_set_only_known_sockets():
-    known = {*toon_mtlx.COLORS, *toon_mtlx.FLOATS, *toon.EXTRAS}
+    known = {*toon_mtlx.COLORS, *toon_mtlx.FLOATS, *toon.EXTRAS, *toon.EXTRA_COLORS}
     assert set(toon.PRESETS) == set(toon.PARTS)
     assert all(set(toon.preset(p, s)) <= known for p in toon.PARTS for s in toon.STYLES)
 

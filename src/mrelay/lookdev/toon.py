@@ -87,6 +87,18 @@ _BASE = {
 }
 # What only the Blender material does, and its neutral value. Kept in look.json, not in the MaterialX graph.
 EXTRAS = {
+    "Lit Gain": 1.0,
+    "Keep Hue": 0.0,
+    "Shade Table Use": 0.0,
+    "Ramp Use": 0.0,
+    "Ramp Alpha": 0.0,
+    "Shine Shift": 0.0,
+    "Second Shift": 0.2,
+    "Shine Fade": 0.0,
+    "Second Gap": 0.0,
+    "Shine Ramp Use": 0.0,
+    "Strand Lines": 0.0,
+    "Line Scale": 90.0,
     "Strand Detail": 0.0,
     "Strand Scale": 40.0,
     "Eye Shade": 0.0,
@@ -99,7 +111,20 @@ EXTRAS = {
     "World Tint": 0.0,
     "Metal Range": 0.0,
 }
-EXTRA_COLORS = {"Metal Color": (0.8, 0.5, 0.2), "World Color": (1.0, 1.0, 1.0)}
+EXTRA_COLORS = {
+    "Metal Color": (0.8, 0.5, 0.2),
+    "World Color": (1.0, 1.0, 1.0),
+    "Shine Color": (1.0, 1.0, 1.0),
+    "Second Color": (1.0, 1.0, 1.0),
+}
+RAMP_SOCKETS = ("Ramp", "Shine Ramp")
+# From shade (0) to light (1), as #RRGGBB. Grey changes nothing; a colour tints the edge there.
+RAMPS = {
+    "skin": ((0.36, "#808080"), (0.48, "#E89880"), (0.55, "#FFC0A8"), (0.64, "#FFFFFF")),
+    "hair": ((0.32, "#606060"), (0.48, "#C04A58"), (0.62, "#E8B4B4"), (0.75, "#FFFFFF")),
+    "cloth": ((0.42, "#707070"), (0.485, "#B8402C"), (0.515, "#E07A50"), (0.56, "#FFFFFF")),
+}
+PART_RAMPS = {"skin": "skin", "face": "skin", "hair": "hair", "cloth": "cloth"}
 PRESETS: dict[str, dict] = {
     "skin": _BASE
     | {"Shade Tint": (0.86, 0.6, 0.58, 1.0), "Softness": 0.05, "Edge Glow": 0.35, "Deep Shade": 0.12},
@@ -132,23 +157,42 @@ PRESETS: dict[str, dict] = {
 STYLES = ("cel", "pbr")
 _PBR = {"Softness": 0.12, "Specular": 0.0, "Reflection": 1.0, "Roughness": 0.5, "Contact": 0.8, "Rim": 0.1}
 _PBR_PARTS: dict[str, dict] = {
-    "skin": {"Softness": 0.16, "Edge Glow": 0.5, "Scatter": 0.2, "Reflection": 0.6, "Roughness": 0.45},
+    "skin": {
+        "Softness": 0.16,
+        "Edge Glow": 0.2,
+        "Ramp Use": 0.9,
+        "Keep Hue": 0.5,
+        "Lit Gain": 3.0,
+        "Reflection": 0.4,
+        "Roughness": 0.45,
+    },
     "face": {
         "Softness": 0.1,
-        "Edge Glow": 0.45,
-        "Scatter": 0.12,
+        "Edge Glow": 0.2,
+        "Ramp Use": 0.7,
+        "Keep Hue": 0.5,
+        "Lit Gain": 3.5,
         "Reflection": 0.3,
         "Contact": 0.0,
         "Rim": 0.0,
     },
     "hair": {
         "Hair Ring": 0.0,
-        "Strand Shine": 0.8,
-        "Strand Detail": 0.5,
-        "Reflection": 0.3,
+        "Strand Shine": 0.6,
+        "Strand Width": 0.065,
+        "Strand Detail": 0.3,
+        "Shine Shift": -0.12,
+        "Second Shift": 0.1,
+        "Shine Fade": 1.0,
+        "Second Gap": 1.0,
+        "Shine Color": (0.82, 0.9, 1.0, 1.0),
+        "Strand Lines": 0.45,
+        "Ramp Use": 0.8,
+        "Keep Hue": 0.7,
+        "Reflection": 0.12,
         "Roughness": 0.4,
     },
-    "cloth": {"Sheen": 0.15},
+    "cloth": {"Reflection": 0.4, "Ramp Use": 0.6, "Keep Hue": 0.9},
     "metal": {"Roughness": 0.25, "Rim": 0.2, "Edge Light": 0.4},
     "eye": {"Reflection": 0.6, "Roughness": 0.05, "Contact": 0.0, "Rim": 0.0},
     "brow": {"Reflection": 0.0, "Contact": 0.0, "Rim": 0.0},

@@ -8,7 +8,7 @@ metadata:
 
 # 卡通渲染
 
-线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明。节点和参数是 MRelay 自己写的，不含它的着色器、贴图和游戏素材。
+线条和排线的分类参考 PSOFT Pencil+，逐灯着色的思路参考 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，都用原版 Blender 自带的节点实现。早期效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122，Koikatsu Sunshine 用），供研究学习。眉眼侧看淡出、暗部跟环境色、明暗跟头骨转这几项参考 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（新杨XIYAG）的功能说明；明暗色带、阴影配色和头发高光的算法是看它的终末地材质节点图学的，数值对着它的渲染调过。节点和代码是 MRelay 自己写的，不含它们的着色器、贴图和游戏素材。
 
 ## 顺序
 1. 结构先确认。上色不能补救形状。
@@ -27,6 +27,8 @@ metadata:
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
 7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。
+   - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
+   - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
 9. `lookdev.toon_ambient`：让暗部跟随 World 的颜色，角色才像站在场景里；换了 World 或 HDRI 要重跑。
 10. 有骨架时，脸、头发、眼睛的明暗会自动跟着头骨转；骨骼不叫 head 或 头 时用 `lookdev.toon_head` 指定。
 11. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
@@ -40,7 +42,9 @@ metadata:
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。
 - 脸上有脏阴影：`Round` 调高；鼻梁或刘海投影不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
-- 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄。
+- 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
+- 高光带里的细线：`Strand Lines` 是深浅，`Line Scale` 是疏密。
+- 交界处的颜色太重：`Ramp Use` 调低。皮肤不够亮：`Lit Gain` 调高，不会过曝。
 - 发丝纹理：`Strand Detail` 是强弱，`Strand Scale` 是疏密，高光会跟着散开。
 - 眼睛：`Eye Shade` 是上方眼皮的暗部，`Eye Glow` 是下方的亮光；角膜层 `Clear` 为 1 时只加反光，不盖住虹膜。
 - 皮肤明暗交界的红晕：`Scatter` 是宽度，`Edge Glow` 是交界线上的强弱。
@@ -73,7 +77,7 @@ metadata:
 
 `lookdev.toon_import`（`file` 指向 **look.json**）按物体名在 Blender 里还原。
 
-上面这些只在 Blender 里有的效果（发丝纹理、眼睛深度、红晕、镭射、环境色、按颜色认金属）存在 **look.json** 里，在 Blender 里能还原，不进 MaterialX。
+上面这些只在 Blender 里有的效果（色带、阴影配色、高光带细线、发丝纹理、眼睛深度、红晕、镭射、环境色、按颜色认金属）存在 **look.json** 里，在 Blender 里能还原，不进 MaterialX。
 
 ## 边界
 - 只支持 EEVEE，Cycles 里不出卡通明暗。

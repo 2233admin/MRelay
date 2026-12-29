@@ -1,0 +1,364 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Reads shader code: the part of GLSL and HLSL that can be drawn as a node graph. No bpy here."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+SIZES = {"float": 1, "vec2": 2, "vec3": 3, "vec4": 4}
+TYPES = {
+    **{n: "float" for n in ("float", "half", "fixed", "int", "uint", "bool", "min16float")},
+    **{
+        f"{k}{n}": f"vec{n}"
+        for k in ("vec", "ivec", "bvec", "float", "half", "fixed", "int")
+        for n in (2, 3, 4)
+    },
+    **{n: "sampler" for n in ("sampler2D", "Texture2D")},
+    "void": "void",
+}
+_SKIPPED = {"highp", "mediump", "lowp", "precise", "flat", "smooth", "static", "inline", "layout"}
+_TOKEN = re.compile(
+    r"(?P<space>[ \t\r]+)|(?P<line>\n)|(?P<note>//[^\n]*|/\*.*?\*/)"
+    r"|(?P<num>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFhHuU]?)|(?P<name>[A-Za-z_]\w*)"
+    r"|(?P<op>\+\+|--|[-+*/<>=!]=|&&|\|\||[-+*/%<>=!?:;,.(){}\[\]])",
+    re.S,
+)
+_LEVELS = {
+    "||": 1,
+    "&&": 2,
+    "==": 3,
+    "!=": 3,
+    "<": 4,
+    ">": 4,
+    "<=": 4,
+    ">=": 4,
+    "+": 5,
+    "-": 5,
+    "*": 6,
+    "/": 6,
+    "%": 6,
+}
+
+
+class ShaderError(ValueError):
+    def __init__(self, line, message):
+        super().__init__(f"着色器第 {line} 行：{message}")
+
+
+@dataclass
+class Param:
+    type: str
+    name: str
+    default: tuple | None = None
+    way: str = "in"
+
+
+@dataclass
+class Function:
+    type: str
+    name: str
+    params: list
+    body: list
+    line: int
+
+
+@dataclass
+class Program:
+    functions: dict = field(default_factory=dict)
+    globals: list = field(default_factory=list)  # Param: uniform, in and out variables
+    constants: list = field(default_factory=list)  # statements
+
+    def entry(self, name=""):
+        if name:
+            if name not in self.functions:
+                raise ShaderError(1, f"没有函数 {name}，有：{'、'.join(self.functions) or '无'}")
+            return self.functions[name]
+        if not self.functions:
+            raise ShaderError(1, "代码里没有函数")
+        return self.functions.get("main") or list(self.functions.values())[-1]
+
+
+def _tokens(text):
+    out, line, at = [], 1, 0
+    while at < len(text):
+        m = _TOKEN.match(text, at)
+        if m is None:
+            raise ShaderError(line, f"看不懂的字符 {text[at]!r}")
+        if m.lastgroup in ("num", "name", "op"):
+            out.append((m.lastgroup, m[0], line))
+        line += m[0].count("\n")
+        at = m.end()
+    return [*out, ("end", "", line)]
+
+
+def _defines(text):
+    """#define NAME value is filled in, the other # lines are dropped. Line numbers stay."""
+    names, out = {}, []
+    for number, line in enumerate(text.split("\n"), 1):
+        bare = line.strip()
+        if bare.startswith("#"):
+            m = re.match(r"#\s*define\s+(\w+)(\(?)\s*(.*?)\s*(?://.*)?$", bare)
+            if m and m[2]:
+                raise ShaderError(number, "带参数的 #define 请改写成函数")
+            if m:
+                names[m[1]] = m[3]
+            elif re.match(r"#\s*(if|ifdef|ifndef|else|elif|endif)\b", bare):
+                raise ShaderError(number, "不支持条件编译，请先留下要用的那一支")
+            out.append("")
+            continue
+        for _ in range(8):  # one define may use another
+            new = re.sub(r"\b[A-Za-z_]\w*\b", lambda m: names.get(m[0], m[0]), line) if names else line
+            if new == line:
+                break
+            line = new
+        out.append(line)
+    return "\n".join(out)
+
+
+class _Parser:
+    def __init__(self, text):
+        self.toks, self.at = _tokens(_defines(text)), 0
+
+    @property
+    def tok(self):
+        return self.toks[self.at]
+
+    def fail(self, message):
+        raise ShaderError(self.tok[2], message)
+
+    def take(self, *wanted):
+        """The next token if it is one of these, else None."""
+        if self.tok[0] in ("op", "name") and self.tok[1] in wanted:
+            self.at += 1
+            return self.toks[self.at - 1][1]
+        return None
+
+    def need(self, text):
+        if not self.take(text):
+            self.fail(f"这里应该是 {text}，却是 {self.tok[1] or '结尾'}")
+
+    def name(self):
+        if self.tok[0] != "name":
+            self.fail(f"这里应该是名字，却是 {self.tok[1] or '结尾'}")
+        self.at += 1
+        return self.toks[self.at - 1][1]
+
+    def type(self):
+        word = self.name()
+        if word not in TYPES:
+            self.at -= 1
+            self.fail(f"不支持的类型 {word}")
+        return TYPES[word]
+
+    def is_type(self):
+        return self.tok[0] == "name" and self.tok[1] in TYPES and self.toks[self.at + 1][0] == "name"
+
+    def program(self):
+        out = Program()
+        while self.tok[0] != "end":
+            if self.take(";"):
+                continue
+            line, words = self.tok[2], set()
+            while self.tok[1] in _SKIPPED | {
+                "const",
+                "uniform",
+                "in",
+                "out",
+                "varying",
+                "attribute",
+                "precision",
+            }:
+                word = self.name()
+                words.add(word)
+                if word == "layout":
+                    self.need("(")
+                    while not self.take(")"):
+                        self.at += 1
+            if self.tok[1] == "struct":
+                self.fail("不支持 struct，请拆成单独的变量")
+            if "precision" in words:
+                self.name()
+                self.need(";")
+                continue
+            kind, name = self.type(), self.name()
+            if self.take("("):
+                if name in out.functions:
+                    raise ShaderError(line, f"函数 {name} 写了两次；不支持同名函数")
+                out.functions[name] = self.function(kind, name, line)
+                continue
+            if words & {"uniform", "in", "out", "varying", "attribute"}:
+                while True:
+                    default = self.expr() if self.take("=") else None
+                    out.globals.append(Param(kind, name, default, "out" if "out" in words else "in"))
+                    if not self.take(","):
+                        break
+                    name = self.name()
+                self.need(";")
+            else:
+                out.constants += self.declared(kind, name, line)
+        return out
+
+    def function(self, kind, name, line):
+        params = []
+        while not self.take(")"):
+            if params:
+                self.need(",")
+            if self.tok[1] == "void" and self.toks[self.at + 1][1] == ")":
+                self.at += 1
+                continue
+            way = "in"
+            while self.tok[1] in _SKIPPED | {"const", "in", "out", "inout", "uniform"}:
+                word = self.name()
+                way = word if word in ("out", "inout") else way
+            param = Param(self.type(), self.name(), way=way)
+            if self.take("="):
+                param.default = self.expr()
+            if self.take(":"):  # HLSL semantic
+                self.name()
+            params.append(param)
+        if self.take(":"):
+            self.name()
+        self.need("{")
+        return Function(kind, name, params, self.block(), line)
+
+    def block(self):
+        out = []
+        while not self.take("}"):
+            if self.tok[0] == "end":
+                self.fail("少了一个 }")
+            out += self.statement()
+        return out
+
+    def body(self):
+        return self.block() if self.take("{") else self.statement()
+
+    def declared(self, kind, name, line):
+        out = []
+        while True:
+            if self.tok[1] == "[":
+                self.fail("不支持数组")
+            out.append(("new", line, kind, name, self.expr() if self.take("=") else None))
+            if not self.take(","):
+                break
+            name = self.name()
+        self.need(";")
+        return out
+
+    def statement(self):
+        line = self.tok[2]
+        if self.take(";"):
+            return []
+        if self.take("{"):
+            return [("block", line, self.block())]
+        if self.take("return"):
+            value = None if self.tok[1] == ";" else self.expr()
+            self.need(";")
+            return [("return", line, value)]
+        if self.take("if"):
+            self.need("(")
+            test = self.expr()
+            self.need(")")
+            yes = self.body()
+            return [("if", line, test, yes, self.body() if self.take("else") else [])]
+        if self.take("for"):
+            self.need("(")
+            first = self.statement()
+            test = self.expr()
+            self.need(";")
+            then = self.simple()
+            self.need(")")
+            return [("for", line, first, test, then, self.body())]
+        if self.tok[1] in ("while", "do", "switch", "break", "continue", "discard"):
+            self.fail(f"节点图里做不了 {self.tok[1]}")
+        self.take("const")
+        if self.is_type():
+            return self.declared(self.type(), self.name(), line)
+        out = self.simple()
+        self.need(";")
+        return out
+
+    def simple(self):
+        """An assignment or a bare call."""
+        line, left = self.tok[2], self.expr()
+        op = self.take("=", "+=", "-=", "*=", "/=", "++", "--")
+        if op is None:
+            if left[0] != "call":
+                self.fail("这一句没有作用")
+            return [("do", line, left)]
+        if op in ("++", "--"):
+            return [("set", line, left, ("bin", line, op[0], left, ("num", line, 1.0)))]
+        right = self.expr()
+        return [("set", line, left, right if op == "=" else ("bin", line, op[0], left, right))]
+
+    def expr(self):
+        test = self.binary(1)
+        line = self.tok[2]
+        if self.take("?"):
+            yes = self.expr()
+            self.need(":")
+            return ("pick", line, test, yes, self.expr())
+        return test
+
+    def binary(self, level):
+        left = self.unary()
+        while self.tok[0] == "op" and _LEVELS.get(self.tok[1], 0) >= level:
+            _, op, line = self.tok
+            self.at += 1
+            left = ("bin", line, op, left, self.binary(_LEVELS[op] + 1))
+        return left
+
+    def unary(self):
+        line = self.tok[2]
+        op = self.take("-", "+", "!")
+        if op:
+            return ("un", line, op, self.unary())
+        out = self.atom()
+        while True:
+            if self.take("."):
+                word = self.name()
+                if self.take("("):  # HLSL: map.Sample(state, uv)
+                    if word != "Sample":
+                        self.fail(f"不支持 .{word}()")
+                    out = ("call", line, "texture", [out, self.args()[-1]])
+                else:
+                    out = ("part", line, out, word)
+            elif self.take("["):
+                out = ("at", line, out, self.expr())
+                self.need("]")
+            else:
+                return out
+
+    def args(self):
+        out = []
+        while not self.take(")"):
+            if out:
+                self.need(",")
+            out.append(self.expr())
+        return out
+
+    def atom(self):
+        kind, text, line = self.tok
+        if self.take("("):
+            if self.tok[1] in TYPES and self.toks[self.at + 1][1] == ")":  # HLSL cast: (float3)x
+                cast = self.type()
+                self.need(")")
+                return ("call", line, cast, [self.unary()])
+            out = self.expr()
+            self.need(")")
+            return out
+        if kind == "num":
+            self.at += 1
+            return ("num", line, float(text.rstrip("fFhHuU")))
+        if kind != "name":
+            self.fail(f"这里不该是 {text or '结尾'}")
+        self.at += 1
+        if text in ("true", "false"):
+            return ("num", line, float(text == "true"))
+        if self.take("("):
+            return ("call", line, TYPES.get(text, text), self.args())
+        return ("var", line, text)
+
+
+def parse(text: str) -> Program:
+    return _Parser(text).program()

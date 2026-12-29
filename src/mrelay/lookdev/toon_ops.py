@@ -142,7 +142,11 @@ def _upgrade(tree, core):
     if core.node_tree == group:
         return
     links = {s.name: s.links[0].from_socket for s in core.inputs if s.is_linked}
-    values = {s.name: s.default_value if s.type == "VALUE" else tuple(s.default_value) for s in core.inputs}
+    values = {
+        s.name: s.default_value if s.type == "VALUE" else tuple(s.default_value)
+        for s in core.inputs
+        if s.type != "CLOSURE"
+    }
     core.node_tree = group
     for socket in core.inputs:
         if socket.name in values:
@@ -178,6 +182,12 @@ def _preset(mat, part, style):
             mat.node_tree.links.remove(core.inputs[name].links[0])
     if style == "pbr" and part not in ("face", "eye", "brow"):
         _source_surface(mat, core)
+    if style == "pbr" and part in toon.PART_RAMPS and not core.inputs["Ramp"].is_linked:
+        toon_nodes.feed_ramp(mat.node_tree, core.inputs["Ramp"], _stops(toon.PART_RAMPS[part]))
+
+
+def _stops(name):
+    return [(place, toon.linear(color)) for place, color in toon.RAMPS[name]]
 
 
 def _slot_center(obj, index):
@@ -751,6 +761,84 @@ def _feed_map(mat, name, image):
     node.image = image
 
 
+def _table_image(core):
+    """The colour table that feeds the shade; None without one."""
+    socket = core.inputs["Shade Table"]
+    node = socket.links[0].from_node if socket.is_linked else None
+    if node is None or node.type != "GROUP":
+        return None
+    return next((n.image for n in node.node_tree.nodes if n.type == "TEX_IMAGE"), None)
+
+
+def _strip(image):
+    """Size of the squares in a table strip, and whether green runs up. Raises for any other picture."""
+    wide, high = image.size
+    if high < 2 or wide != high * high:
+        raise ValueError(f"{image.name} 不是阴影配色表：要横排的方块，宽是高的平方，比如 1024×32")
+    pixels = np.empty(wide * high * image.channels, np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(high, wide, -1)[..., 1]  # rows from the bottom
+    return high, bool(pixels[high // 2 :].mean() >= pixels[: high // 2].mean())
+
+
+def _feed_table(mat, image):
+    tree, core = mat.node_tree, npr_node(mat)
+    socket = core.inputs["Shade Table"]
+    if socket.is_linked:
+        tree.nodes.remove(socket.links[0].from_node)
+    if image is None:
+        return
+    size, upward = _strip(image)
+    node = tree.nodes.new("ShaderNodeGroup")
+    node.node_tree = toon_nodes.table_group(image, _to_rec709(), size, upward)
+    node.location = (core.location.x - 300, core.location.y - 700)
+    _carry(tree, core.inputs["Base Color"], node.inputs["Color"])
+    tree.links.new(node.outputs["Color"], socket)
+
+
+def _picture(file):
+    path = Path(bpy.path.abspath(file)).expanduser()
+    if not path.is_file():
+        raise ValueError(f"找不到图片 {path}")
+    return bpy.data.images.load(str(path), check_existing=True)
+
+
+def _ramp(ctx, v):
+    """Colour ramps for the edge of the light and for shine, and the colours of the shade."""
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    given = {k: v[k].strip() for k in ("ramp", "shine", "table")}
+    pictures = {
+        k: _picture(f)
+        for k, f in given.items()
+        if f and f != "none" and not (k == "ramp" and f in toon.RAMPS)
+    }
+    if "table" in pictures:
+        _strip(pictures["table"])
+    if not any(given.values()) and v["keep_hue"] < 0:
+        raise ValueError("请选色带、高光色带或阴影配色表，或者写 keep_hue")
+    mats = _own_materials(objects, lambda c: True)
+    for mat in mats:
+        _upgrade(mat.node_tree, npr_node(mat))
+        core, tree = npr_node(mat), mat.node_tree
+        for key, name, use in (("ramp", "Ramp", "Ramp Use"), ("shine", "Shine Ramp", "Shine Ramp Use")):
+            if not given[key]:
+                continue
+            if given[key] == "none":
+                toon_nodes.clear_ramp(tree, core.inputs[name])
+            else:
+                source = pictures.get(key) or _stops(given[key])
+                toon_nodes.feed_ramp(tree, core.inputs[name], source)
+            core.inputs[use].default_value = 0.0 if given[key] == "none" else v["strength"]
+        if given["ramp"]:
+            core.inputs["Ramp Alpha"].default_value = float("ramp" in pictures and v["mask"])
+        if given["table"]:
+            _feed_table(mat, pictures.get("table"))
+            core.inputs["Shade Table Use"].default_value = v["strength"] if "table" in pictures else 0.0
+        if v["keep_hue"] >= 0:
+            core.inputs["Keep Hue"].default_value = v["keep_hue"]
+    return Result(True, f"{len(mats)} 个材质的色带和阴影配色已更新", {"materials": len(mats)})
+
+
 def _metal(ctx, v):
     """Metal by colour: gold and cloth painted on one picture."""
     objects = _npr_objects(ctx, v["objects"], SHAPES)
@@ -1068,6 +1156,17 @@ def _export_material(mat, name, folder, images, lost):
             pbr[target] = bsdf.inputs[socket].default_value
     extra = {n: core.inputs[n].default_value for n in toon.EXTRAS}
     extra |= {n: tuple(core.inputs[n].default_value)[:3] for n in toon.EXTRA_COLORS}
+    ramps = {}
+    for socket in toon.RAMP_SOCKETS:
+        source = toon_nodes.ramp_source(core.inputs[socket])
+        if isinstance(source, bpy.types.Image):
+            ramps[socket] = _save_image(source, folder, images)
+        elif source:
+            ramps[socket] = source
+        elif core.inputs[socket].is_linked:
+            lost.append(f"{mat.name}：{socket}")
+    if table := _table_image(core):
+        ramps["Shade Table"] = _save_image(table, folder, images)
     return {
         "name": name,
         "values": values,
@@ -1075,6 +1174,7 @@ def _export_material(mat, name, folder, images, lost):
         "pbr": pbr,
         "procedural": procedural,
         "extra": extra,
+        "ramps": ramps,
     }
 
 
@@ -1153,6 +1253,7 @@ def _export(ctx, v):
         "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
         "lines": json.loads(line[toon_lines.OWN]) if line else None,
         "extra": {m["name"]: m["extra"] for m in materials},
+        "ramps": {m["name"]: m["ramps"] for m in materials if m["ramps"]},
         "procedural": {k: sockets for k, sockets in procedural.items() if sockets},
         "objects": listed,
     }
@@ -1182,6 +1283,10 @@ def _export(ctx, v):
     shown = [
         n
         for n in (
+            "Ramp Use",
+            "Shade Table Use",
+            "Keep Hue",
+            "Strand Lines",
             "Strand Detail",
             "Eye Shade",
             "Eye Glow",
@@ -1348,6 +1453,19 @@ def _read_look(path, scene):
                 if name not in toon.EXTRAS and name not in toon.EXTRA_COLORS:
                     raise ValueError(f"不认识的参数 {name}")
                 _numbers(values, name, 3 if name in toon.EXTRA_COLORS else 1)
+        for ramps in settings.get("ramps", {}).values():
+            for name, source in ramps.items():
+                if name not in (*toon.RAMP_SOCKETS, "Shade Table"):
+                    raise ValueError(f"不认识的色带 {name}")
+                if isinstance(source, str):
+                    if not inside(folder / source, folder).is_file():
+                        raise ValueError(f"缺少贴图 {source}")
+                elif not 1 <= len(source) <= 32:  # Blender's own limit
+                    raise ValueError(f"{name} 的色标数不对：{len(source)}")
+                else:
+                    for stop in source:
+                        _numbers({"at": stop[0], "color": stop[1]}, "at")
+                        _numbers({"at": stop[0], "color": stop[1]}, "color", 3)
         for name, entry in settings["objects"].items():
             for slot in entry["slots"]:
                 index = slot["index"]
@@ -1383,7 +1501,7 @@ def _restore_light(ctx, light, background):
         back.inputs["Color"].default_value = background
 
 
-def _restore_material(current, slot, surface, procedural, extra, folder):
+def _restore_material(current, slot, surface, procedural, extra, ramps, folder):
     if npr_node(current):  # nodes added to it since are kept, and so is the way back to the original
         mat = current.copy()
         mat[PART] = slot["part"]
@@ -1399,6 +1517,17 @@ def _restore_material(current, slot, surface, procedural, extra, folder):
         core.inputs[name].default_value = (*value, 1.0) if name in toon.EXTRA_COLORS else value
     _load_textures(mat, surface["textures"], procedural, folder)
     _load_maps(mat, surface["textures"], folder)
+
+    def loaded(file):
+        return bpy.data.images.load(str(inside(folder / file, folder)), check_existing=True)
+
+    for name in toon.RAMP_SOCKETS:
+        toon_nodes.clear_ramp(mat.node_tree, core.inputs[name])
+        if name in ramps:
+            source = ramps[name]
+            source = loaded(source) if isinstance(source, str) else source
+            toon_nodes.feed_ramp(mat.node_tree, core.inputs[name], source)
+    _feed_table(mat, loaded(ramps["Shade Table"]) if "Shade Table" in ramps else None)
     return mat
 
 
@@ -1439,7 +1568,13 @@ def _import(ctx, v):
             if key not in made:
                 own = settings.get("procedural", {}).get(name, [])
                 made[key] = _restore_material(
-                    target.material, slot, surfaces[name], own, extra.get(name, {}), path.parent
+                    target.material,
+                    slot,
+                    surfaces[name],
+                    own,
+                    extra.get(name, {}),
+                    settings.get("ramps", {}).get(name, {}),
+                    path.parent,
                 )
             _show(obj, index, made[key])
         _restore_extras(ctx.scene, obj, entry)
@@ -1740,6 +1875,29 @@ for _op in (
             Param("strength", "float", "强度", default=1.0, min=0.0, max=1.0),
         ),
         run=_maps,
+    ),
+    Operation(
+        id="lookdev.toon_ramp",
+        label="色带和阴影配色",
+        description="色带决定明暗交界处的颜色，比如皮肤交界处的橙红；高光色带决定头发高光的颜色；"
+        "阴影配色表给每种底色配一种暗部颜色。写 none 去掉，留空不改",
+        params=(
+            OBJECTS,
+            Param("ramp", "path", "明暗色带：skin、hair、cloth 用自带的，或者选图片，左暗右亮", default=""),
+            Param("mask", "bool", "色带图片的透明通道决定哪里算亮部", default=False),
+            Param("shine", "path", "头发高光色带图片：横向是高光强弱，纵向从侧面到正面", default=""),
+            Param("table", "path", "阴影配色表图片：横排方块，比如 1024×32", default=""),
+            Param("strength", "float", "强度", default=1.0, min=0.0, max=1.0),
+            Param(
+                "keep_hue",
+                "float",
+                "鲜艳颜色的暗部保留自己的色相，灰白色仍用统一的暗部色；-1 为不改",
+                default=-1.0,
+                min=-1.0,
+                max=1.0,
+            ),
+        ),
+        run=_ramp,
     ),
     Operation(
         id="lookdev.toon_metal",

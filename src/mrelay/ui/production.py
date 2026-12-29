@@ -215,10 +215,12 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_fur",
                 "lookdev.toon_post",
                 "lookdev.toon_maps",
+                "lookdev.toon_ramp",
                 "lookdev.toon_metal",
                 "lookdev.toon_ambient",
                 "lookdev.toon_head",
                 "lookdev.toon_color",
+                "lookdev.shader_nodes",
             ),
             ("lookdev.toon_balls", "lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
         ):
