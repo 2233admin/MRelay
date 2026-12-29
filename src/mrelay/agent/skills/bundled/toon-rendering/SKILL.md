@@ -23,6 +23,7 @@ metadata:
    - `width` 是占角色总高的千分比；`taper` 让发梢、指尖收细；`light` 让受光面细、背光面粗；`distance` 让镜头拉远拉近时画面上的粗细不变（角色特写和全身来回切时开到 1）。
    - `paint=true` 建顶点组“描边粗细”，用户在权重绘制里画：1 全宽，0 没有线。嘴角、鼻底、关节这些要断线的地方用它。
    - 出成片用 `lookdev.toon_lines` 代替描边壳：外轮廓、内轮廓、结构线各一支笔，两端有笔压；`hidden=true` 画隐藏线，`wobble` 手抖，`overshoot` 出头。它按相机算，先摆好相机；每帧重算，预览动画时用描边壳更快。
+   - 要三渲二的线用 `lookdev.pencil_lines`：外轮廓、内轮廓、相交、硬边、材质分界、选定边各有粗细（像素），有笔压、远近变细、铅笔和毛笔笔刷、随表面取色。换 `name` 再调一次就多一个线集，点名 `objects` 或 `materials` 的线集优先。`lookdev.pencil_render` 单独出线或存 SVG，`lookdev.pencil_zones` 换成多级平涂加排线的材质，`lookdev.pencil_paint` 把整张画面变成水彩或水粉（吉卜力式的背景用水粉，材质用 `pencil_zones` 的 `dabs` 一笔笔铺色、`ragged` 把树冠轮廓碎成叶片），`lookdev.pencil_remove` 去掉。
    - `lookdev.toon_balls`：渲染一张材质球对照图。调完参数先看球，再看角色；写 `objects` 就用这些物体上的材质。
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。刘海贴图的透明通道画了透光区时会自动照它来（返回里的 `hair` 写着用了哪个物体），不想用就写 `hair=none`。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
