@@ -299,10 +299,11 @@ def _between_objects(g, v, eye, ways, own, without):
     return keep if v["self_intersection"] else g.times(keep, g.more(g.math("SUBTRACT", high, low), 0.5))
 
 
-def split(g, ways, bend, start_angle=0.0):
+def split(g, ways, bend, start_angle=0.0, smooth=0):
     """Cuts curves where they turn more than `bend`, and opens closed ones at a corner.
 
-    A closed one without corners begins on the side the picture's `start_angle` points to.
+    A closed one without corners begins on the side the picture's `start_angle` points to. It is smoothed,
+    while it is still whole: afterwards its two ends would draw apart.
     """
     place, index = g.node("GeometryNodeInputPosition"), g.node("GeometryNodeInputIndex")
     curve, way = g.node("GeometryNodeCurveOfPoint"), g.node("GeometryNodeSplineParameter", None, "Index")
@@ -351,6 +352,8 @@ def split(g, ways, bend, start_angle=0.0):
     ways = g.store(ways, "whole", g.math("MAXIMUM", total, 1.0))
     ways = g.store(ways, "smooth", g.times(closed, g.less(total, 0.5)))
     ways = g.store(ways, "stroke", curve, "POINT", "INT")
+    if smooth:
+        ways = g.move(ways, g.blur(place, smooth, g.named("smooth"), "FLOAT_VECTOR"))
     points = g.node("GeometryNodeCurveToPoints", {0: ways}, mode="EVALUATED")
     twice = g.node("GeometryNodeDuplicateElements", {0: points}, None, domain="POINT")
     seam = g.named("seam")

@@ -26,7 +26,7 @@ def _iron(g, v, ways):
     if not v["smooth"]:
         return ways
     tip = g.node("GeometryNodeCurveEndpointSelection", {0: 1, 1: 1})
-    still = g.no(g.times(tip, g.no(g.named("smooth"))))
+    still = g.times(g.no(tip), g.no(g.named("smooth")))
     if v["split_angle"] > 0:
         still = g.times(still, g.no(g.between(g.named("turn"), 0.25, 0.5)))
     flat = g.blur(g.node("GeometryNodeInputPosition"), v["smooth"] * 4, still, "FLOAT_VECTOR")
@@ -148,7 +148,7 @@ def _far_off(g, v, eye, here):
 
 def shape(g, v, ways):
     """Strokes without weight or colour yet: split at corners, ironed, crumbs gone."""
-    ways = _iron(g, v, pencil_find.split(g, ways, v["split_angle"], v["start_angle"]))
+    ways = _iron(g, v, pencil_find.split(g, ways, v["split_angle"], v["start_angle"], v["smooth"] * 4))
     if v["shortest"] > 0:
         ways = g.drop(ways, g.less(g.node("GeometryNodeSplineLength"), v["shortest"]), "CURVE")
     return ways

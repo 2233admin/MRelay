@@ -1,0 +1,114 @@
+"""Draws the cel test scenes again: python tools/cel_balls.py --out D:/tmp/cel
+
+The balls and boxes of the line test, plain and in cels, with one part of the look left out at a time, and a
+street at night. `--moving` renders a second of film on ones and on twos.
+"""
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import bpy
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import addon_utils
+
+NO_FILM = {"halation": 0.0, "soft": 0.0, "print": 0.0, "grain": 0.0, "weave": 0.0, "carbon": 0.0}
+BARE = NO_FILM | {"round": 0.0, "trace": 0.0, "drop": 0.0}
+LINES = {"pressure": "平", "outline": 2.0, "inner": 1.3, "hard": 1.3, "intersection": 1.5}
+# (cel_paint, cel_stand); None for the toon material that was there before.
+PLAIN = {"look": "数码", "trace_width": 0.0}
+CASES = {
+    "原来的卡通材质": None,
+    "只平涂": (PLAIN | {"simplify": 0.0}, BARE),
+    "影子概括": (PLAIN | {"simplify": 0.18}, BARE),
+    "加色线和投影": (PLAIN | {"simplify": 0.18}, NO_FILM),
+    "只有材质 80 年代电影": ({"simplify": 0.18}, None),
+    "只有材质 90 年代电视": ({"simplify": 0.18, "look": "90 年代电视"}, None),
+    "只有材质 吉卜力": ({"simplify": 0.18, "look": "吉卜力", "tones": 1}, None),
+    "上胶片": ({"simplify": 0.18}, {}),
+    "夕": ({"simplify": 0.18, "hour": "夕"}, {}),
+    "夜": ({"simplify": 0.18, "hour": "夜"}, {}),
+}
+NIGHT = ("夜街", "夜街不过摄影台")
+
+
+def balls(run, scene, out, width, wanted):
+    from mrelay.lookdev import pencil_scene
+
+    names = ",".join(o.name for o in pencil_scene.build(scene, width))
+    run("lookdev.toon_light")
+    run("lookdev.toon_apply", objects=names, style="cel", outline=0.0)
+    run("lookdev.pencil_lines", **LINES)
+    for name in wanted:
+        if CASES[name] is None:
+            shoot(scene, out, name)
+            continue
+        paint, stand = CASES[name]
+        run("lookdev.cel_paint", objects=names, **paint)
+        if stand is not None:
+            run("lookdev.cel_stand", **stand)
+        shoot(scene, out, name)
+        run("lookdev.cel_stand", remove=True)
+        run("lookdev.cel_paint", objects=names, remove=True)
+
+
+def night(run, scene, out, width, wanted, moving):
+    from mrelay.lookdev import cel_scene
+
+    drawn = cel_scene.dress(run, *cel_scene.build(scene, width))
+    if "夜街不过摄影台" in wanted:
+        shoot(scene, out, "夜街不过摄影台")
+    run("lookdev.cel_stand", ground_paint=1.0)
+    if "夜街" in wanted:
+        shoot(scene, out, "夜街")
+    if moving:
+        cel_scene.animate(scene, drawn)
+        for step, name in ((1, "每帧"), (2, "一拍二")):
+            run("lookdev.cel_timing", step=step)
+            for frame in range(scene.frame_start, scene.frame_end + 1):
+                scene.frame_set(frame)
+                shoot(scene, out, f"{name}_{frame:03d}")
+
+
+def shoot(scene, out, name):
+    start = time.time()
+    scene.render.filepath = str((out / f"{name}.png").resolve())
+    bpy.ops.render.render(write_still=True)
+    print(f"{name}: {time.time() - start:.1f}s")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--case", nargs="*", choices=[*CASES, *NIGHT], default=[*CASES, *NIGHT])
+    parser.add_argument("--width", type=int, default=1600)
+    parser.add_argument("--moving", action="store_true")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    def fresh():
+        bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)
+        return bpy.context.scene
+
+    fresh()
+    if addon_utils.enable("mrelay", default_set=True) is None:
+        raise SystemExit("mrelay 没有启用，看上面的报错")
+    bpy.context.preferences.addons["mrelay"].preferences.project_root = str(args.out.resolve())
+    from mrelay.core.ops import REGISTRY
+
+    def run(op, **params):
+        result = REGISTRY.invoke(op, params, bpy.context, actor="human")
+        if not result.ok:
+            raise SystemExit(f"{op}: {result.message}")
+        return result.outputs
+
+    if wanted := [name for name in args.case if name in CASES]:
+        balls(run, bpy.context.scene, args.out, args.width, wanted)
+    if args.moving or set(args.case) & set(NIGHT):
+        night(run, fresh(), args.out, args.width, args.case, args.moving)
+
+
+if __name__ == "__main__":
+    main()
