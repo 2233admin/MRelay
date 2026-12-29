@@ -1845,13 +1845,18 @@ def _post(ctx, v):
             current.use_fake_user = True
             scene["mrelay_npr_compositor"] = current
     scene.compositing_node_group = toon_nodes.post_group(
-        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0)
+        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0), v.get("film")
     )
     scene.compositing_node_group["mrelay_values"] = json.dumps(v)  # read back by the export
     if _is_post(current) and not current.users:
         bpy.data.node_groups.remove(current)
     scene.render.use_compositing = True
     return Result(True, "整帧后处理已接上：泛光、曝光、影调、饱和度、暗角")
+
+
+def _plain_post(values):
+    """What another scene can use. The film look is measured for one camera: run toon_film there again."""
+    return {name: value for name, value in values.items() if name != "film"}
 
 
 def _modifier_values(obj, name):
@@ -2092,7 +2097,7 @@ def _export(ctx, v):
         "light": light,
         "background": list(back.inputs["Color"].default_value) if back else None,
         "view": scene.view_settings.view_transform,
-        "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
+        "post": _plain_post(json.loads(post["mrelay_values"])) if _is_post(post) else None,
         "lines": json.loads(line[toon_lines.OWN]) if line else None,
         "extra": {m["name"]: m["extra"] for m in materials},
         "ramps": {m["name"]: m["ramps"] for m in materials if m["ramps"]},
@@ -2439,7 +2444,7 @@ def _import(ctx, v):
         _restore_extras(ctx.scene, obj, entry, todo)
     _follow_head(ctx, todo)
     if settings["post"]:
-        _post(ctx, settings["post"])
+        _post(ctx, _plain_post(settings["post"]))
     else:
         _drop_post(ctx.scene)
     lines = settings.get("lines")

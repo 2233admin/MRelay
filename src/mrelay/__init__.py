@@ -19,6 +19,8 @@ from .asset import ops as _asset_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
+from .character import deliver as _deliver_ops  # noqa: F401  registers operations
+from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
@@ -29,9 +31,11 @@ from .geometry import interactive as _geometry_tools
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
 from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
+from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
 from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operations
+from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import bpy
 from mathutils import Color
 
+from . import film as film_nodes
 from . import shader_nodes, toon_shaders
 
 LIGHT = "MRelay NPR 主光"
@@ -31,7 +32,7 @@ WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full 
 VERSION = 1
 SKY_MEAN = 1.3  # what the light from above comes to on a figure as a whole; see Sky Light
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 13  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 14  # materials on an older core are moved over by toon_apply
 
 # The knobs of real metal, after the lobes of Pixar's PxrSurface: a wide lobe under the sharp one, a grain
 # that stretches the shine, a clear coat on top. The rest is wear.
@@ -122,6 +123,10 @@ _FLOATS = (
     ("Eye Level", -0.1, -1.0, 1.0),
     ("Sky Light", 0.0, 0.0, 1.0),
     ("Shade Form", 0.0, 0.0, 1.0),
+    ("Shadow Fringe", 0.0, 0.0, 1000.0),
+    ("Shadow Rough", 0.0, 0.0, 1.0),
+    ("Shade Wash", 0.0, 0.0, 1.0),
+    ("Thin", 0.0, 0.0, 1.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -381,6 +386,18 @@ def _surface(t, i):
     soft = t.vec("MULTIPLY", form["color"], light)
     form = t.math("MULTIPLY", form["amount"], i["Shade Form"])
     s.shade, s.deeper = t.mix(form, s.shade, soft), t.mix(form, s.deeper, soft)
+    s.shade, s.deeper = (
+        shader_nodes.draw(
+            t,
+            toon_shaders.WASH,
+            shade=c,
+            air=i["Film Shade"],
+            bounce=i["Film Bounce"],
+            normal=s.smooth,
+            wash=i["Shade Wash"],
+        )["Result"]
+        for c in (s.shade, s.deeper)
+    )
     # So is what the key light reaches: the crown of the head over the tips of the hair, the shoulder over
     # the sleeve. 1 on average, so Lit Gain keeps its meaning.
     top = t.math("ADD", t.node("ShaderNodeSeparateXYZ", {0: s.normal}).outputs[2], 0.15, clamp=True)
@@ -508,6 +525,39 @@ def _traced(t, i, s, aim):
     return t.math("SUBTRACT", 1.0, dark)
 
 
+def _painted_shadow(t, i, s):
+    """How much of this light arrives past other things, and how near the edge of their shadow this is.
+
+    The shadow is looked up a little beside the point: by a noise, so the edge runs as if brushed, and all
+    round it at the width of the fringe, which finds the edge from the lit side.
+    """
+
+    def arrives(at):
+        light = t.node("ShaderNodeShadowRaycast", {"Position": at}).outputs[0]
+        return t.node("ShaderNodeRGBToBW", {0: light}).outputs[0]
+
+    wide, face = i["Shadow Fringe"], t.node("ShaderNodeNewGeometry").outputs["True Normal"]
+    grain = t.vec("SCALE", s.place, t.math("DIVIDE", 1.0, t.math("MAXIMUM", wide, 0.00001)))
+    noise = t.node("ShaderNodeTexNoise", {"Vector": grain, "Scale": 1.3, "Detail": 4.0, "Roughness": 0.65})
+    push = t.vec("SUBTRACT", noise.outputs["Color"], (0.5, 0.5, 0.5))
+    push = t.vec("SUBTRACT", push, t.vec("SCALE", face, t.vec("DOT_PRODUCT", push, face)))
+    push = t.vec("SCALE", push, t.math("MULTIPLY", t.math("MULTIPLY", wide, 1.6), i["Shadow Rough"]))
+    centre = t.vec("ADD", s.place, push)
+    first = t.vec("NORMALIZE", t.vec("CROSS_PRODUCT", face, (0.123, 0.456, 0.881)))
+    second = t.vec("CROSS_PRODUCT", face, first)
+    # Off the face by a hair, or a bent one would shade itself.
+    lifted = t.vec("ADD", centre, t.vec("SCALE", face, t.math("MULTIPLY", wide, 0.06)))
+    total = 0.0
+    for k in range(6):
+        turn = k * math.pi / 3
+        way = t.vec("ADD", t.vec("SCALE", first, math.cos(turn)), t.vec("SCALE", second, math.sin(turn)))
+        reach = t.math("MULTIPLY", wide, 1.0 if k % 2 else 0.6)
+        total = t.math("ADD", total, arrives(t.vec("ADD", lifted, t.vec("SCALE", way, reach))))
+    dark = t.math("SUBTRACT", 1.0, t.math("DIVIDE", total, 6.0))
+    # One look in six that finds shade is a thread of it, from a lip or a seam: that has no edge to paint.
+    return arrives(centre), t.math("MULTIPLY", t.step(dark, 0.18, 0.33), t.math("GREATER_THAN", wide, 0.0))
+
+
 def _each_light(t, i, s, aim, floor, keep, key=None):
     """Runs once per light: every lamp has its own hard edge, its own traced shadow and its own shine.
 
@@ -540,6 +590,9 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     flat = t.node("ShaderNodeCombineXYZ", {0: 1.0, 1: 1.0, 2: squash}).outputs[0]
     low_aim = t.vec("NORMALIZE", t.vec("MULTIPLY", toward, flat))
     half = t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", s.smooth, low_aim), 0.5, 0.5)
+    # Petals, leaves and paper let the light through: lit from behind they are as bright as from the front.
+    through = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, half), i["Thin"])
+    half = t.math("MAXIMUM", half, through)
     # A painted face: the map says how far round the light may go before a point falls into shade.
     flat_light = t.vec("SUBTRACT", toward, t.vec("SCALE", s.up, t.vec("DOT_PRODUCT", toward, s.up)))
     flat_light = t.vec("NORMALIZE", flat_light)
@@ -566,7 +619,7 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     if key:
         reached = _traced(t, i, s, aim)
     else:
-        reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
+        reached, near_edge = _painted_shadow(t, i, s)
     # The blur round its own shadow would stay behind as a faint line: ask for more of the light to be gone.
     slack = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Self Shadow"]), 0.3)
     blocked = t.step(reached, t.math("SUBTRACT", 0.35, slack), t.math("SUBTRACT", 0.65, slack))
@@ -585,6 +638,8 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     near = t.math("MULTIPLY", near.outputs["Is Hit"], t.math("SUBTRACT", 1.0, own))
     # On its own: a face may leave out the broad shadow of the hair and keep the thin one under the bangs.
     blocked = t.math("MULTIPLY", i["Cast Shadow"], blocked)
+    # A crown of blossom would shade itself to one dark lump: through thin things most of the light goes on.
+    blocked = t.math("MULTIPLY", blocked, t.math("MULTIPLY_ADD", i["Thin"], -0.7, 1.0))
     cast = t.math("SUBTRACT", 1.0, t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"])))
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
@@ -610,6 +665,11 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
         shade=t.mix(deep, s.deeper, s.shade),
     )
     color, lit = band["color"], band["reached"]
+    if not key:
+        # Beside a thrown shadow the light is already half gone: a warm, deeper strip on the lit side.
+        near_edge = t.math("MULTIPLY", t.math("MULTIPLY", near_edge, i["Cast Shadow"]), is_key)
+        strip = t.mix(1.0, color, i["Fringe Color"], "MULTIPLY")
+        color = t.mix(t.math("MULTIPLY", near_edge, lit), color, strip)
     # Light bleeding through skin: a warm band only where light turns into shade.
     band = t.math("MULTIPLY", lit, t.math("SUBTRACT", 1.0, lit))
     color = t.mix(t.math("MULTIPLY", band, t.math("MULTIPLY", i["Edge Glow"], 4.0)), color, s.warm)
@@ -848,6 +908,9 @@ def core_group():
     _socket(group, "Shade Light", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Metal Edge", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "World Color", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Film Shade", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Fringe Color", "NodeSocketColor", default=(0.7, 0.2, 0.1, 1))
+    _socket(group, "Film Bounce", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Sheen Color", "NodeSocketColor", default=(1, 1, 1, 1))
     _socket(group, "Matcap", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
     _socket(group, "Shade Table", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
@@ -1299,15 +1362,20 @@ def world_group(world, colors):
     return group
 
 
-def post_group(bloom, exposure, saturation, vignette, tone=0.0):
+def post_group(bloom, exposure, saturation, vignette, tone=0.0, film=None):
     """Whole-frame chain, a new one each time: every scene has its own."""
     group = bpy.data.node_groups.new(POST, "CompositorNodeTree")
     group["mrelay_npr"] = VERSION
     _socket(group, "Image", "NodeSocketColor", "OUTPUT")
     t = _Tree(group)
-    image = t.node("CompositorNodeRLayers").outputs["Image"]
+    layer = t.node("CompositorNodeRLayers")
+    image = layer.outputs["Image"]
+    if film:
+        image = film_nodes.before_glare(t, image, layer, film)
     glare = {"Image": image, "Type": "Bloom", "Threshold": 0.9, "Strength": bloom, "Size": 0.5}
     image = t.node("CompositorNodeGlare", glare).outputs[0]
+    if film:
+        image = film_nodes.after_glare(t, image, film)
     image = t.node("CompositorNodeExposure", {"Image": image, "Exposure": exposure}).outputs[0]
     image = t.node("CompositorNodeHueSat", {"Image": image, "Saturation": saturation}).outputs[0]
     if tone:

@@ -15,6 +15,10 @@ from mrelay.blender.operators import needs_dialog
 from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import toon, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_ops
 
+# Several of these render more than once: on a busy computer that takes over a minute, and a timeout that goes
+# off inside Blender takes the whole run down with it.
+pytestmark = pytest.mark.timeout(400)
+
 
 def _run(op, **params):
     result = REGISTRY.invoke(op, params, bpy.context, actor="human")

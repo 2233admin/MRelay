@@ -1,0 +1,28 @@
+name: openriglogic
+on:
+  pull_request:
+    paths: ["tools/build_openriglogic.py", ".github/workflows/openriglogic.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - run: pip install cmake ninja wheel "swig<4.3"
+      - run: python tools/build_openriglogic.py --out wheels
+      - run: pip install --no-index --find-links wheels openriglogic
+      - run: python -c "import dna, riglogic; print(riglogic.RigLogic)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openriglogic-${{ matrix.os }}
+          path: wheels/

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,7 +17,7 @@ from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import garment, hair, logic, plate, shape, standard, survey, trace
+from . import garment, hair, logic, metahuman, plate, shape, standard, survey, trace
 from . import head as heads
 
 ASSETS = Path(__file__).parent / "assets"
@@ -723,7 +724,7 @@ GROUPS = {
 
 def _weights(points, bones, allowed):
     """Nearest bones, blended over the joints; at most four per vertex."""
-    names = [b[0] for b in bones if b[0] in allowed or b[0].rsplit(".", 1)[0] in allowed]
+    names = [b[0] for b in bones if b[0] in allowed or b[0][:-2] in allowed]  # .L .R or _l _r
     ends = {b[0]: (np.array(b[2]), np.array(b[3])) for b in bones}
     gaps = []
     for name in names:
@@ -731,8 +732,8 @@ def _weights(points, bones, allowed):
         axis = tail - head
         t = np.clip(((points - head) @ axis) / (axis @ axis), 0, 1)
         gap = np.linalg.norm(points - (head + t[:, None] * axis), axis=1)
-        if name.endswith((".L", ".R")):
-            wrong = points[:, 0] * (1 if name.endswith(".L") else -1) < 0
+        if name.endswith((".L", ".R", "_l", "_r")):
+            wrong = points[:, 0] * (1 if name.endswith((".L", "_l")) else -1) < 0
             gap = np.where(wrong, gap + 100, gap)
         gaps.append(gap)
     gaps = np.array(gaps).T
@@ -755,6 +756,20 @@ def _parts(ctx, label):
     return found, start
 
 
+@contextmanager
+def _neutral(ctx, rig):
+    """The character at rest while exporting; yields the matrix from the world to its own spot, size kept."""
+    before = rig.data.pose_position
+    rig.data.pose_position = "REST"
+    ctx.view_layer.update()
+    try:
+        place, turn, _ = rig.matrix_world.decompose()
+        yield Matrix.LocRotScale(place, turn, None).inverted()
+    finally:
+        rig.data.pose_position = before
+        ctx.view_layer.update()
+
+
 def _rig(ctx, v):
     parts, start = _parts(ctx, v["label"])
     body = parts["Doll.Body"]
@@ -763,6 +778,9 @@ def _rig(ctx, v):
     ctx.view_layer.update()
     scale = max(x.co.z for x in body.data.vertices) / 4.72
     bones = garment.skeleton(scale)
+    standard = v["names"] == "metahuman"
+    if standard:
+        bones = metahuman.skeleton(bones)
     data = bpy.data.armatures.new(f"{start}Doll.Rig")
     rig = bpy.data.objects.new(f"{start}Doll.Rig", data)
     body.users_collection[0].objects.link(rig)
@@ -781,8 +799,8 @@ def _rig(ctx, v):
             if parent:
                 bone.parent = data.edit_bones[parent]
         bpy.ops.object.mode_set(mode="OBJECT")
-    everything = tuple(b[0] for b in bones)
-    centers = {b[0]: (np.array(b[2]) + np.array(b[3])) / 2 for b in bones}
+    everything = tuple(b[0] for b in bones if b[0] != "root")
+    centers = {b[0]: (np.array(b[2]) + np.array(b[3])) / 2 for b in bones if b[0] != "root"}
     report = {}
     for name, obj in parts.items():
         points = np.array([local @ obj.matrix_world @ x.co for x in obj.data.vertices])
@@ -796,6 +814,22 @@ def _rig(ctx, v):
             middle = points.mean(0)
             near = min(centers, key=lambda n: np.linalg.norm(centers[n] - middle))
             allowed = ("head",) if middle[2] > 4.35 * scale else (near,)
+        if standard:
+            allowed = tuple(j for a in allowed for j in metahuman.joints(a))
+        if len(allowed) == 1 and standard:
+            # A weight instead of a bone parent: USD and game engines only move what is skinned.
+            if obj.data.users > 1:  # weights live in the mesh, and its twin may follow another bone
+                obj.data = obj.data.copy()
+            group = obj.vertex_groups.get(allowed[0]) or obj.vertex_groups.new(name=allowed[0])
+            group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
+            obj.modifiers.new(
+                "Rig", "ARMATURE"
+            ).object = rig  # last: a stiff part moves after its other modifiers
+            matrix = obj.matrix_world.copy()
+            obj.parent = rig
+            obj.matrix_world = matrix
+            report[obj.name] = allowed[0]
+            continue
         if len(allowed) == 1:
             matrix = obj.matrix_world.copy()
             obj.parent, obj.parent_type, obj.parent_bone = rig, "BONE", allowed[0]
@@ -830,7 +864,10 @@ def _pose(ctx, v):
         assert isinstance(turns, dict) and all(len(t) == 3 for t in turns.values())
     except (ValueError, TypeError, AssertionError):
         raise ValueError('turns 是 {"骨骼": [绕X, 绕Y, 绕Z 度数]}，按世界轴') from None
-    unknown = set(turns) - {b.name for b in rig.pose.bones}
+    names = {b.name for b in rig.pose.bones}
+    # The doll's own names also work on a MetaHuman rig: the first joint of the chain carries the rest.
+    turns = {k if k in names else metahuman.joints(k)[0]: t for k, t in turns.items()}
+    unknown = set(turns) - names
     if unknown:
         raise ValueError(f"没有骨骼 {sorted(unknown)}，可用 {[b.name for b in rig.pose.bones]}")
     if v["reset"]:
@@ -2078,10 +2115,19 @@ REGISTRY.add(
 REGISTRY.add(
     Operation(
         id="character.rig",
-        params=(_LABEL,),
+        params=(
+            _LABEL,
+            Param(
+                "names",
+                "enum",
+                "骨骼命名，metahuman 对齐 MetaHuman / Unreal",
+                default="metahuman",
+                choices=("metahuman", "doll"),
+            ),
+        ),
         label="绑定娃娃",
         description="Skeleton for the doll base in T pose and weights for everything in the scene: body by joints, hair "
-        "and face to the head, clothes by their bone group, ornaments to the nearest bone. Do it after all parts are done.",
+        "and face to the head, clothes by their bone group, ornaments to the nearest bone. Joints follow the MetaHuman standard. Do it after all parts are done.",
         run=_rig,
     )
 )

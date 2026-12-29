@@ -372,3 +372,37 @@ def select_variant(shot: Path, usd_dir: Path, choice: str) -> None:
     scene.SetEditTarget(scene.GetRootLayer())
     variants.SetVariantSelection(choice)
     scene.GetRootLayer().Save()
+
+
+def share_blend_shapes(path: Path) -> None:
+    """Give one expression one name on every mesh.
+
+    Blender numbers a shape key that several meshes have (jawOpen, jawOpen2, ...), and an engine then
+    sees separate expressions. The BlendShape prims keep the plain name, so the names come from there.
+    """
+    from pxr import Usd, UsdSkel
+
+    stage = Usd.Stage.Open(str(path))
+    plain: dict[str, str] = {}
+    for prim in stage.Traverse():
+        binding = UsdSkel.BindingAPI(prim)
+        names = binding.GetBlendShapesAttr().Get()
+        if not names:
+            continue
+        targets = [t.name for t in binding.GetBlendShapeTargetsRel().GetTargets()]
+        plain.update(zip(names, targets, strict=True))
+        binding.GetBlendShapesAttr().Set(targets)
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdSkel.Animation):
+            continue
+        animation = UsdSkel.Animation(prim)
+        names = [plain.get(n, n) for n in animation.GetBlendShapesAttr().Get() or []]
+        if not names:
+            continue
+        first = [names.index(n) for n in dict.fromkeys(names)]
+        weights = animation.GetBlendShapeWeightsAttr()
+        for time in weights.GetTimeSamples() or [Usd.TimeCode.Default()]:
+            if values := weights.Get(time):
+                weights.Set([values[i] for i in first], time)
+        animation.GetBlendShapesAttr().Set([names[i] for i in first])
+    stage.GetRootLayer().Save()
