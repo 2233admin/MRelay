@@ -521,12 +521,22 @@ def _save(array, out, stem, done):
     pixels = (np.clip(array, 0, 1) * 255 + 0.5).astype(np.uint8)
     key = hashlib.sha1(pixels.tobytes() + str(pixels.shape).encode()).hexdigest()
     if key not in done:
-        done[key] = f"textures/{stem}.png"
+        done[key] = f"textures/{stem}_{key[:10]}.png"  # two materials may share a name
         Image.fromarray(pixels).save(out / done[key], compress_level=1)
     return done[key]
 
 
-def _material(unity, pid, out, done, notes):
+def own_name(name, taken):
+    """A name no other material has: pack.json finds materials by name, whatever the case."""
+    out, k = name, 1
+    while out.lower() in taken:
+        k += 1
+        out = f"{name}~{k}"
+    taken.add(out.lower())
+    return out
+
+
+def _material(unity, pid, out, done, notes, taken):
     tree = unity.tree(pid)
     saved = tree["m_SavedProperties"]
     floats = dict(saved["m_Floats"])
@@ -540,7 +550,7 @@ def _material(unity, pid, out, done, notes):
             textures[name] = (found, tuple(value["m_Scale"].values()), tuple(value["m_Offset"].values()))
     shader = unity.at(tree["m_Shader"], "着色器")
     shader = unity.tree(shader)["m_ParsedForm"]["m_Name"] if shader is not None else ""
-    name = tree["m_Name"]
+    name = own_name(tree["m_Name"], taken)
     how = recipe(shader, floats, colors, textures)
     info = {"name": name, "shader": shader, "kind": how["kind"], "two_sided": how["two_sided"], "files": {}}
     if how["kind"] == "sky":
@@ -598,7 +608,7 @@ def unpack(source, out, mood=None):
         (out / part).mkdir(parents=True, exist_ok=True)
     files, about = bundles(source)
     nodes, materials, lines, lamps, notes, meshes = [], {}, [], [], [], []
-    done = {}
+    done, taken = {}, set()
     for file, data in files:
         unity = Bundle(data)
         mesh_at, owner = {}, {}
@@ -637,7 +647,7 @@ def unpack(source, out, mood=None):
                     used = [unity.at(m, "材质") for m in look["m_Materials"]]
                     for one in used:
                         if one is not None and (file, one) not in materials:
-                            materials[file, one], line = _material(unity, one, out, done, notes)
+                            materials[file, one], line = _material(unity, one, out, done, notes, taken)
                             if line:
                                 lines.append(line)
                     node |= {

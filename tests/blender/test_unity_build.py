@@ -138,6 +138,40 @@ def test_toon_materials_reach_every_object_and_the_scene_keeps_its_light(enabled
     assert not [o for o in scene.objects if o.type == "LIGHT" and o.data.type == "SUN" and not o.hide_render]
 
 
+def _change(folder, change):
+    file = folder / "scene.json"
+    scene = json.loads(file.read_text(encoding="utf-8"))
+    change(scene)
+    file.write_text(json.dumps(scene), encoding="utf-8")
+
+
+def test_a_cut_out_stays_cut_after_the_pack(enabled, folder):
+    def cut(scene):
+        scene["materials"][0]["files"]["alpha"] = "textures/a.png"
+        scene["materials"][0]["cutoff"] = 0.3
+
+    _change(folder, cut)
+    pack = json.loads((folder / "pack.json").read_text(encoding="utf-8"))
+    pack["materials"][0]["maps"]["alpha"] = "textures/a.png:r"
+    (folder / "pack.json").write_text(json.dumps(pack), encoding="utf-8")
+    objects = {o.name: o for o in tool.build(folder, "toon")}
+    tree = objects["a"].material_slots[0].material.node_tree
+    core = next(n for n in tree.nodes if n.type == "GROUP" and "Lit Gain" in n.inputs)
+    step = core.inputs["Alpha"].links[0].from_node
+    assert step.operation == "GREATER_THAN" and step.inputs[1].default_value == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("look", ["plain", "toon"])
+def test_a_shared_mesh_has_room_for_the_longest_list(enabled, folder, look):
+    def longer(scene):
+        next(n for n in scene["nodes"] if n["name"] == "b")["materials"] = [0, 1]
+
+    _change(folder, longer)
+    objects = {o.name: o for o in tool.build(folder, look)}
+    names = [s.material.name for s in objects["b"].material_slots]
+    assert len(names) == 2 and names[0].endswith("M_wall") and names[1].endswith("M_plain")
+
+
 def test_baked_light_falls_by_the_side_a_wall_faces(enabled, folder):
     """Drawn through the group itself: +x of Unity is the bright side."""
     group = tool.baked_group(folder / "baked.npz")

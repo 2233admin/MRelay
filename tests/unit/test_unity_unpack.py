@@ -167,6 +167,17 @@ def test_pack_lines_are_ones_the_toon_pack_accepts(tmp_path):
     assert entry["values"]["Metal"] == 0.5 and entry["values"]["Shade Tint"] == "#000000"
 
 
+def test_materials_of_one_name_keep_their_own_pictures(tmp_path):
+    pytest.importorskip("PIL")
+    (tmp_path / "textures").mkdir()
+    done = {}
+    black, white = (unpack._save(np.full((2, 2, 3), v), tmp_path, "x_base", done) for v in (0.0, 1.0))
+    assert black != white and len(list((tmp_path / "textures").iterdir())) == 2
+    assert unpack._save(np.zeros((2, 2, 3)), tmp_path, "y_base", done) == black
+    taken = set()
+    assert [unpack.own_name(n, taken) for n in ("Wall", "wall", "Wall")] == ["Wall", "wall~2", "Wall~3"]
+
+
 def test_a_mod_names_itself_and_a_folder_in_use_is_left_alone(tmp_path):
     mod = tmp_path / "a.zipmod"
     with zipfile.ZipFile(mod, "w") as z:

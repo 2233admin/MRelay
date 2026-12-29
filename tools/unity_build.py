@@ -26,6 +26,7 @@ from mathutils import Matrix, Vector
 
 FORMAT = ("mrelay-unity-scene", 1)
 GLOW = "MRelay Scene Glow"
+CUTOFF = "unity_cutoff"
 BAKED = "MRelay Baked Light"
 METAL = 0.85  # how much of the lamps' flat light a pure metal gives up
 BEADS = 3  # a tube lamp is a string of points
@@ -281,7 +282,8 @@ class Paint:
             n.feed(number("opacity", 1.0), shader.inputs["Alpha"])
             mat.surface_render_method = "BLENDED"
         elif "alpha" in files:
-            solid = n.math("GREATER_THAN", picture("alpha").outputs[0], float(info.get("cutoff", 0.5)))
+            mat[CUTOFF] = float(info.get("cutoff", 0.5))
+            solid = n.math("GREATER_THAN", picture("alpha").outputs[0], mat[CUTOFF])
             n.feed(solid, shader.inputs["Alpha"])
         n.feed(shader.outputs[0], out.inputs["Surface"])
 
@@ -483,6 +485,11 @@ def dress(folder, objects, lamps=True):
         tree = mat.node_tree
         glow, core = tree.nodes.get(GLOW), tree.nodes.get("MRelay NPR")
         core = core or next((x for x in tree.nodes if x.type == "GROUP" and "Emission" in x.inputs), None)
+        if core and CUTOFF in mat and core.inputs["Alpha"].is_linked:
+            alpha = core.inputs["Alpha"].links[0].from_socket
+            if getattr(alpha.node, "operation", "") != "GREATER_THAN":  # the pack put the soft mask there
+                n = Nodes(tree)
+                n.feed(n.math("GREATER_THAN", alpha, mat[CUTOFF]), core.inputs["Alpha"])
         if glow and core:  # the pack put the bare picture there
             tree.links.new(glow.outputs[0], core.inputs["Emission"])
             metal, fill = core.inputs["Metal"], core.inputs["Fill"]
@@ -531,6 +538,11 @@ def _things(folder, scene, paint):
     bpy.context.scene.collection.children.link(top)
     shelves, objects = {}, []
     nodes = scene["nodes"]
+    for node in nodes:  # room for whichever thing brings the most materials to a mesh
+        if "mesh" in node:
+            slots = meshes[node["mesh"]].materials
+            while len(slots) < len(node["materials"]):
+                slots.append(None)
     for node in nodes:
         if "mesh" not in node:
             continue
@@ -550,12 +562,13 @@ def _things(folder, scene, paint):
         used = [paint.made[m] if m is not None else None for m in node["materials"]]
         mesh = meshes[node["mesh"]]
         if not mesh.users:
-            for mat in used:
-                mesh.materials.append(mat)
+            for k, mat in enumerate(used):
+                mesh.materials[k] = mat
         obj = bpy.data.objects.new(node["name"].replace(",", "_"), mesh)
         shelves[shelf].objects.link(obj)
         obj.matrix_world = Matrix(node["matrix"])
-        for k, mat in enumerate(used[: len(obj.material_slots)]):
+        for k in range(len(mesh.materials)):
+            mat = used[k] if k < len(used) else None
             if mesh.materials[k] != mat:  # the same mesh in other paint
                 obj.material_slots[k].link = "OBJECT"
                 obj.material_slots[k].material = mat
