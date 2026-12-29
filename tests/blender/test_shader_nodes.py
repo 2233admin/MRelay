@@ -110,6 +110,17 @@ def _number(code, **given):
         ("float g = 0.0; float t() { g += 1.0; return g; }"
          " float main() { float a = saturate(true ? 0.5 : t()); return g; }", 1.0),
         ("void f(out float Result) { Result = 0.25; }", 0.25),
+        ("int n = 0; float next() { n += 1; return 10.0; } float use(float a, float b) { return a + b; }"
+         " float main() { vec2 a = vec2(1.0, 2.0); return use(next(), a[n]); }", 12.0),
+        ("int n = 0; float next() { n += 1; return 10.0; } float use(float a, float b) { return a + b; }"
+         " float use(vec2 a, float b) { return 0.0; }"
+         " float main() { vec2 a = vec2(1.0, 2.0); return use(next(), a[n]); }", 12.0),
+        ("void g(out float x) { x = 9.0; } void g(out vec2 x) { x = vec2(3.0); }"
+         " void main(out float x) { g(x); }", 9.0),
+        ("void g(out float x) { x = 9.0; } void g(out vec2 x) { x = vec2(3.0); }"
+         " void h(out vec2 x) { g(x); } float main() { vec2 a; h(a); return a.y; }", 3.0),
+        ("float f() { mat2 m = mat2(1.0); m[0] = vec2(2.0); return m[0].x + m[0].y + m[1].y; }", 5.0),
+        ("float f() { mat2 m = mat2(1.0); m[1].x = 4.0; m[0][1] = 3.0; return m[1].x + m[0].y; }", 7.0),
         ("float g(float x) { return x; } float g(vec2 x) { return x.x + x.y; }"
          " float f() { return g(1.0) * 10.0 + g(vec2(2.0, 3.0)); }", 15.0),
         ("float g(int x) { return 1.0; } float g(float x) { return 2.0; }"
@@ -251,6 +262,13 @@ def _shot(mat, folder):
         ("float f(float x) {\n return (mat3(1.0) * vec2(x)).x; }", 2, "算不了"),
         ("float f(mat3 x) { return x[0].x; }", 1, "矩阵"),
         ("void put(out float x) { x = 9.0; }\nfloat main(float x) {\n put(); return x; }", 3, "少了参数"),
+        ("float f(float x) {\n mat2 m = mat2(1.0);\n m[2] = vec2(x); return m[0].x; }", 3, "下标"),
+        (
+            "float g(float a) { return a; } float g(vec2 a) { return a.x; }\n"
+            "void h(out float o) {\n o = g(o); }\nfloat f(float x) { h(x); return x; }",
+            3,
+            "还没有值",
+        ),
     ],
 )
 def test_mistakes_name_their_line(enabled, code, line, says):

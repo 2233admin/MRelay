@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import bpy
+
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import toon_ops, toon_tools
 
@@ -40,9 +42,12 @@ def _tool(ctx, v):
         )
 
     color = toon_ops._hex(v["color"])
+    before = set(bpy.data.node_groups)
     group = toon_tools.tool_group(kind, mode, v["axis"], v["detail"], v["invert"], v["stops"])
     names = [i.name for i in group.interface.items_tree if i.in_out == "OUTPUT"]
     if v["output"] and v["output"] not in names:
+        for new in set(bpy.data.node_groups) - before:
+            bpy.data.node_groups.remove(new)
         raise ValueError(f"没有输出 {v['output']}，有：{'、'.join(names)}")
     for mat in cores or materials:
         node = toon_tools.place(mat.node_tree, group, v["coords"], v["scale"])

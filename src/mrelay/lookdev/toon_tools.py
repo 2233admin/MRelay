@@ -14,7 +14,7 @@ import bpy
 
 from . import shader_lang, shader_nodes, toon_nodes
 
-VERSION = 1
+VERSION = 2
 _CODE = Path(__file__).parent / "goo"
 _MIXES = ("union", "intersect", "diff")
 AXES = ("xyz", "xzy", "yxz", "yzx", "zxy", "zyx")
@@ -279,14 +279,24 @@ def _ramp(group, mode, stops):
     toon_nodes._socket(group, "Color", "NodeSocketColor", "OUTPUT")
     takes = "".join(f", vec3 c{k}, float p{k}" for k in range(stops))
     body = "".join(
-        f"  c = mix(c, to_lab(c{k}), along(fac, p{k - 1}, p{k}, {how}));\n" for k in range(1, stops)
+        f"  c = mix(c, to_lab(to_rec709(c{k}, r, g, b)), along(fac, p{k - 1}, p{k}, {how}));\n"
+        for k in range(1, stops)
     )
-    code = f"vec3 ramp(float fac{takes})\n{{\n  vec3 c = to_lab(c0);\n{body}  return from_lab(c);\n}}\n"
+    code = (
+        f"vec3 ramp(float fac, vec3 r, vec3 g, vec3 b{takes})\n"
+        f"{{\n  vec3 c = to_lab(to_rec709(c0, r, g, b));\n{body}"
+        "  return from_rec709(from_lab(c), r, g, b);\n}\n"
+    )
     code = "\n".join((_CODE / f"{f}.glsl").read_text("utf-8") for f in ("common", "extra")) + code
     begin, end = t.node("NodeGroupInput").outputs, t.node("NodeGroupOutput")
     given = {
         f"{a}{k}": begin[f"{b} {k + 1}"] for a, b in (("c", "Color"), ("p", "Position")) for k in range(stops)
     }
+    # Kept as colours, so Blender turns them itself when the file changes its working space.
+    for k, name in enumerate("rgb"):
+        light = t.node("ShaderNodeRGB")
+        light.outputs[0].default_value = toon_nodes.scene_color([float(k == n) for n in range(3)])
+        given[name] = light.outputs[0]
     t.put(end.inputs[0], shader_nodes.draw(t, code, "ramp", fac=begin["Fac"], **given)["Result"])
 
 
@@ -379,6 +389,7 @@ def tool_group(kind, mode="", axis="xyz", detail=4, invert=False, stops=3):
         raise ValueError(f"轴向只有 {'、'.join(AXES)}")
     marks = [mode]
     marks += [axis] if kind == "move" and axis != "xyz" else []
+    marks += ["竖"] if kind == "hexagon" and axis.startswith("y") else []
     marks += [f"{detail} 层"] if kind == "noise" or mode == "onion" else []
     marks += [f"{stops} 色"] if kind == "ramp" else []
     marks += ["反相"] if invert and kind in ("shape", "combine") else []

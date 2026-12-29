@@ -202,14 +202,11 @@ def key_light(g, i):
     half = g.plus(g.mul(g.dot(smooth, g.unit(g.minus(aim, drop))), 0.5), 0.5)
     grow = axis(0.0, 0.0, 1.0)
     level = g.unit(g.minus(aim, g.mul(grow, g.dot(aim, grow))))
-    side = g.add(
-        "ifgreater",
-        "float",
-        value1=g.mul(g.dot(level, axis(1.0, 0.0, 0.0)), g.minus(1, g.mul(i["face_map_mirrored"], 2))),
-        value2=(0.0,),
-        in1=i["face_map"],
-        in2=i["face_map_flipped"],
+    left = g.add(
+        "ifgreater", "float", value1=g.dot(level, axis(1.0, 0.0, 0.0)), value2=(0.0,), in1=(1.0,), in2=(0.0,)
     )
+    left = g.add("absval", "float", in_=g.minus(left, i["face_map_mirrored"]))
+    side = g.add("mix", "float", bg=i["face_map_flipped"], fg=i["face_map"], mix=left)
     ahead = g.dot(level, axis(0.0, -1.0, 0.0))
     turned = g.two("max", g.minus(0.5, g.mul(ahead, 0.5)), 0.001, "float")
     turned = g.two("min", turned, 0.999, "float")

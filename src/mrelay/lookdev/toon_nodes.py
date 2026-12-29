@@ -31,7 +31,7 @@ WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full 
 VERSION = 1
 SKY_MEAN = 1.3  # what the light from above comes to on a figure as a whole; see Sky Light
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 12  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 13  # materials on an older core are moved over by toon_apply
 
 # The knobs of real metal, after the lobes of Pixar's PxrSurface: a wide lobe under the sharp one, a grain
 # that stretches the shine, a clear coat on top. The rest is wear.
@@ -121,6 +121,7 @@ _FLOATS = (
     ("Face Shape", 0.0, 0.0, 1.0),
     ("Eye Level", -0.1, -1.0, 1.0),
     ("Sky Light", 0.0, 0.0, 1.0),
+    ("Shade Form", 0.0, 0.0, 1.0),
     ("Head Follow", 0.0, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
@@ -367,6 +368,19 @@ def _surface(t, i):
     s.deeper = t.mix(
         i["Deep Shade"], s.shade, t.mix(stripe, dark["deep"], t.mix(1.0, dark["deep"], tint, "MULTIPLY"))
     )
+    form = shader_nodes.draw(
+        t,
+        toon_shaders.FORM,
+        base=s.base,
+        normal=s.normal,
+        view=s.view,
+        ramp=shader_nodes.ramp(i["Ramp"]),
+        alpha=i["Ramp Alpha"],
+        open=i["Occlusion"],
+    )
+    soft = t.vec("MULTIPLY", form["color"], light)
+    form = t.math("MULTIPLY", form["amount"], i["Shade Form"])
+    s.shade, s.deeper = t.mix(form, s.shade, soft), t.mix(form, s.deeper, soft)
     # So is what the key light reaches: the crown of the head over the tips of the hair, the shoulder over
     # the sleeve. 1 on average, so Lit Gain keeps its meaning.
     top = t.math("ADD", t.node("ShaderNodeSeparateXYZ", {0: s.normal}).outputs[2], 0.15, clamp=True)
@@ -589,6 +603,7 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
         alpha=i["Ramp Alpha"],
         at=t.math("ADD", half, t.math("SUBTRACT", 0.5, i["Threshold"])),
         gate=gate,
+        cast=cast,
         lit=lit,
         lit_color=lamp_base,
         gain=s.sky_gain,
