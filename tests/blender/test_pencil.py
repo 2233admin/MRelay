@@ -478,6 +478,25 @@ def test_a_set_of_a_material_follows_it_into_ours_and_back(enabled, surface):
     assert not _strokes()  # its material is gone: it draws nothing, not everything
 
 
+@pytest.mark.parametrize("ours", [False, True])
+def test_a_change_without_a_camera_is_drawn_once_there_is_one(enabled, ours):
+    _camera()
+    _cube("Box")
+    scene = bpy.context.scene
+    cam = scene.camera
+    if ours:
+        _run("lookdev.pencil_zones", objects="Box")
+    name = bpy.data.objects["Box"].material_slots[0].material.name
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials=name))
+    count = len(_strokes())
+    scene.camera = None
+    _run("lookdev.pencil_zones", objects="Box", remove=ours, stroke_size=0.0, edge=0.0)
+    scene.camera = cam
+    assert pencil.owned(scene)["主线"]["materials"] == "Box.mat"
+    _run("lookdev.pencil_render")
+    assert count and len(_strokes()) == count
+
+
 def test_zones_that_make_no_sense_leave_the_scene_alone(enabled):
     _camera()
     _cube("Box")

@@ -65,6 +65,9 @@ def _tint(mat):
 SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE)
 
 
+STALE = pencil.OWN + "_stale"  # on a line set whose materials have changed since it was drawn
+
+
 def _objects(ctx, v):
     if v["objects"].strip():
         return toon_ops._targets(ctx, v["objects"])
@@ -138,11 +141,19 @@ def refresh(ctx, gone):
     gone: {name of a material of ours that was taken off: name of the one it stood in for}. A set that asked
     for the first asks for the second from now on.
     """
-    sets = pencil.owned(ctx.scene)
-    for s in sets.values():
+    for obj in pencil.objects_of(ctx.scene):
+        s = json.loads(obj[pencil.OWN])
         s["materials"] = ",".join(dict.fromkeys(gone.get(n, n) for n in _names(s["materials"])))
-    if ctx.scene.camera and any(s["materials"] or s["tint"] > 0 for s in sets.values()):
-        _redraw(ctx, sets)
+        obj[pencil.OWN] = json.dumps(s, ensure_ascii=False)
+        if s["materials"] or s["tint"] > 0:
+            obj[STALE] = True
+    _catch_up(ctx)
+
+
+def _catch_up(ctx):
+    """Draws the sets again if materials changed under them. Without a camera that waits for the next time."""
+    if ctx.scene.camera and any(STALE in obj for obj in pencil.objects_of(ctx.scene)):
+        _redraw(ctx, pencil.owned(ctx.scene))
 
 
 def _chosen(names, mats):
@@ -203,20 +214,42 @@ def _zone_table(v):
     return list(zip([0.0, *cuts], gains, strict=True))
 
 
+def _zones_off(objects):
+    """Gives back the materials under the zones: how many slots, {name of the zones: of what they covered}."""
+    count, gone = 0, {}
+    for obj in objects:
+        for index, mat in enumerate(toon_ops._materials(obj)):
+            if pencil_zones.zone_node(mat):
+                source = mat.get(pencil_zones.SOURCE)
+                if source:
+                    gone[mat.name] = source.name
+                toon_ops._put_back(obj, index, source)
+                count += 1
+    return count, gone
+
+
+def _zones_on(objects, make):
+    """Puts zones in every slot, `make(source)` for each material they cover. (made, gone as `_zones_off`)"""
+    made, gone = {}, {}
+    for obj in objects:
+        if not obj.data.materials:
+            obj.data.materials.append(None)
+        for index, current in enumerate(toon_ops._materials(obj)):
+            old = pencil_zones.zone_node(current)
+            source = current.get(pencil_zones.SOURCE) if old else current
+            if old and source:
+                gone[current.name] = source.name
+            if source not in made:
+                made[source] = make(source)
+            toon_ops._show(obj, index, made[source])
+    return made, gone
+
+
 def _zones(ctx, v):
     scene = ctx.scene
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
-    gone = {}
     if v["remove"]:
-        count = 0
-        for obj in objects:
-            for index, mat in enumerate(toon_ops._materials(obj)):
-                if pencil_zones.zone_node(mat):
-                    source = mat.get(pencil_zones.SOURCE)
-                    if source:
-                        gone[mat.name] = source.name
-                    toon_ops._put_back(obj, index, source)
-                    count += 1
+        count, gone = _zones_off(objects)
         refresh(ctx, gone)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
@@ -232,18 +265,8 @@ def _zones(ctx, v):
             y=scene.render.resolution_y,
         )
         lens, flat = shape[1][1], scene.camera.data.type == "ORTHO"
-    made = {}
-    for obj in objects:
-        if not obj.data.materials:
-            obj.data.materials.append(None)
-        for index, current in enumerate(toon_ops._materials(obj)):
-            old = pencil_zones.zone_node(current)
-            source = current.get(pencil_zones.SOURCE) if old else current
-            if old and source:
-                gone[current.name] = source.name
-            if source not in made:
-                made[source] = _zone_material(source, style, lens * pencil_zones.HIGH / 2, flat)
-            toon_ops._show(obj, index, made[source])
+    scale = lens * pencil_zones.HIGH / 2
+    made, gone = _zones_on(objects, lambda source: _zone_material(source, style, scale, flat))
     refresh(ctx, gone)
     return Result(
         True,
@@ -280,6 +303,7 @@ def _render(ctx, v):
     scene = ctx.scene
     if scene.camera is None:
         raise ValueError("场景里要先有相机")
+    _catch_up(ctx)
     labels = {label: key for key, label, *_ in pencil.KINDS}
     kinds = {labels.get(k, k) for k in _names(v["kinds"])}
     if unknown := kinds - set(labels.values()):
