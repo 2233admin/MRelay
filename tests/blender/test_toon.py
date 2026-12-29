@@ -1,0 +1,261 @@
+"""The toon pipeline: materials, modifiers, undoing them, and MaterialX that says the same as Blender."""
+
+import json
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import bpy
+import numpy as np
+import pytest
+
+from mrelay.core.ops import REGISTRY
+from mrelay.lookdev import toon, toon_mtlx, toon_nodes, toon_ops
+
+
+def _run(op, **params):
+    result = REGISTRY.invoke(op, params, bpy.context, actor="human")
+    assert result.ok, result.message
+    return result
+
+
+def _ball(name, location=(0, 0, 0), color=(0.8, 0.3, 0.1, 1)):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, location=location)
+    obj = bpy.context.object
+    obj.name = name
+    bpy.ops.object.shade_smooth()
+    mat = bpy.data.materials.new(name + ".mat")
+    mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = color
+    obj.data.materials.append(mat)
+    return obj
+
+
+@pytest.fixture(autouse=True)
+def empty_scene(enabled):
+    bpy.ops.wm.read_homefile(use_factory_startup=True)
+    for obj in list(bpy.context.scene.objects):
+        bpy.data.objects.remove(obj)
+
+
+def _camera(orthographic=2.2):
+    data = bpy.data.cameras.new("cam")
+    data.type, data.ortho_scale = "ORTHO", orthographic
+    cam = bpy.data.objects.new("cam", data)
+    cam.location, cam.rotation_euler = (0, -6, 0), (math.pi / 2, 0, 0)
+    bpy.context.scene.collection.objects.link(cam)
+    bpy.context.scene.camera = cam
+
+
+def _render(path, size=96):
+    scene = bpy.context.scene
+    scene.render.resolution_x = scene.render.resolution_y = size
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(str(path))
+    pixels = np.array(image.pixels[:]).reshape(size, size, 4)
+    bpy.data.images.remove(image)
+    return pixels
+
+
+def test_apply_keeps_the_source_and_remove_brings_it_back(enabled):
+    head, hair = _ball("Head"), _ball("Bangs", (0, -0.2, 0.3))
+    scene = bpy.context.scene
+    before = (scene.world, scene.view_settings.view_transform, [o.data.materials[0] for o in (head, hair)])
+    result = _run("lookdev.toon_apply", objects="Head,Bangs")
+    assert result.outputs["parts"] == {"Head": ["face"], "Bangs": ["hair"]}
+    core = toon_ops.npr_node(head.data.materials[0])
+    assert tuple(core.inputs["Base Color"].default_value)[:3] == pytest.approx((0.8, 0.3, 0.1))
+    assert [m.name for m in head.modifiers] == [toon_ops.OUTLINE]
+    # Again: refreshed, not stacked.
+    _run("lookdev.toon_apply", objects="Head,Bangs")
+    assert len(head.data.materials) == 2 and len(head.modifiers) == 1
+    _run("lookdev.toon_post")
+    _run("lookdev.toon_remove")
+    assert not head.modifiers and len(head.data.materials) == 1
+    after = (scene.world, scene.view_settings.view_transform, [o.data.materials[0] for o in (head, hair)])
+    assert after == before
+    assert scene.compositing_node_group is None
+
+
+def test_light_drives_the_materials(enabled):
+    _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_light", azimuth=1.2, elevation=0.3, color="#FF8000")
+    graph = bpy.data.node_groups[toon_nodes.LIGHT].evaluated_get(bpy.context.evaluated_depsgraph_get())
+    aim = [s.default_value for s in graph.nodes["aim"].inputs]
+    want = (math.sin(1.2) * math.cos(0.3), -math.cos(1.2) * math.cos(0.3), math.sin(0.3))
+    assert aim == pytest.approx(want, abs=1e-4)
+    assert graph.nodes["color"].inputs[2].default_value == pytest.approx(0, abs=1e-6)
+
+
+def test_eyes_show_through_the_bangs_but_not_through_the_face(enabled, tmp_path):
+    _ball("Head", color=(0.9, 0.6, 0.5, 1))
+    eye = _ball("Eye", (0, -0.98, 0), (0, 0, 1, 1))
+    eye.scale = (0.3, 0.1, 0.3)
+    hidden = _ball("Eye.Hidden", (0.6, 0, 0.0), (0, 0, 1, 1))
+    hidden.scale = (0.1, 0.1, 0.1)
+    bpy.ops.mesh.primitive_plane_add(size=1.8, location=(0, -1.3, 0), rotation=(math.pi / 2, 0, 0))
+    bpy.context.object.name = "Bangs"
+    bpy.context.view_layer.update()
+    _camera()
+    _run("lookdev.toon_apply", objects="Head,Eye,Eye.Hidden,Bangs", outline=0.0)
+    covered = _render(tmp_path / "a.exr")
+    _run("lookdev.toon_through", objects="Eye,Eye.Hidden", distance=1.6, alpha=0.5)
+    seen = _render(tmp_path / "b.exr")
+    change = np.abs(seen - covered)[..., :3].max(axis=2)
+    assert change[48, 48] > 0.1  # the eye, half there
+    at = 48 + round(0.6 / 2.2 * 96)
+    assert change[48, at] < 0.02  # inside the head: stays hidden
+
+
+def test_fur_adds_shells(enabled):
+    ear = _ball("Tail")
+    _run("lookdev.toon_apply", objects="Tail", part="hair", outline=0.0)
+    count = len(ear.data.vertices)
+    _run("lookdev.toon_fur", objects="Tail", length=0.1)
+    mesh = ear.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert len(mesh.vertices) == count * 9
+    assert max(v.co.length for v in mesh.vertices) == pytest.approx(1.1, abs=0.01)
+
+
+def test_export_and_import_restore_the_look(enabled):
+    root = Path(enabled.project_root)
+    names = "Head,Eye,Bangs"
+    for n in names.split(","):
+        _ball(n)
+    image = bpy.data.images.new("skin tex", 4, 4)
+    tree = bpy.data.objects["Head"].data.materials[0].node_tree
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = image
+    tree.links.new(node.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+    _run("lookdev.toon_apply", objects=names)
+    _run("lookdev.toon_light", azimuth=-0.8, elevation=0.4, color="#FFE0C0", background="#203040")
+    _run("lookdev.toon_through", objects="Eye", alpha=0.3)
+    _run("lookdev.toon_fur", objects="Bangs", length=0.05, density=90.0)
+    _run("lookdev.toon_post", bloom=0.4)
+    core = toon_ops.npr_node(bpy.data.objects["Bangs"].data.materials[0])
+    core.inputs["Rim"].default_value = 0.77  # tuned by hand
+    first = _run("lookdev.toon_export")
+    assert not first.outputs["not_exported"]
+    folder = Path(first.outputs["folder"])
+    assert folder.is_relative_to(root) and len(list((folder / "textures").iterdir())) == 1
+
+    # A bare scene with the same objects and no materials at all.
+    bpy.ops.wm.read_homefile(use_factory_startup=True)
+    for obj in list(bpy.context.scene.objects):
+        bpy.data.objects.remove(obj)
+    for n in names.split(","):
+        _ball(n).data.materials.clear()
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    second = Path(_run("lookdev.toon_export").outputs["folder"])
+
+    looks = []
+    for f in (folder, second):
+        surfaces = toon_mtlx.parse((f / "look.mtlx").read_text("utf-8"))
+        settings = json.loads((f / "look.json").read_text("utf-8"))
+        for entry in settings["objects"].values():
+            for slot in entry["slots"]:  # names count up, what they hold must not change
+                surface = surfaces[slot.pop("material")]
+                slot |= {"values": surface["values"], "textures": sorted(surface["textures"])}
+        looks.append(settings)
+    assert _differences(*looks) == []
+
+
+def _differences(a, b, at=""):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b):
+        return [d for n, (x, y) in enumerate(zip(a, b, strict=True)) for d in _differences(x, y, f"{at}/{n}")]
+    numbers = isinstance(a, (int, float)) and isinstance(b, (int, float))
+    same = abs(a - b) < 1e-4 if numbers else a == b
+    return [] if same else [f"{at}: {a} -> {b}"]
+
+
+def _evaluate(text, name, normal, position, view):
+    """Runs the surface colour of a material through the MaterialX graph, over arrays of points."""
+    root = ET.fromstring(text)
+    graph = root.find(f"nodegraph[@nodedef='ND_{toon_mtlx.NODE}']")
+    values = toon_mtlx.parse(text)[name]["values"]
+    given = {toon_mtlx.key(k): np.array(v) for k, v in values.items()} | {"normal": normal}
+    for node in root.find(f"nodegraph[@name='{toon_mtlx.SCENE}']").findall("constant"):
+        given[node.get("name")[2:]] = np.array([float(x) for x in node.find("input").get("value").split(",")])
+    nodes, memo = {n.get("name"): n for n in graph}, {}
+
+    def dot(a, b):
+        return (a * b).sum(axis=-1, keepdims=True)
+
+    def smooth(x, lo, hi):
+        t = np.clip((x - lo) / (hi - lo), 0, 1)
+        return t * t * (3 - 2 * t)
+
+    ops = {
+        "multiply": lambda a: a["in1"] * a["in2"],
+        "add": lambda a: a["in1"] + a["in2"],
+        "subtract": lambda a: a["in1"] - a["in2"],
+        "dotproduct": lambda a: dot(a["in1"], a["in2"]),
+        "normalize": lambda a: a["in"] / np.linalg.norm(a["in"], axis=-1, keepdims=True),
+        "smoothstep": lambda a: smooth(a["in"], a["low"], a["high"]),
+        "mix": lambda a: a["bg"] * (1 - a["mix"]) + a["fg"] * a["mix"],
+        "extract": lambda a: a["in"][..., 2:3],
+        "absval": lambda a: np.abs(a["in"]),
+        "clamp": lambda a: np.clip(a["in"], 0, 1),
+        "reflect": lambda a: a["in"] - 2 * dot(a["in"], a["normal"]) * a["normal"],
+        "noise3d": lambda a: np.zeros_like(position[..., :1]),
+        "position": lambda a: position,
+        "viewdirection": lambda a: -view,
+        "transformnormal": lambda a: a["in"],  # the ball stands unturned at the origin
+        "surface_unlit": lambda a: a["emission"] * a["emission_color"],
+    }
+
+    def value(ref):
+        if ref not in memo:
+            args = {}
+            for i in nodes[ref].findall("input"):
+                if i.get("nodename"):
+                    args[i.get("name")] = value(i.get("nodename"))
+                elif i.get("interfacename"):
+                    args[i.get("name")] = given[i.get("interfacename")]
+                elif i.get("type") not in ("string", "integer"):
+                    args[i.get("name")] = np.array([float(x) for x in i.get("value").split(",")])
+            memo[ref] = ops[nodes[ref].tag](args)
+        return memo[ref]
+
+    return value(graph.find("output").get("nodename"))
+
+
+@pytest.mark.parametrize("part", toon.PARTS)
+def test_materialx_graph_matches_the_render(enabled, tmp_path, part):
+    ball = _ball("Thing")
+    _camera()
+    _run("lookdev.toon_apply", objects="Thing", part=part, outline=0.0)
+    _run("lookdev.toon_light", azimuth=0.7, elevation=0.6, color="#FFD0A0")
+    core = toon_ops.npr_node(ball.data.materials[0])
+    core.inputs["Hair Ring"].default_value = 0.0  # its noise differs between the two by nature
+    core.inputs["Cast Shadow"].default_value = 0.0  # the host's to supply
+    core.inputs["Head Center"].default_value = (0, 0, 0)
+    # Wide enough to be measured.
+    core.inputs["Rim Width"].default_value = 0.6
+    core.inputs["Softness"].default_value = 0.3
+    core.inputs["Base Color"].default_value = (0.7, 0.6, 0.5, 1)
+    if core.inputs["Edge Glow"].default_value > 0:
+        core.inputs["Edge Glow"].default_value = 1.0
+    size = 128
+    pixels = _render(tmp_path / "ball.exr", size)
+    text = (Path(_run("lookdev.toon_export").outputs["folder"]) / "look.mtlx").read_text("utf-8")
+    at = ((np.arange(size) + 0.5) / size - 0.5) * 2.2
+    x, z = np.meshgrid(at, at)
+    radius = np.sqrt(x**2 + z**2)
+    normal = np.stack([x, -np.sqrt(np.clip(1 - radius**2, 1e-6, None)), z], axis=-1)
+    view = np.broadcast_to(np.array([0.0, -1.0, 0.0]), normal.shape)
+    (name,) = toon_mtlx.parse(text)
+    want = np.clip(_evaluate(text, name, normal, normal, view), 0, None)
+    want = np.broadcast_to(want, (size, size, 3)).copy()
+    want[radius > 0.98] = np.nan
+    # A pixel on a hard edge mixes both sides: compare only where the neighbours agree.
+    around = [np.roll(want, (dy, dx), (0, 1)) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+    with np.errstate(invalid="ignore"):
+        calm = (np.max(around, axis=0) - np.min(around, axis=0)).max(axis=2) < 0.04
+    assert calm.sum() > 0.35 * size * size
+    error = np.abs(pixels[..., :3] - want).max(axis=2)[calm]
+    assert np.quantile(error, 0.995) < 0.03, error.max()

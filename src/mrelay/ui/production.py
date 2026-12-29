@@ -198,6 +198,29 @@ class MRELAY_PT_production_texture(Child, bpy.types.Panel):
         result_line(layout, "texture")
 
 
+class MRELAY_PT_production_toon(Child, bpy.types.Panel):
+    bl_label = "卡通渲染"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "toon"):
+            return
+        for keys in (
+            (
+                "lookdev.toon_apply",
+                "lookdev.toon_light",
+                "lookdev.toon_through",
+                "lookdev.toon_fur",
+                "lookdev.toon_post",
+            ),
+            ("lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
+        ):
+            col = layout.column(align=True)
+            for key in keys:
+                op(col, key)
+        result_line(layout, "toon")
+
+
 class MRELAY_PT_production_delivery(Child, bpy.types.Panel):
     bl_label = "交付"
 
@@ -239,5 +262,6 @@ classes = (
     MRELAY_PT_production_lighting,
     MRELAY_PT_production_media,
     MRELAY_PT_production_texture,
+    MRELAY_PT_production_toon,
     MRELAY_PT_production_delivery,
 )

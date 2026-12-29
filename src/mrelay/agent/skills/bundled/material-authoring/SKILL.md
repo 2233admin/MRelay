@@ -1,6 +1,6 @@
 ---
 name: material-authoring
-description: "检查 Blender 材质的 PBR 参数与贴图通道。用 lookdev.make_texture 导出无缝底色或 PBR 贴图，再用 observe.render 与 verify.exposure 验收。MRelay 没有写入材质参数与节点的操作。"
+description: "检查 Blender 材质的 PBR 参数与贴图通道。用 lookdev.make_texture 导出无缝底色或 PBR 贴图，再用 observe.render 与 verify.exposure 验收。写实材质的参数与节点没有写入操作；三渲二角色用技能 toon-rendering。"
 license: GPL-3.0-only
 metadata:
   display_name: "材质制作"

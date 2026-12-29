@@ -38,6 +38,7 @@ EXPECTED = {
     "scene-layout",
     "scene-replication",
     "shot-breakdown",
+    "toon-rendering",
     "uv-and-texture-baking",
 }
 QUOTED_ID = re.compile(r'"([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)"')

@@ -165,6 +165,16 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.make_texture#pbr", "导出 PBR 贴图", "MATERIAL", kind="pbr"),
         _e("lookdev.make_environment", "修缝并设为世界环境", "WORLD", apply_world=True),
     ),
+    "toon": (
+        _e("lookdev.toon_apply", "换成卡通材质", "MATERIAL"),
+        _e("lookdev.toon_light", "布卡通主光", "LIGHT_SUN"),
+        _e("lookdev.toon_through", "眼眉透刘海", "HIDE_OFF"),
+        _e("lookdev.toon_fur", "加毛发壳层", "CURVES"),
+        _e("lookdev.toon_post", "整帧后处理", "NODE_COMPOSITING"),
+        _e("lookdev.toon_export", "导出 MaterialX", "EXPORT"),
+        _e("lookdev.toon_import", "从 MaterialX 还原", "IMPORT"),
+        _e("lookdev.toon_remove", "还原原材质", "LOOP_BACK"),
+    ),
     "services": (
         _e("generation.check_services", "检查本机服务", "FILE_REFRESH"),
         _e("generation.test_connection", "测试远程连接", "LINKED"),

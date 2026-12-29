@@ -17,6 +17,7 @@ ACTIONS: dict[str, str] = {
     "scene-layout": "geometry.layout",
     "lookdev-turntable": "shots.create_shot",
     "model-reveal": "project.place_asset",
+    "toon-rendering": "lookdev.toon_apply",
 }
 
 DROPPED = (
