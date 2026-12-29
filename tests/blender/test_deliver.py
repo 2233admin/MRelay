@@ -46,3 +46,39 @@ def test_bound_character_survives_the_trip(run, kind):
     if "没有 USD 库" in made.message:  # the bpy module has no pxr; Blender itself has
         shapes = {name.rstrip("0123456789") for name in shapes}
     assert shapes == {"eyeBlinkL", "eyeBlinkR", "jawOpen"}
+
+
+def test_a_posed_character_away_from_the_origin_is_delivered_at_rest(run):
+    assert run("recipe.build", name="doll_dress").ok
+    assert run("character.rig", label="doll_dress", names="doll").ok  # these rigs still hang parts on bones
+    first = _loaded(run)
+    root = bpy.data.objects["doll_dress.Doll.Rig"]
+    while root.parent:
+        root = root.parent
+    root.location.x += 5
+    root.rotation_euler.z += 0.5
+    assert run("character.pose", label="doll_dress", turns='{"head": [0, 0, 40], "hips": [20, 0, 0]}').ok
+    second = _loaded(run)
+    assert first.keys() == second.keys()
+    for name in first:
+        assert np.allclose(first[name], second[name], atol=1e-4), name
+
+
+def _loaded(run):
+    """Points of every mesh and shape key in a delivered file, by name."""
+    made = run("character.deliver", label="doll_dress", format="fbx")
+    assert made.ok, made.message
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.fbx(filepath=made.outputs["path"])
+    new = [o for o in bpy.data.objects if o not in before]
+    out = {}
+    for obj in new:
+        if obj.type != "MESH":
+            continue
+        name = made.outputs["file"] + obj.name.split(".0")[0]
+        out[name] = np.array([obj.matrix_world @ v.co for v in obj.data.vertices])
+        for key in obj.data.shape_keys.key_blocks[1:] if obj.data.shape_keys else []:
+            out[f"{name}:{key.name}"] = np.array([obj.matrix_world @ p.co for p in key.data])
+    for obj in new:
+        bpy.data.objects.remove(obj)
+    return out

@@ -14,7 +14,7 @@ from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..delivery import logic as delivery
 from . import metahuman
-from .ops import _LABEL, _parts
+from .ops import _LABEL, _neutral, _parts
 
 FORMATS = ("fbx", "usdc", "usda", "glb")
 
@@ -25,8 +25,8 @@ def _points(mesh):
     return co.reshape(-1, 3)
 
 
-def _finished(ctx, obj):
-    """(mesh, shapes) in world space with every modifier but the armature applied. Weights stay on the mesh."""
+def _finished(ctx, obj, place):
+    """(mesh, shapes) where `place` puts the world, with every modifier but the armature applied. Weights stay on the mesh."""
     keys = list(obj.data.shape_keys.key_blocks[1:]) if obj.data.shape_keys else []
     rigs = [(m, m.show_viewport) for m in obj.modifiers if m.type == "ARMATURE"]
     before = [(k, k.value) for k in keys]
@@ -57,7 +57,7 @@ def _finished(ctx, obj):
         for modifier, value in rigs:
             modifier.show_viewport = value
         ctx.view_layer.update()
-    world = obj.matrix_world.copy()
+    world = place @ obj.matrix_world
     mesh.transform(world)
     if world.is_negative:
         mesh.flip_normals()
@@ -65,9 +65,9 @@ def _finished(ctx, obj):
     return mesh, {k: x @ turn for k, x in shapes.items()}
 
 
-def _copy(ctx, scene, obj, start, rig, twin):
+def _copy(ctx, scene, obj, start, rig, twin, place):
     bones = {b.name for b in rig.data.bones}
-    mesh, shapes = _finished(ctx, obj)
+    mesh, shapes = _finished(ctx, obj, place)
     made = bpy.data.objects.new(obj.name[len(start) :], mesh)
     scene.collection.objects.link(made)
     if not made.vertex_groups:
@@ -91,7 +91,7 @@ def _copy(ctx, scene, obj, start, rig, twin):
     return made
 
 
-def _write(path, kind, animation):
+def _save(path, kind, animation):
     if kind == "fbx":
         return bpy.ops.export_scene.fbx(
             filepath=str(path),
@@ -136,6 +136,11 @@ def _deliver(ctx, v):
     rig = bpy.data.objects.get(f"{start}Doll.Rig")
     if rig is None:
         raise ValueError("先用 character.rig 绑定")
+    with _neutral(ctx, rig) as place:
+        return _export(ctx, v, parts, start, rig, place)
+
+
+def _export(ctx, v, parts, start, rig, place):
     sources = [o for o in parts.values() if not o.hide_render]
     kind = v["format"]
     batch = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid4().hex[:8]
@@ -165,7 +170,8 @@ def _deliver(ctx, v):
         twin.name = "Armature"
         twin.data.name = "Skeleton"
         twin.parent = None
-        twin.data.transform(rig.matrix_world)
+        twin.data.transform(place @ rig.matrix_world)
+        twin.data.pose_position = "POSE"
         twin.matrix_world = Matrix.Identity(4)
         if not v["animation"]:
             twin.animation_data_clear()
@@ -173,7 +179,7 @@ def _deliver(ctx, v):
                 bone.matrix_basis.identity()
         scene.collection.objects.link(twin)
         for obj in sources:
-            copy = _copy(ctx, scene, obj, start, rig, twin)
+            copy = _copy(ctx, scene, obj, start, rig, twin, place)
             copy.name = plain.get(obj, obj.name)[len(start) :]
             made.append(copy)
             data.append(copy.data)
@@ -185,7 +191,7 @@ def _deliver(ctx, v):
                         group_select_mode="ALL", limit=metahuman.MAX_INFLUENCES
                     )
                     bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
-            status = _write(path, kind, v["animation"])
+            status = _save(path, kind, v["animation"])
         shapes = sorted({k.name for o in made if o.data.shape_keys for k in o.data.shape_keys.key_blocks[1:]})
         count, joints = len(made), len(twin.data.bones)
     finally:

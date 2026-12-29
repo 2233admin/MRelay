@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -753,6 +754,20 @@ def _parts(ctx, label):
     if "Doll.Body" not in found:
         raise ValueError(f"没有 {start}Doll.Body；按配方生成的角色要填 label")
     return found, start
+
+
+@contextmanager
+def _neutral(ctx, rig):
+    """The character at rest while exporting; yields the matrix from the world to its own spot, size kept."""
+    before = rig.data.pose_position
+    rig.data.pose_position = "REST"
+    ctx.view_layer.update()
+    try:
+        place, turn, _ = rig.matrix_world.decompose()
+        yield Matrix.LocRotScale(place, turn, None).inverted()
+    finally:
+        rig.data.pose_position = before
+        ctx.view_layer.update()
 
 
 def _rig(ctx, v):

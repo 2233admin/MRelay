@@ -64,3 +64,30 @@ def test_old_names_still_pose_and_old_rig_is_refused(run, tmp_path, monkeypatch)
     assert run("character.rig", label="doll_dress", names="doll").ok
     refused = run("character.dna_export", label="doll_dress", path="old.dna")
     assert not refused.ok and not (tmp_path / "old.dna").exists()
+
+
+def test_dna_of_a_posed_character_away_from_the_origin(run, tmp_path, monkeypatch):
+    from mrelay.blender import prefs
+
+    monkeypatch.setattr(prefs, "session_root", tmp_path)
+    assert run("recipe.build", name="doll_dress").ok
+    assert run("character.rig", label="doll_dress").ok
+    assert run("character.dna_export", label="doll_dress", path="a.dna").ok
+    root = bpy.data.objects["doll_dress.Doll.Rig"]
+    while root.parent:
+        root = root.parent
+    root.location.x += 5
+    assert run("character.pose", label="doll_dress", turns='{"head": [0, 0, 40]}').ok
+    assert run("character.dna_export", label="doll_dress", path="b.dna").ok
+    files = [dna_file(tmp_path / n) for n in ("a.dna", "b.dna")]
+    assert files[0].getRawControlCount() == files[1].getRawControlCount() == 3
+    for mesh in range(files[0].getMeshCount()):
+        for axis in "XYZ":
+            a, b = (np.array(getattr(f, f"getVertexPosition{axis}s")(mesh)) for f in files)
+            assert np.allclose(a, b, atol=1e-2), files[0].getMeshName(mesh)
+
+
+def dna_file(path):
+    from mrelay.character import dna_ops
+
+    return dna_ops._open(dna, path)

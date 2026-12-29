@@ -11,7 +11,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
 from . import metahuman
-from .ops import _LABEL, _parts
+from .ops import _LABEL, _neutral, _parts
 
 
 def _modules():
@@ -44,16 +44,17 @@ def _to_dna(points, scale):
     return np.column_stack([points[:, 0], points[:, 2], -points[:, 1]]) * scale
 
 
-def _surface(ctx, obj, rig, order):
-    """The finished surface in world space: points, normals, faces, uvs, influences and shape key offsets."""
+def _surface(ctx, obj, rig, order, place):
+    """The finished surface where `place` puts the world: points, normals, faces, uvs, influences and shape key offsets."""
     keys = obj.data.shape_keys.key_blocks[1:] if obj.data.shape_keys else []
     shown = [(m, m.show_viewport) for m in obj.modifiers if m.type == "ARMATURE"]
     before = [(k, k.value) for k in keys]
+    matrix = place @ obj.matrix_world
 
     def points(mesh):
         co = np.empty(len(mesh.vertices) * 3, np.float32)
         mesh.vertices.foreach_get("co", co)
-        world = np.array(obj.matrix_world)
+        world = np.array(matrix)
         return co.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
 
     def evaluated():
@@ -68,14 +69,14 @@ def _surface(ctx, obj, rig, order):
         source = evaluated()
         mesh = source.to_mesh()
         rest = points(mesh)
-        turn = np.array(obj.matrix_world.to_3x3().inverted().transposed())
+        turn = np.array(matrix.to_3x3().inverted().transposed())
         normals = np.array([v.normal for v in mesh.vertices]) @ turn.T
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
         layer = mesh.uv_layers.active
         uvs = [tuple(d.uv) for d in layer.data] if layer else [(0.0, 0.0)] * len(mesh.loops)
         corners = [loop.vertex_index for loop in mesh.loops]
         faces = [list(p.loop_indices) for p in mesh.polygons]
-        if obj.matrix_world.is_negative:
+        if matrix.is_negative:
             faces = [f[::-1] for f in faces]
         if obj.parent_type == "BONE" and obj.parent == rig:
             influences = [[(order[obj.parent_bone], 1.0)]] * len(rest)
@@ -114,6 +115,11 @@ def _export(ctx, v):
     rig = bpy.data.objects.get(f"{start}Doll.Rig")
     if rig is None:
         raise ValueError("先用 character.rig 绑定")
+    with _neutral(ctx, rig) as place:
+        return _write(ctx, v, dna, parts, start, rig, place)
+
+
+def _write(ctx, v, dna, parts, start, rig, place):
     bones = list(rig.data.bones)  # parents come first
     if "pelvis" not in {b.name for b in bones}:
         raise ValueError("这副骨架是旧命名；重新绑定，character.rig 的 names 选 metahuman")
@@ -122,7 +128,7 @@ def _export(ctx, v):
         raise ValueError("文件名以 .dna 结尾")
     order = {b.name: i for i, b in enumerate(bones)}
     scale = 100 * ctx.scene.unit_settings.scale_length
-    at = _to_dna([rig.matrix_world @ b.head_local for b in bones], scale)
+    at = _to_dna([place @ rig.matrix_world @ b.head_local for b in bones], scale)
     above = [order[b.parent.name] if b.parent else i for i, b in enumerate(bones)]
     local = [at[i] - at[p] if p != i else at[i] for i, p in enumerate(above)]
 
@@ -149,7 +155,7 @@ def _export(ctx, v):
     pairs = []
     meshes = [o for o in parts.values() if not o.hide_render]
     for m, obj in enumerate(meshes):
-        rest, normals, corners, faces, uvs, influences, offsets = _surface(ctx, obj, rig, order)
+        rest, normals, corners, faces, uvs, influences, offsets = _surface(ctx, obj, rig, order, place)
         out.setMeshName(m, f"{obj.name[len(start) :]}_lod0_mesh")
         out.setVertexPositions(m, _to_dna(rest, scale).tolist())
         out.setVertexNormals(m, _to_dna(normals, 1).tolist())
