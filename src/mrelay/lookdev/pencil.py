@@ -321,6 +321,128 @@ def _is_one_of(g, mats):
     return 0.0 if test is None else test
 
 
+def _by_kind(g, v, ways):
+    """Width and kind of line, from the layer each kind is traced on."""
+    size, tone = 0.0, 0
+    for number, (key, layer, *_) in enumerate(KINDS):
+        if v[key] > 0:
+            here = g.node("GeometryNodeInputNamedLayerSelection", {0: layer})
+            size = g.math("MULTIPLY_ADD", here, v[key], size)
+            tone = g.math("MULTIPLY_ADD", here, float(number), tone)
+    ways = g.store(ways, "px", size, "LAYER")
+    return g.store(ways, "kind", tone, "LAYER")
+
+
+def _iron(g, v, cam, ways, place, tip):
+    """Points a pixel apart, cut at the corners; then the zigzag of the mesh is ironed out between them."""
+    step = g.each(g.math("MULTIPLY", cam["pixel"], FINE))
+    ways = g.node("GeometryNodeResampleCurve", {0: ways, "Mode": "Length", "Length": step})
+    if v["split_angle"] > 0:
+        ways = _split(g, cam, ways, v["split_angle"])
+    if not v["smooth"]:
+        return ways
+    still = g.math("SUBTRACT", 1.0, tip)
+    if v["split_angle"] > 0:  # a bend too slight to cut keeps its shape too
+        still = g.math("MULTIPLY", still, g.math("SUBTRACT", 1.0, g.between(g.named("turn"), 0.25, 0.5)))
+    flat = g.node(
+        "GeometryNodeBlurAttribute",
+        {"Iterations": v["smooth"], "Weight": still},
+        None,
+        data_type="FLOAT_VECTOR",
+    )
+    g.put(next(s for s in flat.inputs if s.name == "Value" and s.enabled), place)
+    flat = next(s for s in flat.outputs if s.enabled)
+    return g.node("GeometryNodeSetPosition", {0: ways, "Position": flat})
+
+
+def _of_materials(g, cam, ways, mesh, only, without):
+    """A line between two materials belongs to the set that names one of them."""
+    mine = g.node("GeometryNodeSeparateGeometry", {0: mesh, 1: _is_one_of(g, only or without)}, domain="FACE")
+
+    def off(target):
+        node = g.node("GeometryNodeProximity", {0: target}, None, target_element="FACES")
+        return node.outputs["Distance"], node.outputs["Is Valid"]
+
+    (near, found), (nearest, _) = off(mine), off(mesh)
+    near = g.math("LESS_THAN", near, g.math("ADD", nearest, cam["pixel"]))
+    near = g.math("MULTIPLY", near, found)
+    return _keep(g, ways, g.math("SUBTRACT", 1.0, near) if only else near)
+
+
+def _copies(g, v, ways):
+    """The strokes drawn over each other, and the seed that tells the copies and the redraws apart."""
+    copy = 0
+    if v["copies"] > 1:
+        node = g.node("GeometryNodeDuplicateElements", {0: ways}, None, domain="SPLINE")
+        node.inputs["Amount"].default_value = v["copies"]
+        ways = g.store(node.outputs[0], "copy", node.outputs[1], "CURVE", "INT")
+        copy = g.named("copy", "INT")
+    seed = g.math("MULTIPLY_ADD", copy, 977.0, float(v["seed"]))
+    if v["redraw"] > 0:  # as if every few frames were drawn by hand again
+        frame = g.node("GeometryNodeInputSceneTime", out="Frame")
+        turn = g.math("FLOOR", g.math("DIVIDE", frame, float(v["redraw"])))
+        seed = g.math("MULTIPLY_ADD", turn, 131.0, seed)
+    return ways, seed
+
+
+def _overshoot(g, v, cam, ways, share, tip, tangent, dice):
+    """Ends run on past the corner by up to `extend` pixels."""
+    out = g.math("SUBTRACT", g.math("MULTIPLY", g.math("GREATER_THAN", share, 0.5), 2.0), 1.0)
+    tip = g.math("MULTIPLY", tip, g.math("SUBTRACT", 1.0, g.named("closed")))
+    far = g.math("MULTIPLY", g.math("MULTIPLY", tip, out), g.math("MULTIPLY", cam["pixel"], v["extend"]))
+    far = g.math("MULTIPLY", far, dice(0.4, 1.0, 5))
+    return g.node("GeometryNodeSetPosition", {0: ways, "Offset": g.vec("SCALE", tangent, far)})
+
+
+def _far_off(g, v, cam, place):
+    """How much of the width and of the opacity is left at this distance."""
+    if v["far"] <= v["near"]:
+        return 1.0, 1.0
+    goal = cam["place"]
+    if v["measure"]:
+        goal = g.node(
+            "GeometryNodeObjectInfo",
+            {0: bpy.data.objects[v["measure"]]},
+            "Location",
+            transform_space="ORIGINAL",
+        )
+    away = g.between(g.vec("DISTANCE", place, goal), v["near"], v["far"])
+    return g.either(away, 1.0, v["far_width"]), g.either(away, 1.0, v["far_opacity"])
+
+
+def _radius(g, v, cam, thin, dice, scale, hidden):
+    press = g.either(v["taper"], 1.0, _pressure(g, g.named("along"), PRESSURES[v["pressure"]]))
+    wide = g.math("MULTIPLY", g.named("px"), g.math("MULTIPLY", press, thin))
+    wide = g.math("MULTIPLY", wide, dice(1.0 - 0.7 * v["uneven"], 1.0, 9))
+    if v["width_map"]:
+        wide = g.math("MULTIPLY", wide, g.named("map"))
+    radius = g.math("MULTIPLY", g.math("MULTIPLY", wide, 0.5), g.math("MULTIPLY", cam["pixel"], scale))
+    return g.math("MULTIPLY", radius, v["hidden"]) if hidden else radius
+
+
+def _dashes(g, v, cam, ways, hidden):
+    dash, blank = (v["hidden_dash"], v["hidden_dash"] * 0.7) if hidden else (v["dash"], v["dash_gap"])
+    if dash <= 0 or blank <= 0:
+        return ways
+    run = g.math("DIVIDE", g.node("GeometryNodeSplineParameter", None, 1), g.each(cam["pixel"]))
+    return _keep(g, ways, g.math("GREATER_THAN", g.math("MODULO", run, dash + blank), dash))
+
+
+def _ink(g, v, ways, ink, fade):
+    """The curves as strokes of grease pencil, in their colour."""
+    drawn = g.node("GeometryNodeCurvesToGreasePencil", {0: ways, "Instances as Layers": False})
+    alpha = g.math("MULTIPLY", fade, v["opacity"])
+    if v["fade"] > 0:
+        ends = _pressure(g, g.named("along"), PRESSURES["两头尖"])
+        alpha = g.math("MULTIPLY", alpha, g.either(v["fade"], 1.0, ends))
+    drawn = g.node(
+        "GeometryNodeSetGreasePencilColor",
+        {0: drawn, "Color": g.named("ink", "FLOAT_COLOR"), "Opacity": alpha},
+        mode="STROKE",
+    )
+    return g.node("GeometryNodeSetMaterial", {0: drawn, "Material": ink})
+
+
 def _group(v, camera, source, ink, only, without, tints, hidden):
     """The pen of a line set. `only` and `without` are materials; `tints` maps a material to a line colour."""
     g = _Graph(f"{NAME} · {v['name']}" + (" · 隐藏线" if hidden else ""))
@@ -332,37 +454,11 @@ def _group(v, camera, source, ink, only, without, tints, hidden):
     scale.default_value, scale.min_value, scale.max_value = 1.0, 0.0, 100.0
     into = g.node("NodeGroupInput", None, None)
     cam = _camera(g, camera)
-    size, tone = 0.0, 0
-    for number, (key, layer, *_) in enumerate(KINDS):
-        if v[key] > 0:
-            here = g.node("GeometryNodeInputNamedLayerSelection", {0: layer})
-            size = g.math("MULTIPLY_ADD", here, v[key], size)
-            tone = g.math("MULTIPLY_ADD", here, float(number), tone)
-    ways = g.store(into.outputs[0], "px", size, "LAYER")
-    ways = g.store(ways, "kind", tone, "LAYER")
-    ways = g.node("GeometryNodeGreasePencilToCurves", {0: ways})
+    ways = g.node("GeometryNodeGreasePencilToCurves", {0: _by_kind(g, v, into.outputs[0])})
     ways = g.node("GeometryNodeRealizeInstances", {0: ways})
-
-    # Points a pixel apart, cut at the corners; then the zigzag of the mesh is ironed out between them.
-    step = g.each(g.math("MULTIPLY", cam["pixel"], FINE))
-    ways = g.node("GeometryNodeResampleCurve", {0: ways, "Mode": "Length", "Length": step})
-    if v["split_angle"] > 0:
-        ways = _split(g, cam, ways, v["split_angle"])
     place = g.node("GeometryNodeInputPosition")
     tip = g.node("GeometryNodeCurveEndpointSelection", {0: 1, 1: 1})
-    if v["smooth"]:
-        still = g.math("SUBTRACT", 1.0, tip)
-        if v["split_angle"] > 0:  # a bend too slight to cut keeps its shape too
-            still = g.math("MULTIPLY", still, g.math("SUBTRACT", 1.0, g.between(g.named("turn"), 0.25, 0.5)))
-        flat = g.node(
-            "GeometryNodeBlurAttribute",
-            {"Iterations": v["smooth"], "Weight": still},
-            None,
-            data_type="FLOAT_VECTOR",
-        )
-        g.put(next(s for s in flat.inputs if s.name == "Value" and s.enabled), place)
-        flat = next(s for s in flat.outputs if s.enabled)
-        ways = g.node("GeometryNodeSetPosition", {0: ways, "Position": flat})
+    ways = _iron(g, v, cam, ways, place, tip)
 
     length = g.math("DIVIDE", g.node("GeometryNodeSplineLength"), g.each(cam["pixel"]))
     if v["shortest"] > 0:
@@ -370,104 +466,34 @@ def _group(v, camera, source, ink, only, without, tints, hidden):
         ways = g.node("GeometryNodeDeleteGeometry", {0: ways, 1: short}, domain="CURVE")
     ask, mesh = _surface(g, source)
     if only or without:
-        # A line between two materials belongs to the set that names one of them.
-        mine = g.node(
-            "GeometryNodeSeparateGeometry", {0: mesh, 1: _is_one_of(g, only or without)}, domain="FACE"
-        )
-
-        def off(target):
-            node = g.node("GeometryNodeProximity", {0: target}, None, target_element="FACES")
-            return node.outputs["Distance"], node.outputs["Is Valid"]
-
-        (near, found), (nearest, _) = off(mine), off(mesh)
-        near = g.math("LESS_THAN", near, g.math("ADD", nearest, cam["pixel"]))
-        near = g.math("MULTIPLY", near, found)
-        ways = _keep(g, ways, g.math("SUBTRACT", 1.0, near) if only else near)
+        ways = _of_materials(g, cam, ways, mesh, only, without)
 
     share, closed = _along(g, cam, v["start_angle"])
     ways = g.store(ways, "along", share, "POINT")
     ways = g.store(ways, "kind", g.named("kind"), "POINT")
     ways = g.store(ways, "closed", closed, "POINT")
-    color = _color(g, v, ask, tints)
-    ways = g.store(ways, "ink", color, "POINT", "FLOAT_COLOR")
+    ways = g.store(ways, "ink", _color(g, v, ask, tints), "POINT", "FLOAT_COLOR")
     if v["width_map"]:
         ways = g.store(ways, "map", ask(g.named(v["width_map"])), "POINT")
 
-    copy = 0
-    if v["copies"] > 1:
-        node = g.node("GeometryNodeDuplicateElements", {0: ways}, None, domain="SPLINE")
-        node.inputs["Amount"].default_value = v["copies"]
-        ways, copy = node.outputs[0], node.outputs[1]
-        ways = g.store(ways, "copy", copy, "CURVE", "INT")
-        copy = g.named("copy", "INT")
+    ways, seed = _copies(g, v, ways)
     index = g.node("GeometryNodeCurveOfPoint")
-    seed = g.math("MULTIPLY_ADD", copy, 977.0, float(v["seed"]))
-    if v["redraw"] > 0:  # as if every few frames were drawn by hand again
-        frame = g.node("GeometryNodeInputSceneTime", out="Frame")
-        turn = g.math("FLOOR", g.math("DIVIDE", frame, float(v["redraw"])))
-        seed = g.math("MULTIPLY_ADD", turn, 131.0, seed)
 
     def dice(low, high, salt):
         return g.random(low, high, g.math("ADD", seed, float(salt)), index)
 
     tangent = g.node("GeometryNodeInputTangent")
     if v["extend"] > 0:
-        out = g.math("SUBTRACT", g.math("MULTIPLY", g.math("GREATER_THAN", share, 0.5), 2.0), 1.0)
-        tip = g.math("MULTIPLY", tip, g.math("SUBTRACT", 1.0, g.named("closed")))
-        far = g.math("MULTIPLY", g.math("MULTIPLY", tip, out), g.math("MULTIPLY", cam["pixel"], v["extend"]))
-        far = g.math("MULTIPLY", far, dice(0.4, 1.0, 5))
-        ways = g.node("GeometryNodeSetPosition", {0: ways, "Offset": g.vec("SCALE", tangent, far)})
+        ways = _overshoot(g, v, cam, ways, share, tip, tangent, dice)
     if v["wobble"] > 0 or v["copies"] > 1:
-        ways = g.node(
-            "GeometryNodeSetPosition", {0: ways, "Offset": _loose(g, v, cam, seed, index, dice, tangent)}
-        )
+        loose = _loose(g, v, cam, seed, index, dice, tangent)
+        ways = g.node("GeometryNodeSetPosition", {0: ways, "Offset": loose})
 
-    press = g.named("along")
-    press = g.either(v["taper"], 1.0, _pressure(g, press, PRESSURES[v["pressure"]]))
-    away = g.vec("DISTANCE", place, cam["place"]) if not v["measure"] else None
-    if away is None:
-        goal = g.node(
-            "GeometryNodeObjectInfo",
-            {0: bpy.data.objects[v["measure"]]},
-            "Location",
-            transform_space="ORIGINAL",
-        )
-        away = g.vec("DISTANCE", place, goal)
-    thin = 1.0
-    if v["far"] > v["near"]:
-        thin = g.either(g.between(away, v["near"], v["far"]), 1.0, v["far_width"])
-        fade = g.either(g.between(away, v["near"], v["far"]), 1.0, v["far_opacity"])
-    else:
-        fade = 1.0
-    wide = g.math("MULTIPLY", g.named("px"), g.math("MULTIPLY", press, thin))
-    wide = g.math("MULTIPLY", wide, dice(1.0 - 0.7 * v["uneven"], 1.0, 9))
-    if v["width_map"]:
-        wide = g.math("MULTIPLY", wide, g.named("map"))
-    radius = g.math(
-        "MULTIPLY", g.math("MULTIPLY", wide, 0.5), g.math("MULTIPLY", cam["pixel"], into.outputs["粗细"])
-    )
-    if hidden:
-        radius = g.math("MULTIPLY", radius, v["hidden"])
+    thin, fade = _far_off(g, v, cam, place)
+    radius = _radius(g, v, cam, thin, dice, into.outputs["粗细"], hidden)
     ways = g.node("GeometryNodeSetCurveRadius", {0: ways, "Radius": radius})
-    dash, blank = (v["hidden_dash"], v["hidden_dash"] * 0.7) if hidden else (v["dash"], v["dash_gap"])
-    if dash > 0 and blank > 0:
-        run = g.math("DIVIDE", g.node("GeometryNodeSplineParameter", None, 1), g.each(cam["pixel"]))
-        off = g.math("GREATER_THAN", g.math("MODULO", run, dash + blank), dash)
-        ways = _keep(g, ways, off)
-
-    drawn = g.node("GeometryNodeCurvesToGreasePencil", {0: ways, "Instances as Layers": False})
-    alpha = g.math("MULTIPLY", fade, v["opacity"])
-    if v["fade"] > 0:
-        alpha = g.math(
-            "MULTIPLY", alpha, g.either(v["fade"], 1.0, _pressure(g, g.named("along"), PRESSURES["两头尖"]))
-        )
-    drawn = g.node(
-        "GeometryNodeSetGreasePencilColor",
-        {0: drawn, "Color": g.named("ink", "FLOAT_COLOR"), "Opacity": alpha},
-        mode="STROKE",
-    )
-    drawn = g.node("GeometryNodeSetMaterial", {0: drawn, "Material": ink})
-    g.node("NodeGroupOutput", {0: drawn}, None)
+    ways = _dashes(g, v, cam, ways, hidden)
+    g.node("NodeGroupOutput", {0: _ink(g, v, ways, ink, fade)}, None)
     return g.tree
 
 

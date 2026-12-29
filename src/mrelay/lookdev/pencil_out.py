@@ -38,6 +38,25 @@ def _outline(points, half):
     return np.concatenate(ring)
 
 
+def _drawn(drawing, view, lens, width, height):
+    """(kind, outline in pixels, colour, opacity) of every stroke of a drawing that can be seen."""
+    attributes, count = drawing.attributes, len(drawing.attributes["position"].data)
+    place = _read(attributes, "position", count, 3)
+    radius, opacity = (_read(attributes, n, count) for n in ("radius", "opacity"))
+    kind, color = _read(attributes, "kind", count), _read(attributes, "vertex_color", count, 4)
+    clip = np.c_[place, np.ones(count)] @ view.T
+    w = np.maximum(clip[:, 3:], 1e-6)
+    flat = clip[:, :2] / w * (0.5, -0.5) + 0.5
+    flat *= (width, height)
+    half = radius * lens[1][1] * height / 2 / w[:, 0]
+    edges = np.array([o.value for o in drawing.curve_offsets])
+    for a, b in pairwise(edges):
+        if half[a:b].max(initial=0.0) > 0.01:
+            which = pencil.KINDS[round(float(kind[a]))]
+            ring = _outline(flat[a:b].astype(float), half[a:b])
+            yield which, ring, color[a:b].mean(0), float(opacity[a:b].mean())
+
+
 def strokes(scene, depsgraph, picks):
     """(set, kind, hidden, outline in pixels, colour, opacity) of every stroke, far sets first."""
     render = scene.render
@@ -50,22 +69,8 @@ def strokes(scene, depsgraph, picks):
     for obj, v, hidden in picks:
         for layer in obj.evaluated_get(depsgraph).data.layers:
             for frame in layer.frames[:1]:
-                drawing = frame.drawing
-                attributes, count = drawing.attributes, len(drawing.attributes["position"].data)
-                place = _read(attributes, "position", count, 3)
-                radius, opacity = (_read(attributes, n, count) for n in ("radius", "opacity"))
-                kind, color = _read(attributes, "kind", count), _read(attributes, "vertex_color", count, 4)
-                clip = np.c_[place, np.ones(count)] @ view.T
-                w = np.maximum(clip[:, 3:], 1e-6)
-                flat = clip[:, :2] / w * (0.5, -0.5) + 0.5
-                flat *= (width, height)
-                half = radius * lens[1][1] * height / 2 / w[:, 0]
-                edges = np.array([o.value for o in drawing.curve_offsets])
-                for a, b in pairwise(edges):
-                    if half[a:b].max(initial=0.0) > 0.01:
-                        which = pencil.KINDS[round(float(kind[a]))]
-                        ring = _outline(flat[a:b].astype(float), half[a:b])
-                        yield v["name"], which, hidden, ring, color[a:b].mean(0), float(opacity[a:b].mean())
+                for which, *rest in _drawn(frame.drawing, view, lens, width, height):
+                    yield v["name"], which, hidden, *rest
 
 
 def _hex(color):

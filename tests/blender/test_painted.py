@@ -237,3 +237,51 @@ def test_the_cottage_lies_on_the_still(enabled):
     at = seen.project(np.array(corners)) / scale
     assert at.min(0) == pytest.approx((840, 380), abs=22)
     assert at.max(0) == pytest.approx((1438, 603), abs=22)
+
+
+def _seeds(obj, name):
+    whole = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).evaluated_geometry()
+    data = whole.instances_pointcloud().attributes[name].data
+    out = np.empty(len(data) * 3, np.float32)
+    data.foreach_get("vector", out)
+    return out.reshape(-1, 3)
+
+
+def test_two_fields_keep_their_own_flowers(enabled):
+    first = _stage()
+    second = first.copy()
+    second.data = first.data.copy()
+    second.name = "Other"
+    bpy.context.scene.collection.objects.link(second)
+    _run("lookdev.painted_surface", objects="Ground,Other", kind="草地")
+    _run("lookdev.painted_meadow", objects="Ground,Other")
+    assert _planted(first) and _planted(second)
+    _run("lookdev.painted_meadow", objects="Other", remove=True)
+    assert _planted(first)
+    _run("lookdev.painted_meadow", objects="Ground", remove=True)
+    assert not [o.name for o in bpy.data.objects if o.name.startswith(painted_meadow.NAME)]
+
+
+def test_an_empty_slot_comes_back_empty(enabled):
+    ground = _stage()
+    plain = ground.data.materials[0]
+    ground.data.materials.append(None)
+    ground.data.materials.append(plain)
+    _run("lookdev.painted_surface", objects="Ground", kind="灰泥")
+    assert ground.material_slots[0].material == ground.material_slots[2].material
+    _run("lookdev.painted_surface", objects="Ground", kind="木")
+    _run("lookdev.painted_surface", objects="Ground", remove=True)
+    assert [slot.material for slot in ground.material_slots] == [plain, None, plain]
+
+
+def test_grass_on_a_moved_ground_knows_where_it_stands(enabled):
+    ground = _stage()
+    ground.location, ground.rotation_euler, ground.scale = (3, 1, -2), (0.4, 0, 0.7), (0.5, 0.5, 1)
+    bpy.context.view_layer.update()
+    _run("lookdev.painted_surface", objects="Ground", kind="草地")
+    _run("lookdev.painted_meadow", objects="Ground", flowers=0.0, near=100.0)
+    root, up = _seeds(ground, "root"), _seeds(ground, "up")
+    normal = np.array(ground.matrix_world.to_3x3() @ ground.data.polygons[0].normal)
+    assert len(root) and np.allclose(up, normal, atol=1e-3)
+    assert np.allclose((root - np.array(ground.location)) @ normal, 0, atol=1e-3)
+    assert np.abs(root - np.array(ground.location)).max() < 8  # 10 metres to a side, not 20

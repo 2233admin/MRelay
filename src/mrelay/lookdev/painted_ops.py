@@ -57,17 +57,18 @@ def _surface(ctx, v):
         style["haze"] = (toon.linear(v["haze_color"]), v["haze"])
     mat = painted.material(f"{v['kind']} · 手绘", v["kind"], scene, style)
     mat[painted.KIND] = v["kind"]
+    made = {}  # what was there before, an empty slot included -> what is there now
     for obj in objects:
         if not obj.data.materials:
             obj.data.materials.append(None)
         for index, current in enumerate(toon_ops._materials(obj)):
-            mine = mat
             source = current.get(painted.SOURCE) if current and current.get(painted.KIND) else current
-            if source is not None and mat.get(painted.SOURCE) not in (None, source):
-                mine = mat.copy()
-            if source is not None:
-                mine[painted.SOURCE] = source
-            toon_ops._show(obj, index, mine)
+            if source not in made:
+                made[source] = mine = mat.copy() if made else mat
+                mine.pop(painted.SOURCE, None)
+                if source is not None:
+                    mine[painted.SOURCE] = source
+            toon_ops._show(obj, index, made[source])
     return Result(True, f"{len(objects)} 个物体画成{v['kind']}", {"material": mat.name})
 
 

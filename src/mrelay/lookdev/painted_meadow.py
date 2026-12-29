@@ -31,12 +31,6 @@ FLOWERS = {
 
 
 def _mesh(name, shape, mat):
-    old = bpy.data.objects.get(name)
-    if old is not None:
-        mesh = old.data
-        bpy.data.objects.remove(old)
-        if mesh is not None and not mesh.users:
-            bpy.data.meshes.remove(mesh)
     mesh = bpy.data.meshes.new(name)
     shape.to_mesh(mesh)
     shape.free()
@@ -147,10 +141,16 @@ class _Field(painted._Paint):
     def __init__(self, tree, mesh, v):
         super().__init__(tree)
         self.mesh, self.v, self.parts = mesh, v, []
-        self.place = self.node("GeometryNodeInputPosition").outputs[0]
-        self.up = self.node("GeometryNodeInputNormal").outputs[0]
+        # In the world, as the material of the ground reckons: the ground may be moved, turned or scaled.
+        own = self.node("GeometryNodeObjectInfo", {0: self.node("GeometryNodeSelfObject").outputs[0]})
+        world = own.outputs["Transform"]
+        here = self.node("GeometryNodeInputPosition").outputs[0]
+        self.place = self.node("FunctionNodeTransformPoint", {0: here, 1: world}).outputs[0]
+        self.upright = self.node(
+            "FunctionNodeTransposeMatrix", {0: self.node("FunctionNodeInvertMatrix", {0: world}).outputs[0]}
+        ).outputs[0]
         cam = self.node("GeometryNodeInputActiveCamera").outputs[0]
-        info = self.node("GeometryNodeObjectInfo", {0: cam}, transform_space="RELATIVE").outputs
+        info = self.node("GeometryNodeObjectInfo", {0: cam}, transform_space="ORIGINAL").outputs
         gaze = self.vec("SUBTRACT", self.place, info["Location"])
         self.far = self.vec("LENGTH", gaze)
         ahead = self.node("FunctionNodeRotateVector", {0: (0.0, 0.0, -1.0), 1: info["Rotation"]}).outputs[0]
@@ -186,8 +186,9 @@ class _Field(painted._Paint):
             "GeometryNodeDistributePointsOnFaces",
             {"Mesh": self.mesh, "Density": self.by(thin, where, self.seen, self.free), "Seed": seed},
         ).outputs
-        points = self.store(spread["Points"], "up", spread["Normal"], "FLOAT_VECTOR")
-        points = self.store(points, "root", self.node("GeometryNodeInputPosition").outputs[0], "FLOAT_VECTOR")
+        up = self.node("FunctionNodeTransformDirection", {0: spread["Normal"], 1: self.upright}).outputs[0]
+        points = self.store(spread["Points"], "up", self.vec("NORMALIZE", up), "FLOAT_VECTOR")
+        points = self.store(points, "root", self.place, "FLOAT_VECTOR")
         points = self.store(points, "each", self.rand(0.0, 1.0, seed + 1), "FLOAT")
         if hue is not None:
             points = self.store(points, "hue", hue, "FLOAT_COLOR")
@@ -219,24 +220,35 @@ def _mine(obj):
     return [m for m in obj.modifiers if m.type == "NODES" and m.node_group and m.node_group.get(NAME)]
 
 
+def _parts(group):
+    """The tufts and flowers this meadow plants. Every meadow has its own."""
+    planted = (n.inputs[0].default_value for n in group.nodes if n.bl_idname == "GeometryNodeObjectInfo")
+    return {part for part in planted if part and part.get(NAME)}
+
+
+def _clear(part):
+    mesh = part.data
+    mats = {m for m in mesh.materials if m}
+    bpy.data.objects.remove(part)
+    if not mesh.users:
+        bpy.data.meshes.remove(mesh)
+    for mat in mats:
+        if not mat.users:
+            bpy.data.materials.remove(mat)
+
+
 def remove(obj):
-    gone = False
-    for mod in _mine(obj):
+    mods = _mine(obj)
+    for mod in mods:
         group = mod.node_group
         obj.modifiers.remove(mod)
-        if group and not group.users:
-            bpy.data.node_groups.remove(group)
-        gone = True
-    if gone and not any(_mine(o) for o in bpy.data.objects):
-        for part in [o for o in bpy.data.objects if o.get(NAME)]:
-            mesh, mats = part.data, [m for m in part.data.materials if m]
-            bpy.data.objects.remove(part)
-            if not mesh.users:
-                bpy.data.meshes.remove(mesh)
-            for mat in mats:
-                if not mat.users:
-                    bpy.data.materials.remove(mat)
-    return gone
+        if group.users:  # a copy of the ground still grows it
+            continue
+        parts = _parts(group)
+        bpy.data.node_groups.remove(group)
+        for part in parts:
+            _clear(part)
+    return bool(mods)
 
 
 def grow(scene, obj, v):
