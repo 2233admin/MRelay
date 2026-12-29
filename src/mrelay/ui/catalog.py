@@ -173,6 +173,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_outline", "调描边粗细", "MOD_THICKNESS"),
         _e("lookdev.toon_lines", "笔触勾线", "OUTLINER_DATA_GREASEPENCIL"),
         _e("lookdev.cel_paint", "赛璐璐上色", "IMAGE_PLANE"),
+        _e("lookdev.cel_surface", "赛璐璐材质细调", "NODE_MATERIAL"),
         _e("lookdev.cel_stand", "摄影台", "CAMERA_STEREO"),
         _e("lookdev.cel_timing", "一拍二、一拍三", "KEYFRAME_HLT"),
         _e("lookdev.cel_layers", "分层输出", "RENDERLAYERS"),

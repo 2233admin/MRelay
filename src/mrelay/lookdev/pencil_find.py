@@ -311,6 +311,13 @@ def split(g, ways, bend, start_angle=0.0, smooth=0):
     count, start = g.add(last, 1.0), g.math("SUBTRACT", index, way)
     ways = g.store(ways, "closed", g.node("GeometryNodeInputSplineCyclic"))
     closed = g.named("closed")
+    # Twice the area a loop goes round, above nought where it runs against the clock.
+    here, there = (
+        g.parts(place),
+        g.parts(g.at(place, g.node("GeometryNodeOffsetPointInCurve", {"Offset": 1}, 1), "FLOAT_VECTOR")),
+    )
+    turned = g.math("SUBTRACT", g.times(here[0], there[1]), g.times(here[1], there[0]))
+    ways = g.store(ways, "spin", g.times(closed, g.math("SIGN", g.count(turned, curve)[1])))
 
     def beside(value, by, kind="FLOAT"):
         """The value so many points on; round the seam where the curve is closed, else up to its end."""

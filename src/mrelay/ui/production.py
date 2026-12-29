@@ -218,6 +218,7 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_outline",
                 "lookdev.toon_lines",
                 "lookdev.cel_paint",
+                "lookdev.cel_surface",
                 "lookdev.cel_stand",
                 "lookdev.cel_timing",
                 "lookdev.pencil_lines",

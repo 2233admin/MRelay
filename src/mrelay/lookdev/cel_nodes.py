@@ -28,8 +28,18 @@ SCREEN, PIXEL = "看片", "像素"  # values in the core that all cel materials 
 VERSION = 1
 FAINT = 1e-4  # the light pass is the light without its colour, but not for black
 FOLD = 0.7  # an edge folded more than this (40 degrees) stays an edge in the shadow
-COLORS = ("Base", "Shade", "Deep", "Light", "Trace")
-PASSES = ("cel_base", "cel_shade", "cel_deep", "cel_light", "cel_trace", "cel_glow", "cel_tones", "cel_who")
+COLORS = ("Base", "Shade", "Deep", "Deep 3", "Deep 4", "Light", "Trace", "Mirror")
+PASSES = (
+    "cel_base",
+    "cel_shade",
+    "cel_deep",
+    "cel_light",
+    "cel_trace",
+    "cel_glow",
+    "cel_tones",
+    "cel_who",
+    "cel_soft",
+)
 
 LIGHT_PASSES = ("use_pass_grease_pencil", "use_pass_diffuse_direct", "use_pass_glossy_direct")
 
@@ -118,16 +128,60 @@ def _lamps(t, i, normal, aim):
 
 
 def _shine(t, i, normal, aim):
-    """1 in the highlight. Stretched, it runs round the form as a band, as on hair and pipes."""
+    """1 in the highlight, a shape that can be moved, turned, squared and split on the surface.
+
+    The shape is drawn in the plane beside the direction half way between eye and lamp, as Anjyo and Hiramitsu
+    do it (Stylized highlights for cartoon rendering and animation, 2003). Stretched, it runs round the
+    form as a band, as on hair and pipes.
+    """
     view = t.node("ShaderNodeNewGeometry").outputs["Incoming"]
     middle = t.vec("NORMALIZE", t.vec("ADD", aim, view))
     side = t.vec("NORMALIZE", t.vec("CROSS_PRODUCT", (0.0, 0.0, 1.0), middle))
-    off = t.vec("SUBTRACT", normal, middle)
-    along = t.math("MULTIPLY", t.vec("DOT_PRODUCT", off, side), i["Light Stretch"])
-    far = t.vec("LENGTH", t.vec("SUBTRACT", off, t.vec("SCALE", side, along)))
+    up = t.vec("CROSS_PRODUCT", middle, side)
+    u = t.math("SUBTRACT", t.vec("DOT_PRODUCT", normal, side), i["Light X"])
+    u = t.math("MULTIPLY", u, t.math("SUBTRACT", 1.0, i["Light Stretch"]))
+    v = t.math("SUBTRACT", t.vec("DOT_PRODUCT", normal, up), i["Light Y"])
+    c, s = (t.math(way, i["Light Turn"]) for way in ("COSINE", "SINE"))
+    u, v = (
+        t.math("ADD", t.math("MULTIPLY", u, c), t.math("MULTIPLY", v, s)),
+        t.math("SUBTRACT", t.math("MULTIPLY", v, c), t.math("MULTIPLY", u, s)),
+    )
+    u = t.math("DIVIDE", u, i["Light Ratio"])
+    pieces, inside = [], 1.0
+    for x, n in ((u, "X"), (v, "Y")):  # pushed apart from the middle, with nothing in the gap
+        off = t.math("SUBTRACT", t.math("ABSOLUTE", x), i[f"Light Split {n}"])
+        inside = t.math("MULTIPLY", inside, t.math("GREATER_THAN", off, -1e-6))
+        pieces.append(t.math("MAXIMUM", off, 0.0))
+    u, v = pieces
+    # From a circle to a square: the higher the power, the more only the larger of the two counts.
+    power = t.math("MULTIPLY_ADD", i["Light Square"], 10.0, 2.0)
+    far = t.math("ADD", t.math("POWER", u, power), t.math("POWER", v, power))
+    far = t.math("POWER", far, t.math("DIVIDE", 1.0, power))
+    soft = t.math("MAXIMUM", i["Light Soft"], 1e-5)
+    size = i["Light Size"]
+    spot = t.step(far, t.math("ADD", size, soft), t.math("SUBTRACT", size, soft))
     # Behind the half way a band would come round again.
     front = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", normal, view), 0.05)
-    return t.math("MULTIPLY", t.math("LESS_THAN", far, i["Light Size"]), front)
+    front = t.math("MULTIPLY", t.math("MULTIPLY", front, inside), t.math("GREATER_THAN", size, 0.0))
+    return t.math("MULTIPLY", t.math("MULTIPLY", spot, front), i["Light Mask"])
+
+
+def _metal(t, normal):
+    """The bands a painter lays on chrome: sky, a bright rim, the dark horizon and the ground below it.
+
+    Gives the tone and the highlight, by where a look at the surface is thrown back to.
+    """
+    view = t.node("ShaderNodeNewGeometry").outputs["Incoming"]
+    back = t.vec("REFLECT", t.vec("SCALE", view, -1.0), normal)
+    high = t.node("ShaderNodeSeparateXYZ", {0: back}).outputs[2]
+    level = 0.33
+    for start, tone in ((-0.62, 0.8), (-0.12, 0.05), (0.1, 0.8), (0.72, 0.33)):
+        past = t.math("GREATER_THAN", high, start)
+        level = t.math(
+            "ADD", t.math("MULTIPLY", t.math("SUBTRACT", 1.0, past), level), t.math("MULTIPLY", past, tone)
+        )
+    inside = t.math("MULTIPLY", t.math("GREATER_THAN", high, 0.1), t.math("LESS_THAN", high, 0.34))
+    return level, inside
 
 
 def _traced(t, i, normal, aim, level, reached):
@@ -165,6 +219,24 @@ def view(scene, stand):
     nodes[PIXEL].outputs[0].default_value, nodes[PIXEL + "平"].outputs[0].default_value = near, flat
 
 
+def _under(t, level, start, soft):
+    """1 where the tone lies below a start, 0 above. Soft, one goes over into the other across that much."""
+    half = t.math("MAXIMUM", t.math("MULTIPLY", soft, 0.5), 1e-5)
+    share = t.math(
+        "DIVIDE", t.math("SUBTRACT", t.math("ADD", start, half), level), t.math("MULTIPLY", half, 2.0)
+    )
+    return t.math("MULTIPLY", share, t.math("GREATER_THAN", start, 0.0), clamp=True)
+
+
+class _Paint(toon_nodes._Tree):
+    def mix_value(self, factor, a, b):
+        return self.math(
+            "ADD",
+            self.math("MULTIPLY", self.math("SUBTRACT", 1.0, factor), a),
+            self.math("MULTIPLY", factor, b),
+        )
+
+
 def core():
     group, new = toon_nodes._group(CORE, "ShaderNodeTree", VERSION)
     if not new:
@@ -182,32 +254,73 @@ def core():
         ("Trace Width", 0.0, 0.0, 100.0),
         ("Film", 0.0, 0.0, 1.0),
         ("Alpha", 1.0, 0.0, 1.0),
+        ("Shade Soft", 0.0, 0.0, 1.0),
+        ("Deep Soft", 0.0, 0.0, 1.0),
+        ("Deep 3 Start", 0.0, 0.0, 1.0),
+        ("Deep 4 Start", 0.0, 0.0, 1.0),
+        ("Shift", 0.0, -1.0, 1.0),
+        ("Light Soft", 0.0, 0.0, 1.0),
+        ("Light X", 0.0, -2.0, 2.0),
+        ("Light Y", 0.0, -2.0, 2.0),
+        ("Light Turn", 0.0, -6.3, 6.3),
+        ("Light Ratio", 1.0, 0.01, 100.0),
+        ("Light Square", 0.0, 0.0, 1.0),
+        ("Light Split X", 0.0, 0.0, 1.0),
+        ("Light Split Y", 0.0, 0.0, 1.0),
+        ("Light Mask", 1.0, 0.0, 1.0),
+        ("Mirror Amount", 0.0, 0.0, 1.0),
+        ("Metal", 0.0, 0.0, 1.0),
+        ("Lamp Color", 0.0, 0.0, 1.0),
     ):
         toon_nodes._socket(group, name, "NodeSocketFloat", default=default, low=low, high=high)
+    for name in (
+        "Bump",
+        "Light Bump",
+    ):  # what a normal map adds to the normal, for the tones and the highlight
+        toon_nodes._socket(group, name, "NodeSocketVector", default=(0.0, 0.0, 0.0))
     toon_nodes._socket(group, "Shader", "NodeSocketShader", "OUTPUT")
-    t = toon_nodes._Tree(group)
+    t = _Paint(group)
     i = t.node("NodeGroupInput").outputs
     own = t.node("ShaderNodeAttribute", attribute_name=NORMAL).outputs["Vector"]
     has = t.math("GREATER_THAN", t.vec("LENGTH", own), 0.5)
     plain = t.node("ShaderNodeNewGeometry").outputs["Normal"]
     normal = t.vec("NORMALIZE", t.either(has, plain, t.turn(own, "NORMAL", "OBJECT", "WORLD")))
-    aim = t.node("ShaderNodeGroup", node_tree=bpy.data.node_groups[toon_nodes.LIGHT]).outputs["Direction"]
+    key = t.node("ShaderNodeGroup", node_tree=bpy.data.node_groups[toon_nodes.LIGHT]).outputs
+    aim, bare = key["Direction"], normal
+    normal = t.vec("NORMALIZE", t.vec("ADD", bare, i["Bump"]))
     level = t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", normal, aim), 0.5, 0.5)
+    chrome, rim = _metal(t, normal)
+    is_metal = t.math("GREATER_THAN", i["Metal"], 0.5)
+    level = t.mix_value(is_metal, level, chrome)
+    level = t.math("ADD", level, i["Shift"])
+    # What the surface mirrors, and the colour of the light, lie under every tone alike.
+    paints = {}
+    lamp = t.mix(i["Lamp Color"], (1.0, 1.0, 1.0, 1.0), key["Color"])
+    for name in ("Base", "Shade", "Deep", "Deep 3", "Deep 4"):
+        paints[name] = t.mix(i["Mirror Amount"], t.mix(1.0, i[name], lamp, "MULTIPLY"), i["Mirror"])
+    # All that lies deeper than the second shade is one layer with it.
+    darkest = paints["Deep"]
+    for name in ("Deep 3", "Deep 4"):
+        darkest = t.mix(_under(t, level, i[name + " Start"], i["Deep Soft"]), darkest, paints[name])
     glows = t.math("GREATER_THAN", i["Glow"], 0.0)
     painted = t.math("SUBTRACT", 1.0, glows)
-    facing = t.math("GREATER_THAN", level, i["Shade Start"])
-    deep = t.math("MULTIPLY", t.math("LESS_THAN", level, i["Deep Start"]), painted)
-    shine = t.math("MULTIPLY", t.math("MULTIPLY", _shine(t, i, normal, aim), facing), painted)
+    facing = t.math("SUBTRACT", 1.0, _under(t, level, i["Shade Start"], i["Shade Soft"]))
+    deep = t.math("MULTIPLY", _under(t, level, i["Deep Start"], i["Deep Soft"]), painted)
+    shine = _shine(t, i, t.vec("NORMALIZE", t.vec("ADD", bare, i["Light Bump"])), aim)
+    shine = t.mix_value(is_metal, shine, rim)
+    shine = t.math("MULTIPLY", t.math("MULTIPLY", shine, facing), painted)
 
     is_key, reached, patch, tint = _lamps(t, i, normal, aim)
     lit = t.math("MAXIMUM", t.math("MULTIPLY", facing, reached), glows)
-    color = t.mix(lit, i["Shade"], i["Base"])
-    color = t.mix(deep, color, i["Deep"])
+    color = t.mix(lit, paints["Shade"], paints["Base"])
+    color = t.mix(deep, color, darkest)
     color = t.mix(t.math("MULTIPLY", shine, lit), color, i["Light"])
-    color = t.mix(_traced(t, i, normal, aim, level, reached), color, i["Trace"])
+    sharp = t.math("LESS_THAN", t.math("ADD", i["Shade Soft"], is_metal), 1e-4)
+    trace = t.math("MULTIPLY", _traced(t, i, normal, aim, level, reached), sharp)
+    color = t.mix(trace, color, i["Trace"])
     # Another lamp lays a patch of its own colour over all of it, as a neon sign does on a wet jacket.
     patch = t.math("MULTIPLY", patch, painted)
-    neon = t.vec("SCALE", t.vec("MULTIPLY", t.vec("ADD", i["Base"], (0.12, 0.12, 0.12)), tint), patch)
+    neon = t.vec("SCALE", t.vec("MULTIPLY", t.vec("ADD", paints["Base"], (0.12, 0.12, 0.12)), tint), patch)
     # Under the camera stand the film comes after the layers, and not twice.
     screen = t.node("ShaderNodeValue", name=SCREEN)
     screen.outputs[0].default_value = 1.0
@@ -231,7 +344,9 @@ def core():
     facing = t.math("MAXIMUM", facing, t.math("MULTIPLY", glows, 2.0))
     tones = t.node("ShaderNodeCombineXYZ", {0: facing, 1: deep, 2: shine}).outputs[0]
     glow = t.vec("SCALE", i["Base"], i["Glow"])
-    colors = (i["Base"], i["Shade"], i["Deep"], i["Light"], i["Trace"], glow, tones, who)
+    soft = (t.math("GREATER_THAN", i[f"{n} Soft"], 1e-4) for n in ("Shade", "Deep", "Light"))
+    soft = t.node("ShaderNodeCombineXYZ", dict(enumerate(soft))).outputs[0]
+    colors = (paints["Base"], paints["Shade"], darkest, i["Light"], i["Trace"], glow, tones, who, soft)
     for name, value in zip(PASSES, colors, strict=True):
         t.node("ShaderNodeOutputAOV", {"Color": value}, aov_name=name)
     t.node("ShaderNodeOutputAOV", {"Value": 1.0}, aov_name="cel_cover")

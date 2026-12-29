@@ -88,6 +88,7 @@ def _lines(ctx, v):
         if name not in bpy.data.collections:
             raise ValueError(f"没有这个集合：{name}")
     _pens(scene, v["pens"])
+    _check_pen(v)
     sets = pencil.owned(scene)
     v["order"] = (
         sets[v["name"]]["order"]
@@ -112,9 +113,22 @@ def _lines(ctx, v):
     )
 
 
+def _filled(v, params):
+    """Settings saved by an older version, with what has come since at its default."""
+    return {p.name: p.default for p in params} | v
+
+
+def _check_pen(v):
+    pencil_pen.curve_of(v["pressure_curve"])
+    for key in ("width_image", "color_image"):
+        if v[key].strip():
+            toon_ops._picture(v[key])  # says so if it is not there
+
+
 def _pens(scene, text):
     """{kind: pen} out of "外轮廓=粗笔, 硬边=细笔"."""
     known, labels = json.loads(scene.get(pencil.PENS, "{}")), {label: key for key, label in pencil.KINDS}
+    known = {name: _filled(pen, _PEN) for name, pen in known.items()}
     out = {}
     for part in _names(text):
         kind, _, name = (x.strip() for x in part.partition("="))
@@ -132,6 +146,7 @@ def _pen(ctx, v):
     scene, name = ctx.scene, v["name"].strip()
     if not name:
         raise ValueError("笔要有名字")
+    _check_pen(v)
     if v["measure"] and v["measure"] not in bpy.data.objects:
         raise ValueError(f"没有这个物体：{v['measure']}")
     pens = json.loads(scene.get(pencil.PENS, "{}"))
@@ -145,7 +160,7 @@ def _pen(ctx, v):
 
 def _redraw(ctx, sets):
     scene = ctx.scene
-    targets = {}
+    sets, targets = {name: _filled(s, _LINES) for name, s in sets.items()}, {}
     for name, s in sets.items():
         # An object named long ago may be gone by now; the rest of its set is still drawn.
         there = [n for n in _names(s["objects"]) if n in scene.objects]
@@ -367,6 +382,14 @@ _PEN = (
     Param("opacity", "float", "不透明度", default=1.0, min=0.0, max=1.0),
     Param("fixed", "bool", "粗细固定像素，不随出图大小等比变化", default=False),
     Param("pressure", "enum", "笔压曲线", default="两头尖", choices=tuple(pencil_pen.PRESSURES)),
+    Param(
+        "pressure_curve",
+        "str",
+        "自己的笔压曲线，从起笔到收笔，如 0=0.2,0.5=1,1=0；写了就代替 pressure",
+        default="",
+    ),
+    Param("flat", "float", "扁笔头：顺着笔头方向走的线变细多少", default=0.0, min=0.0, max=1.0),
+    _angle("flat_angle", "扁笔头朝哪个方向，0 为横，逆时针", 0.785, -6.3, 6.3),
     Param("taper", "float", "笔压的强度", default=0.75, min=0.0, max=1.0),
     Param("fade", "float", "两头变淡的程度", default=0.0, min=0.0, max=1.0),
     _angle("split_angle", "折过这个角度就断成两笔；0 为不断", 0.6),
@@ -374,6 +397,11 @@ _PEN = (
     Param("smooth", "int", "顺线的次数", default=12, min=0, max=200),
     Param("shortest", "float", "短于这么多像素的碎线不画", default=3.0, min=0.0, max=1000.0),
     Param("extend", "float", "线头伸出的像素", default=0.0, min=0.0, max=200.0),
+    Param("extend_vary", "float", "每一笔伸出多少不一的程度", default=0.6, min=0.0, max=1.0),
+    Param("shift", "float", "线往外（负数往里）挪的像素", default=0.0, min=-200.0, max=200.0),
+    Param("shift_x", "float", "线往右挪的像素", default=0.0, min=-1000.0, max=1000.0),
+    Param("shift_y", "float", "线往上挪的像素", default=0.0, min=-1000.0, max=1000.0),
+    Param("direction", "enum", "闭合的线绕哪个方向画", default="不管", choices=("不管", "顺时针", "逆时针")),
     Param("wobble", "float", "手抖的像素", default=0.0, min=0.0, max=100.0),
     Param("wobble_length", "float", "手抖一个来回的像素", default=40.0, min=1.0, max=5000.0),
     Param("uneven", "float", "每一笔粗细不一的程度", default=0.0, min=0.0, max=1.0),
@@ -381,13 +409,19 @@ _PEN = (
     Param("spread", "float", "重复的笔错开的像素", default=1.5, min=0.0, max=100.0),
     Param("dash", "float", "虚线每段的像素；0 为实线", default=0.0, min=0.0, max=1000.0),
     Param("dash_gap", "float", "虚线空开的像素", default=6.0, min=0.0, max=1000.0),
+    Param("dash_start", "float", "虚线从第几个像素开始", default=0.0, min=-1000.0, max=1000.0),
+    Param("dash_vary", "float", "虚线长短和间隔不一的程度", default=0.0, min=0.0, max=1.0),
     Param("near", "float", "从这个距离开始变细变淡", default=0.0, min=0.0, max=1e6),
     Param("far", "float", "到这个距离变到头；不大于 near 就不变", default=0.0, min=0.0, max=1e6),
     Param("far_width", "float", "变到头时剩多少粗细", default=0.4, min=0.0, max=1.0),
     Param("far_opacity", "float", "变到头时剩多少不透明度", default=1.0, min=0.0, max=1.0),
+    Param("far_curve", "float", "变得多快：1 为均匀，大于 1 先慢后快", default=1.0, min=0.05, max=20.0),
     Param("measure", "str", "距离从这个物体量起；留空为相机", default=""),
     Param("width_map", "str", "用这个顶点组或属性（0 到 1）控制粗细", default=""),
     Param("color_map", "str", "用这个颜色属性作线色", default=""),
+    Param("width_image", "path", "用这张图控制粗细，白的地方最粗", default=""),
+    Param("color_image", "path", "用这张图作线色", default=""),
+    Param("uv", "str", "上面两张图用哪层 UV", default="UVMap"),
     Param("color_vary", "float", "每一笔颜色不一的程度", default=0.0, min=0.0, max=1.0),
     Param("brush", "enum", "笔刷", default="平滑", choices=pencil_brush.BRUSHES),
     Param("brush_map", "path", "自己的笔触图，横向沿着线走；写了就代替笔刷", default=""),

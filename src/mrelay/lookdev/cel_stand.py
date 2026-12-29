@@ -78,10 +78,14 @@ def _tones(t, v):
     image = even(t.node("CompositorNodeCombineColor", {0: t.less(lit), 1: deep, 2: high}).outputs[0])
     fall = 1.0 / (2 * size + 1)
     masks, lines = [], []
-    for share in list(t.parts(image))[:3]:
-        masks.append(t.step(share, 0.5 - fall * 0.7, 0.5 + fall * 0.7) if size else share)
+    soft = t.parts(t.vec("SCALE", p["cel_soft"], whole))
+    for k, (share, raw) in enumerate(zip(list(t.parts(image))[:3], (t.less(lit), deep, high), strict=True)):
+        hard = t.step(share, 0.5 - fall * 0.7, 0.5 + fall * 0.7) if size else share
+        # A tone that goes over softly has no border to smooth.
+        masks.append(t.math("ADD", t.times(hard, t.less(soft[k])), t.times(raw, soft[k]), clamp=True))
         off = t.math("DIVIDE", t.math("ABSOLUTE", t.math("SUBTRACT", share, 0.5)), fall)
-        lines.append(t.less(t.step(off, wide / 2 - 0.6, wide / 2 + 0.6)))
+        line = t.less(t.step(off, wide / 2 - 0.6, wide / 2 + 0.6))
+        lines.append(t.times(line, t.less(soft[k])))
     trace = t.math("MAXIMUM", lines[0], t.times(lines[2], v["trace_light"])) if v["trace"] > 0 else 0.0
     # Where another lamp lies, what is seen there has its colour. The smoothed border reaches a little further
     # than the patch, so the colour is carried over from the nearest of it.

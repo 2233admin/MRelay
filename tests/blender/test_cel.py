@@ -348,3 +348,120 @@ def test_errors_say_what_is_there():
     bpy.context.scene.render.engine = "CYCLES"
     assert "EEVEE" in _says("lookdev.cel_stand")
     assert cel_stand.node_of(bpy.context.scene) is None
+
+
+def _picture(tmp_path, name, colors):
+    """A picture on disk, from rows of colours, the lowest first."""
+    rows = np.asarray(colors, np.float32)
+    image = bpy.data.images.new(name, rows.shape[1], rows.shape[0])
+    image.pixels.foreach_set(np.concatenate([rows, np.ones((*rows.shape[:2], 1), np.float32)], -1).ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / f"{name}.png"), "PNG"
+    image.save()
+    return image.filepath_raw
+
+
+def _fine(tmp_path, **how):
+    """The ball with plain digital tones, its picture before and after, and the paint node."""
+    _camera(200)
+    ball = _ball()
+    _light()
+    _run("lookdev.cel_paint", objects="球", look="数码", trace_width=0.0, deep_start=0.3)
+    before = _shot(tmp_path, "before")
+    _run("lookdev.cel_surface", objects="球", **how)
+    return before, _shot(tmp_path, "after"), cel_nodes.cel_node(ball.material_slots[0].material)
+
+
+def _of(picture, node, name, within=0.02):
+    return _near(picture, node.inputs[name].default_value, within)
+
+
+def test_a_soft_border_only_changes_the_border(tmp_path):
+    before, after, node = _fine(tmp_path, shade_soft=0.2)
+    assert _of(after, node, "Base").sum() < _of(before, node, "Base").sum()
+    between = ~_near(after, after[2, 2], 0.03) & ~np.any([_of(after, node, k) for k in cel_nodes.COLORS], 0)
+    assert between.sum() > 1500  # colours that lie between the two tones
+    _run("lookdev.cel_surface", objects="球")  # nothing asked for: as it was
+    assert np.abs(_shot(tmp_path, "again") - before).max() < 0.01
+
+
+def test_more_shades_lie_in_order(tmp_path):
+    *_, node = _fine(tmp_path, shades="0.2=#00FF00, 0.1=#0000FF")
+    _light(azimuth=1.5, elevation=0.2)
+    after = _shot(tmp_path, "side")
+    areas = [np.argwhere(_of(after, node, k)) for k in ("Base", "Shade", "Deep", "Deep 3", "Deep 4")]
+    assert all(len(a) > 20 for a in areas)
+    left = [a[:, 1].mean() for a in areas]
+    assert left == sorted(left, reverse=True)
+
+
+def test_a_picture_feeds_a_tone_and_can_be_taken_back(tmp_path):
+    blue = _picture(tmp_path, "blue", [[(0, 0, 1)] * 4] * 4)
+    before, after, node = _fine(tmp_path, shade_map=blue)
+    shade = _near(after, (0, 0, 1), 0.02)
+    assert shade.sum() > 300
+    _run("lookdev.cel_surface", objects="球")
+    assert np.abs(_shot(tmp_path, "again") - before).max() < 0.01
+    assert not node.inputs["Shade"].is_linked
+
+
+def test_dark_parts_of_the_offset_picture_fall_into_shade_first(tmp_path):
+    halves = _picture(tmp_path, "halves", [[(0, 0, 0)] * 4] * 2 + [[(1, 1, 1)] * 4] * 2)
+    before, after, node = _fine(tmp_path, shift_map=halves, shift_amount=0.3)
+    grew = _of(after, node, "Base").sum(1) - _of(before, node, "Base").sum(1)
+    assert grew[:100].sum() < -500  # the lower half is dark in the picture
+    assert grew[100:].sum() > 100
+
+
+def test_the_highlight_can_be_split_moved_and_masked(tmp_path):
+    pane = {"light_square": 1.0, "light_split_x": 0.05, "light_split_y": 0.05}
+    before, after, node = _fine(tmp_path, **pane)
+
+    def pieces(mask):
+        rows, columns = mask.any(1), mask.any(0)
+        return tuple(int(np.diff(np.r_[0, line.astype(int)]).clip(0).sum()) for line in (rows, columns))
+
+    assert pieces(_of(before, node, "Light")) == (1, 1)
+    middle = np.argwhere(_of(after, node, "Light")).mean(0).round().astype(int)
+    assert not _of(after, node, "Light")[tuple(middle)]
+    _run("lookdev.cel_surface", objects="球", light_y=-0.2)
+    moved = _of(_shot(tmp_path, "moved"), node, "Light")
+    assert np.argwhere(moved)[:, 0].mean() < np.argwhere(_of(before, node, "Light"))[:, 0].mean() - 5
+    black = _picture(tmp_path, "black", [[(0, 0, 0)] * 2] * 2)
+    _run("lookdev.cel_surface", objects="球", light_mask=black)
+    assert not _of(_shot(tmp_path, "masked"), node, "Light").any()
+
+
+def test_metal_has_a_dark_horizon_under_a_bright_rim(tmp_path):
+    _, after, node = _fine(tmp_path, metal=True)
+    column = after[:, 100]
+    dark, bright = (
+        np.flatnonzero(_near(column, node.inputs[k].default_value, 0.03)) for k in ("Deep", "Light")
+    )
+    assert len(dark) > 2 and len(bright) > 2
+    assert dark.mean() < bright.mean()
+
+
+def test_the_mirror_shows_its_picture(tmp_path):
+    ball = _picture(tmp_path, "ball", [[(1, 0, 0)] * 4] * 2 + [[(0, 0, 1)] * 4] * 2)
+    _, after, _ = _fine(tmp_path, mirror=1.0, mirror_map=ball)
+    assert np.argmax(after[70, 100]) == 0 and np.argmax(after[140, 90]) == 2
+
+
+def test_the_two_normal_maps_work_apart(tmp_path):
+    wave = _picture(tmp_path, "wave", [[(0.8 if k % 2 else 0.2, 0.5, 0.9) for k in range(16)]] * 2)
+    before, after, node = _fine(tmp_path, light_bump_map=wave)
+    assert np.abs(_of(before, node, "Shade").sum() - _of(after, node, "Shade").sum()) < 10
+    assert (_of(before, node, "Light") != _of(after, node, "Light")).sum() > 50
+    _run("lookdev.cel_surface", objects="球", bump_map=wave)
+    assert (_of(before, node, "Shade") != _of(_shot(tmp_path, "both"), node, "Shade")).sum() > 200
+
+
+def test_surface_errors_name_the_way_out():
+    _camera()
+    _ball()
+    assert "cel_paint" in _says("lookdev.cel_surface", objects="球")
+    _light()
+    _run("lookdev.cel_paint", objects="球")
+    assert "0.12=#401830" in _says("lookdev.cel_surface", objects="球", shades="暗")
+    assert "找不到图片" in _says("lookdev.cel_surface", objects="球", base_map="D:/没有.png")
+    assert "mirror_map" in _says("lookdev.cel_surface", objects="球", mirror=0.5)

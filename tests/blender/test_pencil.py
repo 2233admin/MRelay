@@ -493,3 +493,103 @@ def test_the_landscape_has_everything_it_paints(enabled):
     for kind, look in pencil_scene.PAINTED.items():
         one = next(o.name for o in objects if o.name.startswith(kind))
         _run("lookdev.pencil_zones", objects=one, **pencil_scene.GOUACHE, **look)
+
+
+def _loop(**how):
+    """Points, widths and colours of the outline of a ball drawn in one even stroke."""
+    _run("lookdev.pencil_lines", objects="球", **(_bare(outline=4.0) | how))
+    return _strokes()
+
+
+def test_an_offset_moves_the_line_by_as_many_pixels():
+    _camera()
+    _ball("球")
+    pixel = 4.0 / 480  # the picture is 4 units and, by the reckoning of the pens, 480 pixels high
+
+    def size(strokes):
+        points = np.concatenate([s[1] for s in strokes])
+        return np.linalg.norm(points[:, [0, 2]], axis=1).mean(), points[:, [0, 2]].mean(0)
+
+    plain, middle = size(_loop())
+    for way in (10.0, -10.0):
+        assert size(_loop(shift=way))[0] - plain == pytest.approx(way * pixel, abs=0.3 * pixel)
+    moved = size(_loop(shift_x=12.0, shift_y=-6.0))[1] - middle
+    assert moved == pytest.approx([12 * pixel, -6 * pixel], abs=0.5 * pixel)
+
+
+def test_closed_lines_run_the_way_asked_for():
+    _camera()
+    _ball("球")
+    turns = []
+    for way in ("顺时针", "逆时针"):
+        x, z = _loop(direction=way)[0][1][:, [0, 2]].T
+        turns.append(np.sum(x[:-1] * z[1:] - x[1:] * z[:-1]))
+    assert turns[0] < 0 < turns[1]
+
+
+def test_dashes_can_start_later_and_differ():
+    _camera()
+    _ball("球")
+    lengths = {}
+    for vary in (0.0, 0.8):
+        strokes = _loop(dash=20.0, dash_gap=10.0, dash_vary=vary)
+        lengths[vary] = [np.linalg.norm(np.diff(s[1], axis=0), axis=1).sum() for s in strokes]
+    assert np.std(lengths[0.8]) > 2 * np.std(lengths[0.0])
+    first, later = (_loop(dash=20.0, dash_gap=10.0, dash_start=k)[0][1] for k in (0.0, 15.0))
+    assert np.linalg.norm(first[-1] - first[0]) > 2 * np.linalg.norm(later[-1] - later[0])
+
+
+def test_pictures_give_width_and_colour(tmp_path):
+    _camera()
+    _ball("球")
+    rows = np.ones((32, 2, 4), np.float32)
+    rows[:16, :, :3] = 0.0
+    image = bpy.data.images.new("halves", 2, 32)
+    image.pixels.foreach_set(rows.ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / "halves.png"), "PNG"
+    image.save()
+    _, points, radii, colors = _loop(width_image=image.filepath_raw, color_image=image.filepath_raw)[0]
+    top, bottom = np.abs(points[:, 2] - 0.6) < 0.2, np.abs(points[:, 2] + 0.6) < 0.2
+    assert radii[top].min() > 5 * radii[bottom].max()
+    assert colors[top][:, :3].min() > 0.8 > 0.2 > colors[bottom][:, :3].max()
+    assert "找不到图片" in _says("lookdev.pencil_lines", width_image=str(tmp_path / "gone.png"))
+
+
+def test_distance_can_thin_lines_along_a_curve():
+    _camera()
+    _ball("球")
+    far = {"near": 5.0, "far": 15.0, "far_width": 0.0}
+    straight, late = (_loop(far_curve=k, **far)[0][2].mean() for k in (1.0, 3.0))
+    whole = _loop()[0][2].mean()
+    assert straight / whole == pytest.approx(0.5, abs=0.03)
+    assert late / whole == pytest.approx(1 - 0.5**3, abs=0.03)
+
+
+def test_line_sets_of_an_older_version_can_be_drawn_again():
+    _camera()
+    _ball("球")
+    _loop()
+    obj = pencil.objects_of(bpy.context.scene)[0]
+    old = json.loads(obj[pencil.OWN])
+    for key in ("shift", "direction", "dash_vary", "width_image", "far_curve"):
+        del old[key]
+    obj[pencil.OWN] = json.dumps(old)
+    _ball("新", (0, 0, 1))
+    _run("lookdev.pencil_lines", name="第二", objects="新")
+    assert _strokes()
+
+
+def test_a_broad_nib_is_thin_along_its_edge():
+    _camera()
+    _ball("球")
+    _, points, radii, _ = _loop(flat=1.0, flat_angle=0.0, shortest=0.0)[0]
+    top, side = np.abs(points[:, 0]) < 0.05, np.abs(points[:, 2]) < 0.05
+    assert radii[top].max() < 0.1 * radii[side].min()
+
+
+def test_pressure_can_be_written_as_points():
+    _camera()
+    _ball("球")
+    radii = _loop(pressure_curve="0=0.2,0.5=1,1=0.2", taper=1.0)[0][2]
+    assert radii[len(radii) // 2] / radii[0] == pytest.approx(5, rel=0.05)
+    assert "0=0.2,0.5=1,1=0" in _says("lookdev.pencil_lines", pressure_curve="重,轻")
