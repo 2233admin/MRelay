@@ -69,7 +69,7 @@ def test_apply_keeps_the_source_and_remove_brings_it_back(enabled):
     assert [m.name for m in head.modifiers] == [toon_ops.OUTLINE]
     # Again: refreshed, not stacked.
     _run("lookdev.toon_apply", objects="Head,Bangs")
-    assert len(head.data.materials) == 2 and len(head.modifiers) == 1
+    assert len(head.data.materials) == 1 and len(head.modifiers) == 1
     _run("lookdev.toon_post")
     _run("lookdev.toon_remove")
     assert not head.modifiers and len(head.data.materials) == 1
@@ -109,13 +109,106 @@ def test_eyes_show_through_the_bangs_but_not_through_the_face(enabled, tmp_path)
     assert change[48, at] < 0.02  # inside the head: stays hidden
 
 
+def _line(obj):
+    """How far the hull stands off the surface, by point of the mesh. The hull follows the body."""
+    bpy.context.view_layer.update()
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    points = np.array([v.co for v in mesh.vertices])
+    count = len(obj.data.vertices)
+    assert len(points) == 2 * count
+    return points[:count], np.linalg.norm(points[count:] - points[:count], axis=1)
+
+
+def test_outline_is_heavier_in_the_shade_and_thinner_at_tips(enabled):
+    ball = _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_light", azimuth=0.0, elevation=1.5)
+    even = _run("lookdev.toon_outline", objects="Shirt", taper=0.0, light=0.0).outputs["width"]
+    assert even == pytest.approx(0.004, abs=1e-4)  # two thousandths of two metres
+    assert _line(ball)[1] == pytest.approx(even, rel=0.02)
+    _run("lookdev.toon_outline", objects="Shirt", taper=0.0, light=1.0)
+    points, width = _line(ball)
+    assert width[points[:, 2] < -0.9].min() > 2 * width[points[:, 2] > 0.9].max()
+
+    bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=0.5, depth=4, location=(3, 0, 0))
+    cone = bpy.context.object
+    cone.name = "Hair"
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.subdivide(number_cuts=12)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    _run("lookdev.toon_apply", objects="Hair", outline=10.0)
+    _run("lookdev.toon_outline", objects="Hair", width=10.0, taper=1.0, light=0.0)
+    points, width = _line(cone)
+    assert width[points[:, 2] > 1.9].max() < 0.5 * np.median(width[np.abs(points[:, 2] + 1) < 0.3])
+
+
+def test_outline_width_can_be_painted(enabled):
+    ball = _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_outline", objects="Shirt", taper=0.0, light=0.0, paint=True)
+    group = ball.vertex_groups[toon_nodes.WEIGHT]
+    top = [v.index for v in ball.data.vertices if v.co.z > 0.5]
+    group.add(top, 0.0, "REPLACE")
+    points, width = _line(ball)
+    assert width[points[:, 2] > 0.5].max() < 1e-6 and width[points[:, 2] < 0].min() > 0.003
+    # Tuning again keeps what was painted.
+    _run("lookdev.toon_outline", objects="Shirt", taper=0.0, light=0.0, paint=True)
+    assert _line(ball)[1][top].max() < 1e-6
+
+
+def test_outline_holds_its_width_over_distance(enabled):
+    ball = _ball("Shirt")
+    _camera()
+    cam = bpy.context.scene.camera
+    cam.data.type = "PERSP"
+    bpy.context.view_layer.update()
+    _run("lookdev.toon_apply", objects="Shirt")
+    _run("lookdev.toon_outline", objects="Shirt", taper=0.0, light=0.0, distance=1.0)
+    near = np.median(_line(ball)[1])
+    cam.location.y = -18
+    assert np.median(_line(ball)[1]) == pytest.approx(near * 3, rel=0.05)
+
+
+def test_modifiers_added_later_come_before_the_line(enabled):
+    ball = _ball("Shirt")
+    _run("lookdev.toon_apply", objects="Shirt")
+    ball.modifiers.new("smooth", "SUBSURF")
+    _run("lookdev.toon_fur", objects="Shirt")
+    assert ball.modifiers[-1].name == toon_nodes.OUTLINE
+
+
+def test_other_lights_reach_the_material(enabled, tmp_path):
+    _ball("Shirt")
+    _camera()
+    _run("lookdev.toon_apply", objects="Shirt", outline=0.0)
+    before = _render(tmp_path / "a.exr")
+    lamp = bpy.data.objects.new("lamp", bpy.data.lights.new("lamp", "POINT"))
+    lamp.data.energy, lamp.location = 300, (-4, -2, 0)
+    bpy.context.scene.collection.objects.link(lamp)
+    change = (_render(tmp_path / "b.exr") - before)[48, :, :3].max(axis=1)
+    assert change[12:20].min() > 0.05  # the side it stands on
+    assert abs(change[70:80]).max() < 0.02  # and not the other
+
+
+def test_curves_take_the_material_and_say_there_is_no_line(enabled):
+    bpy.ops.curve.primitive_bezier_circle_add()
+    curve = bpy.context.object
+    curve.name = "Hair"
+    result = _run("lookdev.toon_apply", objects="Hair")
+    assert toon_ops.npr_node(curve.data.materials[0]) and not curve.modifiers
+    assert "转成网格" in result.message
+    _run("lookdev.toon_remove")
+    assert curve.data.materials[0] is None
+
+
 def test_fur_adds_shells(enabled):
     ear = _ball("Tail")
-    _run("lookdev.toon_apply", objects="Tail", part="hair", outline=0.0)
+    _run("lookdev.toon_apply", objects="Tail", part="hair")
     count = len(ear.data.vertices)
     _run("lookdev.toon_fur", objects="Tail", length=0.1)
     mesh = ear.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
-    assert len(mesh.vertices) == count * 9
+    assert len(mesh.vertices) == count * 10  # the line goes round the body only
     assert max(v.co.length for v in mesh.vertices) == pytest.approx(1.1, abs=0.01)
 
 

@@ -19,10 +19,13 @@ from . import toon, toon_mtlx, toon_nodes
 
 SUN = "MRelay · NPR 主光"
 WORLD = "MRelay · NPR 背景"
-OUTLINE = "MRelay 描边"
+OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
 SOURCE, PART, NODE = "mrelay_npr_source", "mrelay_npr_part", "MRelay NPR"
 SAVED = "mrelay_npr_saved"
+# What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
+SHAPES = ("MESH", "CURVE", "SURFACE", "FONT", "META")
+LINE = {"taper": 0.7, "light": 0.35, "distance": 0.0}
 
 
 def _targets(ctx, names: str, types=("MESH",)):
@@ -123,7 +126,7 @@ def _preset(mat, part):
 def _slot_center(obj, index):
     """Middle of the faces on one slot, in object space: the ball the face normals follow."""
     mesh = obj.data
-    if len(mesh.materials) > 1 and mesh.polygons:
+    if obj.type == "MESH" and len(mesh.materials) > 1 and mesh.polygons:
         points = [mesh.vertices[v].co for p in mesh.polygons if p.material_index == index for v in p.vertices]
     else:
         points = [Vector(c) for c in obj.bound_box]
@@ -181,33 +184,67 @@ def _outline_material(color):
 
 
 def _strip_outline(obj):
-    mod = obj.modifiers.get(OUTLINE)
-    if mod is not None:
-        obj.modifiers.remove(mod)
-    for index in reversed(range(len(obj.data.materials))):
-        mat = obj.data.materials[index]
-        if mat is not None and mat.name.startswith(OUTLINE):
-            obj.data.materials.pop(index=index)
+    old = _modifier_values(obj, OUTLINE)
+    if old is None:
+        return
+    obj.modifiers.remove(obj.modifiers[OUTLINE])
+    if old["Material"] and not old["Material"].users:
+        bpy.data.materials.remove(old["Material"])
 
 
 def _scale(obj):
     return max(sum(abs(s) for s in obj.matrix_world.to_scale()) / 3, 1e-6)
 
 
-def _add_outline(obj, width, color):
+def _outline_width(scene, objects, share):
+    """A share of the whole character's height in thousandths, so parts done apart get the same line."""
+    toons = [o for o in scene.objects if o.type in SHAPES and any(npr_node(m) for m in o.data.materials)]
+    corners = np.array([tuple(o.matrix_world @ Vector(c)) for o in (*objects, *toons) for c in o.bound_box])
+    size = corners.max(axis=0) - corners.min(axis=0)
+    # Something lying flat has no height to go by.
+    return share / 1000 * float(size[2] if size[2] > 1e-3 * size.max() else size.max())
+
+
+def _add_outline(scene, obj, width, color=None, **style):
+    """style: taper, light and distance; `reference` is the camera distance the width is meant for."""
     if color is None:
         core = next(filter(None, map(npr_node, obj.data.materials)))
         base = core.inputs["Base Color"]
         tint = (0.35, 0.28, 0.3) if base.is_linked else tuple(base.default_value)[:3]
         color = (*(c * k for c, k in zip(tint, (0.2, 0.14, 0.17), strict=True)), 1.0)
-    obj.data.materials.append(_outline_material(color))
-    mod = obj.modifiers.new(OUTLINE, "SOLIDIFY")
-    mod.thickness = width / _scale(obj)
-    mod.offset = 1.0
-    mod.use_flip_normals = True
-    mod.use_rim = False
-    # Clamped to the last slot, which is the outline.
-    mod.material_offset = 1000
+    style = LINE | style
+    reference = style.get("reference")
+    if reference is None:
+        camera = scene.camera
+        reference = (camera.matrix_world.translation - obj.matrix_world.translation).length if camera else 0.0
+    _node_modifier(
+        obj,
+        toon_nodes.outline_group(),
+        Length=width / _scale(obj),
+        Material=_outline_material(color),
+        Sun=bpy.data.objects.get(SUN),
+        Taper=style["taper"],
+        Light=style["light"],
+        Distance=style["distance"],
+        Reference=reference / _scale(obj),
+    )
+
+
+def _outline(ctx, v):
+    objects = _npr_objects(ctx, v["objects"])
+    color = toon.linear(v["color"]) if v["color"] else None
+    width = _outline_width(ctx.scene, objects, v["width"])
+    for obj in objects:
+        _strip_outline(obj)
+        if v["paint"] and toon_nodes.WEIGHT not in obj.vertex_groups:
+            group = obj.vertex_groups.new(name=toon_nodes.WEIGHT)
+            group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
+        if width > 0:
+            _add_outline(ctx.scene, obj, width, color, **{k: v[k] for k in LINE})
+    message = f"{len(objects)} 个物体的描边已更新"
+    if v["paint"]:
+        message += f"；在权重绘制里画顶点组“{toon_nodes.WEIGHT}”，1 为全宽，0 为没有线"
+    return Result(True, message, {"objects": [o.name for o in objects], "width": width})
 
 
 def _look_at_sun(sun, azimuth, elevation):
@@ -312,16 +349,15 @@ def _toon_slot(obj, index, part, made, head):
 
 
 def _apply(ctx, v):
-    objects = _targets(ctx, v["objects"])
+    objects = _targets(ctx, v["objects"], SHAPES)
     color = toon.linear(v["outline_color"]) if v["outline_color"] else None
     _ensure_light(ctx)
     toon_nodes.core_group()
-    heights = [(o.matrix_world @ Vector(c)).z for o in objects for c in o.bound_box]
-    width = v["outline"] / 1000 * (max(heights) - min(heights))
+    width = _outline_width(ctx.scene, objects, v["outline"])
     face = _face(ctx.scene, objects)
     head = face.matrix_world @ Vector(_slot_center(face, 0)) if face else None
     made: dict = {}
-    report, guessed, unknown = {}, [], []
+    report, guessed, unknown, plain = {}, [], [], []
     for obj in objects:
         _strip_outline(obj)
         if not obj.data.materials:
@@ -337,12 +373,17 @@ def _apply(ctx, v):
                 unknown.append(unread)
             parts.append(part)
         if width > 0 and not set(parts) <= toon.NO_OUTLINE:
-            _add_outline(obj, width, color)
+            if obj.type == "MESH":
+                _add_outline(ctx.scene, obj, width, color)
+            else:
+                plain.append(obj.name)
     message = f"{len(objects)} 个物体已换成卡通材质"
     if guessed:
         message += f"；名字看不出部位、按布料处理：{'、'.join(guessed[:8])}"
     if unknown:
         message += f"；底色取自视图颜色（原材质不是原理化）：{'、'.join(unknown[:8])}"
+    if plain:
+        message += f"；曲线、文字没有描边，要描边先转成网格：{'、'.join(plain[:8])}"
     return Result(True, message, {"parts": report, "guessed": guessed, "base_color_unknown": unknown})
 
 
@@ -353,14 +394,13 @@ def _node_modifier(obj, group, **values):
         socket = next(s for s in group.interface.items_tree if s.name == name)
         # Looked up anew each time: a kept reference to the inputs can crash Blender.
         getattr(mod.properties.inputs, socket.identifier).value = value
-    hull = obj.modifiers.find(OUTLINE)
-    if hull >= 0:  # the outline stays last
-        obj.modifiers.move(hull, len(obj.modifiers) - 1)
+    # Modifiers the user adds later (a rig, a subdivision) must still come before the line.
+    mod.use_pin_to_last = group.name == OUTLINE
     return mod
 
 
-def _npr_objects(ctx, names):
-    objects = _targets(ctx, names)
+def _npr_objects(ctx, names, types=("MESH",)):
+    objects = _targets(ctx, names, types)
     for obj in objects:
         if not any(npr_node(m) for m in obj.data.materials):
             raise ValueError(f"{obj.name} 还没有卡通材质，先运行 lookdev.toon_apply")
@@ -493,9 +533,9 @@ def _export(ctx, v):
     scene = ctx.scene
     names = v["objects"].strip()
     objects = (
-        _npr_objects(ctx, names)
+        _npr_objects(ctx, names, SHAPES)
         if names
-        else [o for o in scene.objects if o.type == "MESH" and any(npr_node(m) for m in o.data.materials)]
+        else [o for o in scene.objects if o.type in SHAPES and any(npr_node(m) for m in o.data.materials)]
     )
     if not objects:
         raise ValueError("场景里没有卡通材质，先运行 lookdev.toon_apply")
@@ -515,11 +555,16 @@ def _export(ctx, v):
             slots.append({"index": index, "material": idents[mat], "part": mat[PART]})
             assign.append((f"/{toon_mtlx.ident(obj.name)}", idents[mat]))
         entry = {"slots": slots}
-        hull = obj.modifiers.get(OUTLINE)
+        hull = _modifier_values(obj, OUTLINE)
         if hull:
             entry["outline"] = {
-                "width": hull.thickness * _scale(obj),
-                "color": list(obj.data.materials[-1].node_tree.nodes["color"].inputs["Color"].default_value),
+                "width": hull["Length"] * _scale(obj),
+                "color": list(hull["Material"].node_tree.nodes["color"].inputs["Color"].default_value),
+                "taper": hull["Taper"],
+                "light": hull["Light"],
+                "distance": hull["Distance"],
+                "reference": hull["Reference"] * _scale(obj),
+                "weights": toon_nodes.WEIGHT if toon_nodes.WEIGHT in obj.vertex_groups else None,
             }
         core = next(filter(None, map(npr_node, obj.data.materials)))
         through, fur = _modifier_values(obj, toon_nodes.THROUGH), _modifier_values(obj, toon_nodes.FUR)
@@ -609,7 +654,7 @@ def _read_look(path, scene):
                 if slot["material"] not in surfaces or slot["part"] not in toon.PARTS or slot["index"] < 0:
                     raise ValueError(f"{name} 的材质 {slot['material']} 不在 MaterialX 文件里")
             obj = scene.objects.get(name)
-            if obj is None or obj.type != "MESH":
+            if obj is None or obj.type not in SHAPES:
                 missing.append(name)
             else:
                 todo[obj] = entry
@@ -645,7 +690,8 @@ def _restore_material(current, part, surface, procedural, folder):
 def _restore_extras(scene, obj, entry):
     outline, through, fur = (entry.get(k) for k in ("outline", "through", "fur"))
     if outline:
-        _add_outline(obj, outline["width"], outline["color"])
+        style = {k: outline[k] for k in (*LINE, "reference")}
+        _add_outline(scene, obj, outline["width"], outline["color"], **style)
     if through:
         face = scene.objects.get(through["face"]) if through["face"] else None
         length = through["distance"] / _scale(obj)
@@ -685,7 +731,9 @@ def _import(ctx, v):
 def _remove(ctx, v):
     scene = ctx.scene
     everything = not v["objects"].strip()
-    objects = [o for o in scene.objects if o.type == "MESH"] if everything else _targets(ctx, v["objects"])
+    objects = (
+        [o for o in scene.objects if o.type in SHAPES] if everything else _targets(ctx, v["objects"], SHAPES)
+    )
     count = 0
     for obj in objects:
         _strip_outline(obj)
@@ -760,6 +808,28 @@ for _op in (
         description="放一盏带自阴影的主光，所有卡通材质跟着它走；可照抄场景里已有的灯",
         params=LIGHT_PARAMS,
         run=_light,
+    ),
+    Operation(
+        id="lookdev.toon_outline",
+        label="调描边粗细",
+        description="改描边的宽度和粗细变化，不动材质：尖端收细、背光面加粗、远近保持粗细，也可以手绘权重",
+        params=(
+            OBJECTS,
+            Param("width", "float", "宽度，占角色总高的千分比；0 为去掉", default=2.0, min=0.0, max=100.0),
+            Param("color", "str", "颜色 #RRGGBB；留空按底色压暗", default=""),
+            Param("taper", "float", "发梢、指尖等薄处收细的程度", default=LINE["taper"], min=0.0, max=1.0),
+            Param("light", "float", "受光面变细、背光面变粗的程度", default=LINE["light"], min=0.0, max=1.0),
+            Param(
+                "distance",
+                "float",
+                "镜头拉远拉近时保持画面粗细的程度",
+                default=LINE["distance"],
+                min=0.0,
+                max=1.0,
+            ),
+            Param("paint", "bool", "建一个顶点组，用权重绘制手动控制粗细", default=False),
+        ),
+        run=_outline,
     ),
     Operation(
         id="lookdev.toon_through",

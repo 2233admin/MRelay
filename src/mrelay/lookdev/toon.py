@@ -62,6 +62,7 @@ _BASE = {
     "Rim Width": 0.25,
     "Round": 0.0,
     "Flat": 0.0,
+    "Fill": 1.0,
 }
 PRESETS: dict[str, dict] = {
     "skin": _BASE

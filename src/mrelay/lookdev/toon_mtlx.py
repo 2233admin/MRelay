@@ -5,7 +5,8 @@ No bpy and no MaterialX library here (Blender's Python has none). The graph must
 toon_nodes.core_group; tests/blender/test_toon.py evaluates it against a Blender render.
 
 Vectors are Blender's: right-handed, Z up, metres. What is not a surface (cast shadow, outline, shells,
-post) stays outside: a host feeds `shadow` and the light, the rest is in the JSON next to the file.
+post) stays outside. A host feeds the key light, its `shadow`, and `fill_light`, the sum of its other lights;
+the rest is in the JSON next to the file.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ SCENE_INPUTS = {
     "light_direction": ("vector3", (0.0, -0.7071, 0.7071)),
     "light_color": ("color3", (1.0, 1.0, 1.0)),
     "shadow": ("float", 1.0),
+    "fill_light": ("color3", (0.0, 0.0, 0.0)),
     "up_direction": ("vector3", (0.0, 0.0, 1.0)),
 }
 COLORS = {"Base Color": (0.8, 0.8, 0.8), "Shade Tint": (0.62, 0.58, 0.74), "Emission": (0.0, 0.0, 0.0)}
@@ -38,6 +40,7 @@ FLOATS = {
     "Rim Width": 0.25,
     "Round": 0.0,
     "Flat": 0.0,
+    "Fill": 1.0,
     "Alpha": 1.0,
 }
 
@@ -188,6 +191,8 @@ def _definition(root):
     metal = g.mul(base, g.mix(sky, (0.22, 0.2, 0.28), (1.45, 1.45, 1.5)))
     metal = g.mix(g.mul(g.minus(1, lit), 0.5), metal, shade)
     color = g.mix(i["metal"], color, metal)
+
+    color = g.plus(color, g.mul(base, g.mul(i["fill_light"], i["fill"])))
 
     halfway = g.unit(g.plus(aim, view))
     edge = g.minus(1, g.mul(i["specular_size"], 0.15))

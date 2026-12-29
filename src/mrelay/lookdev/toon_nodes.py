@@ -11,10 +11,12 @@ LIGHT = "MRelay NPR 主光"
 CORE = "MRelay NPR 着色"
 THROUGH = "MRelay 透刘海"
 FUR = "MRelay 毛发壳层"
+OUTLINE = "MRelay 描边"
 POST = "MRelay NPR 后处理"
 THROUGH_ATTR = "mrelay_through"
 SEEN_ATTR = "mrelay_through_seen"
 SHELL_ATTR = "mrelay_shell"
+WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 
 _FLOATS = (
@@ -32,6 +34,7 @@ _FLOATS = (
     ("Rim Width", 0.25, 0.0, 1.0),
     ("Round", 0.0, 0.0, 1.0),
     ("Flat", 0.0, 0.0, 1.0),
+    ("Fill", 1.0, 0.0, 10.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
     ("Fur Density", 60.0, 1.0, 2000.0),
@@ -177,13 +180,17 @@ def core_group():
 
     # Lighting a surface that faces the light everywhere leaves only the cast shadow.
     diffuse = t.node("ShaderNodeBsdfDiffuse", {"Color": (1, 1, 1, 1), "Normal": aim}).outputs[0]
-    # Largest channel over the light's largest channel: a coloured light must not read as shadow.
     seen = t.node(
         "ShaderNodeSeparateColor", {0: t.node("ShaderNodeShaderToRGB", {0: diffuse}).outputs[0]}
     ).outputs
     tint = t.node("ShaderNodeSeparateColor", {0: key["Color"]}).outputs
-    most = [t.math("MAXIMUM", t.math("MAXIMUM", s[0], s[1]), s[2]) for s in (seen, tint)]
-    open_ = t.math("DIVIDE", most[0], t.math("MAXIMUM", t.math("MULTIPLY", most[1], key["Key"]), 0.0001))
+    # The channel other lights add least to tells best whether the key light arrives. A channel the key
+    # light hardly has says nothing.
+    open_ = 1.0
+    for got, given in zip(seen[:3], tint[:3], strict=True):
+        share = t.math("DIVIDE", got, t.math("MAXIMUM", t.math("MULTIPLY", given, key["Key"]), 0.0001))
+        absent = t.math("MULTIPLY", t.math("LESS_THAN", given, 0.05), 1000.0)
+        open_ = t.math("MINIMUM", open_, t.math("ADD", share, absent))
     cast = t.math(
         "SUBTRACT",
         1.0,
@@ -213,6 +220,15 @@ def core_group():
     metal = t.mix(1.0, i["Base Color"], t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1)), "MULTIPLY")
     metal = t.mix(t.math("MULTIPLY", t.math("SUBTRACT", 1.0, lit), 0.5), metal, shade)
     color = t.mix(i["Metal"], color, metal)
+
+    # Every other light: what reaches the surface less the key light's part. The margin eats sampling noise.
+    whole = t.node("ShaderNodeBsdfDiffuse", {"Color": (1, 1, 1, 1), "Normal": smooth}).outputs[0]
+    whole = t.node("ShaderNodeShaderToRGB", {0: whole}).outputs[0]
+    facing = t.math("MAXIMUM", t.vec("DOT_PRODUCT", smooth, aim), 0.0)
+    own = t.vec("SCALE", key["Color"], t.math("MULTIPLY", t.math("MULTIPLY", facing, open_), key["Key"]))
+    rest = t.vec("SUBTRACT", t.vec("SUBTRACT", whole, own), (0.02, 0.02, 0.02))
+    rest = t.vec("SCALE", t.vec("MAXIMUM", rest, (0.0, 0.0, 0.0)), i["Fill"])
+    color = t.vec("ADD", color, t.vec("MULTIPLY", i["Base Color"], rest))
 
     halfway = t.vec("NORMALIZE", t.vec("ADD", aim, view))
     edge = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Specular Size"], 0.15))
@@ -369,6 +385,82 @@ def fur_group(shells=8):
             "GeometryNodeStoreNamedAttribute", {"Geometry": moved, "Name": SHELL_ATTR, "Value": k / shells}
         )
         group.links.new(layer.outputs[0], join.inputs[0])
+    t.node("NodeGroupOutput", {0: join.outputs[0]})
+    return group
+
+
+def outline_group():
+    """A hull turned inside out, with a width of its own at every point.
+
+    Width in metres, a painted mask and holding it over distance are what MToon and lilToon offer; thin tips
+    and a heavier shaded side are what a pen does.
+    """
+    group, new = _geometry_group(OUTLINE)
+    if not new:
+        return group
+    _socket(group, "Material", "NodeSocketMaterial")
+    _socket(group, "Sun", "NodeSocketObject")
+    _socket(group, "Taper", "NodeSocketFloat", default=0.7, low=0.0, high=1.0)
+    _socket(group, "Light", "NodeSocketFloat", default=0.35, low=0.0, high=1.0)
+    _socket(group, "Distance", "NodeSocketFloat", default=0.0, low=0.0, high=1.0)
+    _socket(group, "Reference", "NodeSocketFloat", default=0.0, low=0.0, high=100000.0)
+    t = _Tree(group)
+    i = t.node("NodeGroupInput").outputs
+    normal = t.node("GeometryNodeInputNormal").outputs[0]
+    place = t.node("GeometryNodeInputPosition").outputs[0]
+
+    # Fur shells and the eyes in front of the bangs carry no line of their own.
+    def named(attribute):
+        return t.node("GeometryNodeInputNamedAttribute", {"Name": attribute}, data_type="FLOAT").outputs
+
+    extra = t.math("ADD", named(SHELL_ATTR)[0], named(THROUGH_ATTR)[0])
+    extra = t.math("GREATER_THAN", extra, 0.0)
+    body = t.node("GeometryNodeDeleteGeometry", {"Geometry": i["Geometry"], "Selection": extra}).outputs[0]
+
+    # Thin where the body itself is thin: lock tips, fingers. Open sheets have no far side: full width.
+    inward = t.vec("SCALE", normal, -1.0)
+    start = t.vec("ADD", place, t.vec("SCALE", inward, t.math("MULTIPLY", i["Length"], 0.05)))
+    far = t.node(
+        "GeometryNodeRaycast",
+        {"Target Geometry": body, "Source Position": start, "Ray Direction": inward, "Ray Length": 1000.0},
+    ).outputs
+    thick = t.math(
+        "DIVIDE", far["Hit Distance"], t.math("MAXIMUM", t.math("MULTIPLY", i["Length"], 12.0), 1e-6)
+    )
+    thick = t.math("MINIMUM", t.math("ADD", thick, t.math("SUBTRACT", 1.0, far["Is Hit"])), 1.0)
+    # The very end of a lock looks down its whole length: its neighbours know better.
+    thick = t.node("GeometryNodeBlurAttribute", {"Value": thick, "Iterations": 4}, data_type="FLOAT").outputs[
+        0
+    ]
+    thick = t.math("MAXIMUM", thick, 0.1)
+    slim = t.math("MULTIPLY", i["Taper"], t.math("SUBTRACT", 1.0, thick))
+    width = t.math("MULTIPLY", i["Length"], t.math("SUBTRACT", 1.0, slim))
+
+    sun = t.node("GeometryNodeObjectInfo", {"Object": i["Sun"]}, transform_space="RELATIVE").outputs
+    aim = t.node("FunctionNodeRotateVector", {"Vector": (0, 0, 1), "Rotation": sun["Rotation"]}).outputs[0]
+    lit = t.math("MULTIPLY", t.vec("DOT_PRODUCT", normal, aim), t.math("MULTIPLY", i["Light"], 0.7))
+    width = t.math("MULTIPLY", width, t.math("SUBTRACT", 1.0, lit))
+
+    camera = t.node("GeometryNodeInputActiveCamera").outputs[0]
+    seat = t.node("GeometryNodeObjectInfo", {"Object": camera}, transform_space="RELATIVE").outputs[
+        "Location"
+    ]
+    lens = t.node("GeometryNodeCameraInfo", {"Camera": camera}).outputs["Is Orthographic"]
+    known = t.math("MULTIPLY", t.math("GREATER_THAN", i["Reference"], 0.0), t.math("SUBTRACT", 1.0, lens))
+    away = t.math("DIVIDE", t.vec("DISTANCE", seat, place), t.math("MAXIMUM", i["Reference"], 1e-6))
+    away = t.math("SUBTRACT", t.math("MAXIMUM", t.math("MINIMUM", away, 5.0), 0.1), 1.0)
+    hold = t.math("MULTIPLY", t.math("MULTIPLY", i["Distance"], known), away)
+    width = t.math("MULTIPLY", width, t.math("ADD", 1.0, hold))
+
+    painted = named(WEIGHT)
+    mask = t.node("GeometryNodeSwitch", {0: painted["Exists"], 1: 1.0, 2: painted[0]}, input_type="FLOAT")
+    offset = t.vec("SCALE", normal, t.math("MULTIPLY", width, mask.outputs[0]))
+    hull = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": offset}).outputs[0]
+    hull = t.node("GeometryNodeFlipFaces", {0: hull}).outputs[0]
+    hull = t.node("GeometryNodeSetMaterial", {"Geometry": hull, "Material": i["Material"]}).outputs[0]
+    join = t.node("GeometryNodeJoinGeometry")
+    for part in (i["Geometry"], hull):
+        group.links.new(part, join.inputs[0])
     t.node("NodeGroupOutput", {0: join.outputs[0]})
     return group
 

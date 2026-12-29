@@ -209,6 +209,7 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
             (
                 "lookdev.toon_apply",
                 "lookdev.toon_light",
+                "lookdev.toon_outline",
                 "lookdev.toon_through",
                 "lookdev.toon_fur",
                 "lookdev.toon_post",

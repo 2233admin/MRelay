@@ -168,6 +168,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
     "toon": (
         _e("lookdev.toon_apply", "换成卡通材质", "MATERIAL"),
         _e("lookdev.toon_light", "布卡通主光", "LIGHT_SUN"),
+        _e("lookdev.toon_outline", "调描边粗细", "MOD_THICKNESS"),
         _e("lookdev.toon_through", "眼眉透刘海", "HIDE_OFF"),
         _e("lookdev.toon_fur", "加毛发壳层", "CURVES"),
         _e("lookdev.toon_post", "整帧后处理", "NODE_COMPOSITING"),

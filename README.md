@@ -41,7 +41,7 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 ## 卡通渲染
 
-`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、描边、眼睛透刘海、短毛和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，`lookdev.toon_import` 读回来。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
+`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、眼睛透刘海、短毛和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，`lookdev.toon_import` 读回来。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
 
 效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122），供研究学习；节点和参数自己写，不含它的着色器、贴图和游戏素材。
 
