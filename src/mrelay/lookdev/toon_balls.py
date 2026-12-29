@@ -9,7 +9,7 @@ import bmesh
 import bpy
 from mathutils import Vector
 
-from . import toon
+from . import toon, toon_nodes
 
 COLORS = {
     "skin": "#F3C9B4",
@@ -59,7 +59,9 @@ def build(scene, materials):
     scene.collection.objects.link(camera)
     scene.camera = camera
     world = scene.world = bpy.data.worlds.new("balls")
-    world.node_tree.nodes["Background"].inputs["Color"].default_value = toon.linear("#C9CEDA")
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = toon_nodes.scene_color(
+        toon.linear("#C9CEDA")
+    )
     scene.render.engine = "BLENDER_EEVEE"
     scene.eevee.use_raytracing = True
     scene.view_settings.view_transform, scene.view_settings.look = "Standard", "None"
@@ -72,7 +74,7 @@ def presets():
     for part in toon.PARTS:
         mat = bpy.data.materials.new(part)
         surface = mat.node_tree.nodes["Principled BSDF"].inputs
-        surface["Base Color"].default_value = toon.linear(COLORS[part])
+        surface["Base Color"].default_value = toon_nodes.scene_color(toon.linear(COLORS[part]))
         surface["Roughness"].default_value = toon.preset(part, "pbr")["Roughness"]
         out[part] = mat
     return out

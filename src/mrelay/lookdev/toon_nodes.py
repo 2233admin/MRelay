@@ -7,6 +7,7 @@ import math
 from types import SimpleNamespace
 
 import bpy
+from mathutils import Color
 
 LIGHT = "MRelay NPR 主光"
 CORE = "MRelay NPR 着色"
@@ -20,7 +21,7 @@ SHELL_ATTR = "mrelay_shell"
 WEIGHT = "描边粗细"  # vertex group or attribute the user paints: 1 is full width, 0 no line
 VERSION = 1
 HATCH = (0.6, 0.5, 0.62)  # across the hatching lines, in object space
-CORE_VERSION = 2  # materials on an older core are moved over by toon_apply
+CORE_VERSION = 3  # materials on an older core are moved over by toon_apply
 
 _FLOATS = (
     ("Threshold", 0.5, 0.0, 1.0),
@@ -48,10 +49,23 @@ _FLOATS = (
     ("Round", 0.0, 0.0, 1.0),
     ("Flat", 0.0, 0.0, 1.0),
     ("Fill", 1.0, 0.0, 10.0),
+    ("Strand Shine", 0.0, 0.0, 4.0),
+    ("Strand Width", 0.12, 0.01, 1.0),
+    ("Sheen", 0.0, 0.0, 1.0),
+    ("Edge Light", 0.0, 0.0, 4.0),
+    ("Matcap Strength", 0.0, 0.0, 1.0),
+    ("Face Map Use", 0.0, 0.0, 1.0),
+    ("Face Map", 0.5, 0.0, 1.0),
+    ("Face Map Flipped", 0.5, 0.0, 1.0),
     ("Alpha", 1.0, 0.0, 1.0),
     ("Through Alpha", 0.45, 0.0, 1.0),
     ("Fur Density", 60.0, 1.0, 2000.0),
 )
+
+
+def scene_color(color):
+    """A linear Rec.709 colour as the working space of this file holds it."""
+    return (*Color(color[:3]).from_rec709_linear_to_scene_linear(), 1.0)
 
 
 class _Tree:
@@ -101,6 +115,8 @@ class _Tree:
     def mix(self, factor, a, b, blend="MIX"):
         n = self.node("ShaderNodeMix", data_type="RGBA", blend_type=blend)
         for i, v in ((0, factor), (6, a), (7, b)):
+            if isinstance(v, tuple):  # written in Rec.709; Blender converts it if the space changes later
+                v = scene_color(v)
             self.put(n.inputs[i], v)
         return n.outputs[2]
 
@@ -176,7 +192,10 @@ def _surface(t, i):
     s.smooth = t.vec("NORMALIZE", t.vec("ADD", own, ball))
 
     # Hatching lies in the shade only. It hangs on the object, so it does not swim when the camera moves.
-    s.base = i["Base Color"]
+    away = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", s.normal, s.view))
+    # Stockings and velvet: another colour towards the edge, where one looks through more thread.
+    veil = t.math("MULTIPLY", t.math("POWER", t.math("MAXIMUM", away, 0.0), 2.0), i["Sheen"])
+    s.base = t.mix(veil, i["Base Color"], i["Sheen Color"])
     stripe = t.math("FRACT", t.math("MULTIPLY", t.vec("DOT_PRODUCT", s.coords, HATCH), i["Hatch Scale"]))
     stripe = t.math("ABSOLUTE", t.math("MULTIPLY_ADD", stripe, 2.0, -1.0))
     stripe = t.math("MULTIPLY", t.step(stripe, 0.55, 0.7), i["Hatch"])
@@ -193,7 +212,10 @@ def _surface(t, i):
     # Metal: a hard sky and ground, giving way to the real surroundings as Reflection goes up.
     mirrored = t.vec("REFLECT", t.vec("SCALE", s.view, -1.0), s.normal)
     sky = t.step(t.node("ShaderNodeSeparateXYZ", {0: mirrored}).outputs[2], -0.12, 0.3)
-    metal = t.mix(1.0, s.base, t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1)), "MULTIPLY")
+    sky = t.mix(sky, (0.22, 0.2, 0.28, 1), (1.45, 1.45, 1.5, 1))
+    # One reflection picture for the whole character; its middle grey leaves the metal as it is.
+    sky = t.mix(i["Matcap Strength"], sky, t.vec("SCALE", i["Matcap"], 2.0))
+    metal = t.mix(1.0, s.base, sky, "MULTIPLY")
     s.metal = t.vec("SCALE", metal, t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Reflection"], 0.6)))
     s.dull = darker(s.metal)
 
@@ -202,6 +224,11 @@ def _surface(t, i):
     creases = t.node("ShaderNodeAmbientOcclusion", {"Distance": i["Contact Distance"]}).outputs["AO"]
     creases = t.math("MULTIPLY", t.step(t.math("SUBTRACT", 1.0, creases), 0.25, 0.5), i["Contact"])
     s.open = t.math("SUBTRACT", 1.0, creases)
+    # The same looked at from inside tells where the surface bends away: worn or lit edges.
+    ridge = t.node(
+        "ShaderNodeAmbientOcclusion", {"Distance": i["Contact Distance"]}, inside=True, only_local=True
+    ).outputs["AO"]
+    s.ridge = t.math("MULTIPLY", t.step(ridge, 0.35, 0.6), i["Edge Light"])
 
     # Rim of one width all round: a step sideways in the picture, is there still something just behind?
     sideways = t.vec("MULTIPLY", t.turn(s.normal, "NORMAL", "WORLD", "CAMERA"), (1.0, 1.0, 0.0))
@@ -217,7 +244,6 @@ def _surface(t, i):
             "Length": t.math("MULTIPLY", reach, 14.0),
         },
     ).outputs["Is Hit"]
-    away = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", s.normal, s.view))
     begin = t.math("SUBTRACT", 1.0, i["Rim Width"])
     slope = t.step(away, begin, t.math("ADD", begin, 0.08))
     even = t.node("ShaderNodeMix", data_type="FLOAT")
@@ -226,7 +252,8 @@ def _surface(t, i):
     s.rim = t.math("MULTIPLY", even.outputs[0], i["Rim"])
 
     # Hair: strands running down the head.
-    up = t.turn((0, 0, 1), "NORMAL", "OBJECT", "WORLD")
+    up = s.up = t.turn((0, 0, 1), "NORMAL", "OBJECT", "WORLD")
+    s.right, s.front = (t.turn(v, "NORMAL", "OBJECT", "WORLD") for v in ((1, 0, 0), (0, -1, 0)))
     along = t.vec("SCALE", s.normal, t.vec("DOT_PRODUCT", up, s.normal))
     s.strand = t.vec("NORMALIZE", t.vec("SUBTRACT", up, along))
     around = t.vec("MULTIPLY", t.vec("NORMALIZE", s.coords), (1, 1, 0))
@@ -261,7 +288,19 @@ def _each_light(t, i, s, aim, floor, keep):
     flat = t.node("ShaderNodeCombineXYZ", {0: 1.0, 1: 1.0, 2: squash}).outputs[0]
     low_aim = t.vec("NORMALIZE", t.vec("MULTIPLY", toward, flat))
     half = t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", s.smooth, low_aim), 0.5, 0.5)
-    half = t.math("ADD", half, s.wobble)
+    # A painted face: the map says how far round the light may go before a point falls into shade.
+    flat_light = t.vec("SUBTRACT", toward, t.vec("SCALE", s.up, t.vec("DOT_PRODUCT", toward, s.up)))
+    flat_light = t.vec("NORMALIZE", flat_light)
+    side = t.node("ShaderNodeMix", data_type="FLOAT")
+    left = t.math("GREATER_THAN", t.vec("DOT_PRODUCT", flat_light, s.right), 0.0)
+    for k, v in ((0, left), (2, i["Face Map Flipped"]), (3, i["Face Map"])):
+        t.put(side.inputs[k], v)
+    ahead = t.math("MULTIPLY", t.vec("DOT_PRODUCT", flat_light, s.front), 0.5)
+    painted = t.math("ADD", side.outputs[0], ahead)
+    pick = t.node("ShaderNodeMix", data_type="FLOAT")
+    for k, v in ((0, i["Face Map Use"]), (2, half), (3, painted)):
+        t.put(pick.inputs[k], v)
+    half = t.math("ADD", pick.outputs[0], s.wobble)
     reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
     blocked = t.math("SUBTRACT", 1.0, t.step(reached, 0.35, 0.65))
     cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
@@ -289,17 +328,31 @@ def _each_light(t, i, s, aim, floor, keep):
     ring = t.math("SUBTRACT", 1.0, t.step(off, t.math("MULTIPLY", i["Ring Width"], 0.7), i["Ring Width"]))
     ring = t.math("MULTIPLY", t.math("MULTIPLY", ring, s.crown), i["Hair Ring"])
     ring = t.math("MULTIPLY", ring, t.math("MULTIPLY_ADD", lit, 0.8, 0.2), clamp=True)
+    # Kajiya and Kay's two highlights across the strands: a pale one, and a coloured one further down.
+    square = t.math("DIVIDE", 1.0, t.math("MULTIPLY", i["Strand Width"], i["Strand Width"]))
+
+    def gleam(shift):
+        lean = t.math("ADD", t.vec("DOT_PRODUCT", s.strand, halfway), shift)
+        lean = t.math("MULTIPLY", t.math("MULTIPLY", lean, lean), t.math("MULTIPLY", square, -1.0))
+        return t.math("MULTIPLY", t.math("EXPONENT", lean), t.math("MULTIPLY", i["Strand Shine"], lit))
+
+    strands = t.vec("SCALE", s.pale, t.math("MULTIPLY", gleam(0.0), 0.5))
+    strands = t.vec("ADD", strands, t.vec("SCALE", s.base, t.math("MULTIPLY", gleam(0.2), 0.6)))
+    strands = t.vec("ADD", strands, t.vec("SCALE", s.pale, t.math("MULTIPLY", s.ridge, lit)))
     rim = t.math("MULTIPLY", s.rim, t.math("MULTIPLY_ADD", lit, 0.75, 0.25), clamp=True)
     rim = t.math("SUBTRACT", rim, t.math("MULTIPLY", s.rim, 0.25, clamp=True))
     shine = t.vec("ADD", t.vec("SCALE", s.pale, ring), t.vec("SCALE", s.pale, rim))
     shine = t.vec("ADD", shine, t.vec("SCALE", lamp["Color"], t.math("MINIMUM", gloss, 1.0)))
+    shine = t.vec("ADD", shine, strands)
 
     # Second lights live in the shade. On top of the key they would bleach the colour.
     room = t.step(t.vec("DOT_PRODUCT", s.smooth, aim), -0.1, 0.1)
     room = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", room, 0.8))
     other = t.vec("SCALE", lamp_base, t.math("MULTIPLY", t.math("MULTIPLY", lit, arrives), room))
     glint = t.math("ADD", t.math("MULTIPLY", s.rim, lit), gloss)
-    glint = t.vec("SCALE", lamp["Color"], t.math("MULTIPLY", glint, arrives))
+    glint = t.vec("SCALE", lamp["Color"], glint)
+    glint = t.vec("ADD", glint, t.vec("MULTIPLY", strands, lamp["Color"]))
+    glint = t.vec("SCALE", glint, arrives)
     return t.node(
         "ShaderNodeLightAccumulation",
         {
@@ -344,6 +397,8 @@ def core_group():
     _socket(group, "Normal", "NodeSocketVector")
     _socket(group, "Head Center", "NodeSocketVector")
     _socket(group, "Emission", "NodeSocketColor", default=(0, 0, 0, 1))
+    _socket(group, "Sheen Color", "NodeSocketColor", default=(1, 1, 1, 1))
+    _socket(group, "Matcap", "NodeSocketColor", default=(0.5, 0.5, 0.5, 1))
     for name, default, low, high in _FLOATS:
         _socket(group, name, "NodeSocketFloat", default=default, low=low, high=high)
     _socket(group, "Shader", "NodeSocketShader", "OUTPUT")
@@ -382,6 +437,25 @@ def core_group():
     alpha = t.math("MULTIPLY", t.math("MULTIPLY", i["Alpha"], fur), _see_through(t, i, s.view))
     clear = t.node("ShaderNodeBsdfTransparent").outputs[0]
     t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: alpha, 1: clear, 2: shader}).outputs[0]})
+    return group
+
+
+def matcap_group():
+    """Where a point looks up a reflection picture: its normal as the eye sees it. As in toon_mtlx."""
+    group, new = _group("MRelay NPR 反射图坐标", "ShaderNodeTree")
+    if new:
+        _socket(group, "Normal", "NodeSocketVector")
+        _socket(group, "Vector", "NodeSocketVector", "OUTPUT")
+        t = _Tree(group)
+        normal = t.node("NodeGroupInput").outputs["Normal"]
+        view = t.node("ShaderNodeNewGeometry").outputs["Incoming"]
+        right = t.vec("NORMALIZE", t.vec("CROSS_PRODUCT", (0.0, 0.0, 1.0), view))
+        top = t.vec("CROSS_PRODUCT", view, right)
+        across, high = (
+            t.math("MULTIPLY_ADD", t.vec("DOT_PRODUCT", normal, axis), 0.49, 0.5) for axis in (right, top)
+        )
+        place = t.node("ShaderNodeCombineXYZ", {0: across, 1: high})
+        t.put(t.node("NodeGroupOutput").inputs["Vector"], place.outputs[0])
     return group
 
 

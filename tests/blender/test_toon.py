@@ -2,6 +2,7 @@
 
 import json
 import math
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import toon, toon_lines, toon_mtlx, toon_nodes, toon_ops
+from mrelay.lookdev import toon, toon_code, toon_lines, toon_mtlx, toon_nodes, toon_ops
 
 
 def _run(op, **params):
@@ -626,6 +627,161 @@ def test_outline_skips_eyes_and_export_names_split_meshes(enabled):
     assert len(set(places)) == 3 and "/Eye" in places
 
 
+def _picture(path, function, size=64):
+    """A picture whose pixel at (u, v) is function(u, v)."""
+    at = (np.arange(size) + 0.5) / size
+    u, v = np.meshgrid(at, at)
+    pixels = np.ones((size, size, 4), np.float32)
+    pixels[..., :3] = np.stack(function(u, v), axis=-1)
+    image = bpy.data.images.new("picture", size, size)
+    image.pixels.foreach_set(pixels.ravel())
+    image.file_format = "PNG"
+    image.save(filepath=str(path))
+    bpy.data.images.remove(image)
+    return str(path)
+
+
+def _lit_share(obj, folder, azimuth):
+    """How bright the left and the right half of the picture are under the key light."""
+    _run("lookdev.toon_light", azimuth=azimuth, elevation=0.0)
+    pixels = _render(folder / f"{azimuth}.exr", 64)
+    return pixels[24:40, 12:28, 0].mean(), pixels[24:40, 36:52, 0].mean()
+
+
+def test_face_map_shades_by_the_picture_and_mirrors_with_the_light(enabled, tmp_path):
+    face = _ball("Face")
+    _camera()
+    _run("lookdev.toon_apply", objects="Face", part="face", outline=0.0)
+    core = toon_ops.npr_node(face.data.materials[0])
+    core.inputs["Rim"].default_value = core.inputs["Edge Glow"].default_value = 0.0
+    layer = face.data.uv_layers.active.data
+    for loop in face.data.loops:  # seen from the front: u from left to right
+        layer[loop.index].uv = (face.data.vertices[loop.vertex_index].co.x / 2 + 0.5, 0.5)
+    file = _picture(tmp_path / "sdf.png", lambda u, v: [np.where(u > 0.5, 0.9, 0.1)] * 3)
+    _run("lookdev.toon_maps", objects="Face", face_map=file)
+    left, right = _lit_share(face, tmp_path, 1.5708)
+    assert right > left * 1.08
+    left, right = _lit_share(face, tmp_path, -1.5708)
+    assert left > right * 1.08
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    before = _render(tmp_path / "before.exr", 64)
+    _run("lookdev.toon_maps", objects="Face", face_map="none")
+    assert not core.inputs["Face Map"].is_linked and core.inputs["Face Map Use"].default_value == 0
+    _run("lookdev.toon_import", file=str(folder / "look.json"))
+    assert np.abs(_render(tmp_path / "after.exr", 64) - before).max() < 0.01
+
+
+def test_matcap_is_looked_up_by_the_normal_the_eye_sees(enabled, tmp_path):
+    ring = _ball("Ring")
+    _camera()
+    _run("lookdev.toon_apply", objects="Ring", part="metal", outline=0.0)
+    core = toon_ops.npr_node(ring.data.materials[0])
+    for name in ("Rim", "Contact", "Edge Light", "Specular"):
+        core.inputs[name].default_value = 0.0
+    core.inputs["Base Color"].default_value = (1, 1, 1, 1)
+    core.inputs["Shade Tint"].default_value = (1, 1, 1, 1)
+    file = _picture(tmp_path / "cap.png", lambda u, v: (u, v, 0 * u))
+    _run("lookdev.toon_maps", objects="Ring", matcap=file)
+    pixels = _render(tmp_path / "cap.exr", 64)
+    assert pixels[32, 50, 0] > 2 * pixels[32, 14, 0] and pixels[50, 32, 1] > 2 * pixels[14, 32, 1]
+    root = ET.parse(Path(_run("lookdev.toon_export").outputs["folder"]) / "look.mtlx").getroot()
+    image = next(n for n in root.findall("image") if n.get("name").endswith("matcap_image"))
+    assert image.find("input[@name='texcoord']") is not None
+
+
+def test_maps_check_the_file_and_the_face(enabled, tmp_path):
+    _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat", part="cloth")
+    file = _picture(tmp_path / "sdf.png", lambda u, v: (u, u, u), 8)
+    for given in ({}, {"matcap": str(tmp_path / "no.png")}, {"face_map": file}):
+        assert not REGISTRY.invoke(
+            "lookdev.toon_maps", {"objects": "Coat", **given}, bpy.context, actor="human"
+        ).ok
+
+
+def test_aces_view_working_space_and_file(enabled, tmp_path):
+    coat = _ball("Coat")
+    _camera()
+    scene = bpy.context.scene
+    _run("lookdev.toon_apply", objects="Coat", outline=0.0)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    plain = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"].default_value[:]
+    try:
+        _run("lookdev.toon_color", view="aces2", working="acescg", output="aces")
+        color = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"].default_value[:]
+        assert np.abs(np.array(color[:3]) - np.array(toon_code.AP1) @ plain[:3]).max() < 1e-3
+        settings = scene.render.image_settings
+        assert settings.file_format == "OPEN_EXR"
+        assert settings.linear_colorspace_settings.name == "ACES2065-1"
+        _run("lookdev.toon_light", color="#FF0000")
+        assert scene.view_settings.view_transform == "ACES 2.0"
+        assert tuple(scene.objects[toon_ops.SUN].data.color) == pytest.approx(
+            (0.6131, 0.0702, 0.0206), abs=1e-3
+        )
+        text = (Path(_run("lookdev.toon_export").outputs["folder"]) / "look.mtlx").read_text("utf-8")
+        assert toon_mtlx.space(text) == "acescg"
+        _run("lookdev.toon_import", file=str(folder / "look.json"))  # written in Rec.709
+        again = toon_ops.npr_node(coat.data.materials[0]).inputs["Base Color"].default_value[:]
+        assert again == pytest.approx(color, abs=1e-3)
+        _run("lookdev.toon_remove")
+        assert scene.view_settings.view_transform != "ACES 2.0"
+    finally:
+        _run("lookdev.toon_color", view="keep", working="rec709")
+
+
+@pytest.mark.parametrize("view", ["aces1", "aces2"])
+def test_view_table_gives_what_blender_shows(enabled, tmp_path, view):
+    _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat")
+    _run("lookdev.toon_color", view=view)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    rows = (folder / "view.cube").read_text("utf-8").splitlines()[4:]
+    n = toon_code.SIZE
+    table = np.array([[float(x) for x in row.split()] for row in rows]).reshape(n, n, n, 3)
+    colors = np.random.default_rng(1).uniform(0, 1.2, (64, 3)).astype(np.float32)
+    image = bpy.data.images.new("colors", 64, 1, float_buffer=True)
+    image.colorspace_settings.name = "Linear Rec.709"
+    image.pixels.foreach_set(np.c_[colors, np.ones(64, np.float32)].ravel())
+    scene = bpy.context.scene
+    scene.render.image_settings.file_format = "PNG"
+    image.save_render(str(tmp_path / "shown.png"), scene=scene)
+    shown = bpy.data.images.load(str(tmp_path / "shown.png"))
+    shown.colorspace_settings.name = "Non-Color"
+    want = np.array(shown.pixels[:]).reshape(64, -1)[:, :3]
+    ap1 = colors @ np.array(toon_code.AP1).T
+    at = np.where(ap1 > 0.0078125, (np.log2(ap1) + 9.72) / 17.52, ap1 * 10.5402377 + 0.0729055) * (n - 1)
+    low = np.floor(at).astype(int)
+    got = np.zeros((64, 3))
+    for corner in np.ndindex(2, 2, 2):
+        weight = np.prod(np.where(corner, at - low, 1 - (at - low)), axis=1, keepdims=True)
+        r, g, b = (low + corner).T
+        got += weight * table[b, g, r]
+    assert np.abs(got - want).max() < 0.04 and np.abs(got - want).mean() < 0.008
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Direct3D's compiler")
+def test_unreal_source_compiles():
+    import ctypes
+
+    source = toon_code.source("hlsl", "lin_rec709", toon_mtlx.SAME, toon_mtlx.SAME)
+    source += "float4 main(float3 n : NORMAL) : SV_Target { MRelayToon t = mrelay_toon_defaults();"
+    source += " t.normal = n; t.wobble = n.x; return float4(mrelay_view_point(mrelay_toon(t)), 1); }"
+    data, code, errors = source.encode(), ctypes.c_void_p(), ctypes.c_void_p()
+    compile_ = ctypes.windll.LoadLibrary("d3dcompiler_47.dll").D3DCompile
+    compile_.argtypes = [ctypes.c_char_p, ctypes.c_size_t, *[ctypes.c_void_p] * 3, *[ctypes.c_char_p] * 2]
+    compile_.argtypes += [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    result = compile_(
+        data, len(data), None, None, None, b"main", b"ps_5_0", 0, 0, ctypes.byref(code), ctypes.byref(errors)
+    )
+    said = ""
+    if errors.value:
+        table = ctypes.cast(
+            ctypes.cast(errors, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p)
+        )
+        said = ctypes.string_at(ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(table[3])(errors))
+    assert result == 0, said
+
+
 def _differences(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for k in a.keys() | b.keys() for d in _differences(a.get(k), b.get(k), f"{at}/{k}")]
@@ -670,6 +826,9 @@ def _evaluate(text, name, normal, position, view):
         "viewdirection": lambda a: -view,
         "transformnormal": lambda a: a["in"],  # the ball stands unturned at the origin
         "floor": lambda a: np.floor(a["in"]),
+        "max": lambda a: np.maximum(a["in1"], a["in2"]),
+        "divide": lambda a: a["in1"] / a["in2"],
+        "exp": lambda a: np.exp(a["in"]),
         "ifgreater": lambda a: np.where(a["value1"] > a["value2"], a["in1"], a["in2"]),
         "roughness_anisotropy": lambda a: a["roughness"],
         "generalized_schlick_bsdf": lambda a: 0 * a["weight"],  # the test turns it off
@@ -702,7 +861,7 @@ def test_materialx_graph_matches_the_render(enabled, tmp_path, part, style):
     _run("lookdev.toon_light", azimuth=0.7, elevation=0.6, color="#FFD0A0")
     core = toon_ops.npr_node(ball.data.materials[0])
     core.inputs["Hair Ring"].default_value = 0.0  # its noise differs between the two by nature
-    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection"):
+    for name in ("Cast Shadow", "Contact", "Rim Reach", "Reflection", "Edge Light"):
         core.inputs[name].default_value = 0.0  # the host's to supply
     core.inputs["Hatch"].default_value, core.inputs["Hatch Scale"].default_value = 0.8, 2.0
     core.inputs["Head Center"].default_value = (0, 0, 0)
@@ -710,6 +869,17 @@ def test_materialx_graph_matches_the_render(enabled, tmp_path, part, style):
     core.inputs["Rim Width"].default_value = 0.6
     core.inputs["Softness"].default_value = 0.3
     core.inputs["Base Color"].default_value = (0.7, 0.6, 0.5, 1)
+    core.inputs["Sheen"].default_value = 0.5
+    core.inputs["Sheen Color"].default_value = (0.2, 0.1, 0.3, 1)
+    core.inputs["Matcap"].default_value, core.inputs["Matcap Strength"].default_value = (
+        (0.3, 0.5, 0.7, 1),
+        0.5,
+    )
+    if part == "hair":
+        core.inputs["Strand Shine"].default_value, core.inputs["Strand Width"].default_value = 0.3, 1.0
+    if part == "face":
+        core.inputs["Face Map Use"].default_value = 0.6
+        core.inputs["Face Map"].default_value, core.inputs["Face Map Flipped"].default_value = 0.35, 0.9
     if core.inputs["Edge Glow"].default_value > 0:
         core.inputs["Edge Glow"].default_value = 1.0
     size = 128

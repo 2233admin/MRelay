@@ -24,8 +24,10 @@ metadata:
    - `lookdev.toon_balls`：渲染一张材质球对照图。调完参数先看球，再看角色；写 `objects` 就用这些物体上的材质。
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
-7. `lookdev.toon_post`：最后做。
-8. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
+7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
+8. `lookdev.toon_color`：要走 ACES 时设。`view` 选 `aces2` 或 `aces1`；`working=acescg` 把整个文件的计算换到 ACEScg；`output=aces` 出 ACES2065-1 的 EXR 给调色。赛璐璐要颜色和原画一样就用 `standard`，ACES 会压低饱和和亮部。
+9. `lookdev.toon_post`：最后做。
+10. 正面、四分之三、侧面、背面各出一张图，和原画并排看。
 
 重跑 `toon_apply` 会把该部位的参数恢复成预设，手调过的物体不要再跑。
 
@@ -34,6 +36,10 @@ metadata:
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。
 - 脸上有脏阴影：`Round` 调高；鼻梁或刘海投影不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
+- 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄。
+- 丝袜、绒面：`Sheen` 让边缘偏向 `Sheen Color`。
+- 棱边提亮：`Edge Light`，范围跟 `Contact Distance`。
+- 某盏灯只照某些物体：用 Blender 灯光属性里的灯光链接，卡通材质照样生效。
 - 二级阴影：`Deep Shade` 是深浅，`Deep Step` 是离明暗分界多远。
 - 金属：`Metal`、`Specular`；`Reflection` 反射真实环境和灯，`Roughness` 是模糊程度，布料、漆皮也能用。
 - 边缘光：`Rim` 是强弱；`Rim Reach` 是宽度（米），各处等宽，设 0 改回按角度（`Rim Width`）。
@@ -43,10 +49,15 @@ metadata:
 ## 带去别的软件
 `lookdev.toon_export` 写出一个文件夹：
 - **look.mtlx**：MaterialX 1.39。卡通着色是用标准节点拼成的 `mrelay_toon`，每个材质另有一份 `_pbr`（OpenPBR）给自己算光照的渲染器用。
-- **look.json**：描边、透刘海、毛发、主光、背景、后处理，以及坐标约定（右手、Z 向上、米、线性 Rec.709）。
+- **look.json**：描边、透刘海、毛发、主光、背景、后处理，以及坐标约定（右手、Z 向上、米）和颜色空间。
+- **preview.html**：浏览器直接打开，看每个材质的球，拖动可转主光。
+- **toon.glsl**、**toon.ush**：同一套公式的网页版（WebGL 2）和虚幻版（HLSL，放进 Custom 节点，材质设为 Unlit）。坐标怎么换写在文件开头。
+- **view.cube**：Blender 当前的画面显示（含 ACES 和曝光），65 格，输入为 ACEScct。
 - `textures/`：用到的贴图。
 
-对方软件要自己给 `shadow`（0 为阴影里，1 为照亮）、`light_direction` 、`fill_light`（其他灯照到表面的总和）、`occlusion`（1 为没有遮挡）和 `rim_line`（等宽边光的遮罩），并自己做描边和毛发。天使环的锯齿用的是 MaterialX 自带噪声，边缘形状和 Blender 略有不同。
+三个软件要看起来一样，得同时满足：用同一套公式、同一套颜色空间、同一张 **view.cube**。虚幻默认的色调映射和 Blender 的 ACES 不同，要关掉它，在后处理材质里用 `mrelay_view_point` 查 **view.cube**；显示是 Standard 时直接用 `mrelay_standard`，更准。
+
+对方软件要自己给 `shadow`（0 为阴影里，1 为照亮）、`light_direction` 、`fill_light`（其他灯照到表面的总和）、`occlusion`（1 为没有遮挡）、`rim_line`（等宽边光的遮罩）和 `ridge`（棱边遮罩），并自己做描边和毛发。天使环的锯齿用的是 MaterialX 自带噪声，边缘形状和 Blender 略有不同。
 
 返回的 `not_exported` 列出没有带出的输入。底色、法线、金属度、粗糙度可以先烘焙成贴图再导出；自发光（`Emission`）和透明（`Alpha`）接了节点就带不出去，烘焙也没用，要在对方软件里重接。
 

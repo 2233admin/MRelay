@@ -11,11 +11,11 @@ from uuid import uuid4
 
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Color, Matrix, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, inside
-from . import toon, toon_balls, toon_lines, toon_mtlx, toon_nodes
+from . import toon, toon_balls, toon_code, toon_lines, toon_mtlx, toon_nodes
 
 SUN = "MRelay · NPR 主光"
 WORLD = "MRelay · NPR 背景"
@@ -26,8 +26,10 @@ SAVED = "mrelay_npr_saved"
 OWN = "mrelay_npr_own"
 COMPOSITED = "mrelay_npr_composited"  # was the compositor on before toon_post
 STYLE = "mrelay_npr_style"
+VIEW = "mrelay_npr_view"  # the scene's colour management was set by toon_color
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
+MAPS = ("Matcap", "Face Map", "Face Map Flipped")  # inputs toon_maps feeds
 SHAPES = ("MESH", "CURVE", "SURFACE", "FONT", "META")
 LINE = {"taper": 0.7, "light": 0.35, "distance": 0.0}
 
@@ -46,6 +48,11 @@ def _targets(ctx, names: str, types=("MESH",)):
     if not found:
         raise ValueError("请选中网格物体，或在 objects 里写物体名")
     return found
+
+
+def _hex(value):
+    """#RRGGBB in the scene's linear colour space."""
+    return toon_nodes.scene_color(toon.linear(value))
 
 
 def _materials(obj):
@@ -160,7 +167,8 @@ def _preset(mat, part, style):
     core = npr_node(mat)
     _upgrade(mat.node_tree, core)
     for name, value in toon.preset(part, style).items():
-        core.inputs[name].default_value = value
+        color = core.inputs[name].type == "RGBA"
+        core.inputs[name].default_value = toon_nodes.scene_color(value) if color else value
     for name in ("Metal", "Roughness"):
         if core.inputs[name].is_linked:
             mat.node_tree.links.remove(core.inputs[name].links[0])
@@ -277,7 +285,7 @@ def _add_outline(scene, obj, width, color=None, **style):
 
 def _outline(ctx, v):
     objects = _npr_objects(ctx, v["objects"])
-    color = toon.linear(v["color"]) if v["color"] else None
+    color = _hex(v["color"]) if v["color"] else None
     width = _outline_width(ctx.scene, objects, v["width"])
     drawn = [o for o in objects if not _is_drawn(o)]
     for obj in drawn:
@@ -319,7 +327,7 @@ def _draw_lines(ctx, v):
     for obj in objects:
         _strip_outline(obj)
     style = {k: v[k] for k in ("crease", "taper", "wobble", "overshoot", "hidden")}
-    line = toon_lines.draw(scene, objects, width, toon.linear(v["color"]), **style)
+    line = toon_lines.draw(scene, objects, width, _hex(v["color"]), **style)
     line[toon_lines.OWN] = json.dumps(v | {"objects": ",".join(o.name for o in objects)})
     return Result(
         True, f"{len(objects)} 个物体已勾线，原来的描边壳已去掉", {"line": line.name, "width": width}
@@ -344,6 +352,7 @@ def _save_scene(scene):
         "engine": scene.render.engine,
         "view": scene.view_settings.view_transform,
         "look": scene.view_settings.look,
+        "exposure": scene.view_settings.exposure,
         "mirrors": scene.eevee.use_raytracing,
     }
     if scene.world:
@@ -367,12 +376,12 @@ def _light(ctx, v):
         sun.data.color = lamp.data.color
     else:
         _look_at_sun(sun, v["azimuth"], v["elevation"])
-        sun.data.color = toon.linear(v["color"])[:3]
+        sun.data.color = _hex(v["color"])[:3]
     sun.data.energy = np.pi
     sun.data.use_shadow = True
     toon_nodes.light_group(sun)
     if v["background"]:
-        color = toon.linear(v["background"])
+        color = _hex(v["background"])
         _save_scene(scene)
         world = scene.world
         if not _own_world(world) or world.users > 1:  # another scene keeps its background
@@ -386,8 +395,9 @@ def _light(ctx, v):
         tree.links.new(back.outputs[0], out.inputs["Surface"])
         scene.world = world
         scene.render.engine = "BLENDER_EEVEE"
-        scene.view_settings.view_transform = "Standard"
-        scene.view_settings.look = "None"
+        if VIEW not in scene:  # toon_color has chosen another
+            scene.view_settings.view_transform = "Standard"
+            scene.view_settings.look = "None"
         scene.eevee.use_raytracing = True  # metal shows its surroundings
     return Result(True, f"主光已就位：{sun.name}。转动或改色后画面自动跟随", {"light": sun.name})
 
@@ -451,7 +461,7 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
 
 def _apply(ctx, v):
     objects = _targets(ctx, v["objects"], SHAPES)
-    color = toon.linear(v["outline_color"]) if v["outline_color"] else None
+    color = _hex(v["outline_color"]) if v["outline_color"] else None
     _ensure_light(ctx)
     toon_nodes.core_group()
     height = _outline_width(ctx.scene, objects, 1000.0)
@@ -509,19 +519,153 @@ def _npr_objects(ctx, names, types=("MESH",)):
     return objects
 
 
-def _set_input(objects, name, value):
-    """Sets one input on these objects only: a material others show too is copied first."""
+def _own_materials(objects, wanted):
+    """The toon materials of these objects that wanted(core) picks. One others show too is copied first."""
     copies = {}
     for obj in objects:
         for slot in obj.material_slots:
             mat = slot.material
             core = npr_node(mat)
-            if core is None or abs(core.inputs[name].default_value - value) < 1e-6:
+            if core is None or mat in copies.values() or not wanted(core):
                 continue
             if mat not in copies:
                 copies[mat] = mat.copy() if _used_by_others(mat, objects) else mat
             slot.material = copies[mat]
-            npr_node(copies[mat]).inputs[name].default_value = value
+    return list(copies.values())
+
+
+def _set_input(objects, name, value):
+    for mat in _own_materials(objects, lambda c: abs(c.inputs[name].default_value - value) >= 1e-6):
+        npr_node(mat).inputs[name].default_value = value
+
+
+def _feed_map(mat, name, image):
+    """Feeds one of MAPS from a picture; None takes the picture away."""
+    tree, socket = mat.node_tree, npr_node(mat).inputs[name]
+    if image is None:
+        if socket.is_linked:
+            tree.links.remove(socket.links[0])
+        return
+    node = _image_node(socket)
+    if node is None:
+        node = tree.nodes.new("ShaderNodeTexImage")
+        if name == "Matcap":
+            place = tree.nodes.new("ShaderNodeGroup")
+            place.node_tree = toon_nodes.matcap_group()
+            normal = npr_node(mat).inputs["Normal"]
+            tree.links.new(normal.links[0].from_socket, place.inputs["Normal"])
+            tree.links.new(place.outputs["Vector"], node.inputs["Vector"])
+        elif name == "Face Map Flipped":
+            place = tree.nodes.new("ShaderNodeMapping")
+            place.inputs["Scale"].default_value[0] = -1.0
+            place.inputs["Location"].default_value[0] = 1.0
+            tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["UV"], place.inputs["Vector"])
+            tree.links.new(place.outputs["Vector"], node.inputs["Vector"])
+        tree.links.new(node.outputs["Color"], socket)
+    node.image = image
+
+
+def _maps(ctx, v):
+    wanted = [(k, v[k].strip()) for k in ("face_map", "matcap") if v[k].strip()]
+    if not wanted:
+        raise ValueError("请选一张脸部阴影图或反射图；写 none 为去掉")
+    pictures = {}
+    for kind, file in wanted:
+        path = Path(bpy.path.abspath(file)).expanduser()
+        if file != "none" and not path.is_file():
+            raise ValueError(f"找不到图片 {path}")
+        pictures[kind] = None if file == "none" else path
+    objects = _npr_objects(ctx, v["objects"], SHAPES)
+    if "face_map" in pictures:
+        faces = [o for o in objects if any(npr_node(m) and m[PART] == "face" for m in _materials(o))]
+        if not faces:
+            raise ValueError("选中的物体没有脸部材质，先用 lookdev.toon_apply 把部位设成 face")
+        if any(o.type == "MESH" and not o.data.uv_layers for o in faces):
+            raise ValueError("脸没有 UV，贴不上阴影图")
+    count = 0
+    for kind, path in pictures.items():
+        image = bpy.data.images.load(str(path), check_existing=True) if path else None
+        names, use = (("Matcap",), "Matcap Strength") if kind == "matcap" else (MAPS[1:], "Face Map Use")
+        if image and kind == "face_map":
+            image.colorspace_settings.name = "Non-Color"
+        for mat in _own_materials(objects, lambda c: True):
+            if kind == "face_map" and mat[PART] != "face":
+                continue
+            _upgrade(mat.node_tree, npr_node(mat))
+            for name in names:
+                _feed_map(mat, name, image)
+            npr_node(mat).inputs[use].default_value = v["strength"] if image else 0.0
+            count += 1
+    return Result(True, f"{count} 个材质的贴图已更新", {"materials": count})
+
+
+VIEWS = {"standard": "Standard", "aces1": "ACES 1.3", "aces2": "ACES 2.0"}
+SPACES = {"rec709": "Linear Rec.709", "acescg": "ACEScg"}
+SPACE_IDS = {"Linear Rec.709": "lin_rec709", "ACEScg": "acescg", "Linear Rec.2020": "lin_rec2020"}
+
+
+def _color(ctx, v):
+    scene = ctx.scene
+    space = SPACES.get(v["working"])
+    if space and bpy.data.colorspace.working_space != space:
+        bpy.ops.wm.set_working_color_space(working_space=space, convert_colors=True)
+    if v["view"] != "keep":
+        _save_scene(scene)
+        scene.view_settings.view_transform = VIEWS[v["view"]]
+        scene.view_settings.look = "None"
+        scene.view_settings.exposure = v["exposure"] if v["view"] != "standard" else 0.0
+        scene[VIEW] = True
+    if v["output"] == "aces":
+        image = scene.render.image_settings
+        image.media_type = "IMAGE"
+        image.file_format = "OPEN_EXR"
+        image.color_mode = "RGBA"
+        image.color_depth = "16"
+        image.color_management = "OVERRIDE"
+        image.linear_colorspace_settings.name = "ACES2065-1"
+    space, view = bpy.data.colorspace.working_space, scene.view_settings.view_transform
+    return Result(True, f"工作空间 {space}，画面显示 {view}", {"working": space, "view": view})
+
+
+def _to_rec709():
+    """Rows of the matrix from the scene's colour space to linear Rec.709."""
+    axes = [Color(c).from_scene_linear_to_rec709_linear() for c in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
+    return [[axis[row] for axis in axes] for row in range(3)]
+
+
+def _view_table(scene, folder):
+    """What the scene's view transform makes of colours evenly spread in ACEScct; red runs fastest."""
+    n = toon_code.SIZE
+    at = np.arange(n) / (n - 1)
+    ap1 = np.where(at > 0.155251141552511, 2.0 ** (at * 17.52 - 9.72), (at - 0.0729055) / 10.5402377)
+    blue, green, red = np.meshgrid(ap1, ap1, ap1, indexing="ij")
+    colors = np.stack([red, green, blue], axis=-1).reshape(-1, 3)
+    back = np.linalg.inv(np.array(toon_code.AP1) @ np.array(_to_rec709()))
+    pixels = np.ones((n**3, 4), np.float32)
+    pixels[:, :3] = colors @ back.T
+    table = bpy.data.images.new("view", n * n, n, float_buffer=True)
+    shot = bpy.data.scenes.new("view")
+    file = folder / "view.png"
+    read = None
+    try:
+        table.colorspace_settings.name = bpy.data.colorspace.working_space
+        table.pixels.foreach_set(pixels.ravel())
+        shot.display_settings.display_device = scene.display_settings.display_device
+        for name in ("view_transform", "look", "exposure", "gamma"):
+            setattr(shot.view_settings, name, getattr(scene.view_settings, name))
+        settings = shot.render.image_settings
+        settings.file_format, settings.color_mode, settings.color_depth = "PNG", "RGB", "16"
+        table.save_render(str(file), scene=shot)
+        read = bpy.data.images.load(str(file), check_existing=False)
+        read.colorspace_settings.name = "Non-Color"
+        out = np.empty(len(read.pixels), np.float32)
+        read.pixels.foreach_get(out)
+        return out.reshape(n**3, -1)[:, :3]
+    finally:
+        file.unlink(missing_ok=True)
+        for image in filter(None, (table, read)):
+            bpy.data.images.remove(image)
+        bpy.data.scenes.remove(shot)
 
 
 def _through(ctx, v):
@@ -652,6 +796,13 @@ def _export_material(mat, name, folder, images, lost):
         textures[socket] = _save_image(node.image, folder, images)
         if node.inputs["Vector"].is_linked and node.inputs["Vector"].links[0].from_node.type == "MAPPING":
             lost.append(f"{mat.name}：{socket} 贴图的缩放和位移")
+    for socket in MAPS:
+        if core.inputs[socket].is_linked:
+            node = _image_node(core.inputs[socket])
+            if node is None:
+                lost.append(f"{mat.name}：{socket}")
+            else:
+                textures[socket] = _save_image(node.image, folder, images)
     pbr = {}
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf:
@@ -720,22 +871,44 @@ def _export(ctx, v):
     back = next((n for n in world.node_tree.nodes if n.type == "BACKGROUND"), None) if world else None
     post = scene.compositing_node_group
     line = toon_lines.find(scene)
+    space = SPACE_IDS[bpy.data.colorspace.working_space]
+    to_rec709 = _to_rec709()
+    tone = np.linalg.inv(to_rec709).tolist()
     settings = {
         "format": "mrelay-toon",
         "version": 1,
-        "space": {"up": "Z", "front": "-Y", "handedness": "right", "unit": "m", "color": "lin_rec709"},
+        "space": {"up": "Z", "front": "-Y", "handedness": "right", "unit": "m", "color": space},
         "materials": "look.mtlx",
         "light": light,
         "background": list(back.inputs["Color"].default_value) if back else None,
+        "view": scene.view_settings.view_transform,
         "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
         "lines": json.loads(line[toon_lines.OWN]) if line else None,
         "procedural": {k: sockets for k, sockets in procedural.items() if sockets},
         "objects": listed,
     }
-    inside(folder / "look.mtlx", root).write_text(toon_mtlx.build(materials, light, assign), encoding="utf-8")
+    inside(folder / "look.mtlx", root).write_text(
+        toon_mtlx.build(materials, light, assign, space, tone), encoding="utf-8"
+    )
     inside(folder / "look.json", root).write_text(
         json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    table = _view_table(scene, folder)
+    glsl = toon_code.source("glsl", space, to_rec709, tone)
+    look = scene.view_settings
+    plain = (
+        (look.view_transform, look.look) == ("Standard", "None")
+        and (look.exposure, look.gamma) == (0.0, 1.0)
+        and scene.display_settings.display_device == "sRGB"
+    )
+    data = (np.clip(table, 0, 1) * 255 + 0.5).astype(np.uint8).tobytes()
+    for name, text in (
+        ("toon.glsl", glsl),
+        ("toon.ush", toon_code.source("hlsl", space, to_rec709, tone)),
+        ("view.cube", toon_code.cube(table, settings["view"])),
+        ("preview.html", toon_code.page(materials, light, settings["background"], glsl, data, plain)),
+    ):
+        inside(folder / name, root).write_text(text, encoding="utf-8")
     message = f"已导出 {len(materials)} 个材质到 {folder}"
     if split:
         message += (
@@ -782,6 +955,16 @@ def _load_textures(mat, textures, procedural, folder):
         tree.links.new(out, socket)
 
 
+def _load_maps(mat, textures, folder):
+    for name in MAPS:
+        image = None
+        if name in textures:
+            image = bpy.data.images.load(str(inside(folder / textures[name], folder)), check_existing=True)
+            if name != "Matcap":
+                image.colorspace_settings.name = "Non-Color"
+        _feed_map(mat, name, image)
+
+
 def _numbers(holder, name, count=1):
     value = holder[name]
     values = value if count > 1 else [value]
@@ -801,7 +984,7 @@ def _check_scene(settings):
     if lines:
         for name in ("width", "crease", "taper", "wobble", "overshoot", "hidden"):
             _numbers(lines, name)
-        toon.linear(lines["color"])
+        _hex(lines["color"])
         lines["objects"].split(",")
 
 
@@ -829,6 +1012,33 @@ def _check_surfaces(surfaces, folder):
                 raise ValueError(f"缺少贴图 {file}")
 
 
+def _match_space(settings, surfaces, todo):
+    """Turns the file's colours into those of this scene: the two may work in different spaces."""
+    made, here = settings["space"]["color"], SPACE_IDS[bpy.data.colorspace.working_space]
+    if made == here:
+        return
+    names = {v: k for k, v in SPACE_IDS.items()}
+    if made not in names:
+        raise ValueError(f"不认识的颜色空间 {made}")
+    turn = {"lin_rec709": np.eye(3), "acescg": np.linalg.inv(np.array(toon_code.AP1))}.get(made)
+    if turn is None:
+        raise ValueError(f"文件用的是 {names[made]}，请先把 Blender 的工作空间换成它再导入")
+
+    def moved(color):
+        rgb = Color(turn @ np.array(color[:3])).from_rec709_linear_to_scene_linear()
+        return (*rgb, *color[3:])
+
+    settings["light"]["light_color"] = moved(settings["light"]["light_color"])
+    if settings["background"]:
+        settings["background"] = moved(settings["background"])
+    for surface in surfaces.values():
+        for name in toon_mtlx.COLORS:
+            surface["values"][name] = moved(surface["values"][name])
+    for entry in todo.values():
+        if entry.get("outline"):
+            entry["outline"]["color"] = moved(entry["outline"]["color"])
+
+
 def _read_look(path, scene):
     """The settings, the surfaces and the objects to restore. Checks the file before the scene is touched."""
     try:
@@ -854,6 +1064,7 @@ def _read_look(path, scene):
                 missing.append(name)
             else:
                 todo[obj] = entry
+        _match_space(settings, surfaces, todo)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"look.json 不完整：{error}") from None
     if not todo:
@@ -886,6 +1097,7 @@ def _restore_material(current, slot, surface, procedural, folder):
         socket = core.inputs[name]
         socket.default_value = (*value, 1.0) if socket.type == "RGBA" else value
     _load_textures(mat, surface["textures"], procedural, folder)
+    _load_maps(mat, surface["textures"], folder)
     return mat
 
 
@@ -973,8 +1185,9 @@ def _remove(ctx, v):
             scene.render.engine = saved["engine"]
             scene.view_settings.view_transform = saved["view"]
             scene.view_settings.look = saved["look"]
+            scene.view_settings.exposure = saved.get("exposure", scene.view_settings.exposure)
             scene.eevee.use_raytracing = saved.get("mirrors", scene.eevee.use_raytracing)
-        for key in (SAVED, "mrelay_npr_world"):
+        for key in (SAVED, VIEW, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
         sun = scene.objects.get(SUN)
@@ -999,11 +1212,15 @@ def _balls(ctx, v):
         kind: set(getattr(bpy.data, kind)) for kind in ("objects", "meshes", "lights", "cameras", "worlds")
     }
     known["materials"] = set(bpy.data.materials)
+    shown, chosen_view = ctx.scene.view_settings, VIEW in ctx.scene
     scene = bpy.data.scenes.new("MRelay 材质球")
     try:
         with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
             here = bpy.context
             toon_balls.build(scene, chosen or toon_balls.presets())
+            if chosen_view:  # shown the way the picture will be
+                for name in ("view_transform", "look", "exposure"):
+                    setattr(scene.view_settings, name, getattr(shown, name))
             sun = bpy.data.objects.get(SUN)
             if sun and bpy.data.node_groups.get(toon_nodes.LIGHT):
                 scene.collection.objects.link(sun)  # the light the materials are tuned under
@@ -1196,10 +1413,66 @@ for _op in (
         run=_post,
     ),
     Operation(
+        id="lookdev.toon_maps",
+        label="贴脸部阴影图和反射图",
+        description="脸部阴影图（SDF）决定灯转到哪里时脸的哪一块变暗；反射图（MatCap）给金属和亮面统一的反光。"
+        "写 none 去掉",
+        params=(
+            OBJECTS,
+            Param(
+                "face_map",
+                "path",
+                "脸部阴影图：灰度，灯在 +X 侧（角色左侧）时用原图，另一侧左右翻转",
+                default="",
+            ),
+            Param("matcap", "path", "反射图：一张球面反光图，中灰为不变", default=""),
+            Param("strength", "float", "强度", default=1.0, min=0.0, max=1.0),
+        ),
+        run=_maps,
+    ),
+    Operation(
+        id="lookdev.toon_color",
+        label="设色彩管理",
+        description="切换画面显示（标准、ACES 1.3、ACES 2.0）、计算用的工作空间和 ACES 成片格式",
+        params=(
+            Param(
+                "view",
+                "enum",
+                "画面显示：standard 颜色和画的一样；aces1、aces2 为电影曲线；keep 不变",
+                default="aces2",
+                choices=("aces2", "aces1", "standard", "keep"),
+            ),
+            Param(
+                "exposure",
+                "float",
+                "选 ACES 时的显示曝光（档）；电影曲线会压暗画面，提 1 档左右接近原来的明暗",
+                default=1.0,
+                min=-10.0,
+                max=10.0,
+            ),
+            Param(
+                "working",
+                "enum",
+                "工作空间，整个文件共用，已有颜色一起换算；keep 不变",
+                default="keep",
+                choices=("keep", "acescg", "rec709"),
+            ),
+            Param(
+                "output",
+                "enum",
+                "成片格式：aces 为 ACES2065-1 的 16 位 EXR，交给调色；keep 不变",
+                default="keep",
+                choices=("keep", "aces"),
+            ),
+        ),
+        run=_color,
+    ),
+    Operation(
         id="lookdev.toon_export",
         label="导出 MaterialX",
         description="把卡通材质写成 MaterialX（look.mtlx，含 OpenPBR 备用版）和贴图，描边、透刘海、毛发、"
-        "主光、后处理写进 look.json，存到项目 lookdev 下",
+        "主光、后处理写进 look.json，"
+        "另有网页用的 toon.glsl、虚幻用的 toon.ush、画面显示表 view.cube 和预览网页，存到项目 lookdev 下",
         params=(Param("objects", "str", "物体名，逗号分隔；留空为全部卡通材质的物体", default=""),),
         run=_export,
         undo=False,
