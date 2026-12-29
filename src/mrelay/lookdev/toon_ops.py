@@ -298,39 +298,63 @@ def _at_corners(obj, index, pixels):
     return pixels[(at[:, 1] * (high - 1)).astype(int), (at[:, 0] * (wide - 1)).astype(int)]
 
 
-def _face_side(objects):
+def _face_picture(core):
+    """The picture behind Face Map and its channels, wired as _feed_map or _mean leave it; else None."""
+    socket = core.inputs["Face Map"]
+    source = socket.links[0].from_socket if socket.is_linked else None
+    if source is None:
+        return None
+    outs = [source]
+    if source.node.type == "MIX":
+        if not all(source.node.inputs[k].is_linked for k in (2, 3)):
+            return None
+        outs = [source.node.inputs[k].links[0].from_socket for k in (2, 3)]
+    pictures, channels = set(), ""
+    for out in outs:
+        node, name = out.node, out.name
+        if node.type == "SEPARATE_COLOR" and node.inputs[0].is_linked:
+            channels += {"Red": "r", "Green": "g", "Blue": "b"}[name]
+            node = node.inputs[0].links[0].from_node
+        else:
+            channels += "a" if name == "Alpha" else "r"
+        if node.type != "TEX_IMAGE" or not node.image or not len(node.image.pixels):
+            return None
+        pictures.add(node.image)
+    return (pictures.pop(), channels) if len(pictures) == 1 else None
+
+
+def _face_side(objects, mats):
     """Whether a face shadow picture was drawn for a light at the left or at the right of the face.
 
     Both are about. The half that stays lit longest is the one beside the light, so the brighter half tells.
+    Only mats are looked at. Meshes that lay the same picture on the same way round are taken as one face.
     """
     seen = {}
     for obj in objects:
+        if obj.type != "MESH" or not obj.data.uv_layers or not obj.data.polygons:
+            continue
         for index, mat in enumerate(_materials(obj)):
-            core = npr_node(mat)
-            if core is None or obj.type != "MESH" or not core.inputs["Face Map"].is_linked:
+            core = npr_node(mat) if mat in mats else None
+            found = _face_picture(core) if core else None
+            if found is None:
                 continue
-            source = core.inputs["Face Map"].links[0].from_node
-            channels = "r"
-            if source.type == "MIX":  # see _mean
-                outs = [source.inputs[k].links[0].from_socket.name for k in (2, 3)]
-                channels = "".join({"Red": "r", "Green": "g", "Blue": "b"}.get(name, "a") for name in outs)
-                source = source.inputs[2].links[0].from_node
-                source = source if source.type == "TEX_IMAGE" else source.inputs[0].links[0].from_node
-            if source.type != "TEX_IMAGE" or not source.image or not len(source.image.pixels):
-                continue
-            pixels = np.empty(len(source.image.pixels), np.float32)
-            source.image.pixels.foreach_get(pixels)
-            pixels = pixels.reshape(source.image.size[1], source.image.size[0], -1)
+            image, channels = found
+            pixels = np.empty(len(image.pixels), np.float32)
+            image.pixels.foreach_get(pixels)
+            pixels = pixels.reshape(image.size[1], image.size[0], -1)
             values = pixels[..., ["rgba".index(c) for c in channels]].mean(axis=2)
-            shown = _at_corners(obj, index, values)
+            run = np.broadcast_to(np.linspace(0.0, 1.0, 256), (2, 256))  # shows how far along the picture
             polygons = [p for p in obj.data.polygons if len(_materials(obj)) < 2 or p.material_index == index]
             across = np.array([p.center.x for p in polygons]) - core.inputs["Head Center"].default_value[0]
             weight = np.array([p.area for p in polygons]) * (np.array([p.normal.y for p in polygons]) < 0)
-            seen.setdefault((source.image, channels), []).append((core, shown, across, weight))
+            if not weight.any():
+                continue
+            shown, along = _at_corners(obj, index, values), _at_corners(obj, index, run)
+            middle = [np.average(v, weights=weight) for v in (along, across)]
+            way = np.sum((along - middle[0]) * (across - middle[1]) * weight) < 0
+            seen.setdefault((image, channels, bool(way)), []).append((core, shown, across, weight))
     for found in seen.values():
         shown, across, weight = (np.concatenate(column) for column in list(zip(*found, strict=True))[1:])
-        if not weight.any():
-            continue
         lean = np.sum((shown - np.average(shown, weights=weight)) * across * weight)
         for core, *_ in found:
             core.inputs["Face Map Mirrored"].default_value = float(lean < 0)
@@ -1203,14 +1227,16 @@ def _pack(ctx, v):
     if not any(fits.values()):
         raise ValueError("材质包里没有一项对得上这些材质，检查 match 和 part")
     left = sorted(m.name for m, entry in fits.items() if entry is None)
-    done = 0
+    done, faces = 0, set()
     for mat, entry in [(m, e) for m, e in fits.items() if e]:
         mine = _own_materials([o for o in objects if mat in _materials(o)], lambda c, m=mat: c == npr_node(m))
         for own in mine:
             _dress(own, entry)
             _bare_color(own)
+            if "face_map" in entry["maps"]:
+                faces.add(own)
             done += 1
-    _face_side(objects)
+    _face_side(objects, faces)
     message = f"{done} 个材质已换上材质包"
     if left:
         message += f"；包里没有对应项，没有改：{'、'.join(left[:8])}"
@@ -1658,7 +1684,7 @@ def _maps(ctx, v):
             raise ValueError("选中的物体没有脸部材质，先用 lookdev.toon_apply 把部位设成 face")
         if any(o.type == "MESH" and not o.data.uv_layers for o in faces):
             raise ValueError("脸没有 UV，贴不上阴影图")
-    count = 0
+    count, changed = 0, set()
     for kind, path in pictures.items():
         image = bpy.data.images.load(str(path), check_existing=True) if path else None
         names, use = (("Matcap",), "Matcap Strength") if kind == "matcap" else (MAPS[1:], "Face Map Use")
@@ -1671,8 +1697,10 @@ def _maps(ctx, v):
             for name in names:
                 _feed_map(mat, name, image)
             npr_node(mat).inputs[use].default_value = v["strength"] if image else 0.0
+            if kind == "face_map":
+                changed.add(mat)
             count += 1
-    _face_side(objects)
+    _face_side(objects, changed)
     return Result(True, f"{count} 个材质的贴图已更新", {"materials": count})
 
 
@@ -1831,13 +1859,18 @@ def _post(ctx, v):
             current.use_fake_user = True
             scene["mrelay_npr_compositor"] = current
     scene.compositing_node_group = toon_nodes.post_group(
-        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0)
+        v["bloom"], v["exposure"], v["saturation"], v["vignette"], v.get("tone", 0.0), v.get("film")
     )
     scene.compositing_node_group["mrelay_values"] = json.dumps(v)  # read back by the export
     if _is_post(current) and not current.users:
         bpy.data.node_groups.remove(current)
     scene.render.use_compositing = True
     return Result(True, "整帧后处理已接上：泛光、曝光、影调、饱和度、暗角")
+
+
+def _plain_post(values):
+    """What another scene can use. The film look is measured for one camera: run toon_film there again."""
+    return {name: value for name, value in values.items() if name != "film"}
 
 
 def _modifier_values(obj, name):
@@ -2078,7 +2111,7 @@ def _export(ctx, v):
         "light": light,
         "background": list(back.inputs["Color"].default_value) if back else None,
         "view": scene.view_settings.view_transform,
-        "post": json.loads(post["mrelay_values"]) if _is_post(post) else None,
+        "post": _plain_post(json.loads(post["mrelay_values"])) if _is_post(post) else None,
         "lines": json.loads(line[toon_lines.OWN]) if line else None,
         "extra": {m["name"]: m["extra"] for m in materials},
         "ramps": {m["name"]: m["ramps"] for m in materials if m["ramps"]},
@@ -2425,7 +2458,7 @@ def _import(ctx, v):
         _restore_extras(ctx.scene, obj, entry, todo)
     _follow_head(ctx, todo)
     if settings["post"]:
-        _post(ctx, settings["post"])
+        _post(ctx, _plain_post(settings["post"]))
     else:
         _drop_post(ctx.scene)
     lines = settings.get("lines")

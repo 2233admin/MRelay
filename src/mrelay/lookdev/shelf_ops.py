@@ -14,7 +14,7 @@ from mathutils import Color, Matrix, Vector
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..project import library
 from ..project import ops as project_ops
-from . import shelf, toon, toon_balls, toon_nodes, toon_ops
+from . import film_ops, shelf, toon, toon_balls, toon_nodes, toon_ops
 
 PICTURE = 256
 EYE = ("Clear", "Eye Shade", "Eye Glow")  # what toon.eye_layer tells by name
@@ -146,6 +146,7 @@ def _bare_copy(mat, extra):
     copy.asset_clear()
     copy.use_fake_user = False
     toon_ops._upgrade(copy.node_tree, toon_ops.npr_node(copy))
+    film_ops.plain(copy)
     if toon_ops.SOURCE in copy:
         del copy[toon_ops.SOURCE]
     core = toon_ops.npr_node(copy).inputs
@@ -337,7 +338,7 @@ def _store_lights(ctx, v, base):
         "subject": subject,
         "view": {k: getattr(look, k) for k in ("view_transform", "look", "exposure")},
         "chosen_view": toon_ops.VIEW in scene,
-        "post": json.loads(post["mrelay_values"]) if toon_ops._is_post(post) else None,
+        "post": toon_ops._plain_post(json.loads(post["mrelay_values"])) if toon_ops._is_post(post) else None,
     }
     copies = [_lamp_copy(o) for o in lamps]
     try:
@@ -424,6 +425,7 @@ def _wear(mat, look):
     """Gives a toon material the look of another and leaves it its own pictures."""
     tree, core, model = mat.node_tree, toon_ops.npr_node(mat), toon_ops.npr_node(look)
     skipped = []
+    film_ops.plain(mat)
     for given in model.inputs:
         name = given.name
         if name in toon.RAMP_SOCKETS:
@@ -576,7 +578,7 @@ def _take_materials(ctx, v, paths):
     dressed = list(dict.fromkeys(p[0] for p in plan))
     toon_ops._follow_head(ctx, dressed)
     toon_ops._set_eye_level(objects)
-    toon_ops._face_side(dressed)
+    toon_ops._face_side(dressed, set(made.values()))
     message = f"{len(plan)} 个材质槽已用上：{'、'.join(p.stem for p in looks)}"
     kept = sum(r["textures"] == "own" for rows in report.values() for r in rows)
     if kept:

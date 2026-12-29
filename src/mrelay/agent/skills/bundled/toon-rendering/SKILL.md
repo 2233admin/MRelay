@@ -28,10 +28,17 @@ metadata:
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
 7. `lookdev.toon_maps`：有脸部阴影图（SDF）或反射图（MatCap）时贴上。脸部阴影图是一张灰度图，灯在 +X 侧时用原图，另一侧自动左右翻转；脸要有 UV，左右对称展开。
 8. `lookdev.toon_metal`：一张贴图里又有布又有金时，从贴图上取金属的颜色填 `color`，接近的地方按金属渲染。皮肤也变亮了就减小 `range`，或者只选衣服。`pbr` 的金属底子暗，每盏灯各有一道反光，反光多锐利看材质节点上的 `Roughness`，强弱调 `Metal Shine`。
+   - `lookdev.toon_film`：场景、道具、空镜要动画电影的画面时用这一个就够，先摆好相机再调用。没换过材质的物体会自动换上；`mood` 选 `sunset`（夕照）、`spring`（逆光）、`dream`（彩光）。它压深阴影、给投影加一条过渡色、给凸边加亮线、接缝加压线、表面加手绘色块和窗光倒影。光束、星芒、漏光、光点、远处的空气、分色、柔光这些叠加层默认关，先把物体本身看准，再开 `overlay=true`，或者只写要的那一项，例如 `beams=0.5`。光滑的塑料把 `wear` 写 0，石头和铸铁写高；雨后的地面和铸铁写 `wet`，会有映着天空的水洼；`sink` 让近处地面沉进冷色；这几项是整幅画面的，按物体分开要靠各自的材质；花瓣、树叶、窗帘写进 `thin` 才会透光。有自己的主光就写 `light=false`。`mood=remove` 全部拿掉。改了相机角度或分辨率要重新运行。
+   - 用户给了一张参考图、要照着做时，按这个顺序，不要凭印象搭：
+     1. `lookdev.picture_camera`：在图上量一个方盒子的 6、7 个角，或一个圆的一圈边，反推相机和物体的长宽高比例。用圆时 `across` 必填。`off` 是最远的点差几个像素，大于 5 先重新量点。
+     2. `lookdev.picture_flatten`：把图上的一个平面摊成正上方看的样子，照着描轮廓、摆位置。石板、砖、花纹要逐块描，不要随机生成。在参考图上量好的点写进 `points`，返回的 `places` 就是建模用的 X、Y。
+     3. 建模，用 `toon_film` 上画面，出一张图。
+     4. `lookdev.picture_compare`：返回按严重程度排好的 `problems`，每条带位置和两边的数字，另存一张并排图。先改“轮廓只对上”，再改颜色，最后改光斑大小、亮线和斑驳。改一处，渲一次，比一次。
+     参考图上叠了漏光或字幕时，把那块写进 `ignore`（矩形，或一张白色表示不比的 .png），别照着它调材质。
    - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
-   - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，例如 `kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
+   - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，要同时写 `objects`，例如 `objects=外套`、`kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`objects=外套`、`into=Base Color`、`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod(图, uv, 层级)` 要改成 `texture(图, uv)`，层级参数一起去掉，由 Blender 自己选。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
    - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子保留；但同一处若既被脸自己挡住、又被头发挡住，EEVEE 分不开，会一起变淡，Cycles 能分开。眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。
    - `lookdev.toon_light_group`：某盏灯只想照头发或衣服时用，`objects=all` 恢复成照所有物体。
@@ -47,7 +54,7 @@ metadata:
 ## 哪里不对调哪里
 在材质的“MRelay NPR”节点上改：
 - 阴影太多或太少：`Threshold`；边太硬：`Softness`；阴影颜色：`Shade Tint`。用了色带时 `Threshold` 也一样移动交界。
-- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。
+- 暗部太黑或太灰：`Shade Gain` 是暗部亮度的倍数；`Sky Shade` 让暗部上亮下暗，衣服和头发更有体积，脸上不要开；`Shade Light` 是暗部天光的颜色。背光时衣服整片发蓝发闷：调高 `Shade Form`，朝镜头的面保留固有色，转开的面才用阴影色；`pbr` 的布料默认 0.6，其他部位和 `cel` 是 0。
 - 脸上有脏阴影：`Round` 调高；只是不要鼻梁投影：`Self Shadow` 调低；连刘海的投影也不要：`Cast Shadow` 调低。
 - 天使环：`Hair Ring` 是强弱，`Ring Width` 是宽窄。
 - 顺着发丝的双层高光：`Strand Shine` 是强弱，`Strand Width` 是宽窄；`Shine Shift`、`Second Shift` 是两道的上下位置，`Shine Color`、`Second Color` 是颜色，`Shine Fade` 让高光到头的侧面淡掉。
@@ -135,7 +142,7 @@ metadata:
 ## 边界
 - EEVEE 才有完整的卡通明暗。Cycles 只算主光；补光、分组灯和近处阴影不起作用。
 - 每盏灯各有自己的明暗分界、投影和高光。主光决定亮部颜色，其他灯主要照亮暗部，用 `Fill` 调强弱，0 为不受影响。
-- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：头发 0.6，布料 0.7，脸和皮肤 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
+- 受光面朝上更亮、朝下更暗，强弱是 `Sky Light`：`pbr` 的头发 0.6，布料 0.4，脸和皮肤 0；`cel` 全部是 0。布料上的扣子默认深底亮边，要亮就用 `lookdev.toon_metal_kind`。
 - 眉毛、睫毛、眼睛的背面不画；整片朝后的网格不受影响。脸部阴影图是照左边还是右边的灯画的，程序自己认。
 - 旧版做的卡通材质重跑一次 `toon_apply` 就换成新的着色。
 - `toon_lines` 只画网格，默认跳过眼睛和眉毛。

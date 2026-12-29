@@ -34,8 +34,8 @@ void main(vec3 base, vec3 raw, vec3 tint, float keep, vec3 table, float use, out
 BAND = (
     COMMON
     + """
-void main(sampler2D ramp, float use, float alpha, float at, float gate, float lit, vec3 lit_color,
-          vec3 shade, float gain, out vec3 color, out float reached)
+void main(sampler2D ramp, float use, float alpha, float at, float gate, float cast, float lit,
+          vec3 lit_color, vec3 shade, float gain, out vec3 color, out float reached)
 {
     vec4 band = texture(ramp, vec2(clamp(at, 0.002, 0.998), 0.5));
     reached = mix(lit, band.a * gate, use * alpha);
@@ -43,8 +43,43 @@ void main(sampler2D ramp, float use, float alpha, float at, float gate, float li
     float held = knee + 0.7 * (1.0 - exp(-max(after - knee, 0.0) / 0.7));
     lit_color *= mix(after, held, step(knee, after)) / max(before, 0.001);
     vec3 plain = mix(shade, lit_color, reached);
-    vec3 tinted = plain * mix(vec3(1.0), band.rgb, (most(band.rgb) - least(band.rgb)) * use);
+    // The hue belongs to the turn of the light. Where something stands in the way there is only the shade.
+    vec3 tinted = plain * mix(vec3(1.0), band.rgb, (most(band.rgb) - least(band.rgb)) * use * cast);
     color = tinted * clamp(light(plain) / max(light(tinted), 0.001), 0.0, 1.5);
+}
+"""
+)
+
+# Shade is not flat. A soft light goes along with the camera, a little to its side and at least 32 degrees up:
+# what it reaches keeps the colour of the cloth or skin, only what turns away from it takes the shade colour.
+# Without it a figure against the light is all shade colour. Angles as in Character Material Bridge.
+FORM = (
+    COMMON
+    + """
+void main(vec3 base, vec3 normal, vec3 view, sampler2D ramp, float alpha, float open,
+          out vec3 color, out float amount)
+{
+    vec3 flat_view = normalize(vec3(view.x, view.y, 0.0) + vec3(0.0, 0.00001, 0.0));
+    vec3 ahead = flat_view * 0.9848 + vec3(-flat_view.y, flat_view.x, 0.0) * 0.1736;
+    float up = max(view.z, 0.53);
+    vec3 toward = ahead * sqrt(max(1.0 - up * up, 0.0)) + vec3(0.0, 0.0, up);
+    float at = clamp(dot(normal, toward) * 0.5 + 0.5, 0.002, 0.998);
+    float drawn = texture(ramp, vec2(at, 0.5)).a;
+    amount = mix(smoothstep(0.5, 1.0, at), drawn, alpha) * open;
+    color = rich(base, 1.2);
+}
+"""
+)
+
+# Shade in a film frame belongs to the shot and not only to the thing: it takes the colour of the air around.
+WASH = (
+    COMMON
+    + """
+vec3 main(vec3 shade, vec3 air, vec3 bounce, vec3 normal, float wash)
+{
+    // What looks up takes the sky, what looks sideways or down takes the light that comes off the ground.
+    air = mix(bounce, air, smoothstep(-0.35, 0.85, normal.z));
+    return mix(shade * air, air * (0.05 + 0.75 * light(shade)), wash);
 }
 """
 )

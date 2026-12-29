@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import shelf, shelf_ops, toon_nodes, toon_ops
+from mrelay.lookdev import film_ops, shelf, shelf_ops, toon_nodes, toon_ops
 from mrelay.project import catalogs
 
 
@@ -426,3 +426,33 @@ def test_the_next_set_of_lights_leaves_nothing_of_the_one_before(no_preview, bas
     if own_sun:
         now = bpy.data.objects[toon_ops.SUN].matrix_basis
         assert np.allclose(now, stood, atol=1e-4)
+
+
+def test_a_film_look_made_for_one_camera_is_not_stored(no_preview, base):
+    _lit_scene()
+    camera = bpy.data.objects.new("机位", bpy.data.cameras.new("机位"))
+    camera.location, camera.rotation_euler = (0, -8, 0), (np.pi / 2, 0, 0)
+    bpy.context.scene.collection.objects.link(camera)
+    bpy.context.scene.camera = camera
+    mat = bpy.data.objects["Coat"].material_slots[0].material
+
+    def values():
+        core = toon_ops.npr_node(mat)
+        return {n: np.array(core.inputs[n].default_value).tolist() for n in film_ops.VALUES}
+
+    first = values()
+    _run("lookdev.toon_film", mood="sunset")
+    filmed = values()
+    assert filmed != first
+    _run("lookdev.toon_store", objects="Coat", name="外套")
+    _run("lookdev.toon_store", kind="lights", name="傍晚")
+    assert values() == filmed  # the scene itself keeps its film look
+    _empty()
+    _ball("Coat")
+    _run("lookdev.toon_take", asset="外套", objects="Coat")
+    mat = bpy.data.objects["Coat"].material_slots[0].material
+    assert film_ops.KEPT not in mat
+    assert all(np.allclose(value, first[name], atol=1e-5) for name, value in values().items())
+    _run("lookdev.toon_take", asset="傍晚")
+    post = bpy.context.scene.compositing_node_group
+    assert toon_ops._is_post(post) and not json.loads(post["mrelay_values"]).get("film")

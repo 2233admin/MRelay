@@ -7,6 +7,7 @@ import bpy
 import numpy as np
 import pytest
 
+from mrelay.core.ops import REGISTRY
 from mrelay.lookdev import shader_nodes, toon_nodes, toon_ops, toon_tools
 from test_toon import _ball, _camera, _render, _run
 
@@ -39,7 +40,8 @@ def _worked(file, entry, out="dist", **given):
     ready = {name: (0.0,) * size if size > 1 else 0.0 for name, size in names.items()}
     ready |= {"size": 1.0} if "size" in names else {}
     given = {out: 0.0, **ready, "invert": -1.0, **given}
-    return shader_nodes.draw(t, program, entry, **{k: v for k, v in given.items() if k in (*names, out)})[out]
+    known = {p.name for p in program.entry(entry).params}
+    return shader_nodes.draw(t, program, entry, **{k: v for k, v in given.items() if k in known})[out]
 
 
 QUAD = [(-0.5, -0.5, 0.0), (0.5, -0.5, 0.0), (0.5, 0.5, 0.0), (-0.5, 0.5, 0.0)]
@@ -57,6 +59,19 @@ QUAD = [(-0.5, -0.5, 0.0), (0.5, -0.5, 0.0), (0.5, 0.5, 0.0), (-0.5, 0.5, 0.0)]
         ("3d_box", {"co": (0.0, 0.0, 0.1), "v1": 2.0, "v2": 2.0, "v3": 1.0}, -0.4),
         ("3d_torus", {"co": (2.0, 0.0, 0.0), "radius": 1.0, "v1": 0.25}, 0.75),
         ("3d_plane", {"co": (1.0, 2.0, 3.0), "p1": (0.0, 0.0, 5.0)}, 3.0),
+        *(
+            (
+                "2d_bezier",
+                {"co": co, "p1": (-1.0, 0.0, 0.0), "p2": control, "p3": (1.0, 0.0, 0.0)},
+                far,
+            )
+            for co, control, far in (
+                ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.0),  # Point B lies on the curve
+                ((0.0, 0.5, 0.0), (0.0, 1.0, 0.0), 0.0),
+                ((0.0, 0.2, 0.0), (0.0, 0.0, 0.0), 0.2),  # a straight one
+            )
+        ),
+        ("2d_ellipse", {"co": (0.75, 0.0, 0.0), "v1": 2.0, "v2": 0.0}, 0.0),
         *(
             (
                 "2d_quad",
@@ -88,6 +103,58 @@ def test_shapes_combine(enabled, mode, given, want):
     a, b = (0.5, 0.2) if mode != "diff" else (0.2, 0.5)
     got = _worked("combine", f"node_sdf_op_{mode}", a=a, b=b, n=1.0, **given)
     assert got == pytest.approx(want, abs=1e-3)
+
+
+def test_moves_leave_the_place_alone_at_rest(enabled):
+    p = (0.2, 0.3, 0.4)
+    still = _worked("move", "node_sdf_vector_op_radial_shear", out="vout", p=p, pos=(0.0, 0.0, 0.0), d=0.0)
+    assert tuple(still) == pytest.approx(p, abs=1e-6)
+    for cell in range(12):  # flipped, never turned: across stays across
+        x, y, _ = _worked(
+            "move", "node_sdf_vector_op_random_uv_flip", out="vout", p=p, p2=(cell, 0.0, 0.0), pos=p, d=0.0
+        )
+        assert min(abs(x - 0.2), abs(x - 0.8)) < 1e-5 and min(abs(y - 0.3), abs(y - 0.7)) < 1e-5
+
+
+def test_hexagons_lie_either_way(enabled):
+    flat, tall = (toon_tools.tool_group("hexagon", "hex", axis=axis) for axis in ("xyz", "yxz"))
+    assert flat != tall and toon_tools.tool_group("hexagon", "hex", axis="yzx") == tall
+
+
+def test_a_wrong_output_leaves_nothing_behind(enabled):
+    before = set(bpy.data.node_groups)
+    given = {"kind": "shape", "mode": "circle", "output": "typo"}
+    result = REGISTRY.invoke("lookdev.toon_tool", given, bpy.context, actor="human")
+    assert not result.ok and "typo" in result.message and set(bpy.data.node_groups) == before
+    kept = toon_tools.tool_group("shape", "circle")
+    assert not REGISTRY.invoke("lookdev.toon_tool", given, bpy.context, actor="human").ok
+    assert kept.name in bpy.data.node_groups
+
+
+def test_oklab_follows_the_working_space(enabled, tmp_path):
+    group = toon_tools.tool_group("ramp", "linear", stops=2)
+    mat = bpy.data.materials.new("ramp")
+    t = toon_nodes._Tree(mat.node_tree)
+    mat.node_tree.nodes.clear()
+    node = t.node("ShaderNodeGroup", node_tree=group)
+    shown = t.node("ShaderNodeEmission", {0: node.outputs[0]}).outputs[0]
+    t.node("ShaderNodeOutputMaterial", {0: shown})
+    bpy.ops.mesh.primitive_plane_add(size=4, rotation=(math.pi / 2, 0, 0))
+    bpy.context.object.data.materials.append(mat)
+    _camera()
+    bpy.ops.wm.set_working_color_space(working_space="ACEScg", convert_colors=True)
+    try:
+        ends = [toon_nodes.scene_color(c)[:3] for c in ((0.0, 0.0, 1.0), (1.0, 1.0, 1.0))]
+        for name, color in zip(("Color 1", "Color 2"), ends, strict=True):
+            node.inputs[name].default_value = (*color, 1.0)
+        for made in (group, toon_tools.tool_group("ramp", "linear", stops=2)):  # made before, asked for after
+            node.node_tree = made
+            for fac, want in ((0.0, ends[0]), (0.5, (0.281338, 0.361031, 0.986199)), (1.0, ends[1])):
+                node.inputs["Fac"].default_value = fac
+                pixel = _render(tmp_path / "a.exr", 8)[4, 4, :3]
+                assert np.allclose(pixel, want, atol=0.004), (fac, pixel)
+    finally:
+        bpy.ops.wm.set_working_color_space(working_space="Linear Rec.709", convert_colors=True)
 
 
 def test_colours_meet_in_oklab(enabled, tmp_path):
