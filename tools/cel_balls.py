@@ -19,16 +19,16 @@ import addon_utils
 NO_FILM = {"halation": 0.0, "soft": 0.0, "print": 0.0, "grain": 0.0, "weave": 0.0, "carbon": 0.0}
 BARE = NO_FILM | {"round": 0.0, "trace": 0.0, "drop": 0.0}
 LINES = {"pressure": "平", "outline": 2.0, "inner": 1.3, "hard": 1.3, "intersection": 1.5}
-# (cel_paint, cel_stand); None for the toon material that was there before.
+# (cel_paint, cel_stand, material_post if any); None for the toon material that was there before.
 PLAIN = {"trace_width": 0.0}
 CASES = {
     "原来的卡通材质": None,
     "只平涂": (PLAIN | {"simplify": 0.0}, BARE),
     "影子概括": (PLAIN | {"simplify": 0.18}, BARE),
     "加色线和投影": (PLAIN | {"simplify": 0.18}, NO_FILM),
-    "只有材质 80 年代电影": ({"simplify": 0.18}, None),
-    "只有材质 90 年代电视": ({"simplify": 0.18, "look": "90 年代电视"}, None),
-    "只有材质 吉卜力": ({"simplify": 0.18, "look": "吉卜力", "tones": 1}, None),
+    "后处理 80 年代电影": ({"simplify": 0.18}, None, "80 年代电影"),
+    "后处理 90 年代电视": ({"simplify": 0.18}, None, "90 年代电视"),
+    "后处理 吉卜力": ({"simplify": 0.18, "tones": 1}, None, "吉卜力"),
     "上胶片": ({"simplify": 0.18}, {}),
     "夕": ({"simplify": 0.18, "hour": "夕"}, {}),
     "夜": ({"simplify": 0.18, "hour": "夜"}, {}),
@@ -109,8 +109,10 @@ def balls(run, scene, out, width, wanted):
         if CASES[name] is None:
             shoot(scene, out, name)
             continue
-        paint, stand = CASES[name]
+        paint, stand, *finish = CASES[name]
         run("lookdev.cel_paint", objects=names, **paint)
+        for preset in finish:
+            run("lookdev.material_post", objects=names, preset=preset)
         if stand is not None:
             run("lookdev.cel_stand", **stand)
         shoot(scene, out, name)
