@@ -424,14 +424,16 @@ def _floor(t, i, s, color):
     return t.mix(s.is_metal, low, s.dull)
 
 
-def _traced(t, s, aim):
+def _traced(t, i, s, aim):
     """How much of the key light arrives, by rays through the real scene. For Cycles: it keeps no shadow map.
 
     The hull of the line and the copy of the eyes throw no shadow: a ray that meets one goes on.
     """
     start, dark = t.vec("ADD", s.place, t.vec("SCALE", s.normal, 0.0005)), 0.0
     going = 1.0  # a ray that met nothing has no place to go on from
-    for _ in range(4):
+    # What the object throws on itself fades by Self Shadow, and the ray goes on to look for others.
+    faint = t.math("SUBTRACT", 1.0, i["Self Shadow"])
+    for _ in range(6):
         ray = t.node("ShaderNodeRaycast", {"Position": start, "Direction": aim, "Length": 10000.0})
         for name in (HULL_ATTR, THROUGH_ATTR):
             ray.sample_attribute_items.new("FLOAT", name)
@@ -439,8 +441,9 @@ def _traced(t, s, aim):
         ghost = t.math("MAXIMUM", ray.outputs[HULL_ATTR], ray.outputs[THROUGH_ATTR])
         hit = t.math("MULTIPLY", ray.outputs["Is Hit"], going)
         ghost = t.math("GREATER_THAN", ghost, 0.5)
-        dark = t.math("MAXIMUM", dark, t.math("MULTIPLY", hit, t.math("SUBTRACT", 1.0, ghost)))
-        going = t.math("MULTIPLY", hit, ghost)
+        light = t.math("MAXIMUM", ghost, t.math("MULTIPLY", ray.outputs["Self Hit"], faint))
+        dark = t.math("MAXIMUM", dark, t.math("MULTIPLY", hit, t.math("SUBTRACT", 1.0, light)))
+        going = t.math("MULTIPLY", hit, t.math("GREATER_THAN", light, 0.0))
         start = t.vec("ADD", ray.outputs["Hit Position"], t.vec("SCALE", aim, 0.0005))
     return t.math("SUBTRACT", 1.0, dark)
 
@@ -499,24 +502,27 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
         t.put(pick.inputs[k], v)
     half = t.math("ADD", pick.outputs[0], s.wobble)
     if key:
-        reached = _traced(t, s, aim)
+        reached = _traced(t, i, s, aim)
     else:
         reached = t.node("ShaderNodeRGBToBW", {0: t.node("ShaderNodeShadowRaycast").outputs[0]}).outputs[0]
     # The blur round its own shadow would stay behind as a faint line: ask for more of the light to be gone.
     slack = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, i["Self Shadow"]), 0.3)
     blocked = t.step(reached, t.math("SUBTRACT", 0.35, slack), t.math("SUBTRACT", 0.65, slack))
     blocked = t.math("SUBTRACT", 1.0, blocked)
-    # What the object throws on itself, told apart from what others throw on it.
-    own = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": 1000.0}, only_local=True)
-    own = t.math("MULTIPLY", own.outputs["Is Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
-    blocked = t.math("MULTIPLY", blocked, t.math("SUBTRACT", 1.0, own))
+    if key:
+        blocked = t.math("SUBTRACT", 1.0, reached)  # the rays know whose shadow it is
+    else:
+        # What the object throws on itself, told apart from what others throw on it. The shadow map does not
+        # say who threw it: where both do, both fade.
+        own = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": 1000.0}, only_local=True)
+        own = t.math("MULTIPLY", own.outputs["Is Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
+        blocked = t.math("MULTIPLY", blocked, t.math("SUBTRACT", 1.0, own))
     # Lids, bangs and collars lie so close that the shadow map loses them: look for those directly.
     near = t.node("ShaderNodeRaycast", {"Direction": toward, "Length": i["Near Shadow Length"]})
     own = t.math("MULTIPLY", near.outputs["Self Hit"], t.math("SUBTRACT", 1.0, i["Self Shadow"]))
     near = t.math("MULTIPLY", near.outputs["Is Hit"], t.math("SUBTRACT", 1.0, own))
     blocked = t.math("MAXIMUM", blocked, t.math("MULTIPLY", near, i["Near Shadow"]))
     cast = t.math("SUBTRACT", 1.0, t.math("MULTIPLY", i["Cast Shadow"], blocked))
-    cast = t.math("MULTIPLY", cast, mine)
 
     low = t.math("SUBTRACT", i["Threshold"], i["Softness"])
     high = t.math("ADD", i["Threshold"], i["Softness"])
@@ -609,6 +615,7 @@ def _each_light(t, i, s, aim, floor, keep, key=None):
     glint = t.vec("SCALE", lamp["Color"], glint)
     glint = t.vec("ADD", glint, t.vec("MULTIPLY", strands, lamp["Color"]))
     glint = t.vec("SCALE", t.vec("ADD", glint, spot), arrives)
+    keep = t.math("MULTIPLY", keep, mine)  # a lamp kept for others adds nothing at all here
     if key:
         return t.node(
             "ShaderNodeEmission", {"Color": t.vec("SCALE", t.vec("ADD", color, shine), keep)}

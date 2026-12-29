@@ -202,6 +202,11 @@ def _shot(mat, folder):
         ("float f(sampler2D x) {\n return textureLod(x, vec2(0.0), 4.0).r; }", 2, "层级"),
         ("float f(sampler2D x) {\n return textureLod(x, vec2(0.0), 0.0).r; }", 2, "层级"),
         ("float f(float x) {\n return vec3(x)[true]; }", 2, "下标"),
+        (
+            "".join(f"#define N{k} N{k + 1}\n" for k in range(400)) + "float f(float x) { return N0; }",
+            401,
+            "套得太深",
+        ),
         ("float f(float x) {\n vec3 a = vec3(x);\n a[true] = 9.0; return a.x; }", 3, "下标"),
     ],
 )
@@ -211,6 +216,34 @@ def test_mistakes_name_their_line(enabled, code, line, says):
     x = shader_nodes.picture(None) if "sampler2D" in code else x
     with pytest.raises(shader_lang.ShaderError, match=f"第 {line} 行.*{says}"):
         shader_nodes.draw(t, code, x=x)
+
+
+@pytest.mark.parametrize(
+    "code, result",
+    [
+        ("float f() { return (true ? 1 : 2.0) / 2; }", 0.5),
+        ("float f() { return (false ? vec2(1.0).x : 1) / 2; }", 0.5),
+        ("float f() { return (true ? 1 : 2) / 2; }", 0.0),
+        ("float g(out float s) { s = 9.0; return 1.0; }\nfloat f() { float s = 0.0;\n"
+         "float r = (true ? 1 : g(s)) / 2; return r + s; }", 0.5),
+        ("float f() { return (true ? 1 : max(2, 3)) / 2 + (true ? 1 : -sin(1.0)) / 4; }", 0.25),
+    ],
+)  # fmt: skip
+def test_a_choice_has_the_kind_of_both_sides(enabled, code, result):
+    t = toon_nodes._Tree(bpy.data.node_groups.new("shader", "ShaderNodeTree"))
+    out = shader_nodes.draw(t, code, entry="f")["Result"]
+    assert (out.default_value if hasattr(out, "default_value") else out) == pytest.approx(result)
+
+
+def test_pictures_count_as_nodes(enabled, monkeypatch):
+    monkeypatch.setattr(shader_nodes, "_NODES", 50)
+    tree = bpy.data.node_groups.new("shader", "ShaderNodeTree")
+    code = """float f(sampler2D x) {
+        for (int i = 0; i < 100; i++) texture(x, vec2(0.5));
+        return 1.0; }"""
+    with pytest.raises(shader_lang.ShaderError, match=r"第 2 行.*节点太多"):
+        shader_nodes.draw(toon_nodes._Tree(tree), code, x=shader_nodes.picture(None))
+    assert len(tree.nodes) == 50
 
 
 def _run(**params):

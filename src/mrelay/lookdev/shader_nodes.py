@@ -69,6 +69,14 @@ _SAMPLE = ("texture", "texture2D", "tex2D", "textureLod", "tex2Dlod")
 _LETTERS = {c: i for letters in ("xyzw", "rgba", "stpq") for i, c in enumerate(letters)}
 
 
+_WHOLE_CALLS = ("min", "max", "abs", "sign", "clamp")  # whole numbers in, whole numbers out
+
+
+def _common(a, b):
+    """The kind two kinds meet in."""
+    return a if a == b else "float" if "float" in (a, b) else "int"
+
+
 class Value:
     """One to four numbers, each a constant or a socket; `whole` is a socket that carries the first three.
 
@@ -87,16 +95,23 @@ class _Builder:
         self.t, self.program = t, program
         self.made = {}
         self.scopes = [{}]
-        self.depth = self.work = 0
+        self.depth = self.work = self.count = self.line = 0
 
     # Numbers and nodes
+
+    def new(self, kind, inputs=(), **attrs):
+        """Every node of the shader comes from here, so none escapes the limit."""
+        if self.count >= _NODES:
+            raise ShaderError(self.line, "要的节点太多，请减少循环次数")
+        self.count += 1
+        return self.t.node(kind, inputs, **attrs)
 
     def node(self, kind, args, out=0, **attrs):
         """One node for equal calls."""
         key = (kind, out, *sorted(attrs.items()))
         key += tuple((k, a if isinstance(a, (float, tuple)) else a.as_pointer()) for k, a in args)
         if key not in self.made:
-            self.made[key] = self.t.node(kind, args, **attrs).outputs[out]
+            self.made[key] = self.new(kind, args, **attrs).outputs[out]
         return self.made[key]
 
     def parts(self, v):
@@ -166,7 +181,7 @@ class _Builder:
         """yes where test is 1, no where it is 0."""
         if yes is no:
             return yes
-        kind = yes.kind if yes.kind == no.kind else "float" if "float" in (yes.kind, no.kind) else "int"
+        kind = _common(yes.kind, no.kind)
         if isinstance(test, float):
             return self.turn(yes if test else no, kind)
         if yes.size != no.size:
@@ -200,7 +215,7 @@ class _Builder:
             if len(flat) != size:
                 raise ShaderError(line, f"{name} 要 {size} 个分量，给了 {len(flat)} 个")
             return Value(size, flat, kind=kind)
-        if name not in ("min", "max", "abs", "sign", "clamp"):  # the others work on fractions
+        if name not in _WHOLE_CALLS:  # the others work on fractions
             args = [a if callable(a) else self.turn(a, "float") for a in args]
         if name == "atan" and len(args) == 2:
             name = "atan2"
@@ -213,7 +228,7 @@ class _Builder:
                 raise ShaderError(line, "第一个参数应该是贴图")
             # Blender picks the level itself; only a bias of nothing changes nothing.
             if name.lower().endswith("lod"):
-                raise ShaderError(line, f"节点图里不能指定缩小层级，请把 {name} 改成 texture")
+                raise ShaderError(line, f"节点图里不能指定缩小层级，请把 {name} 改成 texture，并去掉层级参数")
             if any(not v.fixed() or v._parts[0] for v in args[2:]):
                 raise ShaderError(line, "节点图里不能偏移缩小层级，请去掉第三个参数")
             return args[0](self, args[1])
@@ -289,8 +304,8 @@ class _Builder:
 
     def spend(self, line):
         """Loops inside loops add up: one budget for the whole shader."""
-        self.work += 1
-        if self.work > _WORK or len(self.made) > _NODES:
+        self.work, self.line = self.work + 1, line
+        if self.work > _WORK:
             raise ShaderError(line, "要算的步数太多，请减少循环次数")
 
     def eval(self, e):
@@ -319,7 +334,10 @@ class _Builder:
                 if self.program.hlsl:
                     return self.pick(test, yes(), no())
                 if isinstance(test, float):
-                    return yes() if test else no()
+                    # The side not taken never runs, but its kind still counts: (true ? 1 : 2.0) is 1.0.
+                    other = self.kind_of(e[4] if test else e[3])
+                    value = yes() if test else no()
+                    return self.turn(value, _common(value.kind, other))
                 return self.pick(test, *self.either(test, yes, no, line))
             if kind == "part":
                 v = self.eval(e[2])
@@ -337,6 +355,30 @@ class _Builder:
             raise
         except (IndexError, TypeError, ValueError, AttributeError) as err:
             raise ShaderError(line, f"这个算式算不了：参数个数或类型不对（{err}）") from err
+
+    def kind_of(self, e):
+        """float, int or bool: what an expression gives, told without running it."""
+        kind = e[0]
+        if kind == "num":
+            return e[3]
+        if kind == "var":
+            return getattr(self.find(e[2], e[1])[1], "kind", "float")
+        if kind == "un":
+            return "bool" if e[2] == "!" else self.kind_of(e[3]) if e[2] == "+" else self.number_of(e[3])
+        if kind == "bin":
+            return self.number_of(e[3], e[4]) if e[2] in "+-*/%" else "bool"
+        if kind == "pick":
+            return _common(self.kind_of(e[3]), self.kind_of(e[4]))
+        if kind in ("part", "at"):
+            return self.kind_of(e[2])
+        if e[2] in self.program.functions:
+            return KINDS.get(self.program.functions[e[2]].type, "float")
+        if e[2] in KINDS:
+            return KINDS[e[2]]
+        return self.number_of(*e[3]) if e[2] in _WHOLE_CALLS else "float"
+
+    def number_of(self, *sides):
+        return "float" if "float" in map(self.kind_of, sides) else "int"
 
     def index(self, e, size, line):
         k = self.eval(e)
@@ -563,7 +605,7 @@ def picture(image, extension="EXTEND", interpolation="Linear"):
     """A sampler that reads one image. "Closest" reads exact texels and never a shrunk copy."""
 
     def read(b, uv):
-        node = b.t.node("ShaderNodeTexImage", {"Vector": b.three(uv)}, extension=extension)
+        node = b.new("ShaderNodeTexImage", {"Vector": b.three(uv)}, extension=extension)
         node.image, node.interpolation = image, interpolation
         return Value(4, whole=node.outputs["Color"], last=node.outputs["Alpha"])
 
@@ -574,7 +616,7 @@ def ramp(closure):
     """A sampler handed in from outside the group: whatever takes a place and gives a colour."""
 
     def read(b, uv):
-        node = b.t.node("NodeEvaluateClosure")
+        node = b.new("NodeEvaluateClosure")
         node.input_items.new("VECTOR", "Vector")
         node.output_items.new("RGBA", "Color")
         node.output_items.new("FLOAT", "Alpha")
