@@ -71,6 +71,19 @@ void main(vec3 base, vec3 normal, vec3 view, sampler2D ramp, float alpha, float 
 """
 )
 
+# Shade in a film frame belongs to the shot and not only to the thing: it takes the colour of the air around.
+WASH = (
+    COMMON
+    + """
+vec3 main(vec3 shade, vec3 air, vec3 bounce, vec3 normal, float wash)
+{
+    // What looks up takes the sky, what looks sideways or down takes the light that comes off the ground.
+    air = mix(bounce, air, smoothstep(-0.35, 0.85, normal.z));
+    return mix(shade * air, air * (0.05 + 0.75 * light(shade)), wash);
+}
+"""
+)
+
 # A painted face: a point falls into shade once the light has gone further round than its grey says. Soft
 # while the light stands at the side, and brighter all over while it stands in front.
 FACE = """
