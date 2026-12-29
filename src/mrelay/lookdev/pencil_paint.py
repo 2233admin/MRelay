@@ -181,12 +181,18 @@ def _node(tree):
     return next((n for n in tree.nodes if n.type == "GROUP" and n.get(NAME)), None) if tree else None
 
 
-def _untouched(tree, paper):
-    """The compositing `lay` made, with nothing added to it since."""
-    kinds = sorted(n.type for n in tree.nodes if n != paper)
-    if not tree.get(NAME) or kinds != ["GROUP_OUTPUT", "R_LAYERS"] or len(tree.links) != 2:
+def _untouched(scene, tree, paper):
+    """The compositing `lay` made: the picture goes through the paper to the output, and that is all."""
+    others = {n.type: n for n in tree.nodes if n != paper}
+    if not tree.get(NAME) or len(tree.nodes) != 3 or set(others) != {"R_LAYERS", "GROUP_OUTPUT"}:
         return False
-    return [link.from_node.type for link in paper.inputs[0].links] == ["R_LAYERS"]
+    layers = others["R_LAYERS"]
+    if layers.scene != scene or layers.layer != scene.view_layers[0].name:
+        return False
+    if any(n.mute for n in tree.nodes) or any(link.is_muted for link in tree.links):
+        return False
+    made = {(layers.outputs["Image"], paper.inputs[0]), (paper.outputs[0], others["GROUP_OUTPUT"].inputs[0])}
+    return {(link.from_socket, link.to_socket) for link in tree.links} == made
 
 
 def remove(scene):
@@ -196,7 +202,7 @@ def remove(scene):
     if node is None:
         return False
     inner = node.node_tree
-    if _untouched(tree, node):  # there was no compositing before
+    if _untouched(scene, tree, node):  # there was no compositing before
         scene.compositing_node_group = None
         if not tree.users:
             bpy.data.node_groups.remove(tree)

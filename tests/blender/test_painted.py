@@ -140,6 +140,22 @@ def test_far_flowers_are_paint_on_the_ground(enabled, tmp_path):
     assert right[0] > 1.5 * right[1] and left[1] > left[0]
 
 
+def test_no_flowers_means_none_on_the_ground_either(enabled, tmp_path):
+    ground = _stage()
+    ground.scale = (4, 4, 1)
+    bpy.context.scene.camera.location.z = 80
+    bloom = ground.data.attributes.new(painted.BLOOM, "FLOAT_COLOR", "POINT")
+    seen = []
+    for name, color in (("red", (1.0, 0.0, 0.0, 0.0)), ("blue", (0.0, 0.0, 1.0, 0.0))):
+        for spot in bloom.data:
+            spot.color = color
+        _run("lookdev.painted_surface", objects="Ground", clouds=0.0, far=5.0)
+        bloom = ground.data.attributes[painted.BLOOM]
+        ground.data.update()
+        seen.append(_shot(tmp_path, name))
+    assert np.abs(seen[0] - seen[1]).max() < 0.02
+
+
 def test_lines_are_drawn_where_two_forms_meet(enabled, tmp_path):
     _stage()
     bpy.ops.mesh.primitive_cube_add(size=4, location=(0, 0, 2))

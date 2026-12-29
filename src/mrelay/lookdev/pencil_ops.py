@@ -132,10 +132,16 @@ def _redraw(ctx, sets):
         toon_ops._strip_outline(obj)
 
 
-def refresh(ctx):
-    """Line sets hold on to materials. To be called when objects have been given others."""
+def refresh(ctx, gone):
+    """Line sets hold on to materials. To be called when objects have been given others.
+
+    gone: {name of a material of ours that was taken off: name of the one it stood in for}. A set that asked
+    for the first asks for the second from now on.
+    """
     sets = pencil.owned(ctx.scene)
-    if ctx.scene.camera and any(s["materials"].strip() or s["tint"] > 0 for s in sets.values()):
+    for s in sets.values():
+        s["materials"] = ",".join(dict.fromkeys(gone.get(n, n) for n in _names(s["materials"])))
+    if ctx.scene.camera and any(s["materials"] or s["tint"] > 0 for s in sets.values()):
         _redraw(ctx, sets)
 
 
@@ -200,14 +206,18 @@ def _zone_table(v):
 def _zones(ctx, v):
     scene = ctx.scene
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
+    gone = {}
     if v["remove"]:
         count = 0
         for obj in objects:
             for index, mat in enumerate(toon_ops._materials(obj)):
                 if pencil_zones.zone_node(mat):
-                    toon_ops._put_back(obj, index, mat.get(pencil_zones.SOURCE))
+                    source = mat.get(pencil_zones.SOURCE)
+                    if source:
+                        gone[mat.name] = source.name
+                    toon_ops._put_back(obj, index, source)
                     count += 1
-        refresh(ctx)
+        refresh(ctx, gone)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
     if scene.camera is None and (v["edge"] > 0 or v["stroke_size"] > 0):
@@ -229,10 +239,12 @@ def _zones(ctx, v):
         for index, current in enumerate(toon_ops._materials(obj)):
             old = pencil_zones.zone_node(current)
             source = current.get(pencil_zones.SOURCE) if old else current
+            if old and source:
+                gone[current.name] = source.name
             if source not in made:
                 made[source] = _zone_material(source, style, lens * pencil_zones.HIGH / 2, flat)
             toon_ops._show(obj, index, made[source])
-    refresh(ctx)
+    refresh(ctx, gone)
     return Result(
         True,
         f"{len(objects)} 个物体换成 {len(style['zones'])} 级色阶",

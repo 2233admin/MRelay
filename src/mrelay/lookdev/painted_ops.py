@@ -32,38 +32,48 @@ def _spots(text):
 
 
 def _bare(objects):
-    """Gives back what was there before the paint; how many slots that were."""
-    count = 0
+    """Gives back what was there before the paint: how many slots, {name of the paint: of what it covered}."""
+    count, gone = 0, {}
     for obj in objects:
         for index, mat in enumerate(toon_ops._materials(obj)):
             if mat and mat.get(painted.KIND):
-                toon_ops._put_back(obj, index, mat.get(painted.SOURCE))
+                source = mat.get(painted.SOURCE)
+                if source:
+                    gone[mat.name] = source.name
+                toon_ops._put_back(obj, index, source)
                 count += 1
-    return count
+    return count, gone
 
 
 def _dress(objects, mat):
-    """Puts the paint in every slot, in a copy of its own for each material it covers."""
+    """Puts the paint in every slot, in a copy of its own for each material it covers.
+
+    Returns the older paint this took off, as `_bare` does.
+    """
+    gone = {}
     made = {}  # what was there before, an empty slot included -> what is there now
     for obj in objects:
         if not obj.data.materials:
             obj.data.materials.append(None)
         for index, current in enumerate(toon_ops._materials(obj)):
             source = current.get(painted.SOURCE) if current and current.get(painted.KIND) else current
+            if source and source != current:
+                gone[current.name] = source.name
             if source not in made:
                 made[source] = mine = mat.copy() if made else mat
                 mine.pop(painted.SOURCE, None)
                 if source is not None:
                     mine[painted.SOURCE] = source
             toon_ops._show(obj, index, made[source])
+    return gone
 
 
 def _surface(ctx, v):
     scene = ctx.scene
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
     if v["remove"]:
-        count = _bare(objects)
-        pencil_ops.refresh(ctx)
+        count, gone = _bare(objects)
+        pencil_ops.refresh(ctx, gone)
         return Result(True, f"已还原 {count} 个材质槽", {"slots": count})
     toon_ops.check_slots(objects)
     if painted.sun_of(scene) is None:
@@ -80,8 +90,7 @@ def _surface(ctx, v):
         style["haze"] = (toon.linear(v["haze_color"]), v["haze"])
     mat = painted.material(f"{v['kind']} · 手绘", v["kind"], scene, style)
     mat[painted.KIND] = v["kind"]
-    _dress(objects, mat)
-    pencil_ops.refresh(ctx)
+    pencil_ops.refresh(ctx, _dress(objects, mat))
     return Result(True, f"{len(objects)} 个物体画成{v['kind']}", {"material": mat.name})
 
 

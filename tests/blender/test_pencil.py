@@ -464,6 +464,15 @@ def test_a_set_of_a_material_follows_it_into_ours_and_back(enabled, surface):
     assert len(_strokes()) == count
     _run(cover[0], **cover[1], remove=True)
     assert len(_strokes()) == count
+    # The same when it was asked for by the name of ours: painted again, and taken off.
+    _run(cover[0], **cover[1])
+    ours = bpy.data.objects["Box"].material_slots[0].material.name
+    assert ours != "Box.mat"
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, materials=ours))
+    _run(cover[0], **cover[1])
+    assert len(_strokes()) == count
+    _run(cover[0], **cover[1], remove=True)
+    assert len(_strokes()) == count
     bpy.data.objects.remove(bpy.data.objects["Box"])
     _run("lookdev.pencil_lines", name="乙", objects="Other")
     assert not _strokes()  # its material is gone: it draws nothing, not everything
@@ -512,6 +521,29 @@ def test_paper_leaves_what_was_built_on_it(enabled):
     _run("lookdev.pencil_paint", style="去掉")
     assert scene.compositing_node_group == tree
     assert out.inputs[0].links[0].from_node == blur and blur.inputs[0].links[0].from_node.type == "R_LAYERS"
+
+
+@pytest.mark.parametrize("change", ["bypass", "mute", "layer"])
+def test_paper_sees_that_the_wires_were_changed(enabled, change):
+    _camera()
+    scene = bpy.context.scene
+    _run("lookdev.pencil_paint", style="水彩")
+    tree = scene.compositing_node_group
+    out = next(n for n in tree.nodes if n.type == "GROUP_OUTPUT")
+    paper = out.inputs[0].links[0].from_node
+    layers = paper.inputs[0].links[0].from_node
+    if change == "bypass":  # as many wires as before, but the paper leads nowhere
+        tree.links.new(layers.outputs["Image"], out.inputs[0])
+        assert len(tree.links) == 2
+    elif change == "mute":
+        paper.mute = True
+    else:
+        scene.view_layers.new("更多")
+        layers.layer = "更多"
+    _run("lookdev.pencil_paint", style="去掉")
+    assert scene.compositing_node_group == tree
+    assert [n.type for n in tree.nodes if n not in (layers, out)] == []
+    assert out.inputs[0].links[0].from_node == layers
 
 
 def test_paper_that_was_taken_out_of_use_can_go(enabled):
