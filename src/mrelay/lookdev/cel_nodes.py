@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import bpy
 
-from . import cel_film, toon_nodes
+from . import toon_nodes
 from .pencil_graph import Graph
 
 NODE = "MRelay 赛璐璐"
@@ -24,8 +24,8 @@ CORE = "MRelay 赛璐璐 · 上色"
 FORM = "MRelay 影子概括"
 SOURCE = "mrelay_cel_source"
 NORMAL, BEND = "cel_normal", "cel_bend"
-SCREEN, PIXEL = "看片", "像素"  # values in the core that all cel materials share
-VERSION = 1
+PIXEL = "像素"  # a value in the core that all cel materials share
+VERSION = 2
 FAINT = 1e-4  # the light pass is the light without its colour, but not for black
 FOLD = 0.7  # an edge folded more than this (40 degrees) stays an edge in the shadow
 COLORS = ("Base", "Shade", "Deep", "Deep 3", "Deep 4", "Light", "Trace", "Mirror")
@@ -205,10 +205,9 @@ def _traced(t, i, normal, aim, level, reached):
     return t.math("MULTIPLY", line, reached)
 
 
-def view(scene, stand):
-    """Tells the materials how large a pixel is, and whether the camera stand takes over the film."""
+def view(scene):
+    """Tells the materials how large a pixel is."""
     nodes = core().nodes
-    nodes[SCREEN].outputs[0].default_value = 0.0 if stand else 1.0
     near = flat = 0.0
     if (camera := scene.camera) is not None and camera.type == "CAMERA":
         lens = camera.calc_matrix_camera(
@@ -252,7 +251,6 @@ def core():
         ("Lamp Start", 0.15, 0.0, 1e4),
         ("Glow", 0.0, 0.0, 100.0),
         ("Trace Width", 0.0, 0.0, 100.0),
-        ("Film", 0.0, 0.0, 1.0),
         ("Alpha", 1.0, 0.0, 1.0),
         ("Shade Soft", 0.0, 0.0, 1.0),
         ("Deep Soft", 0.0, 0.0, 1.0),
@@ -321,11 +319,6 @@ def core():
     # Another lamp lays a patch of its own colour over all of it, as a neon sign does on a wet jacket.
     patch = t.math("MULTIPLY", patch, painted)
     neon = t.vec("SCALE", t.vec("MULTIPLY", t.vec("ADD", paints["Base"], (0.12, 0.12, 0.12)), tint), patch)
-    # Under the camera stand the film comes after the layers, and not twice.
-    screen = t.node("ShaderNodeValue", name=SCREEN)
-    screen.outputs[0].default_value = 1.0
-    filmed = t.math("MULTIPLY", i["Film"], screen.outputs[0])
-    color = cel_film.nodes(t, color, filmed)
     data = t.node("ShaderNodeCombineXYZ", {0: t.math("MULTIPLY", is_key, reached), 1: patch}).outputs[0]
     shown = t.node(
         "ShaderNodeLightAccumulation",

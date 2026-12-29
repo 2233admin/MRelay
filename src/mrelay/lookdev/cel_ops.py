@@ -18,6 +18,7 @@ from . import (
     cel_stand,
     cel_surface,
     cel_time,
+    material_post,
     pencil,
     pencil_hand,
     pencil_ops,
@@ -56,6 +57,7 @@ def _painted_material(source, v, chosen, reach):
     name = source.name if source else "赛璐璐"
     mat = source.copy() if source else bpy.data.materials.new(name)
     mat.name = f"赛璐璐·{name}"
+    how = material_post.strip(mat)
     if source:
         mat[cel_nodes.SOURCE] = source
     tree = mat.node_tree
@@ -69,7 +71,7 @@ def _painted_material(source, v, chosen, reach):
     if old is not None:
         toon_ops._carry(tree, old.inputs["Alpha"], node.inputs["Alpha"])
     if base is not None and base.is_linked and "base" not in chosen:
-        painting, gain = base.links[0].from_socket, cel_colors.gains(v["hour"], v["look"])
+        painting, gain = base.links[0].from_socket, cel_colors.gains(v["hour"])
         for key in ("base", *cel_colors.TONES):
             socket = node.inputs[key.capitalize()]
             if key in chosen:
@@ -80,7 +82,7 @@ def _painted_material(source, v, chosen, reach):
                 t.put(socket, t.mix(1.0, painting, (*gain[key], 1.0), "MULTIPLY"))
     else:
         color = chosen.get("base") or (base.default_value if base is not None else (0.8, 0.8, 0.8, 1.0))
-        rule = cel_colors.tones(_screen(color), v["hour"], v["look"])
+        rule = cel_colors.tones(_screen(color), v["hour"])
         for key, value in rule.items():
             own = key in chosen and key != "base"  # a chosen base is still seen in the light of the hour
             node.inputs[key.capitalize()].default_value = (
@@ -94,10 +96,11 @@ def _painted_material(source, v, chosen, reach):
         ("Reach", reach),
         ("Glow", v["glow"]),
         ("Trace Width", v["trace_width"]),
-        ("Film", cel_colors.LOOKS[v["look"]].film if v["film"] < 0 else v["film"]),
     ):
         node.inputs[name].default_value = value
     tree.links.new(node.outputs[0], toon_ops._output(tree).inputs["Surface"])
+    if how:
+        material_post.lay(mat, how)
     return mat
 
 
@@ -132,12 +135,17 @@ def _paint(ctx, v):
             if key not in made:
                 made[key] = _painted_material(source, v, chosen, reach)
                 if source is not current:
+                    how = material_post.settings_of(current)
+                    material_post.strip(made[key])
                     cel_surface.carry(current, made[key])
+                    if how:
+                        material_post.lay(made[key], how)
             if current is not None and source is not None and source is not current:
                 gone[current.name] = source.name
             toon_ops._show(obj, index, made[key])
     _relay(ctx.scene)
-    cel_nodes.view(ctx.scene, cel_stand.node_of(ctx.scene) is not None)
+    cel_nodes.view(ctx.scene)
+    material_post.screen(cel_stand.node_of(ctx.scene) is None)
     pencil_ops.refresh(ctx, gone)
     return Result(
         True,
@@ -176,13 +184,13 @@ def _stand(ctx, v):
     scene = ctx.scene
     if v["remove"]:
         found = cel_stand.remove(scene)
-        if _cels(scene):
-            cel_nodes.view(scene, False)
+        material_post.screen(True)
         return Result(True, "已撤掉摄影台" if found else "场景里没有摄影台")
     if _cels(scene):
         if scene.render.engine != "BLENDER_EEVEE":
             raise ValueError("赛璐璐材质只支持 EEVEE，请先把渲染引擎换成 EEVEE")
-        cel_nodes.view(scene, True)
+        cel_nodes.view(scene)
+    material_post.screen(False)
     names = cel_stand.lay(scene, v)
     cel_stand.node_of(scene)[SETTINGS] = json.dumps(v, ensure_ascii=False)
     return Result(True, f"摄影台已架好，{len(names)} 层", {"layers": names})
@@ -327,7 +335,8 @@ for _op in (
         label="赛璐璐上色",
         description="手绘动画的平涂：底色、一号影、二号影、高光各有指定的颜色，影子概括成大块、不跟着小起伏走。"
         "颜色空着时按底色配（影子换色相，不是压暗）。旁边的灯在身上落一块自己的颜色。"
-        "glow 大于 0 的是透过光：自己发光，摄影台上会晕开。要色线、影子圆整和胶片味，再用 cel_stand",
+        "glow 大于 0 的是透过光：自己发光，摄影台上会晕开。年代的味道、胶片显色"
+        "用 lookdev.material_post 接在后面；要颗粒、光晕、分层再用 cel_stand",
         params=(
             Param("objects", "str", "物体名，逗号分隔；空着为选中的", default=""),
             Param("materials", "str", "只换这些材质，逗号分隔；空着为全部", default=""),
@@ -337,14 +346,6 @@ for _op in (
             _color("light", "高光"),
             _color("trace", "影子和高光边上的色线"),
             Param("hour", "enum", "自动配色按什么时候的光", default="昼", choices=tuple(cel_colors.HOURS)),
-            Param(
-                "look",
-                "enum",
-                "哪种味道：影子换多少色相、颜料的色域、胶片显色",
-                default="80 年代电影",
-                choices=tuple(cel_colors.LOOKS),
-            ),
-            Param("film", "float", "材质里的胶片显色；-1 为跟着 look", default=-1.0, min=-1.0, max=1.0),
             Param("trace_width", "float", "材质里色线的粗细，像素；0 为没有", default=0.8, min=0.0, max=20.0),
             Param("tones", "int", "影子有几级", default=2, min=1, max=2),
             Param("shade_start", "float", "多暗算一号影，0.5 为明暗交界", default=0.5, min=0.0, max=1.0),

@@ -34,6 +34,7 @@ from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import cel_ops as _cel_ops  # noqa: F401  registers operations
 from .lookdev import cel_surface as _cel_surface  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
+from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
 from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operations
@@ -41,6 +42,7 @@ from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operat
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
+from .lookdev import zone_ops as _zone_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
 from .modeling import ops as _modeling_ops  # noqa: F401  registers operations
 from .notify import ops as _notify_ops  # noqa: F401  registers operations

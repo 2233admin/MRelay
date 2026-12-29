@@ -13,7 +13,7 @@ from pathlib import Path
 import bpy
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import cel_nodes, toon_nodes, toon_ops
+from . import cel_nodes, material_post, toon_nodes, toon_ops
 
 DETAIL = "mrelay_cel_detail"  # marks the nodes put before the paint, so that they can be taken away again
 KEPT = "mrelay_cel_colors"
@@ -184,7 +184,8 @@ def _run(ctx, v):
         if v[name].strip():
             _path(v[name])  # says so before anything changes
     for mat in mats:
-        dress(mat, v)
+        with material_post.lifted(mat):
+            dress(mat, v)
     return Result(True, f"{len(mats)} 个材质改好了", {"materials": sorted(m.name for m in mats)})
 
 

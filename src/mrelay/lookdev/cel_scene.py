@@ -152,6 +152,8 @@ def dress(run, cels, lights):
     run("lookdev.toon_light", azimuth=0.6, elevation=0.7, background="")
     for kind, objects in cels.items():
         run("lookdev.cel_paint", objects=",".join(o.name for o in objects), hour="夜", **CELS[kind][1])
+    names = ",".join(o.name for objects in cels.values() for o in objects)
+    run("lookdev.material_post", objects=names, preset="80 年代电影")
     for kind, objects in lights.items():
         names = ",".join(o.name for o in objects)
         run("lookdev.cel_paint", objects=names, glow=LIGHTS[kind][1], simplify=0.0)

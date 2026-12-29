@@ -25,6 +25,7 @@ from . import (
     toon_lines,
     toon_nodes,
     toon_ops,
+    zone_material,
 )
 
 DEEP = 0.32  # a line in the colour of its surface is this much darker
@@ -47,7 +48,7 @@ def _tint(mat):
     """The colour of a line on this material: its own colour, darker and richer."""
     if mat is None or mat.node_tree is None:
         return None
-    core = toon_ops.npr_node(mat) or pencil_zones.zone_node(mat)
+    core = toon_ops.npr_node(mat) or pencil_zones.zone_node(mat) or zone_material.node_of(mat)
     node = core or next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if node is None:
         return None
@@ -64,7 +65,7 @@ def _tint(mat):
 
 
 # Where a material of ours keeps the one it stands in for.
-SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE, cel_nodes.SOURCE)
+SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE, cel_nodes.SOURCE, zone_material.SOURCE)
 
 
 STALE = pencil.OWN + "_stale"  # on a line set whose materials have changed since it was drawn

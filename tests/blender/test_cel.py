@@ -95,15 +95,14 @@ def test_shades_turn_their_hue_and_stay_on_the_screen():
         lab = cel_colors.to_lab(rgb)
         return math.atan2(lab[2], lab[1])
 
-    for look in cel_colors.LOOKS:
-        for hour in cel_colors.HOURS:
-            for base in ((0.8, 0.4, 0.1), (0.1, 0.3, 0.7), (0.9, 0.9, 0.9), (0.0, 0.0, 0.0), (0, 1, 0)):
-                found = cel_colors.tones(base, hour, look)
-                assert all(0 <= c <= 1 for tone in found.values() for c in tone)
-                light = [cel_colors.to_lab(found[k])[0] for k in ("deep", "shade", "base", "light")]
-                assert np.diff(light).min() > -0.01  # black has nowhere to fall
-        orange = cel_colors.tones((0.8, 0.4, 0.1), "昼", look)
-        assert hue(orange["shade"]) < hue(orange["base"]) - 0.05  # towards red, not merely darker
+    for hour in cel_colors.HOURS:
+        for base in ((0.8, 0.4, 0.1), (0.1, 0.3, 0.7), (0.9, 0.9, 0.9), (0.0, 0.0, 0.0), (0, 1, 0)):
+            found = cel_colors.tones(base, hour)
+            assert all(0 <= c <= 1 for tone in found.values() for c in tone)
+            light = [cel_colors.to_lab(found[k])[0] for k in ("deep", "shade", "base", "light")]
+            assert np.diff(light).min() > -0.01  # black has nowhere to fall
+    orange = cel_colors.tones((0.8, 0.4, 0.1))
+    assert hue(orange["shade"]) < hue(orange["base"]) - 0.05  # towards red, not merely darker
 
 
 def test_film_keeps_grey_and_bends_colour():
@@ -119,7 +118,7 @@ def test_tones_are_flat_and_the_chosen_ones(tmp_path):
     _ball()
     _light()
     chosen = {"base": "#C06030", "shade": "#803050", "deep": "#402040", "light": "#FFE0C0"}
-    _run("lookdev.cel_paint", objects="球", look="数码", trace_width=0.0, deep_start=0.3, **chosen)
+    _run("lookdev.cel_paint", objects="球", trace_width=0.0, deep_start=0.3, **chosen)
     node = cel_nodes.cel_node(bpy.data.objects["球"].material_slots[0].material)
     wanted = [node.inputs[k].default_value[:3] for k in ("Shade", "Deep", "Light", "Base")]
     plain = _shot(tmp_path)
@@ -132,11 +131,12 @@ def test_tones_are_flat_and_the_chosen_ones(tmp_path):
     assert not bpy.data.objects["球"].modifiers
 
 
-def test_film_is_in_the_material_and_not_twice_under_the_stand(tmp_path):
+def test_film_behind_the_material_is_not_put_on_twice_under_the_stand(tmp_path):
     _camera()
     _ball()
     _light()
-    _run("lookdev.cel_paint", objects="球", look="80 年代电影", trace_width=0.0, highlight=0.0)
+    _run("lookdev.cel_paint", objects="球", trace_width=0.0, highlight=0.0)
+    _run("lookdev.material_post", objects="球", preset="只有胶片")
     node = cel_nodes.cel_node(bpy.data.objects["球"].material_slots[0].material)
     filmed = cel_film.shown(node.inputs["Base"].default_value[:3])
     alone = _shot(tmp_path)
@@ -164,7 +164,7 @@ def test_a_bumpy_body_gets_one_simple_shadow(tmp_path):
     _light()
     found = []
     for simplify in (0.0, 0.25):
-        style = {"look": "数码", "trace_width": 0.0, "highlight": 0.0, "tones": 1}
+        style = {"trace_width": 0.0, "highlight": 0.0, "tones": 1}
         _run("lookdev.cel_paint", objects="球", simplify=simplify, **style)
         node = cel_nodes.cel_node(ball.material_slots[0].material)
         shade = _near(_shot(tmp_path, f"s{simplify}"), node.inputs["Shade"].default_value, 0.03)
@@ -201,7 +201,7 @@ def test_trace_line_has_the_width_asked_for(tmp_path):
     _camera(240)
     _ball()
     _light(azimuth=0.0, elevation=1.2)
-    style = {"look": "数码", "highlight": 0.0, "tones": 1, "simplify": 0.0, "trace": "#00FF00"}
+    style = {"highlight": 0.0, "tones": 1, "simplify": 0.0, "trace": "#00FF00"}
     for where in ("material", "stand"):
         wide = 4.0
         _run("lookdev.cel_paint", objects="球", trace_width=wide, **style)
@@ -218,7 +218,7 @@ def test_layers_add_up_to_the_picture(tmp_path):
     _ball("球", (-0.6, 0, 0), 0.9)
     _ball("灯", (1.3, 0, 0.9), 0.3, (1, 0.6, 0.2, 1))
     _light()
-    _run("lookdev.cel_paint", objects="球", look="数码")
+    _run("lookdev.cel_paint", objects="球")
     _run("lookdev.cel_paint", objects="灯", glow=1.0, simplify=0.0)
     _run("lookdev.pencil_lines", objects="球")
     film = {k: 0.0 for k in ("halation", "soft", "print", "grain", "weave")}
@@ -365,7 +365,7 @@ def _fine(tmp_path, **how):
     _camera(200)
     ball = _ball()
     _light()
-    _run("lookdev.cel_paint", objects="球", look="数码", trace_width=0.0, deep_start=0.3)
+    _run("lookdev.cel_paint", objects="球", trace_width=0.0, deep_start=0.3)
     before = _shot(tmp_path, "before")
     _run("lookdev.cel_surface", objects="球", **how)
     return before, _shot(tmp_path, "after"), cel_nodes.cel_node(ball.material_slots[0].material)
@@ -470,7 +470,7 @@ def test_surface_errors_name_the_way_out():
 def test_painting_again_keeps_the_fine_settings_and_the_lines(tmp_path):
     _, after, _ = _fine(tmp_path, metal=True)
     _run("lookdev.pencil_lines", materials="球.mat")
-    _run("lookdev.cel_paint", objects="球", look="数码", trace_width=0.0, deep_start=0.3)
+    _run("lookdev.cel_paint", objects="球", trace_width=0.0, deep_start=0.3)
     node = cel_nodes.cel_node(bpy.data.objects["球"].material_slots[0].material)
     assert node.inputs["Metal"].default_value == 1.0
     assert len(pencil.objects_of(bpy.context.scene)[0].modifiers) == 2

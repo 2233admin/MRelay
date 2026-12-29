@@ -9,30 +9,13 @@ public domain).
 from __future__ import annotations
 
 import math
-from typing import NamedTuple
 
 TONES = ("shade", "deep", "light", "trace")
 
 
-class Look(NamedTuple):
-    """How a studio of the time painted and shot."""
-
-    shade: float  # how light the first shade is, of the base
-    deep: float  # and the second, of the first
-    rich: float  # how much richer a shade is than its base
-    turn: float  # how far its hue goes, radians
-    warm: float  # where the hue of warm colours goes, degrees
-    cool: float  # and that of the others
-    paint: float  # the richest a paint gets, of what a screen can show; 1 for no paint chart
-    film: float  # how much of the film is in the colour
-
-
-LOOKS = {
-    "80 年代电影": Look(0.74, 0.66, 1.18, 0.50, 12.0, 268.0, 0.86, 1.0),
-    "90 年代电视": Look(0.79, 0.74, 1.02, 0.34, 18.0, 282.0, 0.76, 0.8),
-    "吉卜力": Look(0.82, 0.78, 1.06, 0.26, 38.0, 235.0, 0.72, 0.6),
-    "数码": Look(0.80, 0.72, 1.12, 0.42, 15.0, 290.0, 1.0, 0.0),
-}
+SHADE, DEEP = 0.80, 0.72  # how light the first shade is, of the base, and the second, of the first
+RICH, TURN = 1.12, 0.42  # how much richer a shade is than its base, and how far its hue goes, radians
+WARM, COOL = 15.0, 290.0  # where the hue of warm colours goes, and that of the others, degrees
 # How the whole painting shifts with the hour: lightness, richness, a hue all lean to and how much, how much
 # further the shades fall.
 HOURS = {
@@ -97,48 +80,25 @@ def _fall(lab, down, rich, toward, turn):
     return (light * down, a + grey * math.cos(goal), b + grey * math.sin(goal))
 
 
-def _mixed(lab, most):
-    """The nearest jar on the shelf. Paint has no colour as rich as a lamp, and comes in steps."""
-    if most >= 1.0:
-        return lab
-    light, a, b = lab
-    chroma, hue = math.hypot(a, b), math.atan2(b, a)
-    low, high = 0.0, 0.4  # the richest a screen shows at that lightness and hue
-    for _ in range(16):
-        rich = (low + high) / 2
-        rgb = _to_rgb((light, rich * math.cos(hue), rich * math.sin(hue)))
-        low, high = (rich, high) if all(-1e-4 <= c <= 1.0001 for c in rgb) else (low, rich)
-    top = low * most
-    if chroma > top * 0.7:  # bends over instead of stopping, so two rich colours stay two
-        over = chroma - top * 0.7
-        chroma = top * 0.7 + top * 0.3 * (1 - math.exp(-over / max(top * 0.3, 1e-6)))
-    light = max(light, 0.16)  # black paint is a very dark grey
-    light, chroma = round(light / 0.025) * 0.025, round(chroma / 0.01) * 0.01
-    hue = round(hue / math.radians(7.5)) * math.radians(7.5)
-    return (light, chroma * math.cos(hue), chroma * math.sin(hue))
-
-
-def tones(base, hour="昼", look="数码"):
-    """base: linear Rec.709. Gives base and the four tones, linear Rec.709, before the film."""
-    how = look if isinstance(look, Look) else LOOKS[look]
+def tones(base, hour="昼"):
+    """base: linear Rec.709. Gives base and the four tones, linear Rec.709."""
     bright, rich, lean, much, further = HOURS[hour]
     light, a, b = to_lab(base)
     lean = math.radians(lean)
     lab = (light * bright, a * rich + much * math.cos(lean), b * rich + much * math.sin(lean))
     warm = 20.0 < math.degrees(math.atan2(lab[2], lab[1])) % 360 < 100.0 and math.hypot(*lab[1:]) > 0.03
     # Warm colours fall to red, as skin does; the others to blue, the colour of the sky's light.
-    toward = how.warm if warm else how.cool
-    shade = _fall(lab, how.shade * further, how.rich, toward, how.turn)
-    deep = _fall(shade, how.deep * further, 1.0, toward, how.turn * 0.6)
+    toward = WARM if warm else COOL
+    shade = _fall(lab, SHADE * further, RICH, toward, TURN)
+    deep = _fall(shade, DEEP * further, 1.0, toward, TURN * 0.6)
     high = (lab[0] + (1.0 - lab[0]) * 0.72, lab[1] * 0.45, lab[2] * 0.45)
     trace = _fall(shade, 0.80, 1.25, toward, 0.2)
     found = {"base": lab, "shade": shade, "deep": deep, "light": high, "trace": trace}
-    return {k: from_lab(_mixed(v, how.paint)) for k, v in found.items()}
+    return {k: from_lab(v) for k, v in found.items()}
 
 
-def gains(hour="昼", look="数码"):
+def gains(hour="昼"):
     """The same fall for a painted texture: what multiplies its colour in each tone."""
-    plain = LOOKS[look]._replace(paint=1.0)
-    now = tones((0.5, 0.5, 0.5), hour, plain)
+    now = tones((0.5, 0.5, 0.5), hour)
     out = {k: tuple(c / 0.5 for c in now[k]) for k in ("base", "shade", "deep", "trace")}
     return out | {"light": (1.0, 1.0, 1.0)}

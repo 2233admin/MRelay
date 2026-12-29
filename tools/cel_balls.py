@@ -20,7 +20,7 @@ NO_FILM = {"halation": 0.0, "soft": 0.0, "print": 0.0, "grain": 0.0, "weave": 0.
 BARE = NO_FILM | {"round": 0.0, "trace": 0.0, "drop": 0.0}
 LINES = {"pressure": "平", "outline": 2.0, "inner": 1.3, "hard": 1.3, "intersection": 1.5}
 # (cel_paint, cel_stand); None for the toon material that was there before.
-PLAIN = {"look": "数码", "trace_width": 0.0}
+PLAIN = {"trace_width": 0.0}
 CASES = {
     "原来的卡通材质": None,
     "只平涂": (PLAIN | {"simplify": 0.0}, BARE),
