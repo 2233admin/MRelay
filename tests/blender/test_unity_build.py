@@ -102,7 +102,7 @@ def folder(tmp_path):
     cells = np.zeros((3, 2, 2, 2, 4), np.float16)
     cells[..., 3], cells[0, ..., 0] = 0.5, 1.0
     np.savez(tmp_path / "baked.npz", light=cells, start=np.full(3, -50.0), inverse=np.full(3, 0.01), gain=1.0)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)
     return tmp_path
 
 
@@ -131,8 +131,9 @@ def test_toon_materials_reach_every_object_and_the_scene_keeps_its_light(enabled
     core = next(n for n in shown["a"].node_tree.nodes if n.type == "GROUP" and "Lit Gain" in n.inputs)
     assert core.inputs["Emission"].links[0].from_node.name == tool.GLOW
     assert core.inputs["Roughness"].is_linked and core.inputs["Rim"].default_value == 0
-    metal = next(n for n in shown["b"].node_tree.nodes if n.type == "GROUP" and "Lit Gain" in n.inputs)
-    assert metal.inputs["Fill"].default_value == pytest.approx(1.6667 * (1 - tool.METAL), abs=1e-3)
+    nodes = shown["b"].node_tree.nodes
+    assert nodes["MRelay Metal"].inputs["Metal"].default_value == 1
+    assert "MRelay Metal" not in shown["a"].node_tree.nodes
     scene = bpy.context.scene
     assert scene.world.name == "Sky"
     assert not [o for o in scene.objects if o.type == "LIGHT" and o.data.type == "SUN" and not o.hide_render]

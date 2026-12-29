@@ -28,7 +28,6 @@ FORMAT = ("mrelay-unity-scene", 1)
 GLOW = "MRelay Scene Glow"
 CUTOFF = "unity_cutoff"
 BAKED = "MRelay Baked Light"
-METAL = 0.85  # how much of the lamps' flat light a pure metal gives up
 BEADS = 3  # a tube lamp is a string of points
 
 
@@ -445,6 +444,7 @@ class Paint:
 def dress(folder, objects, lamps=True):
     """The toon materials: MRelay's own operations, then the pack, then the scene's glow back on top."""
     from mrelay.core.ops import REGISTRY
+    from mrelay.lookdev import metal_ops, toon_ops
 
     def run(name, **values):
         result = REGISTRY.invoke(name, values, bpy.context, actor="human")
@@ -492,13 +492,9 @@ def dress(folder, objects, lamps=True):
                 n.feed(n.math("GREATER_THAN", alpha, mat[CUTOFF]), core.inputs["Alpha"])
         if glow and core:  # the pack put the bare picture there
             tree.links.new(glow.outputs[0], core.inputs["Emission"])
-            metal, fill = core.inputs["Metal"], core.inputs["Fill"]
-            if lamps and metal.is_linked:  # lamps light the toon metal like paint: it should mirror instead
-                n = Nodes(tree)
-                full = fill.default_value
-                n.feed(n.math("MULTIPLY_ADD", metal.links[0].from_socket, -METAL * full, full), fill)
-            elif lamps:
-                fill.default_value *= 1 - METAL * metal.default_value
+    # Lamps light the toon metal like paint. Real metal mirrors them.
+    if any(metal_ops.is_metal(toon_ops.npr_node(m)) for m in set(toon.values()) if toon_ops.npr_node(m)):
+        run("lookdev.toon_pbr_metal", objects=names)
 
 
 # ---- things
@@ -754,7 +750,7 @@ def main():
                         help="a picture from x,y,z towards x,y,z in Blender's axes")  # fmt: skip
     parser.add_argument("--lens", type=float, default=24.0)
     args = parser.parse_args(given)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)  # leaves add-ons on
     if args.look == "toon":
         import addon_utils
 

@@ -218,6 +218,7 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_pack",
                 "lookdev.toon_ramp",
                 "lookdev.toon_metal",
+                "lookdev.toon_pbr_metal",
                 "lookdev.toon_shadows",
                 "lookdev.toon_light_group",
                 "lookdev.toon_ambient",
