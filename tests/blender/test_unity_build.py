@@ -173,6 +173,30 @@ def test_a_shared_mesh_has_room_for_the_longest_list(enabled, folder, look):
     assert len(names) == 2 and names[0].endswith("M_wall") and names[1].endswith("M_plain")
 
 
+def test_no_more_lamp_sets_than_blender_can_tell_apart():
+    rows = np.random.default_rng(1).random((400, 12)) < 0.5
+    out, extra = tool.fewer(rows, most=30)
+    assert len(np.unique(out, axis=0)) <= 30
+    assert (out | ~rows).all()  # nobody lost a lamp
+    assert extra == (out & ~rows).sum()
+    same, extra = tool.fewer(rows[:5], most=30)
+    assert (same == rows[:5]).all() and extra == 0
+    # 4 lamps matter, the other 8 are out of reach: 16 answers are all that is needed.
+    near = np.zeros_like(rows)
+    near[:, :4] = True
+    out, extra = tool.fewer(rows, near, most=30)
+    assert extra == 0 and (out == rows)[near].all()
+
+
+def test_a_thing_can_be_kept_from_casting_a_shadow(enabled, folder):
+    def change(scene):
+        next(n for n in scene["nodes"] if n["name"] == "b")["shadow"] = False
+
+    _change(folder, change)
+    objects = {o.name: o for o in tool.build(folder, "plain")}
+    assert objects["a"].visible_shadow and not objects["b"].visible_shadow
+
+
 def test_baked_light_falls_by_the_side_a_wall_faces(enabled, folder):
     """Drawn through the group itself: +x of Unity is the bright side."""
     group = tool.baked_group(folder / "baked.npz")

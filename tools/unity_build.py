@@ -28,6 +28,8 @@ FORMAT = ("mrelay-unity-scene", 1)
 GLOW = "MRelay Scene Glow"
 CUTOFF = "unity_cutoff"
 BAKED = "MRelay Baked Light"
+# Blender tells 64 answers to "which lamps light me" apart; past that things go dark at random.
+SETS = 60
 BEADS = 3  # a tube lamp is a string of points
 
 
@@ -150,8 +152,12 @@ def baked_group(file):
 
     column, row = within(u, width), within(v, height)
     layer = n.math("SUBTRACT", within(w, depth), 0.5)
-    first = n.math("FLOOR", layer)
-    share = n.math("SUBTRACT", layer, first)
+    # The even slice next to the point and the odd one. Each is swapped for another only where it counts for
+    # nothing: a jump in the picture makes the graphics card read a blurred copy, seen as lines on the walls.
+    half = n.math("MULTIPLY", layer, 0.5)
+    even_slice = n.math("MULTIPLY", n.math("FLOOR", n.math("ADD", half, 0.5)), 2.0)
+    odd_slice = n.math("MULTIPLY_ADD", n.math("FLOOR", half), 2.0, 1.0)
+    share = n.math("ABSOLUTE", n.math("SUBTRACT", layer, even_slice))
 
     def spot(slice_):
         across_, down_ = n.math("MODULO", slice_, float(across)), n.math("DIVIDE", slice_, float(across))
@@ -160,7 +166,7 @@ def baked_group(file):
         y = n.math("DIVIDE", n.math("ADD", row, n.math("MULTIPLY", down_, height)), down * height)
         return n.join(x, y, 0.0)
 
-    ends = [spot(first), spot(n.math("MINIMUM", n.math("ADD", first, 1.0), depth - 1.0))]
+    ends = [spot(n.math("MINIMUM", s, depth - 1.0)) for s in (even_slice, odd_slice)]
     channels = []
     for name, grid in zip("RGB", grids, strict=True):
         # Alpha would be multiplied into the colour on the way to the shader: it gets a picture of its own.
@@ -570,6 +576,8 @@ def _things(folder, scene, paint):
                 obj.material_slots[k].material = mat
         if kinds and all(k == "effect" for k in kinds):
             obj.visible_shadow = False
+        if not node.get("shadow", True):
+            obj.visible_shadow = False
         if node["hidden"]:
             obj.hide_render = True
             obj.hide_set(True)
@@ -584,11 +592,53 @@ def reached(box, corners):
     return bool((inside.min(0) < 1).all() and (inside.max(0) > -1).all())
 
 
+def fewer(patterns, near=None, most=SETS):
+    """Which lamps light each thing, with at most so many different answers. Returns them and what it cost.
+
+    patterns: a row per thing, a column per lamp. near: where the lamp is close enough to matter. The closest
+    answers are joined, so no thing loses a lamp. The cost counts things lit by a near lamp whose box they
+    are outside of; a lamp too far away costs nothing.
+    """
+    patterns = np.asarray(patterns, bool)
+    near = np.ones_like(patterns) if near is None else np.asarray(near, bool)
+    kinds, which = np.unique(patterns, axis=0, return_inverse=True)
+    kinds, which = kinds.astype(bool), which.ravel()
+    harm = np.zeros(kinds.shape)  # things of a kind that would notice the lamp
+    np.add.at(harm, which, near & ~patterns)
+    alive = np.ones(len(kinds), bool)
+    while alive.sum() > most:
+        rows = np.flatnonzero(alive)
+        one = harm[rows] @ kinds[rows].T.astype(float) - (harm[rows] * kinds[rows]).sum(1, keepdims=True)
+        both = np.where(np.triu(np.ones((len(rows), len(rows)), bool), 1), one + one.T, np.inf)
+        a, b = (rows[k] for k in np.unravel_index(both.argmin(), both.shape))
+        kinds[a] |= kinds[b]
+        harm[a] += harm[b]
+        which[which == b] = a
+        alive[b] = False
+    result = kinds[which]
+    return result, int((result & ~patterns & near).sum())
+
+
 def _lamps(scene, objects):
     shelf = bpy.data.collections.new("Lights")
     bpy.context.scene.collection.children.link(shelf)
     solid = [o for o in objects if o["unity_kind"] != "effect"]
     corners = [np.array([o.matrix_world @ Vector(c) for c in o.bound_box]) for o in solid]
+    patterns = np.ones((len(solid), len(scene["lights"])), bool)
+    near = patterns.copy()
+    for k, lamp in enumerate(scene["lights"]):
+        if "box" in lamp:
+            box, place = np.asarray(lamp["box"]), np.asarray(lamp["place"])
+            patterns[:, k] = [reached(box, where - place) for where in corners]
+        if lamp["reach"]:
+            out = [
+                np.maximum(np.maximum(c.min(0) - lamp["place"], lamp["place"] - c.max(0)), 0) for c in corners
+            ]
+            near[:, k] = [np.linalg.norm(o) < lamp["reach"] + lamp.get("length", 0) / 2 for o in out]
+    if solid and scene["lights"]:
+        patterns, extra = fewer(patterns, near)
+        if extra:
+            print(f"灯光分组超过 Blender 的上限，合并后有 {extra} 处物体多照到一盏灯")
     for number, lamp in enumerate(scene["lights"]):
         aim, place = Vector(lamp["aim"]).normalized(), Vector(lamp["place"])
         spots = [place]
@@ -607,10 +657,9 @@ def _lamps(scene, objects):
             light.spot_blend = 1 - math.tan(lamp["inner"] / 4) / max(math.tan(lamp["angle"] / 4), 1e-6)
         lit = None
         if "box" in lamp:
-            box = np.asarray(lamp["box"])
             lit = bpy.data.collections.new(f"Lit by {number}")
-            for obj, where in zip(solid, corners, strict=True):
-                if reached(box, where - np.asarray(lamp["place"])):
+            for obj, yes in zip(solid, patterns[:, number], strict=True):
+                if yes:
                     lit.objects.link(obj)
         for spot in spots:
             obj = bpy.data.objects.new(light.name, light)
@@ -710,8 +759,10 @@ def shoot(folder, name, eye, target, lens=24.0, size=(1280, 720)):
         image.colorspace_settings.name = "Non-Color"
         cells = np.zeros(len(image.pixels), np.float32)
         image.pixels.foreach_get(cells)
-        picture = grade(picture, cells.reshape(image.size[1], image.size[0], 4)[..., :3])
-    # The table's answer is linear; the screen wants it encoded.
+        cells = cells.reshape(image.size[1], image.size[0], 4)[..., :3]
+        # Stored for the screen, as pictures are: the game's sampler turns it into light first.
+        cells = np.where(cells <= 0.04045, cells / 12.92, ((cells + 0.055) / 1.055) ** 2.4)
+        picture = grade(picture, cells)
     shown = np.where(
         picture <= 0.0031308, picture * 12.92, 1.055 * np.maximum(picture, 1e-9) ** (1 / 2.4) - 0.055
     )

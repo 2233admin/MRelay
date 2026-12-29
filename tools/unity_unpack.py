@@ -416,6 +416,41 @@ def panorama(sky, clouds=None, hills=None, sun=(1, 1, 1), shade=(0.1, 0.1, 0.1),
     return np.maximum(out, 0).astype(np.float32)
 
 
+def dome(places, uv, picture, size=(512, 1024)):
+    """The picture inside a sky ball as one for a Blender world, first row up. None for another shape.
+
+    places: corners of the ball in Blender's axes, uv: where the picture (first row up) sits on them.
+    """
+    far = np.linalg.norm(places, axis=1)
+    if far.min() < 50 or far.max() > far.min() * 1.05:
+        return None
+    look = places / far[:, None]
+    turn, rise = np.arctan2(look[:, 1], look[:, 0]) / (2 * math.pi), np.arcsin(look[:, 2]) / math.pi
+    side = np.abs(look[:, 2]) < 0.99  # at the poles every longitude meets
+    if not side.any():
+        return None
+    for way in (1, -1):
+        off = np.exp(2j * math.pi * (uv[side, 0] - way * turn[side]))
+        if abs(off.mean()) > 0.999:
+            break
+    else:
+        return None
+    start = np.angle(off.mean()) / (2 * math.pi)
+    slope, middle = np.polyfit(rise, uv[:, 1], 1)
+    if np.abs(uv[:, 1] - slope * rise - middle).max() > 0.01:
+        return None
+    rows, columns = size
+    lon = 0.5 - (np.arange(columns) + 0.5) / columns
+    lat = 0.5 - (np.arange(rows) + 0.5) / rows
+    h, w = picture.shape[:2]
+    x = (start + way * lon) % 1.0 * w - 0.5
+    y = np.clip((1 - (slope * lat + middle)) * h - 0.5, 0, h - 1)
+    x0, y0 = np.floor(x).astype(int), np.minimum(np.floor(y).astype(int), h - 2)
+    a, b = (x - x0)[None, :, None], (y - y0)[:, None, None]
+    top, low = (picture[r][:, x0 % w] * (1 - a) + picture[r][:, (x0 + 1) % w] * a for r in (y0, y0 + 1))
+    return (top * (1 - b) + low * b).astype(np.float32)
+
+
 # ---- the bundle
 
 
@@ -455,6 +490,8 @@ class Bundle:
             image = self.objects[pid].read().image.convert("RGBA")
             if small and max(image.size) > small:
                 image.thumbnail((small, small))
+            while len(self.pictures) > 7:  # as numbers they are large: keep the last few
+                del self.pictures[next(iter(self.pictures))]
             self.pictures[pid] = np.asarray(image, np.float32) / 255
         return self.pictures[pid]
 
@@ -598,6 +635,8 @@ def _material(unity, pid, out, done, notes, taken):
 
 
 def unpack(source, out, mood=None):
+    from PIL import Image
+
     source, out = Path(source), Path(out)
     if (out / "scene.json").exists():
         for old in [*(out / "meshes").glob("*.npz"), *(out / "textures").glob("*.png"), *out.glob("*.npz")]:
@@ -608,6 +647,7 @@ def unpack(source, out, mood=None):
         (out / part).mkdir(parents=True, exist_ok=True)
     files, about = bundles(source)
     nodes, materials, lines, lamps, notes, meshes = [], {}, [], [], [], []
+    shadowless = [w.lower() for w in (mood or {}).get("rt_shadows", {}).get("exclude_casters", ())]
     done, taken = {}, set()
     for file, data in files:
         unity = Bundle(data)
@@ -655,6 +695,8 @@ def unpack(source, out, mood=None):
                         "materials": [(file, one) for one in used],
                         "hidden": not (shown and look["m_Enabled"]),
                     }
+                    if any(word in game["m_Name"].lower() for word in shadowless):
+                        node["shadow"] = False
             index = len(nodes)
             nodes.append(node)
             for child in transform["m_Children"]:
@@ -673,6 +715,19 @@ def unpack(source, out, mood=None):
             lamps += light_table(unity.floats(pid))
         notes.extend(f"{file} 引用了包外的东西，没有转：{m}" for m in sorted(unity.missing))
         _backdrop(unity, out, notes, mood or {})
+    for node in nodes:
+        used = [materials[m] for m in node.get("materials", ()) if m[1] is not None]
+        if len(used) == 1 and set(used[0]["files"]) == {"emission"} and not (out / "sky.npz").exists():
+            data = np.load(out / meshes[node["mesh"]]["file"])
+            picture = Image.open(out / used[0]["files"]["emission"]).convert("RGB")
+            picture = np.asarray(picture, np.float32) / 255
+            turned = np.asarray(node["matrix"])
+            places = data["co"] @ turned[:3, :3].T
+            sky = dome(places, data["uv0"], linear(picture) * used[0]["emission_strength"])
+            if sky is not None:
+                np.savez(out / "sky.npz", sky=sky)
+                used[0]["kind"] = "sky"
+                lines = [line for line in lines if line["match"] != used[0]["name"]]
     order = {pid: k for k, pid in enumerate(materials)}
     for node in nodes:
         if "materials" in node:
@@ -751,7 +806,12 @@ def _backdrop(unity, out, notes, mood):
                 gain = floats.get("_IVDiffuseScale", 1.0)
                 np.savez(out / "baked.npz", light=np.stack(grids), start=start, inverse=inverse, gain=gain)
         if "_GradeLutTex" in slots and not (out / "textures/grade.png").exists():
-            pixels = (unity.picture(slots["_GradeLutTex"]) * 255 + 0.5).astype(np.uint8)
+            table = unity.picture(slots["_GradeLutTex"])[..., :3]
+            if unity.tree(slots["_GradeLutTex"]).get("m_ColorSpace", 1) != 1:  # kept the way pictures are
+                table = np.where(
+                    table <= 0.0031308, table * 12.92, 1.055 * np.maximum(table, 0) ** (1 / 2.4) - 0.055
+                )
+            pixels = (table * 255 + 0.5).astype(np.uint8)
             Image.fromarray(pixels).save(out / "textures/grade.png")
 
 
@@ -759,12 +819,20 @@ def main():
     parser = argparse.ArgumentParser(prog="unity_unpack.py", description=__doc__)
     parser.add_argument("source", type=Path, help="the .zipmod or .unity3d")
     parser.add_argument("out", type=Path, help="an empty folder, or one this tool filled before")
-    parser.add_argument("--mood", help="sky and sun of a TalosShader scene, as scene_xxx.json:profile")
+    parser.add_argument(
+        "--mood", help="numbers of a TalosShader scene: scene_xxx.json, or scene_xxx.json:profile"
+    )
     args = parser.parse_args()
     mood = None
     if args.mood:
-        file, _, profile = args.mood.rpartition(":")
-        mood = json.loads(Path(file).read_text(encoding="utf-8"))["profiles"][profile]
+        file, profile = args.mood, None
+        if not Path(file).exists():
+            file, _, profile = args.mood.rpartition(":")
+        mood = json.loads(Path(file).read_text(encoding="utf-8"))
+        if profile:
+            mood |= mood["profiles"][profile]
+        elif "profiles" in mood:
+            raise SystemExit("--mood 后面要写用哪一套：" + "，".join(f"{file}:{p}" for p in mood["profiles"]))
     scene = unpack(args.source, args.out, mood)
     kinds = [m["kind"] for m in scene["materials"]]
     drawn = sum("mesh" in n for n in scene["nodes"])

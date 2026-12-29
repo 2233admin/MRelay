@@ -153,6 +153,20 @@ def test_the_far_hills_stand_where_unity_had_them():
     assert (row, column) == pytest.approx((31.5, 63.5)) and out[32, 0, 0] > 0.5 and out[32, 64, 0] == 0
 
 
+def test_the_picture_of_a_sky_ball_keeps_its_directions():
+    lon, lat = (g.ravel() for g in np.meshgrid(np.linspace(-0.45, 0.45, 19), np.linspace(-0.45, 0.45, 13)))
+    a, b = lon * 2 * np.pi, lat * np.pi
+    ball = 800 * np.stack((np.cos(b) * np.cos(a), np.cos(b) * np.sin(a), np.sin(b)), -1)
+    uv = np.stack(((0.25 - lon) % 1.0, 0.5 + lat), -1)
+    picture = np.zeros((32, 64, 3), np.float32)
+    picture[:16, :, 2] = 1  # blue above
+    picture[:, 12:20, 0] = 1  # red around u = 0.25: straight along +X
+    sky = unpack.dome(ball, uv, picture, (32, 64))
+    assert sky[2, 5, 2] == 1 and sky[-2, 5, 2] == 0
+    assert sky[10, 32, 0] == 1 and sky[10, 48, 0] == 0  # a Blender world looks along +X in its middle
+    assert unpack.dome(ball * (1, 1, 0.2), uv, picture) is None
+
+
 def test_pack_lines_are_ones_the_toon_pack_accepts(tmp_path):
     from mrelay.lookdev import toon_pack
 
