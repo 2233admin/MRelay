@@ -26,6 +26,7 @@ SAVED = "mrelay_npr_saved"
 OWN = "mrelay_npr_own"
 COMPOSITED = "mrelay_npr_composited"  # was the compositor on before toon_post
 STYLE = "mrelay_npr_style"
+UNLINKED = "mrelay_npr_slots"  # slots _show took off a shared mesh
 VIEW = "mrelay_npr_view"  # the scene's colour management was set by toon_color
 PAINTED = ("Base Color", "Normal", "Emission", "Alpha", "Metal", "Roughness")  # inputs a texture may feed
 # What has material slots. Outline, fur and see-through eyes work on mesh points and need a mesh.
@@ -422,11 +423,35 @@ def _part_of(obj, source, asked):
     return part or "cloth", part is not None
 
 
+def _show(obj, index, mat):
+    """Puts a material in a slot of this object alone: on a mesh others use too, the slot leaves the mesh."""
+    slot = obj.material_slots[index]
+    if slot.link == "DATA" and obj.data.users > 1:
+        slot.link = "OBJECT"
+        obj[UNLINKED] = sorted({*obj.get(UNLINKED, ()), index})
+    slot.material = mat
+
+
+def _put_back(obj, index, source):
+    """Undoes _show. A slot goes back to the mesh when the mesh still holds the original."""
+    slot = obj.material_slots[index]
+    left = list(obj.get(UNLINKED, ()))
+    slot.material = source
+    if index in left:
+        left.remove(index)
+        if obj.data.materials[index] == source:
+            slot.material = None
+            slot.link = "DATA"
+        if left:
+            obj[UNLINKED] = left
+        else:
+            del obj[UNLINKED]
+
+
 def _used_by_others(mat, objects):
-    """Whether an object outside these shows the material. One on the same mesh shares the slot anyway."""
-    meshes = {o.data for o in objects}
+    """Whether an object outside these shows the material."""
     return any(
-        slot.material == mat and not (slot.link == "DATA" and o.data in meshes)
+        slot.material == mat
         for o in bpy.data.objects
         if o.type in SHAPES and o not in objects
         for slot in o.material_slots
@@ -455,7 +480,7 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
         npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
     elif part == "hair":
         npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
-    obj.material_slots[index].material = mat
+    _show(obj, index, mat)
     return unread
 
 
@@ -523,14 +548,13 @@ def _own_materials(objects, wanted):
     """The toon materials of these objects that wanted(core) picks. One others show too is copied first."""
     copies = {}
     for obj in objects:
-        for slot in obj.material_slots:
-            mat = slot.material
+        for index, mat in enumerate(_materials(obj)):
             core = npr_node(mat)
             if core is None or mat in copies.values() or not wanted(core):
                 continue
             if mat not in copies:
                 copies[mat] = mat.copy() if _used_by_others(mat, objects) else mat
-            slot.material = copies[mat]
+            _show(obj, index, copies[mat])
     return list(copies.values())
 
 
@@ -968,7 +992,7 @@ def _load_maps(mat, textures, folder):
 def _numbers(holder, name, count=1):
     value = holder[name]
     values = value if count > 1 else [value]
-    if len(values) != count or not all(isinstance(v, (int, float)) for v in values):
+    if len(values) != count or not all(isinstance(v, (int, float)) and np.isfinite(v) for v in values):
         raise TypeError(name)
 
 
@@ -1056,7 +1080,12 @@ def _read_look(path, scene):
         _check_surfaces(surfaces, folder)
         for name, entry in settings["objects"].items():
             for slot in entry["slots"]:
-                if slot["material"] not in surfaces or slot["part"] not in toon.PARTS or slot["index"] < 0:
+                index = slot["index"]
+                if type(index) is not int or not 0 <= index < 32767:  # Blender's own limit
+                    raise ValueError(f"{name} 的材质槽号不对：{index}")
+                if slot.get("style", "cel") not in toon.STYLES:
+                    raise ValueError(f"{name} 的风格不对：{slot['style']}")
+                if slot["material"] not in surfaces or slot["part"] not in toon.PARTS:
                     raise ValueError(f"{name} 的材质 {slot['material']} 不在 MaterialX 文件里")
             _check_extras(entry)
             obj = scene.objects.get(name)
@@ -1136,7 +1165,7 @@ def _import(ctx, v):
             if key not in made:
                 own = settings.get("procedural", {}).get(name, [])
                 made[key] = _restore_material(target.material, slot, surfaces[name], own, path.parent)
-            target.material = made[key]
+            _show(obj, index, made[key])
         _restore_extras(ctx.scene, obj, entry)
     if settings["post"]:
         _post(ctx, settings["post"])
@@ -1171,7 +1200,7 @@ def _remove(ctx, v):
                 obj.modifiers.remove(mod)
         for index, mat in enumerate(_materials(obj)):
             if npr_node(mat):
-                obj.material_slots[index].material = mat.get(SOURCE)
+                _put_back(obj, index, mat.get(SOURCE))
                 count += 1
     if everything:
         toon_lines.remove(scene)

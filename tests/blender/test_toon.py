@@ -614,6 +614,48 @@ def test_import_checks_everything_before_it_changes_anything(enabled, missing):
     assert toon_ops.SUN not in bpy.context.scene.objects
 
 
+@pytest.mark.parametrize("index", [0.5, True, -1, "0", 10**9])
+def test_import_refuses_a_bad_slot_number_before_it_changes_anything(enabled, index):
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat")
+    file = Path(_run("lookdev.toon_export").outputs["folder"]) / "look.json"
+    _run("lookdev.toon_remove")
+    before = coat.data.materials[0]
+    settings = json.loads(file.read_text("utf-8"))
+    settings["objects"]["Coat"]["slots"][0]["index"] = index
+    file.write_text(json.dumps(settings), "utf-8")
+    result = REGISTRY.invoke("lookdev.toon_import", {"file": str(file)}, bpy.context, actor="human")
+    assert not result.ok and "槽号" in result.message
+    assert list(coat.data.materials) == [before] and toon_ops.SUN not in bpy.context.scene.objects
+
+
+def test_objects_on_one_mesh_are_changed_one_at_a_time(enabled):
+    a = _ball("Coat")
+    source = a.data.materials[0]
+    b = bpy.data.objects.new("Shirt", a.data)
+    bpy.context.scene.collection.objects.link(b)
+
+    def shown(obj, name):
+        return toon_ops.npr_node(obj.material_slots[0].material).inputs[name].default_value
+
+    _run("lookdev.toon_apply", objects="Coat", part="metal")
+    assert b.material_slots[0].material == source == a.data.materials[0]
+    _run("lookdev.toon_apply", objects="Shirt", part="cloth")
+    assert (shown(a, "Metal"), shown(b, "Metal")) == (1.0, 0.0)
+    _run("lookdev.toon_apply", objects="Coat,Shirt", part="cloth")
+    _run("lookdev.toon_fur", objects="Coat", density=10.0)
+    _run("lookdev.toon_fur", objects="Shirt", density=100.0)
+    assert (shown(a, "Fur Density"), shown(b, "Fur Density")) == (10.0, 100.0)
+    folder = Path(_run("lookdev.toon_export").outputs["folder"])
+    for _ in range(2):
+        _run("lookdev.toon_remove")
+        for obj in (a, b):
+            assert obj.material_slots[0].link == "DATA" and obj.material_slots[0].material == source
+            assert toon_ops.UNLINKED not in obj
+        _run("lookdev.toon_import", file=str(folder / "look.json"))
+        assert (shown(a, "Fur Density"), shown(b, "Fur Density")) == (10.0, 100.0)
+
+
 def test_outline_skips_eyes_and_export_names_split_meshes(enabled):
     coat, eye = _ball("Coat"), _ball("Eye")
     coat.data.materials.append(bpy.data.materials.new("gold"))
