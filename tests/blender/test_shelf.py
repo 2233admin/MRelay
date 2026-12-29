@@ -380,3 +380,49 @@ def test_agents_may_store_and_take_and_files_carry_no_path_out(no_preview, base)
     _item, note = shelf.load(path, "material")
     assert note["part"] == "cloth" and json.dumps(note)
     shutil.rmtree(base)
+
+
+def test_a_batch_with_one_bad_material_writes_nothing(no_preview, base, tmp_path):
+    group = bpy.data.node_groups.new("别处的", "ShaderNodeTree")
+    bpy.data.libraries.write(str(tmp_path / "other.blend"), {group})
+    bpy.data.node_groups.remove(group)
+    with bpy.data.libraries.load(str(tmp_path / "other.blend"), link=True) as (_inside, here):
+        here.node_groups = ["别处的"]
+    _ball("Coat")
+    _ball("Skirt", x=3)
+    _run("lookdev.toon_apply", objects="Coat,Skirt")
+    tree = bpy.data.objects["Skirt"].material_slots[0].material.node_tree
+    tree.nodes.new("ShaderNodeGroup").node_tree = here.node_groups[0]
+    count = len(bpy.data.materials)
+    assert "本地化" in _refused("lookdev.toon_store", objects="Coat,Skirt")
+    assert not list(base.rglob("*.blend")) and len(bpy.data.materials) == count
+
+
+def _lamp(name):
+    lamp = bpy.data.objects.new(name, bpy.data.lights.new(name, "POINT"))
+    bpy.context.scene.collection.objects.link(lamp)
+
+
+@pytest.mark.parametrize("own_sun", [False, True])
+def test_the_next_set_of_lights_leaves_nothing_of_the_one_before(no_preview, base, begun, own_sun):
+    _lit_scene()
+    _run("lookdev.toon_store", kind="lights", name="带主光")
+    bpy.ops.wm.open_mainfile(filepath=str(begun))
+    toon_ops._hide_sun(bpy.context.scene)
+    _lamp("灯")
+    _run("lookdev.toon_store", kind="lights", name="只有灯")
+
+    bpy.ops.wm.open_mainfile(filepath=str(begun))
+    scene = bpy.context.scene
+    if not own_sun:
+        toon_ops._hide_sun(scene)
+    stood = [tuple(row) for row in bpy.data.objects[toon_ops.SUN].matrix_basis]
+    _run("lookdev.toon_take", asset="带主光")
+    assert toon_ops.SUN in scene.objects and toon_ops._is_post(scene.compositing_node_group)
+    result = _run("lookdev.toon_take", asset="只有灯")
+    assert not toon_ops._is_post(scene.compositing_node_group)
+    assert (toon_ops.SUN in scene.objects) == own_sun == (toon_ops.SUN in result.outputs["others"])
+    assert len([o for o in scene.objects if o.type == "LIGHT"]) == 1 + own_sun
+    if own_sun:
+        now = bpy.data.objects[toon_ops.SUN].matrix_basis
+        assert np.allclose(now, stood, atol=1e-4)

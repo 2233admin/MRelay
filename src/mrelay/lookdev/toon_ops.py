@@ -25,6 +25,7 @@ OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
 SOURCE, PART, NODE = "mrelay_npr_source", "mrelay_npr_part", "MRelay NPR"
 SAVED = "mrelay_npr_saved"
+TAKEN_SUN = "mrelay_npr_taken_sun"  # the key light before a stored set of lights moved it; empty: none
 OWN = "mrelay_npr_own"
 COMPOSITED = "mrelay_npr_composited"  # was the compositor on before toon_post
 STYLE = "mrelay_npr_style"
@@ -2447,6 +2448,17 @@ def _import(ctx, v):
     return Result(True, message, {"objects": [o.name for o in todo], "missing": missing})
 
 
+def _hide_sun(scene):
+    """Takes the key light out of a scene, not out of the file: other scenes' toon materials may follow it."""
+    sun = scene.objects.get(SUN)
+    if sun is None:
+        return
+    elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
+    for group in (scene.collection, *scene.collection.children_recursive):
+        if sun.name in group.objects and group not in elsewhere:
+            group.objects.unlink(sun)
+
+
 def _remove(ctx, v):
     scene = ctx.scene
     everything = not v["objects"].strip()
@@ -2484,7 +2496,7 @@ def _remove(ctx, v):
             scene.view_settings.look = saved["look"]
             scene.view_settings.exposure = saved.get("exposure", scene.view_settings.exposure)
             scene.eevee.use_raytracing = saved.get("mirrors", scene.eevee.use_raytracing)
-        for key in (SAVED, VIEW, "mrelay_npr_world"):
+        for key in (SAVED, VIEW, TAKEN_SUN, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
         for rim in [o for o in scene.objects if o.type == "LIGHT" and (o.get(RIM) or o.name == RIM)]:
@@ -2492,13 +2504,7 @@ def _remove(ctx, v):
             bpy.data.objects.remove(rim)
             if not lamp.users:
                 bpy.data.lights.remove(lamp)
-        sun = scene.objects.get(SUN)
-        if sun is not None:
-            # Hidden, not deleted: other scenes' toon materials may still follow it.
-            elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
-            for group in (scene.collection, *scene.collection.children_recursive):
-                if sun.name in group.objects and group not in elsewhere:
-                    group.objects.unlink(sun)
+        _hide_sun(scene)
     return Result(True, f"已还原 {count} 个材质槽", {"restored": count})
 
 

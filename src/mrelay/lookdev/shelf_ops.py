@@ -193,37 +193,42 @@ def _store_materials(ctx, v, base):
                 names[k] = f"{name} {seen[name.casefold()]}"
     wanted = [(n, m[toon_ops.PART]) for n, m in zip(names, mats, strict=True)]
     paths = shelf.targets(base, "material", wanted, v["conflict"])
-    for mat in mats:  # everything that can be wrong, before the first file is written
-        shelf.check([i for i in shelf.needs(mat) if isinstance(i, bpy.types.Image)])
-    stored, extra = [], []
+    stored, extra, copies = [], [], []
     with _plain_sun():
-        for mat, path in zip(mats, paths, strict=True):
-            obj, _index = slots[mat]
-            part, style = mat[toon_ops.PART], mat.get(toon_ops.STYLE, "cel")
-            source = f"{_plain_name(mat)} {obj.name if len(obj.material_slots) == 1 else ''}"
-            note = {
-                "kind": "material",
-                "part": part,
-                "sun": _note_sun(),
-                "outline": _note_outline(ctx.scene, obj),
-                "layer": toon.eye_layer(source),
-            }
-            copy = _bare_copy(mat, extra)
-            try:
-                with TemporaryDirectory() as folder, toon_ops.scratch(ctx, "MRelay 缩略图") as here:
-                    toon_balls.stage(here.scene)
-                    toon_balls._ball(here.scene, "shelf", copy, (0, 0, 0))
-                    toon_ops._borrow_sun(here)
-                    _look_at(here.scene, [o for o in here.scene.objects if o.type == "MESH"])
-                    picture = _shoot(here.scene, folder)
-                about = f"卡通材质，{shelf.PARTS[part]}，{style}"
-                count = shelf.write(base, path, copy, note, picture, ("MRelay", part, style), about)
-            finally:
+        try:
+            for mat in mats:
+                copies.append(_bare_copy(mat, extra))
+            for copy in copies:  # everything that can be wrong, before the first file is written
+                shelf.check(shelf.needs(copy))
+            for mat, copy, path in zip(mats, copies, paths, strict=True):
+                stored.append(_store_material(ctx, base, path, mat, copy, slots[mat][0]))
+        finally:
+            for copy in copies:
                 bpy.data.materials.remove(copy)
-                while extra:
-                    bpy.data.node_groups.remove(extra.pop())
-            stored.append({"name": path.stem, "part": part, "file": str(path), "pictures": count})
+            for group in extra:
+                bpy.data.node_groups.remove(group)
     return stored
+
+
+def _store_material(ctx, base, path, mat, copy, obj):
+    part, style = mat[toon_ops.PART], mat.get(toon_ops.STYLE, "cel")
+    source = f"{_plain_name(mat)} {obj.name if len(obj.material_slots) == 1 else ''}"
+    note = {
+        "kind": "material",
+        "part": part,
+        "sun": _note_sun(),
+        "outline": _note_outline(ctx.scene, obj),
+        "layer": toon.eye_layer(source),
+    }
+    with TemporaryDirectory() as folder, toon_ops.scratch(ctx, "MRelay 缩略图") as here:
+        toon_balls.stage(here.scene)
+        toon_balls._ball(here.scene, "shelf", copy, (0, 0, 0))
+        toon_ops._borrow_sun(here)
+        _look_at(here.scene, [o for o in here.scene.objects if o.type == "MESH"])
+        picture = _shoot(here.scene, folder)
+    about = f"卡通材质，{shelf.PARTS[part]}，{style}"
+    count = shelf.write(base, path, copy, note, picture, ("MRelay", part, style), about)
+    return {"name": path.stem, "part": part, "file": str(path), "pictures": count}
 
 
 @contextmanager
@@ -656,6 +661,7 @@ def _take_lights(ctx, v, path):
     subject = None
     if v["objects"].strip() or any(o.type in toon_ops.SHAPES for o in ctx.selected_objects):
         subject = _note_subject(toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES))
+    before = _note_sun() if toon_ops.SUN in scene.objects else None
     group, note = shelf.load(path, "lights")
     toon_ops._save_scene(scene)
     for old in [
@@ -670,8 +676,15 @@ def _take_lights(ctx, v, path):
         if subject and note["subject"]:
             _fit_lamp(lamp, note["subject"], subject)
     if note["sun"]:
+        if toon_ops.TAKEN_SUN not in scene:
+            scene[toon_ops.TAKEN_SUN] = json.dumps(before)
         toon_ops._light(ctx, {p.name: p.default for p in toon_ops.LIGHT_PARAMS})
         _put_sun(note["sun"])
+    elif toon_ops.TAKEN_SUN in scene:  # the key light is that of the set before
+        if first := json.loads(scene.pop(toon_ops.TAKEN_SUN)):
+            _put_sun(first)
+        else:
+            toon_ops._hide_sun(scene)
     world = group.get(shelf.WORLD)
     if world:
         plain, scene.world = scene.world, world
@@ -688,9 +701,13 @@ def _take_lights(ctx, v, path):
         scene[toon_ops.VIEW] = True
     if note["post"]:
         toon_ops._post(ctx, note["post"])
+    else:
+        toon_ops._drop_post(scene)
     ctx.view_layer.update()
     if world:
         _follow_world(scene)
+    if not note["sun"] and toon_ops.SUN in scene.objects:
+        others.append(toon_ops.SUN)
     message = f"已用上布光 {path.stem}：{len(lamps) + bool(note['sun'])} 盏灯"
     if others:
         message += f"；场景里原来的灯还亮着：{'、'.join(others[:8])}"
