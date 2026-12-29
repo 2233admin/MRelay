@@ -17,6 +17,7 @@ from mrelay.lookdev import (  # noqa: E402
     pencil_scene,
     pencil_zones,
     toon_lines,
+    toon_nodes,
     toon_ops,
 )
 
@@ -252,6 +253,72 @@ def test_lines_come_out_alone_and_the_scene_is_as_before(enabled):
     rows, columns = np.nonzero(picture[::-1, :, 3] > 0.5)
     assert at.min(0) == pytest.approx((columns.min(), rows.min()), abs=2.5)
     assert at.max(0) == pytest.approx((columns.max(), rows.max()), abs=2.5)
+
+
+def test_vector_lines_follow_a_set_that_was_moved(enabled):
+    _camera()
+    _cube("Box", size=0.8)
+    _run("lookdev.pencil_lines", **_bare(outline=6.0))
+    for obj in pencil.objects_of(bpy.context.scene):
+        obj.location, obj.scale = (0.3, 0.0, 0.2), (1.5, 1.5, 1.5)
+    rows, columns = np.nonzero(_pixels(_run("lookdev.pencil_render").outputs["file"])[::-1, :, 3] > 0.5)
+    text = Path(_run("lookdev.pencil_render", format="SVG").outputs["file"]).read_text("utf-8")
+    at = np.array([p.split() for d in re.findall(r'd="M(.*?)Z"', text) for p in d.split("L")], float)
+    assert at.min(0) == pytest.approx((columns.min(), rows.min()), abs=2.5)
+    assert at.max(0) == pytest.approx((columns.max(), rows.max()), abs=2.5)
+
+
+def test_zone_colours_are_converted_once(enabled, monkeypatch):
+    # A working space other than Rec.709, told by a mark each conversion leaves.
+    monkeypatch.setattr(toon_nodes, "scene_color", lambda c: (*(0.5 * n for n in c[:3]), 1.0))
+    _camera()
+    _cube("Box")
+    _run(
+        "lookdev.pencil_zones",
+        objects="Box",
+        zones=2,
+        colors="#FF0000,#00FF00",
+        stroke_color="#0000FF",
+        stroke_size=0.1,
+    )
+    tree = pencil_zones.zone_node(bpy.data.objects["Box"].material_slots[0].material).node_tree
+    found = {
+        tuple(round(n, 3) for n in s.default_value[:3])
+        for node in tree.nodes
+        if node.type == "MIX"
+        for s in node.inputs
+        if s.type == "RGBA"
+    }
+    assert {(0.5, 0, 0), (0, 0.5, 0), (0, 0, 0.5)} <= found
+
+
+def test_a_set_taken_away_without_a_camera_gives_its_objects_back(enabled):
+    _camera()
+    _cube("Box")
+    scene = bpy.context.scene
+    cam = scene.camera
+    _run("lookdev.pencil_lines", **_bare(outline=2.0))
+    count = len(_strokes())
+    _run("lookdev.pencil_lines", **_bare(name="乙", objects="Box", outline=2.0))
+    scene.camera = None
+    scene.collection.objects.unlink(cam)
+    _run("lookdev.pencil_remove", name="乙")
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    _run("lookdev.pencil_render")
+    assert count and len(_strokes()) == count
+
+
+@pytest.mark.parametrize("was", [False, True])
+def test_paper_turns_compositing_on_for_as_long_as_it_lies(enabled, was):
+    _camera()
+    render = bpy.context.scene.render
+    render.use_compositing = was
+    for style in ("水彩", "水粉"):
+        _run("lookdev.pencil_paint", style=style)
+        assert render.use_compositing
+    _run("lookdev.pencil_paint", style="去掉")
+    assert render.use_compositing == was
 
 
 def test_zones_are_flat_and_come_off_again(enabled, tmp_path):

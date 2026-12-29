@@ -65,7 +65,7 @@ def _tint(mat):
 SOURCES = (toon_ops.SOURCE, pencil_zones.SOURCE, painted.SOURCE)
 
 
-STALE = pencil.OWN + "_stale"  # on a line set whose materials have changed since it was drawn
+STALE = pencil.OWN + "_stale"  # on a line set that no longer fits the scene
 
 
 def _objects(ctx, v):
@@ -182,6 +182,8 @@ def _remove(ctx, v):
         _redraw(ctx, rest)
     else:
         pencil.remove(scene, name or None)
+        for obj in pencil.objects_of(scene) if rest else ():
+            obj[STALE] = True
     return Result(True, "已去掉线集", {"sets": list(rest)})
 
 
@@ -189,7 +191,10 @@ SHADE = "#8A7BA8"  # what a base colour is multiplied by in the darkest zone
 
 
 def _zone_table(v):
-    """The zones from the darkest up: where each starts, 0 to 1, and what multiplies the base colour there."""
+    """The zones from the darkest up: where each starts, 0 to 1, and what multiplies the base colour there.
+
+    The colours are linear Rec.709, which is what `_Tree.mix` takes.
+    """
     count, cuts = v["zones"], _names(v["cuts"])
     if cuts:
         try:
@@ -206,11 +211,11 @@ def _zone_table(v):
     if colors and len(colors) != count:
         raise ValueError(f"有 {count} 级色阶，colors 要写 {count} 个颜色，从暗到亮")
     if colors:
-        gains = [toon_ops._hex(c) for c in colors]
+        gains = [toon.linear(c) for c in colors]
     else:
         dark = toon.linear(v["shade"])
         shares = [k / (count - 1) for k in range(count)]
-        gains = [toon_nodes.scene_color((*(d + (1 - d) * s for d in dark[:3]), 1.0)) for s in shares]
+        gains = [(*(d + (1 - d) * s for d in dark[:3]), 1.0) for s in shares]
     return list(zip([0.0, *cuts], gains, strict=True))
 
 
@@ -255,7 +260,7 @@ def _zones(ctx, v):
     toon_ops.check_slots(objects)
     if scene.camera is None and (v["edge"] > 0 or v["stroke_size"] > 0):
         raise ValueError("笔触和边缘扰动按相机画面算，场景里要先有相机")
-    style = v | {"zones": _zone_table(v), "stroke_gain": toon_ops._hex(v["stroke_color"])}
+    style = v | {"zones": _zone_table(v), "stroke_gain": toon.linear(v["stroke_color"])}
     toon_ops._ensure_light(ctx)  # changes the scene, so only once all that was asked for makes sense
     lens, flat = 1.0, False
     if scene.camera is not None:

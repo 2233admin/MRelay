@@ -9,7 +9,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 from ..blender import prefs
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, project_path
 from . import match
 
 
@@ -62,11 +62,21 @@ def view_of(scene, camera):
     return view, (-data.shift_x * side, data.shift_y * side)
 
 
+def _picture_file(value):
+    """The file a path means. What the check on agents reads as a file of the project is that very file.
+
+    Blender reads a leading // in its own way, beside the .blend; that is for what a person picks elsewhere.
+    """
+    root = prefs.project_root()
+    try:
+        return project_path(value, root)
+    except PermissionError:
+        return root / bpy.path.abspath(value)
+
+
 def _match(ctx, v):
     scene = ctx.scene
-    image = bpy.data.images.load(
-        str(prefs.project_root() / bpy.path.abspath(v["image"])), check_existing=True
-    )
+    image = bpy.data.images.load(str(_picture_file(v["image"])), check_existing=True)
     if not image.has_data and not image.size[0]:
         raise ValueError("图片读不出来")
     size = tuple(image.size)

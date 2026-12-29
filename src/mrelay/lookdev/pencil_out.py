@@ -65,9 +65,11 @@ def strokes(scene, depsgraph, picks):
     )
     camera = scene.camera.evaluated_get(depsgraph)
     lens = np.array(camera.calc_matrix_camera(depsgraph, x=int(width), y=int(height)))
-    view = lens @ np.array(camera.matrix_world.normalized().inverted())
+    camera_view = lens @ np.array(camera.matrix_world.normalized().inverted())
     for obj, v, hidden in picks:
-        for layer in obj.evaluated_get(depsgraph).data.layers:
+        placed = obj.evaluated_get(depsgraph)
+        view = camera_view @ np.array(placed.matrix_world)
+        for layer in placed.data.layers:
             for frame in layer.frames[:1]:
                 for which, *rest in _drawn(frame.drawing, view, lens, width, height):
                     yield v["name"], which, hidden, *rest
