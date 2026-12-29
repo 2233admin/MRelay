@@ -136,12 +136,19 @@ EXTRAS = {
     "Eye Level": -0.1,
     "Sky Light": 0.0,
     "Shade Form": 0.0,
+    "Shadow Fringe": 0.0,
+    "Shadow Rough": 0.0,
+    "Shade Wash": 0.0,
+    "Thin": 0.0,
 }
 EXTRA_COLORS = {
     "Metal Color": (0.8, 0.5, 0.2),
     "Metal Edge": (1.0, 1.0, 1.0),
     "Shade Light": (1.0, 1.0, 1.0),
     "World Color": (1.0, 1.0, 1.0),
+    "Film Shade": (1.0, 1.0, 1.0),
+    "Fringe Color": (0.7, 0.2, 0.1),
+    "Film Bounce": (1.0, 1.0, 1.0),
     "Shine Color": (1.0, 1.0, 1.0),
     "Second Color": (1.0, 1.0, 1.0),
 }
