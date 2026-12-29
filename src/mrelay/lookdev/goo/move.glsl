@@ -513,7 +513,7 @@ void node_sdf_vector_op_random_uv_flip(vec3 p,
                                        out vec3 pos,
                                        out float d)
 {
-  vout.xy = uv_random_coords_flip_rotate(p2, p.xy);
+  vout.xy = uv_random_coords_flip(p2, p.xy);
   vout.z = 0.0;
 }
 
@@ -662,7 +662,7 @@ vec2 sdf_op_radial_shear(vec2 uv, vec2 center, float strength, vec2 offset)
   vec2 pos = uv - center;
   float pos2 = dot(pos.xy, pos.xy);
   float pos_offset = pos2 * strength;
-  return vec2(pos.y, -pos.x) * pos_offset + offset;
+  return uv + vec2(pos.y, -pos.x) * pos_offset + offset;
 }
 
 vec2 sdf_op_swirl(vec2 uv, vec2 center, float strength, vec2 offset)

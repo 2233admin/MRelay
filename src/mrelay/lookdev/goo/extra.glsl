@@ -23,10 +23,20 @@ vec3 from_lab(vec3 c)
                 dot(c, vec3(1.0, -0.1055613458, -0.0638541728)),
                 dot(c, vec3(1.0, -0.0894841775, -1.2914855480)));
   k = k * k * k;
-  return max(vec3(dot(k, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
-                  dot(k, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
-                  dot(k, vec3(-0.0041960863, -0.7034186147, 1.7076147010))),
-             vec3(0.0));
+  return vec3(dot(k, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+              dot(k, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+              dot(k, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+
+/* The formulas are for linear Rec.709. r, g and b are its three lights as this file holds colours. */
+vec3 to_rec709(vec3 c, vec3 r, vec3 g, vec3 b)
+{
+  return vec3(dot(c, cross(g, b)), dot(c, cross(b, r)), dot(c, cross(r, g))) / dot(r, cross(g, b));
+}
+
+vec3 from_rec709(vec3 c, vec3 r, vec3 g, vec3 b)
+{
+  return max(r * c.x + g * c.y + b * c.z, vec3(0.0));
 }
 
 float along(float fac, float a, float b, int how)

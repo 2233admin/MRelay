@@ -1725,6 +1725,45 @@ def test_a_face_map_drawn_for_the_other_side_is_told_apart(enabled, tmp_path):
     assert np.abs(seen["left"] - seen["right"]).max() < 0.02
 
 
+def test_the_side_of_a_face_map_belongs_to_its_layout(enabled, tmp_path):
+    """One picture on two faces laid out the other way round: each keeps its own side."""
+    file = _picture(tmp_path / "map.png", lambda u, v: [np.where(u > 0.5, 0.9, 0.1)] * 3)
+    faces = [_ball(name) for name in ("FaceA", "FaceB")]
+    for face, way in zip(faces, (1, -1), strict=True):
+        layer = face.data.uv_layers.active.data
+        for loop in face.data.loops:
+            layer[loop.index].uv = (way * face.data.vertices[loop.vertex_index].co.x / 2 + 0.5, 0.5)
+    _run("lookdev.toon_apply", objects="FaceA,FaceB", part="face", outline=0.0)
+    _run("lookdev.toon_maps", objects="FaceA,FaceB", face_map=file)
+    assert [_core(f).inputs["Face Map Mirrored"].default_value for f in faces] == [0.0, 1.0]
+    # Set by hand it stays, whatever else is put on.
+    side = _core(faces[0]).inputs["Face Map Mirrored"]
+    side.default_value = 1.0
+    _run("lookdev.toon_maps", objects="FaceA", matcap=file)
+    coat = _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat", part="cloth", outline=0.0)
+    folder = _write_pack(tmp_path, {"match": "coat*", "part": "cloth", "maps": {"base": "map.png"}})
+    _run("lookdev.toon_pack", folder=folder)
+    assert _core(coat).inputs["Base Color"].is_linked and side.default_value == 1.0
+
+
+def test_face_maps_that_cannot_be_judged_are_left_alone(enabled, tmp_path):
+    file = _picture(tmp_path / "map.png", lambda u, v: [u] * 3)
+    face = _ball("Face")
+    _run("lookdev.toon_apply", objects="Face", part="face", outline=0.0)
+    core = _core(face)
+    mix = core.id_data.nodes.new("ShaderNodeMix")
+    core.id_data.links.new(mix.outputs[0], core.inputs["Face Map"])
+    assert toon_ops._face_picture(core) is None
+    _run("lookdev.toon_maps", objects="Face", matcap=file)
+    assert core.inputs["Face Map"].links[0].from_node == mix
+    core.id_data.nodes.remove(mix)
+    face.data.uv_layers.remove(face.data.uv_layers[0])
+    folder = _write_pack(tmp_path, {"match": "face*", "part": "face", "maps": {"face_map": "map.png"}})
+    _run("lookdev.toon_pack", folder=folder)
+    assert core.inputs["Face Map"].is_linked
+
+
 def test_light_from_above_and_metal_under_a_blue_sky(enabled, tmp_path):
     ball = _ball("Coat", color=(0.3, 0.3, 0.3, 1))
     _camera()
@@ -1988,6 +2027,29 @@ def _evaluate(text, name, normal, position, view):
         return memo[ref]
 
     return value(graph.find("output").get("nodename"))
+
+
+@pytest.mark.parametrize("mirrored", [0.0, 1.0])
+def test_materialx_takes_the_same_side_for_a_light_in_the_middle(enabled, mirrored):
+    ball = _ball("Face")
+    _run("lookdev.toon_apply", objects="Face", part="face", outline=0.0)
+    inputs = _core(ball).inputs
+    inputs["Face Map"].default_value, inputs["Face Map Flipped"].default_value = 0.0, 1.0
+    inputs["Face Map Use"].default_value, inputs["Face Map Mirrored"].default_value = 1.0, mirrored
+    root = ET.fromstring(
+        (Path(_run("lookdev.toon_export").outputs["folder"]) / "look.mtlx").read_text("utf-8")
+    )
+    (light,) = root.findall(".//constant[@name='c_light_direction']/input")
+    point = np.array([[0.0, -1.0, 0.0]])
+    seen = {}
+    for x in (-0.001, 0.0, 0.001):
+        light.set("value", f"{x}, 1.0, 0.0")
+        text = ET.tostring(root, encoding="unicode")
+        (name,) = toon_mtlx.parse(text)
+        seen[x] = _evaluate(text, name, point, point, np.array([[0.6, -0.8, 0.0]]))
+    # Blender counts a light straight behind as not at the left.
+    assert np.allclose(seen[0.0], seen[-0.001], atol=0.01)
+    assert np.abs(seen[0.0] - seen[0.001]).max() > 0.1
 
 
 @pytest.mark.parametrize("style", toon.STYLES)

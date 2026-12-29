@@ -413,11 +413,18 @@ class _Builder:
                     return v.columns[self.index(e[3], len(v.columns), line)]
                 return self.swizzle(v, [self.index(e[3], v.size, line)])
             if e[2] in self.program.functions:
-                args = [self.located(a) for a in e[3]]
-                if e[2] not in self.program.overloads:
-                    return self.run(self.program.functions[e[2]], args, line)
-                given = [self.eval(a) for a in args]
-                return self.run(self.fitting(e[2], given, line), args, line, given=given)
+                fn, args, given = self.program.functions[e[2]], [], []
+                many = e[2] in self.program.overloads
+                for k, a in enumerate(e[3]):  # one after the other: the next may use what this one changes
+                    args.append(self.located(a))
+                    kept = not many and k < len(fn.params) and fn.params[k].way == "out"
+                    given.append(None if kept else self.asked(args[k]) if many else self.eval(args[k]))
+                if many:
+                    fn = self.fitting(e[2], given, line)
+                    for a, p in zip(args, fn.params, strict=False):
+                        if p.way != "out":
+                            self.has_value(a)
+                return self.run(fn, args, line, given=given)
             return self.call(e[2], [self.eval(a) for a in e[3]], line)
         except ShaderError:
             raise
@@ -484,6 +491,37 @@ class _Builder:
         if k.size != 1 or not k.fixed():
             raise ShaderError(e[1], "下标必须是范围内的整数常数")
         return (*e[:2], self.located(e[2]), ("num", e[1], k._parts[0], k.kind))
+
+    def has_value(self, e):
+        root = e
+        while root[0] in ("part", "at"):
+            root = root[2]
+        if root[0] == "var" and self.find(root[2], root[1])[1] is None:
+            raise ShaderError(root[1], f"{root[2]} 还没有值")
+
+    def asked(self, e):
+        """What an argument is, to choose a function by. One not set yet counts by its declared type."""
+        root = e
+        while root[0] in ("part", "at"):
+            root = root[2]
+        if root[0] != "var":
+            return self.eval(e)
+        scope, old = self.find(root[2], root[1])
+        if old is None:
+            scope[root[2]] = self.blank(root[2], root[1])
+        try:
+            return self.eval(e)
+        finally:
+            scope[root[2]] = old
+
+    def blank(self, name, line):
+        """Nothing yet, in the type an out parameter was declared with."""
+        types = {p.name: p.type for p in self.program.globals} | self.scopes[1]["$out"]
+        if name not in types:
+            raise ShaderError(line, f"{name} 还没有值")
+        if types[name] in MATRICES:
+            return self.matrix(MATRICES[types[name]], [Value(1, [0.0])], line)
+        return self.typed(Value(1, [0.0]), types[name], line)
 
     def index(self, e, size, line):
         k = self.eval(e)
@@ -634,10 +672,17 @@ class _Builder:
             raise ShaderError(line, "等号左边必须是变量")
         if place[2][0] == "var" and self.find(place[2][2], line)[1] is None:
             # out vec3 v; v.x = ...: the rest is nothing until it is set too.
-            types = {p.name: p.type for p in self.program.globals} | self.scopes[1]["$out"]
             scope, _ = self.find(place[2][2], line)
-            scope[place[2][2]] = self.typed(Value(1, [0.0]), types[place[2][2]], line)
+            scope[place[2][2]] = self.blank(place[2][2], line)
         old = self.eval(place[2])
+        if isinstance(old, Matrix):
+            if place[0] == "part":
+                raise ShaderError(line, "矩阵没有分量名，用下标取一列")
+            columns = list(old.columns)
+            k = self.index(place[3], len(columns), line)
+            columns[k] = self.fit(value, columns[k].size, line)
+            self.store(place[2], Matrix(columns), line)
+            return
         if place[0] == "part":
             places = [_LETTERS.get(c, 9) for c in place[3]]
         else:

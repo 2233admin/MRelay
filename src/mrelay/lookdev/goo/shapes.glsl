@@ -220,6 +220,9 @@ float sdf_2d_bezier(vec2 pos, vec2 A, vec2 C, vec2 B)
   vec2 b = A - 2.0 * B + C;
   vec2 c = a * 2.0;
   vec2 d = A - pos;
+  if (dot(b, b) < 1e-9) {
+    return sdf_2d_line(pos, A, C);  // the control point lies half way: a straight line
+  }
   float kk = 1.0 / dot(b, b);
   float kx = kk * dot(a, b);
   float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
@@ -254,7 +257,7 @@ float sdf_2d_ellipse(vec2 p, vec2 ab)
     return length(p) - ab.x;
   }
   else if (ab.x == 0.0 || ab.y == 0.0) {
-    return sdf_2d_rectangle(p, ab.x, ab.y);
+    return sdf_2d_rectangle(p, 2.0 * ab.x, 2.0 * ab.y);
   }
   p = abs(p);
   if (p.x > p.y) {
@@ -1538,7 +1541,7 @@ void node_sdf_prim_2d_bezier(vec3 co,
 
   if (size != 0.0) {
     co /= size;
-    dist = sdf_2d_bezier(co.xy, p1.xy, p2.xy, p3.xy);
+    dist = sdf_2d_bezier(co.xy, p1.xy, p3.xy, p2.xy);
     dist = sdf_alteration(size, dist, lw, invert);
   }
   else {
