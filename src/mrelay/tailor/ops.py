@@ -12,7 +12,7 @@ import bpy
 from ..blender import prefs
 from ..core import procenv
 from ..core.ops import REGISTRY, Operation, Param, Result, inside, project_path
-from . import dress, figure, finish, lay, logic, pattern, rest, shapes, tape
+from . import bake, blocks, draft, dress, figure, finish, lay, logic, paper, pattern, rest, shapes, tape
 
 _JOBS: dict[str, Any] = {}
 _WORKER = Path(__file__).with_name(logic.WORKER)
@@ -32,6 +32,10 @@ _FORMAT = (
     '"frills": {name: {"on": ["Skirt.hem"], "ratio": 1.8, "high": 0.06, "cloth", "closed", "waves", "flare", '
     '"gap", "mesh"}} writes a gathered strip, its seams and its stage by itself. '
     '"tacks": [["Bow", [x, y], "Waistband"]] holds a spot on the piece under it. '
+    'A cloth also has "thread" (mm, the weave you see) and "twill", and "fine" for tailor.refine. '
+    'Instead of outlines, draft like a pattern maker: "size" (from tailor.measure) and "draft", a '
+    "list of steps "
+    f'{{"do": {" | ".join(draft.STEPS)}}}; see tailor.steps. A piece may have "allowance": {{edge: metres}}. '
     "The solve ends when the cloth rests, at the latest after `seconds`. "
     "The first stage is drawn onto the body, later ones hang loose and the solve closes their seams."
 )
@@ -68,7 +72,9 @@ def _body(ctx, v):
 
 def _girths(obj):
     points, faces = dress.world(obj), dress.triangles(obj.data)
-    return tape.measure(points, faces, tape.bends(points, faces, dress.guides(points)))
+    axes = tape.bends(points, faces, dress.guides(points))
+    got = tape.measure(points, faces, axes)
+    return {**got, "size": tape.sizes(points, faces, axes, got)}
 
 
 def _said(got):
@@ -93,8 +99,36 @@ def _sheet(ctx, v):
         f"{a[0]}.{a[1]} {x * 100:.1f} - {b[0]}.{b[1]} {y * 100:.1f}"
         for (a, b), (x, y) in zip(plan.seams, plan.seam_lengths(), strict=True)
     ]
-    out = {"path": str(path), "pieces": len(plan.outline), "seams_cm": seams, "warnings": plan.warnings()}
+    out = {
+        "path": str(path),
+        "pieces": len(plan.outline),
+        "seams_cm": seams,
+        "warnings": plan.warnings() + paper.faults(plan),
+    }
     return Result(True, f"{v['name']}：{len(plan.outline)} 块板片，{len(seams)} 条缝", out)
+
+
+def _paper(ctx, v):
+    plan = _read(v)
+    folder = _folder(v["name"]) / "paper"
+    folder.mkdir(exist_ok=True)
+    pieces = paper.sheets(plan, v["allowance"] / 1000, v["hem"] / 1000)
+    across = max(v["roll"], max(float(p.cut[:, 0].max() - p.cut[:, 0].min()) for p in pieces) + 0.02)
+    placed, tall = paper.laid(pieces, across)
+    size = (across, tall + 0.06)
+    (folder / "pattern.svg").write_text(paper.svg(placed, size), encoding="utf-8")
+    (folder / "pattern.dxf").write_text(paper.dxf(pieces, v["name"]), encoding="ascii")
+    (folder / "pattern.pdf").write_bytes(paper.pdf(placed, size)[0])
+    tiled, pages = paper.pdf(placed, size, v["paper"])
+    (folder / f"pattern-{v['paper']}.pdf").write_bytes(tiled)
+    out = {
+        "folder": str(folder), "pieces": [{"name": p.title, "cut": p.times, "cloth": p.cloth} for p in
+        pieces],
+        "cloth_m": paper.cloth_needed(pieces, v["roll"]), "roll_m": v["roll"], "pages": pages,
+        "warnings": plan.warnings() + paper.faults(plan),
+    }  # fmt: skip
+    said = f"{v['name']}：{len(pieces)} 种裁片，{pages} 页 {v['paper']}，{len(out['warnings'])} 处要改"
+    return Result(True, said, out)
 
 
 def _dress(ctx, v):
@@ -116,12 +150,32 @@ def _dress(ctx, v):
     work, start = dress.dress(
         ctx, plan, prefs.project_root() / "tailor" / "mannequin.blend", body, axes, v["lift"], v["detail"]
     )
+    return _hung(v["name"], path, work, start)
+
+
+def _refine(ctx, v):
+    plan = _read(v)
+    path = _folder(v["name"]) / "dressed.blend"
+    if Path(bpy.data.filepath).parent == path.parent:
+        raise ValueError("name 换一个新名字，上一级要留着")
+    for cloth in plan.cloths.values():
+        cloth.update(cloth["fine"])
+    return _hung(v["name"], path, *dress.refine(ctx, plan, v["detail"], path))
+
+
+def _hung(name, path, work, start):
     bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True)
     faces = sum(len(p.obj.data.polygons) for p in work.pieces.values())
-    ready = not start["crossing"]
-    said = "可以解算" if ready else f"还有 {start['crossing']} 处相交，先改摆位"
+    ready = not start["crossing"] and not start["off_pattern"] and not start["over_strain"]
+    said = "可以解算"
+    if start["crossing"]:
+        said = f"还有 {start['crossing']} 处相交，先改摆位"
+    elif start["off_pattern"]:
+        said = f"{'、'.join(list(start['off_pattern'])[:5])} 起始长度离板片太远，解算会拒绝"
+    elif start["over_strain"]:
+        said = f"{'、'.join(start['strained'][:5])} 有三角形起始拉得太长，解算会拒绝"
     out = {"path": str(path), "faces": faces, "start": start, "notes": work.notes}
-    return Result(ready, f"{v['name']}：{len(work.pieces)} 块，{faces} 面，{said}", out)
+    return Result(ready, f"{name}：{len(work.pieces)} 块，{faces} 面，{said}", out)
 
 
 def _solve(ctx, v):
@@ -196,6 +250,24 @@ def _check(ctx, v):
     return Result(not off and not loose and not moving, said, found)
 
 
+def _bake(ctx, v):
+    plan = _read(v)
+    colour = None
+    if v["color"]:
+        path = project_path(v["color"], prefs.project_root())
+        if not path.is_file():
+            raise ValueError(f"找不到图片 {path}")
+        colour = bpy.data.images.load(str(path), check_existing=True)
+    if bake.NAME in bpy.data.objects:
+        raise ValueError(f"场景里已有 {bake.NAME}，先改名或删掉")
+    obj, got = bake.bake(plan, _folder(v["name"]) / "maps", v["detail"], int(v["size"]), colour)
+    bake.shown(obj)
+    path = _folder(v["name"]) / "light.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True)
+    said = f"{got['fine_faces']} 面的褶皱烘到 {got['faces']} 面的网格，每格 {got['texel_mm']} 毫米"
+    return Result(True, said, {**got, "path": str(path)})
+
+
 def _finish(ctx, v):
     plan = _read(v)
     dress.api()
@@ -233,7 +305,7 @@ REGISTRY.add(
         label="量体",
         description="Tape-measure a figure in metres before drafting: bust, waist, hip, neck, height, "
         "and girths along trunk, legs and arms as [place, girth]. A place is a height; for arms it is the "
-        "distance from the shoulder.",
+        "distance from the shoulder. `size` goes into a pattern as it is, for its draft.",
         params=(Param("body", "str", "人体网格的名字", default=dress.FIGURE),),
         run=_measure,
         undo=False,
@@ -248,6 +320,39 @@ REGISTRY.add(
         + _FORMAT,
         params=(_NAME, _PATTERN),
         run=_sheet,
+        undo=False,
+        effect="writes_files",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.steps",
+        label="制版步骤说明",
+        description='How to draft with the steps of a pattern\'s "draft": blocks from measurements, darts '
+        "turned, style lines cut, cloth spread, pleats, cut on the fold. Read this before writing one.",
+        params=(),
+        run=lambda ctx, v: Result(True, "制版步骤", {"text": draft.__doc__, "waist_darts": blocks.WAIST}),
+        undo=False,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.paper",
+        label="出真实纸样",
+        description="The same pattern as real paper patterns to cut and sew: seam allowance, notches, "
+        "numbered seams, darts, grain line, how often to cut and how much cloth. Writes tailor/<name>/paper: "
+        "SVG and PDF at full size, a PDF tiled for a home printer, and DXF (AAMA/ASTM) for pattern CAD "
+        "and Marvelous Designer.",
+        params=(
+            _NAME,
+            _PATTERN,
+            Param("paper", "enum", "家用打印纸", default="A4", choices=tuple(paper.PAPER)),
+            Param("allowance", "float", "缝份，毫米", default=10.0, min=0.0, max=50.0),
+            Param("hem", "float", "下摆和袖口折边留多少，毫米", default=30.0, min=0.0, max=100.0),
+            Param("roll", "float", "布的门幅，米", default=1.45, min=0.5, max=3.0),
+        ),
+        run=_paper,
         undo=False,
         effect="writes_files",
     )
@@ -270,6 +375,23 @@ REGISTRY.add(
             ),
         ),
         run=_dress,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.refine",
+        label="细化一级",
+        description="Go on from a solved garment with a finer mesh. Open its solved.blend, give a new "
+        "name: the pieces are cut finer and hung exactly as they hang, so the next tailor.solve keeps the "
+        "large folds and adds smaller ones. The pattern must have the same pieces and outlines. A "
+        'cloth\'s "fine": {"bend": 2} holds from here on: a stiffer cloth finds the large shape, a soft one '
+        "the small folds. Go 1, 0.5, 0.35; look at each level first.",
+        params=(
+            Param("name", "str", "这一级存成什么名字", required=True),
+            _PATTERN,
+            Param("detail", "float", "网格间距乘多少，比上一级小", default=0.5, min=0.25, max=1.0),
+        ),
+        run=_refine,
     )
 )
 REGISTRY.add(
@@ -307,6 +429,24 @@ REGISTRY.add(
         run=_check,
         undo=False,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.bake",
+        label="细褶烘成贴图",
+        description="In the solved.blend of the finest level: make a light mesh of the same garment whose UV "
+        "map is the pattern sheet, and bake the fine folds into it as normal, height and cavity maps. "
+        "Nothing is unwrapped and no ray is cast. Writes tailor/<name>/maps/ and light.blend; maps/guide.svg "
+        "shows where each piece lies, to paint a colour map on, which `color` then puts on the light mesh.",
+        params=(
+            Param("name", "str", "存成什么名字", required=True),
+            _PATTERN,
+            Param("detail", "float", "轻网格的间距乘多少，越大面越少", default=1.0, min=0.5, max=4.0),
+            Param("size", "enum", "贴图边长", default="4096", choices=("1024", "2048", "4096", "8192")),
+            Param("color", "str", "画在 guide.svg 上的颜色图，项目里的路径，可留空", default=""),
+        ),
+        run=_bake,
     )
 )
 REGISTRY.add(

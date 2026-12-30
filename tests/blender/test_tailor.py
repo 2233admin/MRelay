@@ -136,3 +136,106 @@ def test_a_failed_dressing_leaves_nothing_behind():
     with pytest.raises(ValueError):
         op("tailor.dress", name="belt", body="Her2", pattern=json.dumps({"pieces": pieces}))
     assert (set(bpy.data.objects), set(bpy.data.materials)) == before
+
+
+def test_a_finer_piece_hangs_where_the_coarse_one_hangs():
+    from mrelay.tailor import cut, dress, pattern
+
+    edges = pattern.strip(0.4, 0.1, 0.5)
+
+    def bent(uv):
+        return np.c_[uv[:, 0], 0.3 * uv[:, 0] ** 2, uv[:, 1]]
+
+    for turned in (False, True):
+        coarse = dress.Piece("Coarse", edges, [], 0.02)
+        coarse.make(bpy.context, bent(coarse.uv), 0.7, turned)
+        bpy.context.view_layer.update()
+        fine = cut.mesh(edges, [], 0.006)[0]
+        points, over = dress.Drape([coarse.obj]).lay("Coarse", fine)
+        assert over == turned and len(fine) > 4 * len(coarse.uv)
+        assert np.abs(points - bent(fine)).max() < 0.001
+        bpy.data.objects.remove(coarse.obj)
+
+
+@pytest.mark.parametrize("h", [0.013, 0.0065, 0.0045])
+def test_no_piece_of_the_maid_has_a_flat_triangle(h):
+    from mrelay.tailor import cut, pattern
+
+    maid = Path(__file__).parents[2] / "research" / "garment" / "maid" / "maid.json"
+    plan = pattern.Pattern(json.loads(maid.read_text(encoding="utf-8")))
+    for name, edges in plan.outline.items():
+        uv, tri, _ = cut.mesh(edges, plan.lines[name], h)
+        a, b, c = (uv[tri[:, k]] for k in range(3))
+        area = ((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]) / 2
+        ring = np.vstack([e[:-1] for _, e in edges])
+        x, y = ring.T
+        whole = abs((x * np.roll(y, -1) - np.roll(x, -1) * y).sum()) / 2
+        assert area.min() > 0.01 * h * h, name
+        assert area.sum() == pytest.approx(whole, rel=0.02) and len(np.unique(tri)) == len(uv), name
+
+
+def test_seams_open_without_crushing_a_corner():
+    from mrelay.tailor import cut
+
+    sharp = [("a", np.array([[0, 0], [0.3, 0]])), ("b", np.array([[0.3, 0], [0, 0.08]]))]
+    edges = [*sharp, ("c", np.array([[0, 0.08], [0, 0]]))]
+    uv, tri, runs = cut.mesh(edges, [], 0.007)
+    drawn = cut.drawn_in(uv, tri, [c for _, c in sharp], 0.04)
+    a, b = (cut._areas(p, tri) for p in (uv, drawn))
+    assert (b / a).min() >= 0.4
+    middle = runs["a"][len(runs["a"]) // 3]
+    assert drawn[middle, 1] > 0.004
+
+
+def test_refining_needs_the_garment_on_screen():
+    with pytest.raises(ValueError):
+        op("tailor.refine", name="belt-2", pattern=json.dumps({"pieces": {"A": {"shape": STRIP}}}))
+
+
+SIZE = {
+    "bust": 0.84, "waist": 0.66, "hip": 0.91, "back length": 0.38, "arm length": 0.52, "wrist": 0.15,
+}  # fmt: skip
+
+
+def test_a_drafted_dress_becomes_paper_patterns():
+    data = {"size": SIZE, "draft": [{"do": "bodice"}, {"do": "sleeve"}, {"do": "skirt"}]}
+    got = op("tailor.paper", name="frock", pattern=json.dumps(data))
+    folder = Path(got.outputs["folder"])
+    assert got.ok
+    assert {f.name for f in folder.iterdir()} >= {
+        "pattern.svg",
+        "pattern.pdf",
+        "pattern-A4.pdf",
+        "pattern.dxf",
+    }
+    assert "princess" in json.dumps(op("tailor.steps").outputs)
+
+
+def test_folds_are_baked_onto_the_flat_piece(tmp_path):
+    from mrelay.tailor import bake, dress, pattern
+
+    # a piece in the scene as the solver leaves it: flat on the table, folded in space
+    fine = dress.Piece("A", pattern.strip(0.2, 0.2, 0.2), [], 0.003)
+    x, y = fine.uv.T
+    fine.make(bpy.context, np.c_[x, 0.002 * np.sin(x * 2 * np.pi / 0.04), y], 0.0, False)
+    shape = {"kind": "strip", "long": 0.2, "high": 0.2}
+    plan = pattern.Pattern({"mesh": 0.04, "pieces": {"A": {"shape": shape}}})
+    obj, got = bake.bake(plan, tmp_path, 1.0, 512)
+    assert got["faces"] < got["fine_faces"] / 20
+    image = bpy.data.images["Folds normal"]
+    pixels = np.empty(512 * 512 * 4, "f4")
+    image.pixels.foreach_get(pixels)
+    normal = pixels.reshape(512, 512, 4)[..., :3] * 2 - 1
+    row = normal[256, 60:450]
+    # folds that run up the piece turn the normal along x, by the slope of the wave, and not along y
+    slope = np.abs(row[:, 0] / row[:, 2]).max()
+    assert slope == pytest.approx(0.002 * 2 * np.pi / 0.04, rel=0.35)
+    assert np.abs(row[:, 1]).max() < 0.08
+    assert {f.name for f in tmp_path.iterdir()} == {"normal.png", "height.exr", "cavity.png", "guide.svg"}
+    assert obj.data.uv_layers.active.name == bake.UV
+    bpy.data.objects.remove(obj)
+
+
+def test_baking_needs_the_garment_on_screen():
+    with pytest.raises(ValueError, match="烘焙"):
+        op("tailor.bake", name="belt", pattern=json.dumps({"pieces": {"Gone": {"shape": STRIP}}}))

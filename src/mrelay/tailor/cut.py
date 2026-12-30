@@ -36,6 +36,56 @@ def _off(points, a, b):
     return np.linalg.norm(points[:, None] - a - t[..., None] * e, axis=2).min(1)
 
 
+def _areas(uv, tri):
+    a, b, c = (uv[tri[:, k]] for k in range(3))
+    return ((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]) / 2
+
+
+def drawn_in(uv, tri, curves, reach, open_=0.35):
+    """The points of a piece drawn back from the edges given, those within `reach` of one: the edge itself by
+    `open_` of that, the others less, so nothing passes anything. A corner between two gives way less."""
+    flat, uv = uv, uv.copy()
+    for curve in curves:  # counter-clockwise outlines: inside is on the left
+        a, b = curve[:-1], curve[1:]
+        e = b - a
+        t = np.clip(((uv[:, None] - a) * e).sum(2) / (e * e).sum(1), 0, 1)
+        off = np.linalg.norm(uv[:, None] - a - t[..., None] * e, axis=2)
+        k = off.argmin(1)
+        inward = np.c_[-e[k, 1], e[k, 0]] / np.linalg.norm(e[k], axis=1)[:, None]
+        off = off.min(1)
+        deep = min(
+            reach, 0.45 * float(off.max())
+        )  # a narrow strip gives way less, but its ends as much as any
+        by = np.clip(1 - off / deep, 0, 1) * open_ * deep
+        uv += by[:, None] * inward
+    way, whole = uv - flat, _areas(flat, tri)
+    for _ in range(12):
+        tight = _areas(flat + way, tri) < 0.4 * whole
+        if not tight.any():
+            return flat + way
+        way[np.unique(tri[tight])] *= 0.6
+    return flat
+
+
+def _no_slivers(uv, tri, h):
+    """Three points of one straight edge can come out as a triangle of no area. Its long side is given to the
+    triangle behind it instead: abc + cad -> abd + bcd."""
+    area = np.abs(_areas(uv, tri))
+    gone = np.zeros(len(tri), bool)
+    for k in np.flatnonzero(area < 0.01 * h * h):
+        t = tri[k]
+        side = max(range(3), key=lambda i: np.linalg.norm(uv[t[i]] - uv[t[i - 1]]))
+        a, c, b = t[side], t[side - 1], t[(side + 1) % 3]  # the flat side runs c -> a, b lies on it
+        behind = np.flatnonzero((tri == a).any(1) & (tri == c).any(1) & ~gone)
+        behind = behind[behind != k]
+        if not len(behind):
+            gone[k] = True
+            continue
+        d = next(v for v in tri[behind[0]] if v not in (a, c))
+        tri[k], tri[behind[0]] = (a, b, d), (b, c, d)
+    return tri[~gone]
+
+
 def mesh(edges, lines, h):
     """Points (n, 2), triangles counter-clockwise, and for every edge and line its vertices in order."""
     runs, ring = {}, []
@@ -91,4 +141,4 @@ def mesh(edges, lines, h):
     a, b = uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]
     back = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0] < 0
     tri[back] = tri[back][:, ::-1]
-    return uv, tri, runs
+    return uv, _no_slivers(uv, tri, h), runs

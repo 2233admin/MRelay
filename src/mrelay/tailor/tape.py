@@ -70,7 +70,7 @@ def section(points, triangles, start, along, near=None):
 
 
 LIMBS = {
-    "arm": np.arange(0.04, 0.25, 0.01),
+    "arm": np.arange(0.04, 0.285, 0.01),
     "leg": np.arange(0.05, 0.43, 0.02),
     "nec": np.arange(0.835, 0.875, 0.005),
 }  # of the figure's height, from where the axis starts
@@ -148,6 +148,97 @@ def measure(points, triangles, guides):
         elif axis.startswith("leg"):
             out[axis] = row(axis, foot + np.arange(0.10, 0.44, 0.04) * high)
     return {k: _short(v) for k, v in out.items()}
+
+
+def sizes(points, triangles, guides, got):
+    """What a pattern maker writes on the card, in metres, for "size" of a pattern."""
+    foot = float(points[:, 2].min())
+    high = float(points[:, 2].max()) - foot
+    waist, hip = got["waist"][0], got["hip"][0]
+    nape = foot + 0.853 * high  # the seventh neck bone
+    back = []
+    for z in np.linspace(waist, nape, 24):
+        back.append((z, _reach(points, z)))
+    ends = _taut(np.array(back))
+    # from the neck where the shoulder begins, over the bust and down to the waist
+    side = 0.045 * high
+    top = float(
+        points[(np.abs(points[:, 0] - side) < 0.006 * high) & (points[:, 2] < nape + 0.03 * high), 2].max()
+    )
+    ahead = [(z, _reach(points, z, side, -1.0)) for z in np.linspace(waist, top, 30)]
+    near = np.abs(points[:, 2] - got["bust"][0]) < 0.012 * high
+    front = points[near & (points[:, 0] > 0.02 * high) & (points[:, 0] < 0.09 * high)]
+    peak = front[front[:, 1].argmin()]
+    out = {
+        "bust": got["bust"][1], "waist": got["waist"][1], "hip": got["hip"][1],
+        "back length": ends, "front length": _taut(np.array(ahead)), "waist height": waist, "hip depth":
+        waist - hip,
+        "bust points": 2 * abs(float(peak[0])), "bust drop": nape - got["bust"][0],
+    }  # fmt: skip
+    middle = (_reach(points, waist) - _reach(points, waist, way=-1.0)) / 2
+    below = [g for z, g in got["trunk"] if got["bust"][0] - 0.05 * high < z < got["bust"][0] - 0.035 * high]
+    if below:
+        out["under bust"] = min(below)
+    out["front bust"] = _in_front(points, triangles, got["bust"][0], middle)
+    if "arm L" in guides:
+        start, along = (np.asarray(v, float) for v in guides["arm L"][:2])
+        along = along / np.linalg.norm(along)
+        run = [
+            (s, girth(points, triangles, start + s * along, along))
+            for s in np.arange(0.05, 0.36, 0.01) * high
+        ]
+        run = [(s, g) for s, g in run if g and g > 0.065 * high]  # thinner than that is a finger
+        last = [r for r in run if 0.24 * high < r[0] < 0.33 * high] or run
+        at, wrist = min(last, key=lambda r: r[1])
+        out |= {
+            "arm length": _round_the_elbow(guides["arm L"], at) - 0.012 * high,
+            "wrist": wrist,
+            "upper arm": max(g for s, g in run if s < 0.13 * high),
+        }
+    head = [girth(points, triangles, (0, 0, foot + k * high), (0, 0, 1)) for k in np.arange(0.92, 0.97, 0.01)]
+    out["head"] = max((g for g in head if g), default=0.56)
+    return {k: _short(float(v)) for k, v in out.items()}
+
+
+def _round_the_elbow(guide, at):
+    """The way along the middle of a bent arm to the distance `at` on its axis."""
+    if len(guide) < 3:
+        return at
+    bent = np.asarray(guide[2], float)
+    t = np.linspace(0, at, 40)
+    line = np.c_[[t, *(np.interp(t, bent[:, 0], bent[:, k]) for k in (1, 2, 3))]].T
+    return float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+
+
+def _in_front(points, triangles, z, side):
+    """How much of the girth at this height lies in front of the side line, straight up from the
+    middle of the waist: the side seam belongs there, and a full bust has more than half in front."""
+    ring = section(points, triangles, np.array((0.0, side, z)), np.array((0.0, 0.0, 1.0)))[0][0]
+    ring = _hull(ring * (1, -1))  # the cut has the front above
+    after = np.roll(ring, -1, axis=0)
+    a, b = np.minimum(ring[:, 1], after[:, 1]), np.maximum(ring[:, 1], after[:, 1])
+    part = np.where(b <= 0, 1.0, np.where(a >= 0, 0.0, -a / np.maximum(b - a, 1e-12)))
+    return float((np.linalg.norm(after - ring, axis=1) * part).sum())
+
+
+def _reach(points, z, x=0.0, way=1.0):
+    """How far the body reaches back (or with -1 forwards) at this height, on the line down from `x`."""
+    near = points[
+        (np.abs(points[:, 2] - z) < 0.015)
+        & (points[:, 0] > x - 0.03)
+        & (points[:, 0] < x + 0.05 * (x > 0) + 0.03 * (x <= 0))
+    ]
+    return float((way * near[:, 1]).max()) if len(near) else 0.0
+
+
+def _taut(line):
+    """The length of a tape laid over (height, depth) points: over the hollows."""
+    out = []
+    for q in line:
+        while len(out) > 1 and np.cross(np.r_[out[-1] - out[-2], 0], np.r_[q - out[-2], 0])[2] > 0:
+            out.pop()
+        out.append(q)
+    return float(np.linalg.norm(np.diff(out, axis=0), axis=1).sum())
 
 
 def _short(v):

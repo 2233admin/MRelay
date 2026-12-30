@@ -4,7 +4,8 @@
 A pattern is JSON, in metres:
 
     pieces  name -> {"shape": {...}, "cloth": name, "place": {...}, "lines": {...},
-            "hold": [edges that stay on the body, as a waistband does]}.
+            "allowance": {edge: metres, for tailor.paper}, "hold": [edges that stay on the body, as a
+            waistband does]}.
             A name ending in "*" is a left and a right piece.
     seams   [["Piece.edge", "Other.edge[0.2:0.8]"], ...]. The longer edge is gathered into the shorter one.
     stages  [[names], ...]: the first is drawn onto the figure, the later ones hang loose
@@ -12,9 +13,10 @@ A pattern is JSON, in metres:
     frills  name -> {"on": ["Skirt.hem", ...], "ratio": 1.8, "high": 0.06, "cloth", "closed": false,
             "waves", "flare", "gap", "mesh"}
             A gathered strip along those edges: its piece, seams and place are worked out here.
+    size, draft   the measurements and the pattern maker's steps, see draft.py: they write pieces and seams
     tacks   [["Bow", [x, y], "Waistband"], ...]: a spot of one piece held on the piece under it
     trims   [...] what is put on after the solve, see finish.py
-    cloths  name -> {"density", "young", "bend", "friction", "strain", "color"}
+    cloths  name -> {"density", "young", "bend", "friction", "strain", "color", "thread", "twill"}
 
 Every outline runs counter-clockwise. No bpy here.
 """
@@ -24,8 +26,12 @@ from __future__ import annotations
 import colorsys
 import math
 import re
+from itertools import pairwise
 
 import numpy as np
+
+from . import draft
+from .curve import bezier, length
 
 CLOTH = {
     "density": 1.0,
@@ -33,25 +39,14 @@ CLOTH = {
     "bend": 0.25,
     "friction": 0.25,
     "strain": 6.0,
+    "thread": 0.4,  # mm, only seen; 0 for a smooth sheet
+    "twill": False,
+    "fine": {},  # what tailor.refine changes of these
     "color": [0.8, 0.8, 0.8],
 }
 _REF = re.compile(r"(?P<piece>.+)\.(?P<edge>[^.\[\]]+)(?:\[(?P<a>[\d.]+):(?P<b>[\d.]+)\])?")
 _FIELDS = {"mesh", "pieces", "seams", "stages", "cloths", "seconds", "source", "frills", "tacks", "trims"}
-
-
-def bezier(points, n=40):
-    """A straight line through two points, a cubic through four."""
-    p = np.asarray(points, float)
-    t = np.linspace(0, 1, n)[:, None]
-    if len(p) == 2:
-        return p[0] + (p[1] - p[0]) * t
-    if len(p) == 4:
-        return (1 - t) ** 3 * p[0] + 3 * (1 - t) ** 2 * t * p[1] + 3 * (1 - t) * t * t * p[2] + t**3 * p[3]
-    raise ValueError("一段曲线要 2 个点（直线）或 4 个点（贝塞尔）")
-
-
-def length(curve):
-    return float(np.linalg.norm(np.diff(curve, axis=0), axis=1).sum())
+_FIELDS |= {"size", "draft"}
 
 
 def outline(edges):
@@ -85,7 +80,12 @@ def sector(inner, high, sweep):
     return [("hem", o), ("end 1", bezier([o[-1], i[0]])), ("waist", i), ("end 2", bezier([i[-1], o[0]]))]
 
 
-SHAPES = {"edges": outline, "strip": strip, "sector": sector}
+def drawn(edges):
+    """Edges written as points, as a draft leaves them."""
+    return [(n, np.asarray(c, float)) for n, c in edges.items()]
+
+
+SHAPES = {"edges": outline, "strip": strip, "sector": sector, "drawn": drawn}
 
 
 def mirrored(edges):
@@ -94,8 +94,8 @@ def mirrored(edges):
 
 class Pattern:
     def __init__(self, data):
-        if not isinstance(data, dict) or not data.get("pieces"):
-            raise ValueError('版图是 JSON 对象，至少有 "pieces"')
+        if not isinstance(data, dict) or not (data.get("pieces") or data.get("draft")):
+            raise ValueError('版图是 JSON 对象，至少有 "pieces" 或 "draft"')
         if set(data) - _FIELDS:
             raise ValueError(f"不认识的字段：{sorted(set(data) - _FIELDS)}；可用 {sorted(_FIELDS)}")
         self.mesh = float(data.get("mesh", 0.013))
@@ -105,13 +105,14 @@ class Pattern:
         self.cloths = {n: {**CLOTH, **c} for n, c in data.get("cloths", {}).items()} or {"cloth": dict(CLOTH)}
         self.outline, self.info, self.lines, self.flipped = {}, {}, {}, set()
         self.trims = data.get("trims", [])
-        data = _frilled(data)
+        data, self.chains = draft.resolve(data)
+        data = _frilled(data, self.chains)
         for name, piece in data["pieces"].items():
             shape = dict(piece["shape"])
             kind = shape.pop("kind", "edges")
             if kind not in SHAPES:
                 raise ValueError(f"{name}：没有 {kind} 这种形状，可用 {sorted(SHAPES)}")
-            edges = SHAPES[kind](shape["edges"]) if kind == "edges" else SHAPES[kind](**shape)
+            edges = SHAPES[kind](**shape)
             self._closed(name, edges)
             if piece.get("cloth", next(iter(self.cloths))) not in self.cloths:
                 raise ValueError(f"{name}：没有 {piece['cloth']} 这种布")
@@ -121,7 +122,13 @@ class Pattern:
             for one, side in self._sides(name):
                 self.lines[one] = mirrored(lines) if side == "R" else lines
                 self.outline[one] = mirrored(edges) if side == "R" else edges
-                wrong = set(piece.get("hold", [])) - {n for n, _ in [*edges, *lines]}
+                hold = [
+                    r.rpartition(".")[2]
+                    for e in piece.get("hold", [])
+                    for r in self.chains.get(f"{name}.{e}", [e])
+                ]
+                piece = {**piece, "hold": hold}
+                wrong = set(hold) - {n for n, _ in [*edges, *lines]}
                 if wrong:
                     raise ValueError(f"{name}：hold 里的边 {sorted(wrong)} 找不到")
                 self.info[one] = _swap({"cloth": next(iter(self.cloths)), **piece}, side)
@@ -130,7 +137,7 @@ class Pattern:
         self.seams = []
         for pair in data.get("seams", []):
             for side in "LR" if "*" in "".join(pair) else " ":
-                self.seams.append(tuple(self.ref(end.replace("*", side)) for end in pair))
+                self.seams += self._sewn(*(self.ends(end, side) for end in pair))
         self.tacks = []
         for upper, at, under in data.get("tacks", []):
             for one, side in self._sides(upper):
@@ -170,6 +177,62 @@ class Pattern:
             raise ValueError(f"{text}：范围要在 0 到 1 之间，前小后大")
         return (m["piece"], m["edge"], *((1 - b, 1 - a) if m["piece"] in self.flipped else (a, b)))
 
+    def ends(self, text, side=" "):
+        """The stretches of cloth edge a seam's end consists of, one after another as the outline runs."""
+        whole = _REF.fullmatch(text)
+        named = f"{whole['piece']}.{whole['edge']}".replace("*", side) if whole else text
+        if named not in self.chains:
+            return [self.ref(text.replace("*", side))]
+        refs = [(*r.rsplit(".", 1), 0.0, 1.0) for r in self.chains[named]]
+        a, b = float(whole["a"] or 0), float(whole["b"] or 1)
+        if side == "R" and "*" in text:  # shares are counted on the left piece
+            a, b = 1 - b, 1 - a
+        sizes = [length(self.edge(p, e)) for p, e, *_ in refs]
+        out, at = [], 0.0
+        for (p, e, *_), size in zip(refs, sizes, strict=True):
+            low, high = max(a * sum(sizes) - at, 0) / size, min((b * sum(sizes) - at) / size, 1)
+            if high - low > 0.01:
+                out.append((p, e, low, high))
+            at += size
+        return out
+
+    def _sewn(self, one, two):
+        """Two chains of edges sewn along each other: a seam for every stretch without a corner."""
+        if len(one) == len(two) == 1:
+            return [(one[0], two[0])]
+
+        def way(end):
+            p, q = self.edge(*end[0][:2])[0], self.edge(*end[-1][:2])[-1]
+            way = (q - p) / max(np.linalg.norm(q - p), 1e-9)
+            return way * (0, 1) if abs(way[1]) > 0.4 else way  # up is up on every piece, sideways turns
+
+        if way(one) @ way(two) < 0:  # they run towards each other, as neighbours on the table do
+            two = two[::-1]
+            back = True
+        else:
+            back = False
+
+        def marks(end):
+            size = [length(self.edge(p, e)) * (b - a) for p, e, a, b in end]
+            return np.r_[0, np.cumsum(size)] / sum(size)
+
+        m, n = marks(one), marks(two)
+        for k, v in enumerate(n):
+            near = int(np.abs(m - v).argmin())
+            if abs(m[near] - v) < 0.02:
+                n[k] = m[near]
+        cuts = np.unique(np.r_[m, n])
+
+        def part(end, at, low, high, turned):
+            k = min(max(int(np.searchsorted(at, (low + high) / 2)) - 1, 0), len(end) - 1)
+            p, e, a, b = end[k]
+            s, t = ((v - at[k]) / (at[k + 1] - at[k]) for v in (low, high))
+            if turned:
+                s, t = 1 - t, 1 - s
+            return (p, e, a + s * (b - a), a + t * (b - a))
+
+        return [(part(one, m, x, y, False), part(two, n, x, y, back)) for x, y in pairwise(cuts)]
+
     def edge(self, piece, edge):
         return self._all(piece)[edge]
 
@@ -193,7 +256,7 @@ class Pattern:
         return said
 
 
-def _frilled(data):
+def _frilled(data, chains):
     """The pattern with every frill written out as a piece, its seams and a stage of its own."""
     frills = data.get("frills")
     if not frills:
@@ -201,7 +264,16 @@ def _frilled(data):
     data = {**data, "pieces": dict(data["pieces"]), "seams": list(data.get("seams", []))}
     stages = [list(s) for s in data.get("stages", [])] or [list(data["pieces"])]
     known = {"on", "ratio", "high", "cloth", "waves", "flare", "gap", "mesh", "after", "closed"}
+    each = {}
     for name, f in frills.items():
+        if "*" in name and any(_plain(t).replace("*", "L") in chains for t in f["on"]):
+            for side in "LR":  # an edge of a drafted piece may have come to lie on a piece cut on the fold
+                each[name.replace("*", side)] = {**_swap(f, side), "side": side}
+        else:
+            each[name] = f
+    for name, f in each.items():
+        side = f.pop("side", "") if "side" in f else ""
+        f = {**f, "on": [r for t in f["on"] for r in _stretches(t, side, chains, data["pieces"])]}
         if set(f) - known:
             raise ValueError(f"花边 {name} 不认识的字段：{sorted(set(f) - known)}；可用 {sorted(known)}")
         if name in data["pieces"]:
@@ -209,15 +281,13 @@ def _frilled(data):
         longs = []
         for text in f["on"]:
             m = _REF.fullmatch(text)
-            host = m and data["pieces"].get(m["piece"])
+            host = m and data["pieces"].get(_star(m["piece"], data["pieces"]))
             if not host:
                 raise ValueError(f"花边 {name} 要缝的 {text} 找不到")
             curve = _edges(host).get(m["edge"]) or _edges(host).get(m["edge"].replace("*", "L"))
             if curve is None:
                 raise ValueError(f"花边 {name} 要缝的 {text} 找不到")
-            if m["a"]:
-                raise ValueError(f"花边 {name}：{text} 不能只取一段，把那条边拆成两条")
-            longs.append(length(np.array(curve)))
+            longs.append(length(np.array(curve)) * (float(m["b"] or 1) - float(m["a"] or 0)))
         whole, ratio, high = sum(longs), float(f.get("ratio", 1.8)), float(f.get("high", 0.05))
         if not 1.05 <= ratio <= 4:
             raise ValueError(f"花边 {name} 的 ratio 要在 1.05 到 4 之间")
@@ -235,19 +305,54 @@ def _frilled(data):
             at = end
         if closed:
             data["seams"].append([f"{name}.end 1", f"{name}.end 2"])
-        hosts = [_REF.fullmatch(t)["piece"] for t in f["on"]] + ([f["after"]] if "after" in f else [])
+        hosts = [_star(_REF.fullmatch(t)["piece"], data["pieces"]) for t in f["on"]] + (
+            [f["after"]] if "after" in f else []
+        )
         k = max(i for i, stage in enumerate(stages) for n in stage if n in hosts)
         stages.insert(k + 1, [name])
     data["stages"] = stages
     return data
 
 
+def _star(piece, pieces):
+    """What the piece is called in the pattern: one of a pair is written with a *."""
+    return piece if piece in pieces else re.sub(r" [LR]$", " *", piece)
+
+
+def _plain(text):
+    return text.partition("[")[0]
+
+
+def _stretches(text, side, chains, pieces):
+    """The edges, or parts of them, on which a drafted edge has come to lie. Shares count on the left."""
+    m = _REF.fullmatch(text)
+    found = chains.get(_plain(text))
+    if not found or not m:
+        return [text]
+    a, b = float(m["a"] or 0), float(m["b"] or 1)
+    if side == "R":
+        a, b = 1 - b, 1 - a
+
+    def long(ref):
+        piece, _, edge = ref.rpartition(".")
+        long = length(np.array(_edges(pieces[_star(piece, pieces)])[edge]))
+        return long, piece not in pieces and piece.endswith(" R")
+
+    sizes = [long(ref) for ref in found]
+    whole, at, out = sum(size for size, _ in sizes), 0.0, []
+    for ref, (size, turned) in zip(found, sizes, strict=True):
+        low, high = max(a * whole - at, 0) / size, min((b * whole - at) / size, 1)
+        at += size
+        if high - low > 0.01:
+            low, high = (1 - high, 1 - low) if turned else (low, high)
+            out.append(ref if (low, high) == (0, 1) else f"{ref}[{low:.5f}:{high:.5f}]")
+    return out
+
+
 def _edges(piece):
     shape = dict(piece["shape"])
     kind = shape.pop("kind", "edges")
-    return {
-        n: c.tolist() for n, c in (SHAPES[kind](shape["edges"]) if kind == "edges" else SHAPES[kind](**shape))
-    }
+    return {n: c.tolist() for n, c in SHAPES[kind](**shape)}
 
 
 def _swap(value, side):

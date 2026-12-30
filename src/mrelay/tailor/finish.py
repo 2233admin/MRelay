@@ -14,6 +14,8 @@ the Tailor of ZOZO's Contact Solver; the shapes of the trimmings are in shapes.p
 
 from __future__ import annotations
 
+import math
+
 import bpy
 import numpy as np
 
@@ -42,6 +44,47 @@ def _material(name, color, metal=0.0, rough=None):
     shader.inputs["Roughness"].default_value = material.roughness if rough is None else rough
     material[MARK] = True
     return material
+
+
+def _woven(material, thread, twill, depth=0.25):
+    """Threads as a bump, at their real size: the "Pattern" map is the flat piece in metres, so the grain also
+    turns with the cut, and a gathered frill does not stretch it."""
+    tree = material.node_tree
+    for node in [n for n in tree.nodes if n.get(MARK)]:
+        tree.nodes.remove(node)
+
+    def node(kind, *values, **settings):
+        made = tree.nodes.new(kind)
+        made[MARK] = True
+        for key, value in settings.items():
+            setattr(made, key, value)
+        for k, value in enumerate(values):
+            if isinstance(value, bpy.types.NodeSocket):
+                tree.links.new(value, made.inputs[k])
+            elif value is not None:
+                made.inputs[k].default_value = value
+        return made
+
+    def sums(way, *values):
+        return node("ShaderNodeMath", *values, operation=way).outputs[0]
+
+    place = node("ShaderNodeAttribute", attribute_name="Pattern").outputs["Vector"]
+    split = node("ShaderNodeSeparateXYZ", place).outputs
+    x, y = (sums("MULTIPLY", split[k], math.pi / thread) for k in (0, 1))
+    warp, weft = sums("COSINE", x), sums("COSINE", y)
+    # +1 where the warp lies on top, -1 where the weft does; in a twill the step goes on by one every row
+    over = sums("SINE", sums("MULTIPLY", sums("ADD", x, y), 0.5)) if twill else sums("MULTIPLY", warp, weft)
+    over = sums("MULTIPLY", over, 0.6)
+    high = sums(
+        "MAXIMUM", sums("ADD", sums("ABSOLUTE", warp), over), sums("SUBTRACT", sums("ABSOLUTE", weft), over)
+    )
+    bump = node("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = thread * depth
+    tree.links.new(high, bump.inputs["Height"])
+    shader = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+    tree.links.new(bump.outputs[0], shader.inputs["Normal"])
+    shader.inputs["Sheen Weight"].default_value = 0.25  # the fuzz of spun thread at a glancing angle
+    shader.inputs["Sheen Roughness"].default_value = 0.4
 
 
 def _object(name, points, faces, slots, materials):
@@ -170,6 +213,12 @@ def finish(pattern, thickness=0.0015, smoothness=1):
     if missing:
         raise ValueError(f"场景里没有这些板片：{', '.join(missing[:6])}；先打开解算好的文件")
     dress.api().add_finished_view(pieces, smoothness=smoothness, thickness=thickness, seam_lines=True)
+    for name in pieces:
+        cloth = pattern.cloths[pattern.info[name]["cloth"]]
+        material = bpy.data.objects[name].data.materials[0]
+        if cloth["thread"] and not material.get("mrelay_woven"):
+            _woven(material, cloth["thread"] / 1000, cloth["twill"])
+            material["mrelay_woven"] = True
     lost, sides = {}, {}
 
     def turned(piece):

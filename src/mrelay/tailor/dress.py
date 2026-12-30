@@ -184,9 +184,109 @@ def edge_run(name, edge, a=0.0, b=1.0):
     return share(json.loads(obj["mrelay_runs"])[edge], a, b, bool(obj.get("mrelay_mirrored")))
 
 
+def _eased(points, tri, faces, wide=1):
+    """The points with the creases at these triangles, and `wide` rows around them, half evened out."""
+    ends = np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    ends = np.unique(np.vstack([ends, ends[:, ::-1]]), axis=0)
+    count = np.bincount(ends[:, 0], minlength=len(points))
+    bad = np.zeros(len(points), bool)
+    bad[tri[faces].ravel()] = True
+    for _ in range(wide):
+        bad[ends[bad[ends[:, 0]], 1]] = True
+    even = np.c_[[np.bincount(ends[:, 0], points[ends[:, 1], k]) / count for k in range(3)]].T
+    return np.where(bad[:, None], (points + even) / 2, points)
+
+
+def _stretched_back(points, uv, tri, low=0.62, high=1.35, rounds=40):
+    """Faces stretched or pressed too far from their shape on the flat piece are brought back; the rest stays.
+    By the face and not by its edges: a sliver can be far too wide while all three are nearly right."""
+    flat = np.stack([uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]], 2)
+    good = np.abs(np.linalg.det(flat)) > 1e-12
+    tri, back = tri[good], np.linalg.inv(flat[good])
+    points = points.copy()
+    for _ in range(rounds):
+        p = points[tri]
+        now = np.stack([p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]], 2)
+        turn, long, way = np.linalg.svd(now @ back, full_matrices=False)
+        want = np.clip(long, low, high)
+        off = np.flatnonzero(np.abs(want - long).max(1) > 0.01)
+        if not len(off):
+            break
+        new = (turn[off] * want[off][:, None]) @ way[off] @ flat[good][off]
+        shape = np.stack([np.zeros((len(off), 3)), new[..., 0], new[..., 1]], 1)
+        by = shape - shape.mean(1, keepdims=True) - (p[off] - p[off].mean(1, keepdims=True))
+        push, count = np.zeros_like(points), np.zeros(len(points))
+        np.add.at(push, tri[off], by)
+        np.add.at(count, tri[off], 1)
+        points += push / np.maximum(count, 1)[:, None] * 1.2
+    return points
+
+
+def _uncrease(work, rounds=16):
+    """Fine triangles cut the corner of a sharp coarse fold and may so pass each other, or come out far too
+    short. The solver's own check names the triangles; only those places are eased."""
+    for turn in range(rounds):
+        found = work.api.check_start_pose()
+        faces = {off["object"]: set() for off in found.get("off_pattern") or []}
+        for hit in found.get("crossing") or []:
+            for one, two in hit.get("triangles") or []:
+                faces.setdefault(hit["a"], set()).add(one)
+                faces.setdefault(hit["b"], set()).add(two)
+        faces = {name: sorted(f) for name, f in faces.items() if name in work.pieces}
+        if not faces:
+            break
+        for name, hit in faces.items():
+            piece = work.pieces[name]
+            mesh = piece.obj.data
+            points, tri = points_of(mesh, piece.obj.matrix_world), triangles(mesh)
+            for _ in range(3 if hit else 0):
+                points = _eased(points, tri, hit, 1 + turn // 2)
+            points = _stretched_back(points, piece.uv, tri)
+            mesh.vertices.foreach_set("co", points.astype("f4").ravel())
+            mesh.update()
+        bpy.context.view_layer.update()
+
+
+class Drape:
+    """How the pieces on screen hang, read by the place on the flat piece: any other mesh cut from the same
+    outline can be laid exactly there."""
+
+    def __init__(self, objects):
+        self.hung, self.cell = {}, {}
+        graph = bpy.context.evaluated_depsgraph_get()
+        for obj in objects:
+            flat = flat_of(obj)
+            shown = obj.evaluated_get(graph)
+            points = points_of(shown.data, obj.matrix_world)
+            tri = triangles(obj.data)
+            if len(points) != len(flat):
+                raise ValueError(f"{obj.name} 被别的修改器改了点数，先去掉")
+            a, b, c = (flat[tri[:, k]] for k in range(3))
+            e, f = b - a, c - a
+            turned = float((e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]).sum()) < 0
+            tree = _tree(np.c_[flat, np.zeros(len(flat))], tri)
+            self.cell[obj.name] = float(np.median(np.linalg.norm(e, axis=1)))
+            self.hung[obj.name] = (tree, flat, points, tri, turned)
+
+    def lay(self, name, uv):
+        """The points of a finer piece on the coarser cloth, and whether its triangles are turned over."""
+        tree, flat, points, tri, turned = self.hung[name]
+        out = np.empty((len(uv), 3))
+        for k, (x, y) in enumerate(uv.tolist()):
+            at, _, face, _ = tree.find_nearest((x, y, 0.0))
+            corner = tri[face]
+            a, b, c = flat[corner]
+            e, f, g = b - a, c - a, np.array(at[:2]) - a
+            whole = e[0] * f[1] - e[1] * f[0]
+            s = (g[0] * f[1] - g[1] * f[0]) / whole
+            t = (e[0] * g[1] - e[1] * g[0]) / whole
+            out[k] = (1 - s - t) * points[corner[0]] + s * points[corner[1]] + t * points[corner[2]]
+        return out, turned
+
+
 class Dressing:
-    def __init__(self, pattern, figure, axes, solver, detail=1.0):
-        self.detail, self.trees = detail, {}
+    def __init__(self, pattern, figure, axes, solver, detail=1.0, drape=None):
+        self.detail, self.trees, self.drape, self.rooms = detail, {}, drape, {}
         self.pattern, self.figure, self.axes, self.api = pattern, figure, axes, solver
         self.pieces, self.sewn, self.table, self.notes, self.joined = {}, set(), 0.0, [], []
         self.materials, self.groups, self.made = {}, {}, []
@@ -279,7 +379,7 @@ class Dressing:
         if not joins:
             return place
         best = None
-        for turned in range(0, 360, 20):
+        for turned in (0,) if place.get("cap") else range(0, 360, 20):
             for slid in (0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06):
                 tried = {**place, "turned": turned, "at": place.get("at", 1.0) + slid}
                 points = lay.lay(tried, piece.uv, ring, self.axes)[0]
@@ -296,26 +396,23 @@ class Dressing:
         h = float(info.get("mesh", p.mesh)) * self.detail
         edges = p.outline[name]
         piece = Piece(name, edges, p.lines[name], h)
-        place = info.get("place", {})
-        ring = np.vstack([e[:-1] for _, e in edges])
-        more = self._path(place["edges"]) if place.get("kind") == "follow" else {}
-        if name in p.flipped:  # its outline runs the other way along the same edge
-            more = {k: v[::-1] for k, v in more.items()}
-        if loose and place.get("kind") == "tube" and place.get("wrap", 350) > 300:
-            place = self._turned(name, piece, place, ring)
-        points, out = lay.lay(place, piece.uv, ring, self.axes, **more)
-        if loose:
-            points = self._clear(name, points, piece.tri, out)
+        if self.drape:
+            # beside a stitch the solver lets two sheets stand in each other; on finer cells that is a real
+            # crossing, so every seam starts a little open and is sewn shut again
+            sewn = {r[1] for seam in p.seams for r in seam if r[0] == name}
+            open_ = cutting.drawn_in(
+                piece.uv, piece.tri, [c for e, c in edges if e in sewn], 3 * self.drape.cell[name]
+            )
+            points, flip = self.drape.lay(name, open_)
+        else:
+            points, flip = self._place(name, piece, edges, loose)
         ends = np.vstack([piece.tri[:, [0, 1]], piece.tri[:, [1, 2]], piece.tri[:, [2, 0]]])
         ratio, cut = (np.linalg.norm(q[ends[:, 0]] - q[ends[:, 1]], axis=1) for q in (points, piece.uv))
         ratio = ratio / cut
-        if ratio.min() < SHRUNK or ratio.max() > STRETCHED:
+        if not self.drape and (ratio.min() < SHRUNK or ratio.max() > STRETCHED):
             self.notes.append(
                 f"{name} 摆好后边长是板片的 {ratio.min():.2f} 到 {ratio.max():.2f} 倍，解算会拒绝"
             )
-        t = points[piece.tri]
-        normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-        flip = (normal * out[piece.tri].mean(1)).sum() < 0
         wide = np.ptp(piece.uv[:, 0])
         piece.make(bpy.context, points, self.table + wide / 2, bool(flip))
         self.table += wide + 0.05
@@ -329,6 +426,40 @@ class Dressing:
             group_uuid=group.uuid, object_name=piece.obj.name, source="UV_PATTERN",
             pattern_uv_map="Pattern", pattern_scale=1.0,
         )  # fmt: skip
+
+    def _room(self, axis):
+        """How thick the limb is along its axis, with a little air: [[distance, radius], ...]."""
+        if axis not in self.rooms:
+            tree = _tree(world(self.figure), [f.vertices for f in self.figure.data.polygons])
+            levels = np.arange(-0.02, 0.62, 0.01)
+            thick = []
+            for middle, ways in zip(*lay.rings(self.axes, axis, levels), strict=True):
+                hits = [tree.ray_cast(tuple(middle), tuple(w), 0.085)[3] for w in ways]
+                thick.append(max((h for h in hits if h), default=0.0) + 0.006)
+            wide = np.pad(thick, 4, mode="edge")
+            most = np.max([wide[k : k + len(thick)] for k in range(9)], axis=0)
+            wide = np.pad(most, 4, mode="edge")  # it widens slowly, or the cloth would shear
+            self.rooms[axis] = np.c_[levels, np.mean([wide[k : k + len(thick)] for k in range(9)], axis=0)]
+        return self.rooms[axis]
+
+    def _place(self, name, piece, edges, loose):
+        """Where a piece hangs before anything is solved."""
+        p, place = self.pattern, self.pattern.info[name].get("place", {})
+        ring = np.vstack([e[:-1] for _, e in edges])
+        more = self._path(place["edges"]) if place.get("kind") == "follow" else {}
+        if name in p.flipped:  # its outline runs the other way along the same edge
+            more = {k: v[::-1] for k, v in more.items()}
+        if loose and place.get("kind") == "tube" and place.get("wrap", 350) > 300:
+            if str(place.get("axis"))[:3] == "arm":
+                place = {**place, "room": self._room(place["axis"])}
+            place = self._turned(name, piece, place, ring)
+        points, out = lay.lay(place, piece.uv, ring, self.axes, **more)
+        if loose:
+            points = self._clear(name, points, piece.tri, out)
+            points = _stretched_back(points, piece.uv, piece.tri, low=0.0)  # beyond 1.5 it is refused
+        t = points[piece.tri]
+        normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        return points, (normal * out[piece.tri].mean(1)).sum() < 0
 
     def sew(self):
         for k, (a, b) in enumerate(self.pattern.seams):
@@ -361,7 +492,9 @@ class Dressing:
             for name in stage:
                 self.cut(name, loose=number > 0)
             self.sew()
-            if number == 0:
+            if number == 0 and self.drape:
+                self.hold(stage)
+            elif number == 0:
                 got = self.api.arrange_on([self.pieces[n].obj.name for n in stage], clearance=0.004)
                 self.notes.append(str(got["message"])[:300])
                 self.trees.clear()  # everything has moved
@@ -384,6 +517,8 @@ def start(solver):
         "crossing": found.get("crossing_pairs_total", 0),
         "too_close": found.get("too_close_pairs_total", 0),
         "over_strain": len(found.get("over_strain") or []),
+        "strained": sorted({str(o.get("object") or o.get("a")) for o in found.get("over_strain") or []}),
+        "off_pattern": {o["object"]: o["worst_ratio"] for o in found.get("off_pattern") or []},
         "crossing_between": [(c.get("a"), c.get("b"), c.get("count")) for c in (found.get("crossing") or [])][
             :10
         ],
@@ -402,15 +537,17 @@ def damping(work):
     return BRAKE * weight / points / 100  # the solver brakes a point with 100 x this x its speed, in newtons
 
 
-def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0):
+def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0, drape=None):
     solver = api()
     before, work = set(bpy.data.objects), None
     try:
         figure = body or mannequin(ctx, store, lift)
         points = world(figure)
         known = tape.bends(points, triangles(figure.data), guides(points))
-        work = Dressing(pattern, figure, {**known, **(axes or {})}, solver, detail)
+        work = Dressing(pattern, figure, {**known, **(axes or {})}, solver, detail, drape)
         work.dress()
+        if drape:
+            _uncrease(work)
     except Exception:  # half a garment would only be in the way of the next try
         for group in work.made if work else []:
             group.delete()
@@ -427,6 +564,28 @@ def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0):
     solver.param.vertex_air_damp = damping(work)
     ctx.scene.render.fps = FPS
     return work, start(solver)
+
+
+def refine(ctx, pattern, detail, path):
+    """The garment on screen cut again with a finer mesh and hung where it hangs now, to be solved on from
+    there: the large folds stay and the finer mesh adds the small ones."""
+    solver = api()
+    worn = {o.name: o for o in ctx.scene.objects if o.type == "MESH" and "mrelay_table" in o}
+    if set(worn) != set(pattern.outline):
+        odd = sorted(set(worn) ^ set(pattern.outline))
+        raise ValueError(f"场景里的板片和版图对不上：{', '.join(odd[:8])}；先打开上一级的 solved.blend")
+    body = ctx.scene.get(BODY)
+    if body is None:
+        raise ValueError("场景没记下穿衣的身体，先用 tailor.dress 穿")
+    drape = Drape(worn.values())
+    # clearing the solver also deletes the motion of the file that is open, and that one is to be kept
+    bpy.ops.wm.save_as_mainfile(filepath=str(path))
+    solver.clear()
+    for obj in worn.values():
+        bpy.data.objects.remove(obj)
+    ctx.scene.frame_start = 1
+    ctx.scene.frame_set(1)
+    return dress(ctx, pattern, None, body, detail=detail, drape=drape)
 
 
 def _along(points, n=33):
@@ -467,6 +626,8 @@ def check(objects, near=0.013):
     for i, a in enumerate(names):
         tree, faces, points = seen[a]
         for b in names[i:]:
+            if a == b and "Pattern" not in bpy.data.objects[a].data.uv_layers and SEAMS in bpy.context.scene:
+                continue  # her toes are not the garment's business
             found = crossings(tree, faces) if a == b else crossings(tree, faces, seen[b][0])
             if found:
                 pairs[f"{a} / {b}"] = len(found)

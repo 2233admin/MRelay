@@ -4,6 +4,7 @@
     panel   upright before or behind the body         {"side": "front", "x": 0, "y": -0.22, "z": 1.2}
     flat    level, going away from the body           {"side": "front", "x": 0, "y": -0.13, "z": 1.05}
     tube    rolled round an axis                      {"axis": "arm L", "side", "at", "wrap": 350, "shift"}
+            with "cap": true for a set-in sleeve
     cone    a sector round an axis; "wrap" 180 with a sweep of 180 lies level
     follow  waving along edges already laid           {"edges": ["Skirt.hem"], "waves": 30, "flare": 0}; flare
             turns it towards the right side by degrees
@@ -59,23 +60,71 @@ def flat(uv, ring, guides, side="front", x=0.0, y=-0.13, z=1.0):
 
 
 def _middle(guide, start, along, d):
-    """The middle of the limb at the distances `d`: an elbow or a knee is not on the straight axis."""
-    middle = start + d[:, None] * along
-    if len(guide) > 2:
-        bent = np.asarray(guide[2], float)
-        middle += np.c_[[np.interp(d, bent[:, 0], bent[:, i]) for i in (1, 2, 3)]].T
-    return middle
+    """The middle of the limb at the distances `d` along it, and which way it runs there: an elbow or a
+    knee is
+    not on the straight axis, and what goes round it turns with it."""
+    if len(guide) < 3:
+        return start + d[:, None] * along, np.tile(along, (len(d), 1))
+    bent = np.asarray(guide[2], float)
+    t = np.linspace(min(d.min(), 0) - 0.05, max(d.max(), 0) + 0.05, 200)
+    line = start + t[:, None] * along
+    line += np.c_[[np.interp(t, bent[:, 0], bent[:, i]) for i in (1, 2, 3)]].T
+    line = _even(line, 6)
+    way = _soft(np.gradient(line, axis=0), 8)
+    far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+    far -= np.interp(0.0, t, far)
+
+    def at(values):
+        return np.c_[[np.interp(d, far, values[:, i]) for i in range(3)]].T
+
+    ways = at(way)
+    return at(line), ways / np.linalg.norm(ways, axis=1)[:, None]
 
 
-def tube(uv, ring, guides, axis="body", side="front", at=1.0, wrap=350.0, shift=0.0, turned=0.0):
+def tube(
+    uv,
+    ring,
+    guides,
+    axis="body",
+    side="front",
+    at=1.0,
+    wrap=350.0,
+    shift=0.0,
+    turned=0.0,
+    cap=False,
+    room=None,
+):
     start, along, o, f = frame(guides, axis, side)
     turn = math.radians(wrap)
-    k = uv[:, 0] / _width(uv, ring) * turn + math.radians(turned)
-    r = _width(uv, ring) / turn
-    out = np.cos(k)[:, None] * o + np.sin(k)[:, None] * f
+    wide = _width(uv, ring)
+    if cap:  # above its widest row a sleeve is no ring any more, it lies on the shoulder
+        rows = np.linspace(ring[:, 1].min(), ring[:, 1].max(), 200)
+        most = np.maximum.accumulate(_width(np.c_[0 * rows, rows], ring))
+        wide = np.interp(uv[:, 1], rows, most)
+    r = wide / turn
     up = -1.0 if axis.startswith("arm") else 1.0  # an arm is measured from the shoulder outwards
     d = at + up * uv[:, 1]
-    return _middle(guides[axis], start, along, d) + r[:, None] * out + shift * o, out
+    if room is not None:  # where the limb is thicker the piece stays open wider instead of being stretched
+        r = np.maximum(r, np.interp(d, room[:, 0], room[:, 1]))
+    k = uv[:, 0] / r + math.radians(turned)
+    middle, way = _middle(guides[axis], start, along, d)
+    o1 = o - (way @ o)[:, None] * way
+    o1 /= np.linalg.norm(o1, axis=1)[:, None]
+    f1 = f - (way @ f)[:, None] * way - (o1 @ f)[:, None] * o1
+    f1 /= np.linalg.norm(f1, axis=1)[:, None]
+    out = np.cos(k)[:, None] * o1 + np.sin(k)[:, None] * f1
+    return middle + r[:, None] * out + shift * o, out
+
+
+def rings(guides, axis, levels, count=24):
+    """Points on the middle line of a limb at these distances, and `count` ways out round it at each."""
+    start, along, o, _ = frame(guides, axis, "front")
+    middle, way = _middle(guides[axis], start, along, levels)
+    one = o - (way @ o)[:, None] * way
+    one /= np.linalg.norm(one, axis=1)[:, None]
+    two = np.cross(way, one)
+    k = np.linspace(0, 2 * math.pi, count, endpoint=False)
+    return middle, np.cos(k)[None, :, None] * one[:, None] + np.sin(k)[None, :, None] * two[:, None]
 
 
 def cone(uv, ring, guides, axis="body", side="front", at=1.0, wrap=180.0, shift=0.0):
@@ -90,7 +139,7 @@ def cone(uv, ring, guides, axis="body", side="front", at=1.0, wrap=180.0, shift=
     fall = math.sqrt(1 - lean * lean)
     down = 1.0 if axis.startswith("arm") else -1.0
     d = at + down * (r - np.hypot(*ring.T).min()) * fall
-    return _middle(guides[axis], start, along, d) + (r * lean)[
+    return _middle(guides[axis], start, along, d)[0] + (r * lean)[
         :, None
     ] * out + shift * o, fall * out - down * lean * along
 
@@ -105,6 +154,7 @@ def follow(uv, ring, guides, path=None, away=None, right=None, waves=10, gap=0.0
     out = np.c_[[np.interp(t, s, away[:, i]) for i in range(3)]].T
     soft = len(t) // max(waves, 1)  # the edge of a mesh has corners; a wave must not jump at them
     out = _soft(out, soft)
+    base = _even(base, soft // 3)  # nor at the kinks of a band that is still pulled over the body
     face = _soft(np.cross(_soft(np.gradient(base, axis=0), soft), out), soft)
     if right is not None:  # `right`: which way the right side of the cloth faces at each point of the path
         face = face * np.sign(
@@ -129,7 +179,10 @@ def follow(uv, ring, guides, path=None, away=None, right=None, waves=10, gap=0.0
             size = (low + high) / 2
             low, high = (size, high) if _long(row(size)) < want else (low, size)
         c = row((low + high) / 2)
-        a = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
+        if (
+            not rows
+        ):  # the sewn row says where along the path a thread stands; the others follow, or it shears
+            a = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
         share = np.clip(uv[:, 0] / wide + 0.5, 0, 1)
         rows.append(np.c_[[np.interp(share, a / a[-1], c[:, i]) for i in range(3)]].T)
     rows = np.array(rows)
@@ -163,6 +216,13 @@ def _soft(vectors, reach):
     total = np.vstack([np.zeros(3), np.cumsum(wide, axis=0)])
     v = total[2 * reach + 1 :] - total[: -2 * reach - 1]
     return v / np.linalg.norm(v, axis=1)[:, None]
+
+
+def _even(points, reach):
+    """A line without its small kinks; both ends stay."""
+    before, after = 2 * points[0] - points[reach:0:-1], 2 * points[-1] - points[-2 : -reach - 2 : -1]
+    total = np.vstack([np.zeros(3), np.cumsum(np.vstack([before, points, after]), axis=0)])
+    return (total[2 * reach + 1 :] - total[: -2 * reach - 1]) / (2 * reach + 1)
 
 
 def _long(curve):

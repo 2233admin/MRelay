@@ -184,11 +184,18 @@ def test_a_closed_frill_on_a_pair_is_a_pair_joined_at_its_ends():
     assert sum(a[:2] == ("Frill R", "end 1") and b[:2] == ("Frill R", "end 2") for a, b in p.seams) == 1
 
 
+def test_a_frill_may_run_along_a_part_of_an_edge():
+    strip = {"shape": {"kind": "strip", "long": 0.6, "high": 0.2}}
+    p = pattern.Pattern({"pieces": {"A": strip}, "frills": {"F": {"on": ["A.top[0:0.5]"], "ratio": 2}}})
+    assert np.ptp(p.edge("F", "bottom")[:, 0]) == pytest.approx(0.6)
+    assert ("A", "top", 0.0, 0.5) in [end for seam in p.seams for end in seam]
+
+
 @pytest.mark.parametrize(
     "extra",
     [
         {"frills": {"F": {"on": ["A.nothing"]}}},
-        {"frills": {"F": {"on": ["A.top[0:0.5]"]}}},
+        {"frills": {"F": {"on": ["A.top[0.5:0.2]"]}}},
         {"frills": {"F": {"on": ["A.top"], "ratio": 9}}},
         {"frills": {"F": {"on": ["A.top"], "size": 1}}},
         {"tacks": [["A", [0, 0], "Z"]]},

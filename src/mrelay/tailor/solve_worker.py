@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import logic
 import rest
 
+sys.path.pop(0)  # the other files here must not stand in for modules of the same name elsewhere
+
 SOLVER, DEVICE = sys.argv[-2:]
 BLEND = Path(bpy.data.filepath)
 REPORT = BLEND.with_name("report.json")
