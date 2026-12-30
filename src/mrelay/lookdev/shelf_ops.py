@@ -14,10 +14,27 @@ from mathutils import Color, Matrix, Vector
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..project import library
 from ..project import ops as project_ops
-from . import face_sdf, film_ops, shelf, toon, toon_balls, toon_nodes, toon_ops
+from . import (
+    behind,
+    face_sdf,
+    film_ops,
+    light_through,
+    material_post,
+    shelf,
+    toon,
+    toon_balls,
+    toon_nodes,
+    toon_ops,
+)
 
 PICTURE = 256
 TAKEN_LAMP = "mrelay_taken_lamp"  # on a lamp that came with a stored set of lights
+# Effects that may follow a lamp or another object of the scene: mark -> (name, operation).
+TIED = {
+    material_post.THROUGH: ("透光", "lookdev.light_through"),
+    material_post.HOLO: ("全息", "lookdev.hologram"),
+    material_post.FRONT: ("前沿", "lookdev.front"),
+}
 EYE = ("Clear", "Eye Shade", "Eye Glow")  # what toon.eye_layer tells by name
 # What belongs to the shape a material is on, or is painted for its UV map. The model keeps its own.
 OWN_INPUTS = frozenset(
@@ -170,7 +187,72 @@ def _bare_copy(mat, extra):
         around.node_tree = around.node_tree.copy()
         del around.node_tree["mrelay_world"]
         extra.append(around.node_tree)
+    if behind.OF in copy:  # the material it was taken from would come along
+        del copy[behind.OF]
     return copy
+
+
+def _before(sockets):
+    """Names of all nodes that lead to these inputs."""
+    found, todo = set(), [k.from_node for s in sockets for k in s.links]
+    while todo:
+        node = todo.pop()
+        if node.name not in found:
+            found.add(node.name)
+            todo += [k.from_node for s in node.inputs for k in s.links]
+    return found
+
+
+def _follows(tree, names, sun):
+    """Whether one of these nodes looks at an object of the scene. The key light does not count."""
+    nodes = [tree.nodes[n] for n in names]
+    if any(getattr(n, "object", None) for n in nodes):
+        return True
+    groups = {n.node_tree for n in nodes if n.type == "GROUP" and n.node_tree}
+    if any(isinstance(i, bpy.types.Object) and i not in sun for g in groups for i in shelf.needs(g)):
+        return True
+    paths = tuple(n.path_from_id() + "." for n in nodes)
+    return any(
+        curve.data_path.startswith(paths) and isinstance(target.id, bpy.types.Object)
+        for curve in (tree.animation_data.drivers if tree.animation_data else ())
+        for variable in curve.driver.variables
+        for target in variable.targets
+    )
+
+
+def _untie(copy):
+    """Takes off the effects that follow a lamp or an object of this scene; gives their marks."""
+    if not any(k in n for n in copy.node_tree.nodes for k in TIED):
+        return []
+    gone, tree = [], copy.node_tree
+    light = bpy.data.node_groups.get(toon_nodes.LIGHT)
+    sun = shelf.needs(light) if light else set()
+    with material_post.lifted(copy):
+        for mark in TIED:
+            nodes = [n for n in tree.nodes if n.get(mark) and n.inputs.get("Shader")]
+            own = {n.name for n in nodes} | _before(s for n in nodes for s in n.inputs)
+            own -= _before(n.inputs["Shader"] for n in nodes)  # the material itself
+            if not nodes or not _follows(tree, own, sun):
+                continue
+            if mark == material_post.THROUGH:
+                light_through.strip(copy)
+            else:
+                behind.strip(copy, mark)
+            ends = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"]
+            live = _before(s for n in ends for s in n.inputs)
+            for name in own - live:  # what told the effect where the object is
+                if node := tree.nodes.get(name):
+                    tree.nodes.remove(node)
+            gone.append(mark)
+    return gone
+
+
+def _again(gone):
+    """What to say about effects that did not come along: {asset or object: marks}."""
+    return "、".join(
+        f"{name}（{'、'.join(f'{TIED[m][0]} {TIED[m][1]}' for m in marks)}）"
+        for name, marks in list(gone.items())[:8]
+    )
 
 
 def _toon_slots(objects):
@@ -204,15 +286,16 @@ def _store_materials(ctx, v, base):
                 names[k] = f"{name} {seen[name.casefold()]}"
     wanted = [(n, m[toon_ops.PART]) for n, m in zip(names, mats, strict=True)]
     paths = shelf.targets(base, "material", wanted, v["conflict"])
-    stored, extra, copies = [], [], []
+    stored, extra, copies, gone = [], [], [], []
     with _plain_sun():
         try:
             for mat in mats:
                 copies.append(_bare_copy(mat, extra))
+                gone.append(_untie(copies[-1]))
             for copy in copies:  # everything that can be wrong, before the first file is written
                 shelf.check(shelf.needs(copy))
-            for mat, copy, path in zip(mats, copies, paths, strict=True):
-                stored.append(_store_material(ctx, base, path, mat, copy, slots[mat][0]))
+            for mat, copy, path, off in zip(mats, copies, paths, gone, strict=True):
+                stored.append(_store_material(ctx, base, path, mat, copy, slots[mat][0], off))
         finally:
             for copy in copies:
                 bpy.data.materials.remove(copy)
@@ -221,7 +304,7 @@ def _store_materials(ctx, v, base):
     return stored
 
 
-def _store_material(ctx, base, path, mat, copy, obj):
+def _store_material(ctx, base, path, mat, copy, obj, gone):
     part, style = mat[toon_ops.PART], mat.get(toon_ops.STYLE, "cel")
     source = f"{_plain_name(mat)} {obj.name if len(obj.material_slots) == 1 else ''}"
     note = {
@@ -230,6 +313,7 @@ def _store_material(ctx, base, path, mat, copy, obj):
         "sun": _note_sun(),
         "outline": _note_outline(ctx.scene, obj),
         "layer": toon.eye_layer(source),
+        "gone": gone,
     }
     with TemporaryDirectory() as folder, toon_ops.scratch(ctx, "MRelay 缩略图") as here:
         toon_balls.stage(here.scene)
@@ -239,7 +323,7 @@ def _store_material(ctx, base, path, mat, copy, obj):
         picture = _shoot(here.scene, folder)
     about = f"卡通材质，{shelf.PARTS[part]}，{style}"
     count = shelf.write(base, path, copy, note, picture, ("MRelay", part, style), about)
-    return {"name": path.stem, "part": part, "file": str(path), "pictures": count}
+    return {"name": path.stem, "part": part, "file": str(path), "pictures": count, "gone": gone}
 
 
 @contextmanager
@@ -296,6 +380,7 @@ def _store_balls(ctx, v, base):
         toon_balls.stage(here.scene)
         try:
             copies = {n: _bare_copy(m, extra) for n, m in chosen.items()}
+            gone = {n: off for n, m in copies.items() if (off := _untie(m))}
             for x, (label, mat) in enumerate((copies or toon_balls.presets()).items()):
                 toon_balls._ball(here.scene, f"{label}.球", mat, (x * toon_balls.STEP, 0, 1))
             balls = list(here.scene.objects)
@@ -317,7 +402,7 @@ def _store_balls(ctx, v, base):
                 bpy.data.materials.remove(mat)
             for group in extra:
                 bpy.data.node_groups.remove(group)
-    return [{"name": path.stem, "file": str(path), "pictures": count}]
+    return [{"name": path.stem, "file": str(path), "pictures": count, "balls_gone": gone}]
 
 
 def _lamp_copy(lamp):
@@ -406,6 +491,11 @@ def _store(ctx, v):
     message = f"已存进资产库的 {shelf.FOLDER}/{shelf.KINDS[v['kind']]}：{names}"
     if pictures:
         message += f"；打包了 {pictures} 张贴图"
+    gone = {s["name"]: s["gone"] for s in stored if s.get("gone")}
+    for asset in stored:
+        gone |= asset.pop("balls_gone", {})
+    if gone:
+        message += f"；跟着这个场景的灯或物体走的效果没有存，取用后重新加：{_again(gone)}"
     return Result(True, message, {"library": str(base), "assets": stored})
 
 
@@ -618,6 +708,14 @@ def _take_materials(ctx, v, paths):
     if bare:
         names = "、".join(o.name for o in bare[:8])
         message += f"；烘焙的脸部阴影图没有了，请再跑一次 lookdev.toon_face_sdf：{names}"
+    gone = {}
+    for obj, _, _, path in plan:
+        for mark in looks[path][1].get("gone", ()):
+            if mark in TIED and mark not in gone.setdefault(obj.name, []):
+                gone[obj.name].append(mark)
+    gone = {name: marks for name, marks in gone.items() if marks}
+    if gone:
+        message += f"；跟着原场景的灯或物体走的效果没有带过来，要的话重新加：{_again(gone)}"
     if still:
         message += f"；明暗不再跟头转，请再跑一次 lookdev.toon_head：{'、'.join(still[:8])}"
     return Result(True, message, {"objects": report})

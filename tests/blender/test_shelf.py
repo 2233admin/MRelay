@@ -582,3 +582,53 @@ def test_a_taken_lamp_in_a_shared_collection_goes_from_this_scene_only(no_previe
     assert set(other.objects) == {lamp, prop} and set(inner.objects) == {lamp, prop}
     (mine,) = [c for c in bpy.context.view_layer.layer_collection.children if c.name.startswith("外层")]
     assert mine.collection != outer and mine.children[off.name].exclude
+
+
+@pytest.mark.parametrize("finish", [False, True])
+def test_effects_that_follow_things_of_the_scene_stay_behind(no_preview, base, finish):
+    _ball("Coat")
+    scene = bpy.context.scene
+    lamp = bpy.data.objects.new("Window lamp", bpy.data.lights.new("Window lamp", "SUN"))
+    pane = bpy.data.objects.new("Pane", bpy.data.objects["Coat"].data.copy())
+    for obj in (lamp, pane):
+        scene.collection.objects.link(obj)
+    _run("lookdev.toon_apply", objects="Coat")
+    _run("lookdev.light_through", objects="Coat", lamp="Window lamp")
+    _run("lookdev.hologram", objects="Coat", window="Pane")
+    _run("lookdev.front", objects="Coat", preset="光点消融", bits=0, inside="Pane")
+    if finish:
+        _run("lookdev.material_post", objects="Coat")
+    mat = bpy.data.objects["Coat"].material_slots[0].material
+    mine = [n.name for n in mat.node_tree.nodes]
+    result = _run("lookdev.toon_store", name="大衣", objects="Coat")
+    for name in ("透光", "全息", "前沿"):
+        assert name in result.message
+    assert [n.name for n in mat.node_tree.nodes] == mine  # the one in the scene keeps them
+    with bpy.data.libraries.load(result.outputs["assets"][0]["file"]) as (inside, _):
+        assert inside.objects == ["shelf"] and inside.materials == ["大衣"]
+    balls = _run("lookdev.toon_store", kind="balls", name="球", objects="Coat")
+    assert "透光" in balls.message
+    with bpy.data.libraries.load(balls.outputs["assets"][0]["file"]) as (inside, _):
+        assert not {"Window lamp", "Pane"} & set(inside.objects)
+
+    _empty()
+    _ball("Jacket")
+    taken = _run("lookdev.toon_take", asset="大衣", objects="Jacket")
+    assert "lookdev.light_through" in taken.message and "Jacket" in taken.message
+    worn = bpy.data.objects["Jacket"].material_slots[0].material
+    out = next(n for n in worn.node_tree.nodes if n.type == "OUTPUT_MATERIAL")
+    assert out.inputs["Surface"].is_linked
+    assert ("mrelay_material_post" in worn) == finish
+
+
+def test_effects_that_follow_nothing_are_stored(no_preview, base):
+    _ball("Coat")
+    _run("lookdev.toon_apply", objects="Coat")
+    _run("lookdev.hologram", objects="Coat")
+    result = _run("lookdev.toon_store", name="投影", objects="Coat")
+    assert "没有存" not in result.message
+    _empty()
+    _ball("Jacket")
+    assert "没有带过来" not in _run("lookdev.toon_take", asset="投影", objects="Jacket").message
+    worn = bpy.data.objects["Jacket"].material_slots[0].material
+    assert any(n.get("mrelay_hologram") for n in worn.node_tree.nodes)
