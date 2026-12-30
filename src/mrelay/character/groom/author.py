@@ -97,6 +97,13 @@ def _fresh(obj, points, faces):
     return mesh
 
 
+def _round(face):
+    """The corners of a face from the lowest number on, the same whichever way round it is wound."""
+    i = face.index(min(face))
+    a = (*face[i:], *face[:i])
+    return min(a, (a[0], *a[:0:-1]))
+
+
 def _moved(obj, x):
     """What was done to the hair by hand or by applying the stack since it was made; None if that no longer fits."""
     mesh = obj.data
@@ -106,7 +113,10 @@ def _moved(obj, x):
     away = store.rest_points(obj, now) - store._get(mesh, "hair_made", "vector", 3)
     if np.abs(away).max(initial=0) < 1e-4 * max(float(np.ptp(now, axis=0).max()), 1e-9):
         return 0.0, False
-    same = len(mesh.vertices) == len(x[0]) and [tuple(p.vertices) for p in mesh.polygons] == list(x[1])
+    # what was moved belongs to the points: a face turned round, by a repair or by an older version, takes nothing away
+    same = len(mesh.vertices) == len(x[0]) and [_round(tuple(p.vertices)) for p in mesh.polygons] == [
+        _round(tuple(f)) for f in x[1]
+    ]
     return (away, False) if same else (0.0, True)
 
 

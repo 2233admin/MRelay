@@ -254,7 +254,8 @@ def mesh(locks, group, axis=None):
         points.append(net.reshape(-1, 3))
         nxt = np.roll(ids, -1, 1) if kind["closed"] else ids[:, 1:]
         here = ids if kind["closed"] else ids[:, :-1]
-        quads = np.stack([here[:-1], here[1:], nxt[1:], nxt[:-1]], -1).reshape(-1, 4)
+        # the columns run round against the clock seen from the root: wound this way the faces look out
+        quads = np.stack([here[:-1], nxt[:-1], nxt[1:], here[1:]], -1).reshape(-1, 4)
         faces += [tuple(q) for q in quads.tolist()]
         owner += [i] * len(quads)
         tips += ids[small].ravel().tolist()

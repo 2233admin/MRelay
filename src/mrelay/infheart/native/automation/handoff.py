@@ -47,16 +47,28 @@ def apply_share(ctx, job, row):
     return targets[0], f"{len(targets)} 个对象 · " + "、".join(LABELS[t] for t in row["tools"])
 
 
+def _as_planned(ob, part, origin):
+    """Whether a part stands where the plan puts it and is as big as the plan says. Dimensions leave out the rotation."""
+    for near, off, at in zip(origin, part["position"], ob.matrix_world.translation):
+        if abs(near + off - at) > max(0.0001, 0.00001 * max(abs(near), abs(off))):
+            return False
+    return all(abs(a - b) <= max(0.0001, a * 0.00001) for a, b in zip(part["size"], ob.dimensions))
+
+
 def verify(ctx, job):
-    """Feed the upstream verifier actual measurements, never the planner's opinion."""
+    """Feed the upstream verifier actual measurements, never the planner's opinion.
+
+    Everything the plan asked for and the crew made is measured; what the user took over is theirs. Gives the names of
+    what was checked, so nobody has to guess what a pass stands for."""
     criteria = []
 
-    def check(key, expected, actual):
+    def check(key, label, expected, actual):
         ok = expected == actual
         criteria.append(
             dict(
                 id=key,
                 type="scene",
+                description=label,
                 expected=expected,
                 actual=actual,
                 passed=ok,
@@ -64,28 +76,25 @@ def verify(ctx, job):
             )
         )
 
-    for row in job["plan"].get("assignments", []):
-        members = [ob for ob in job["objects"] if ob.get("mrelay_agent") == row["agent_id"]]
-        actual = len(members)
-        if row["agent_name"] not in job.get("manual_roles", ()):
-            check(row["agent_id"], row["end"] - row["start"], actual)
-            parts = job["plan"]["model"]["parts"][row["start"] : row["end"]]
-            for i, (ob, part) in enumerate(zip(members, parts)):
-                if part["shape"] == "box" and not any(part["rotation"]):
-                    expected = [a + b for a, b in zip(job["assembly_origin"], part["position"])] + part[
-                        "size"
-                    ]
-                    observed = [*ob.matrix_world.translation, *ob.dimensions]
-                    check(
-                        f"{row['agent_id']}-geometry-{i}",
-                        True,
-                        all(
-                            abs(a - b) <= max(0.0001, abs(a) * 0.00001)
-                            for a, b in zip(expected, observed)
-                        ),
-                    )
+    def built(key, members, parts):
+        # one criterion for all parts: a contract holds no more than 64 of them, a plan up to 256 parts
+        check(key, "件数", len(parts), len(members))
+        right = sum(_as_planned(ob, p, job["assembly_origin"]) for ob, p in zip(members, parts))
+        check(key + "-geometry", "位置和大小", len(parts), right)
+
+    manual, model = job.get("manual_roles", ()), job["plan"]["model"]
+    scene, graph = ctx.scene, ctx.evaluated_depsgraph_get()
+    there = [ob for ob in job["objects"] if scene.objects.get(ob.name) == ob]
+    check("objects", "对象都在", len(job["objects"]), len(there))
+    rows = job["plan"].get("assignments") or []
+    for row in rows:
+        if row["agent_name"] not in manual:
+            members = [ob for ob in there if ob.get("mrelay_agent") == row["agent_id"]]
+            built(row["agent_id"], members, model["parts"][row["start"] : row["end"]])
+    if model["source"] == "create" and not rows and "建模" not in manual:
+        built("parts", there, model["parts"])
     for row in job["plan"].get("object_work", []):
-        if row["agent_name"] in job.get("manual_roles", ()):
+        if row["agent_name"] in manual:
             continue
         good = 0
         for ob, tool, value in job.get("applied", ()):
@@ -97,10 +106,20 @@ def verify(ctx, job):
                 good += int(
                     any(m == value and m.type == tool and m.show_viewport for m in ob.modifiers)
                 )
-        check(row["agent_name"], len(row["tools"]) * len(row["objects"]), good)
-    check("mesh", 0, sum(o.type == "MESH" and not len(o.data.polygons) for o in job["objects"]))
+        check(row["agent_name"], "修改都在", len(row["tools"]) * len(row["objects"]), good)
+    if "lights" in job:
+        check("lights", "灯光", len(job["lights"]), sum(o.session_uid in job["lights"] for o in scene.objects))
     if "camera" in job:
-        check("camera", True, ctx.scene.camera == job["camera"])
+        check("camera", "当前相机", True, scene.camera == job["camera"])
+    # as it is seen, with the modifiers: they may make all faces there are, or leave none
+    meshes = [ob for ob in there if ob.type == "MESH"]
+    if meshes:
+        full = sum(len(ob.evaluated_get(graph).data.polygons) > 0 for ob in meshes)
+        check("mesh", "网格不为空", len(meshes), full)
+    if "geometry" in job:
+        check("geometry", "几何门禁", True, job["geometry"]["passed"])
+    if "mesh_errors" in job:
+        check("mesh-errors", "网格没有错误", 0, job["mesh_errors"])
     ok = all(c["passed"] for c in criteria)
     payload = dict(
         scene=ctx.scene.name,
@@ -124,5 +143,12 @@ def verify(ctx, job):
     )
     job["verification"] = evidence
     if not contract_accepted(evidence.get("contract", {})):
-        raise ValueError("未通过场景复核 · " + ", ".join(c["id"] for c in criteria if not c["passed"]))
-    return len(criteria)
+        wrong = (f"{c['description']}：{c['actual']}，应为 {c['expected']}" for c in criteria if not c["passed"])
+        raise ValueError("未通过场景复核 · " + "；".join(wrong))
+    return list(dict.fromkeys(c["description"] for c in criteria))
+
+
+def said(job, names):
+    """What was checked, and that nobody looked at the mesh itself where neither Rust nor the gate did."""
+    looked = "mesh_errors" in job or "geometry" in job or not any(o.type == "MESH" for o in job["objects"])
+    return "查过：" + "、".join(names) + ("" if looked else " · 没查：网格错误")
