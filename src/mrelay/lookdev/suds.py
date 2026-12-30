@@ -11,15 +11,17 @@ import math
 import numpy as np
 
 SMALL = 0.0010  # below this they are too fine to be seen one by one: white froth
+WALLS = 8  # how many flat walls one bubble may share with others
 SQUEEZE = 0.80  # how near two that touch come, in parts of their radii
 
 
 class Suds:
-    def __init__(self, surface, spot, wide, count, floor, seed):
+    def __init__(self, surface, spot, wide, count, floor, seed, big=1.0, leave=1.6):
+        self.big, self.leave = big, leave
         self.surface, self.floor, self.dice = surface, floor, np.random.default_rng(seed + 4711)
         dice = self.dice
         place, out, _ = surface.on(np.asarray(spot, float))
-        self.r = np.clip(dice.lognormal(math.log(0.0016), 0.55, count), 0.0007, 0.0070)
+        self.r = big * np.clip(dice.lognormal(math.log(0.0016), 0.55, count), 0.0007, 0.0070)
         # No more than the heap has room for, or they would burst out of it.
         room = 0.6 * wide**3 / 2
         fits = max(1, int(np.searchsorted(np.cumsum((SQUEEZE * self.r) ** 3), room)))
@@ -132,10 +134,12 @@ class Suds:
             return
         # The large ones have the thinnest skin.
         self.left -= dt
-        gone = (self.left <= 0) | (dice.random(len(r)) < dt * 0.035 * (r / 0.003) ** 1.5)
-        if dice.random() < dt * 1.6:
+        gone = (self.left <= 0) | (dice.random(len(r)) < dt * 0.035 * (r / self.big / 0.003) ** 1.5)
+        if dice.random() < dt * self.leave:
             high = ((self.x - self.place) * self.out).sum(1)
-            loose = np.flatnonzero(~self.free & ~gone & (r > 0.0022) & (high > np.quantile(high, 0.8)))
+            loose = np.flatnonzero(
+                ~self.free & ~gone & (r > 0.0022 * self.big) & (high > np.quantile(high, 0.8))
+            )
             if len(loose):
                 k = dice.choice(loose)
                 self.free[k], self.left[k] = True, dice.uniform(1.2, 3.5)
@@ -144,12 +148,38 @@ class Suds:
         if gone.any():
             self._keep(~gone)
 
+    def walls(self):
+        """From the middle of each bubble to the flat walls it shares with others: (n, WALLS, 3)."""
+        x, r = self.x, self.r
+        given = np.zeros((len(r), WALLS, 3))
+        if len(r) < 2:
+            return given
+        off = x[None] - x[:, None]
+        far = np.sqrt((off * off).sum(-1))
+        np.fill_diagonal(far, np.inf)
+        far = np.maximum(far, 1e-9)
+        deep = r[:, None] + r[None] - far
+        froth = r < SMALL
+        deep[froth] = deep[:, froth] = -1.0  # froth runs together into one body and has none
+        # Where two balls meet lies the wall, a little on this side so that the two do not lie in one another.
+        away = (far**2 + r[:, None] ** 2 - r[None] ** 2) / (2 * far)
+        # A small one on a large one is left about half a ball; one quite inside another keeps its shape.
+        deep[away < -0.5 * r[:, None]] = -1.0
+        away = np.maximum(away, 0.08 * r[:, None])
+        who = np.argsort(-deep, 1)[:, :WALLS]
+        row = np.arange(len(r))[:, None]
+        some = given[:, : who.shape[1]]
+        some[:] = off[row, who] / far[row, who][..., None] * (0.985 * away[row, who])[..., None]
+        some[deep[row, who] <= 0] = 0.0
+        return given
+
     def rows(self):
         """For Flow.draw: bubbles are thread -1, froth is thread -2."""
         high = ((self.x - self.place) * self.out).sum(1)
         kind = np.where(self.r < SMALL, -2, -1)
         size = np.where(kind == -2, self.r * 1.25, self.r)
+        walls = self.walls()
         for k in range(len(self.r)):
             on = (*self.tri[k].tolist(), *self.share[k].tolist())
             hold = 0.0 if self.free[k] else 1.0
-            yield (*self.x[k].tolist(), float(size[k]), hold, float(high[k]), int(kind[k]), on)
+            yield (*self.x[k].tolist(), float(size[k]), hold, float(high[k]), int(kind[k]), on, walls[k])

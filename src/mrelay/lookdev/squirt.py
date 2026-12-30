@@ -12,7 +12,7 @@ import numpy as np
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import drops, eye_tears, knit, real_size, stuff, suds, thick, toon_nodes
 
-GROUP, VERSION, MARK, ON = "MRelay 喷滴", 2, "mrelay_squirt", "mrelay_squirt_on"
+GROUP, VERSION, MARK, ON = "MRelay 喷滴", 3, "mrelay_squirt", "mrelay_squirt_on"
 KINDS = {  # how fast it runs, m/s; how tough, Pa s
     "酸奶": (0.055, 7.0),
     "希腊酸奶": (0.022, 20.0),
@@ -88,11 +88,27 @@ def group():
 
     froth = t.node("GeometryNodeSetShadeSmooth", {0: melted(froth)}).outputs[0]
     froth = t.node("GeometryNodeSetMaterial", {"Geometry": froth, "Material": i["沫"]}).outputs[0]
-    ball = t.node("GeometryNodeMeshIcoSphere", {"Radius": 1.0, "Subdivisions": 4}).outputs[0]
+    ball = t.node("GeometryNodeMeshIcoSphere", {"Radius": 1.0, "Subdivisions": 5}).outputs[0]
     ball = t.node("GeometryNodeSetShadeSmooth", {0: ball}).outputs[0]
     ball = t.node("GeometryNodeSetMaterial", {"Geometry": ball, "Material": i["泡"]}).outputs[0]
+    given = {"Geometry": single, "Name": "centre", "Value": t.node("GeometryNodeInputPosition").outputs[0]}
+    single = t.node(
+        "GeometryNodeStoreNamedAttribute", given, data_type="FLOAT_VECTOR", domain="POINT"
+    ).outputs[0]
     given = {"Points": single, "Instance": ball, "Scale": radius}
     balls = t.node("GeometryNodeInstanceOnPoints", given).outputs[0]
+    balls = t.node("GeometryNodeRealizeInstances", {0: balls}).outputs[0]
+    # Two that lean on each other share a flat wall: what stands over it is laid down on it.
+    centre = own("centre", "FLOAT_VECTOR")
+    place = vec("SUBTRACT", t.node("GeometryNodeInputPosition").outputs[0], centre)
+    for k in (*range(suds.WALLS), *range(suds.WALLS)):  # twice, for the corners where three meet
+        wall = own(f"wall{k}", "FLOAT_VECTOR")
+        over = m("DIVIDE", vec("DOT_PRODUCT", place, wall), vec("DOT_PRODUCT", wall, wall))
+        place = vec("SUBTRACT", place, vec("SCALE", wall, m("MAXIMUM", 0.0, m("SUBTRACT", over, 1.0))))
+    balls = t.node("GeometryNodeSetPosition", {"Geometry": balls, "Position": vec("ADD", centre, place)})
+    bend = t.node("GeometryNodeInputMeshEdgeAngle").outputs["Unsigned Angle"]
+    given = {"Mesh": balls.outputs[0], "Shade Smooth": m("LESS_THAN", bend, 0.45)}
+    balls = t.node("GeometryNodeSetShadeSmooth", given, domain="EDGE").outputs[0]
 
     lines = t.node(
         "GeometryNodePointsToCurves", {"Points": apart[0], "Curve Group ID": own("thread")}
@@ -166,6 +182,12 @@ def _mesh(frames, points, normals, over, metre):
     for k in range(3):
         put(f"v{k}", "INT", "value", ids[:, k], np.int32)
         put(f"w{k}", "FLOAT", "value", share[:, k])
+    soap = [k for k, row in enumerate(rows) if len(row) > 8]
+    if soap:
+        walls = np.zeros((len(rows), suds.WALLS, 3), np.float32)
+        walls[soap] = [rows[k][8] for k in soap]
+        for k in range(suds.WALLS):
+            put(f"wall{k}", "FLOAT_VECTOR", "vector", walls[:, k] * metre)
     data.update()
     return data
 
@@ -220,7 +242,8 @@ def _run(ctx, v):
         )
         if v["suds"].strip():
             spot = _place(ctx, v["suds"], "放泡泡的地方") / metre
-            flow.suds = suds.Suds(flow.surface, spot, v["heap"] / 1000, v["bubbles"], flow.floor, v["seed"])
+            heap = v["heap"] / 1000, v["bubbles"], flow.floor, v["seed"], v["bubble_size"], v["leave"]
+            flow.suds = suds.Suds(flow.surface, spot, *heap)
         frames, done = [], 0
         for k in range(v["frames"]):
             # Counted from the beginning, so that no part of a step is lost or won on the way.
@@ -283,6 +306,8 @@ REGISTRY.add(
             Param("count", "int", "滴的时候一共几滴", default=20, min=1, max=300),
             Param("suds", "str", "在哪放一堆活的肥皂泡：一个空物体的名字；留空不放", default=""),
             Param("bubbles", "int", "多少个泡泡", default=450, min=1, max=4000),
+            Param("bubble_size", "float", "泡泡多大，倍数", default=1.0, min=0.2, max=20.0),
+            Param("leave", "float", "一秒大约飘走几个泡泡", default=1.6, min=0.0, max=20.0),
             Param("heap", "float", "那堆泡泡的半径，毫米", default=22.0, min=1.0, max=1000.0),
             Param("runny", "float", "多稀，倍数：大的流得快、丝断得快", default=1.0, min=0.1, max=10.0),
             Param(

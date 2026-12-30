@@ -409,7 +409,7 @@ def _bubble_material():
     parts = {}
     for k, wave in enumerate((620.0, 540.0, 460.0)):
         turn = m("MULTIPLY", way, 2 * 1.33 * math.tau / wave)
-        parts[k] = m("MULTIPLY_ADD", m("COSINE", turn), -0.24, 0.8)
+        parts[k] = m("MULTIPLY_ADD", m("COSINE", turn), -0.42, 0.62)
     color = t.node("ShaderNodeCombineColor", parts).outputs[0]
     shine = t.node("ShaderNodeBsdfAnisotropic", {"Color": color, "Roughness": 0.04}).outputs[0]
     clear = t.node("ShaderNodeBsdfTransparent").outputs[0]

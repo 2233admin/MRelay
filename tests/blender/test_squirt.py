@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import drops, real_size, squirt
+from mrelay.lookdev import drops, real_size, squirt, suds
 
 FRAMES = 60
 
@@ -181,6 +181,41 @@ def test_bubbles_live_are_pushed_aside_and_burst():
     thread = np.empty(len(made.data.vertices), np.int32)
     made.data.attributes["thread"].data.foreach_get("value", thread)
     assert np.count_nonzero((_kept(made, "frame") == 60) & (thread < 0)) < alone
+
+
+def test_bubbles_that_lean_on_each_other_share_a_flat_wall():
+    two = suds.Suds.__new__(suds.Suds)
+    two.x, two.r = np.array([(0, 0, 0), (0.008, 0, 0), (0.05, 0, 0.0)]), np.array([0.005, 0.005, 0.004])
+    walls = two.walls()
+    assert np.allclose(walls[0, 0], (0.00394, 0, 0)) and np.allclose(walls[1, 0], (-0.00394, 0, 0))
+    assert not walls[2].any() and not walls[:, 1:].any()  # one by itself stays round
+    spot = bpy.data.objects.new("Spot", None)
+    spot.location = (0, 0, 0.12)
+    bpy.context.scene.collection.objects.link(spot)
+    assert _run(way="只要泡泡", suds="Spot", frames=2, bubble_size=2.0, seed=1).ok
+    (made,) = _made()
+    shown = _shown(made, 1)
+    mesh = made.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    whose = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.attributes["centre"].data.foreach_get("vector", whose)
+    whose = whose.reshape(-1, 3)
+    frame, thread, spots = (
+        _kept(made, "frame"),
+        np.empty(len(made.data.vertices), np.int32),
+        _kept(made, "position", 3),
+    )
+    made.data.attributes["thread"].data.foreach_get("value", thread)
+    size, mine = _kept(made, "size"), (frame == 0) & (thread == -1)
+    inside, round_ = np.zeros(len(shown), bool), np.zeros(len(shown), bool)
+    # Where the same skin would be if they were whole balls.
+    r = size[mine][np.linalg.norm(whose[:, None] - spots[mine][None], axis=2).argmin(1)]
+    way = shown - whose
+    ball = whose + way / np.linalg.norm(way, axis=1, keepdims=True) * r[:, None]
+    for at, r in zip(spots[mine], size[mine], strict=True):
+        other = np.linalg.norm(whose - at, axis=1) > 1e-5
+        inside |= other & (np.linalg.norm(shown - at, axis=1) < 0.7 * r)
+        round_ |= other & (np.linalg.norm(ball - at, axis=1) < 0.7 * r)
+    assert np.isfinite(shown).all() and inside.sum() < 0.35 * round_.sum()
 
 
 def test_dripping_falls_from_the_nozzle_and_ends_on_the_table():
