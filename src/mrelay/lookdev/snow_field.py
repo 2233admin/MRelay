@@ -20,7 +20,7 @@ from ..core.ops import REGISTRY, Operation, Param, Result
 from . import coat, melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
 from . import stuff as goo
 
-MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
+MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 2
 BITS, FALL = "MRelay 雪块", "MRelay 飘雪"
 SNOW = "雪"
 PLACE = "mrelay_patch_at"  # several patches can lie about, each at its own thing
@@ -198,8 +198,15 @@ def _moves(obj):
     return False
 
 
-def follow(ctx, things, field, dice, crumbs, mm, tall):
-    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow.
+def _note(kept, depth, time):
+    """Keeps when each corner first got in, and how deep it got."""
+    kept[0][(depth > 0) & np.isnan(kept[0])] = time
+    np.maximum(kept[1], depth, out=kept[1])
+
+
+def follow(ctx, things, field, dice, crumbs, mm, tall, cuts):
+    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow
+    and how deep; then the same two once more before and from each of the frames in cuts of that thing.
 
     tall takes how high each corner of each thing is, frame by frame; None if nobody wants to know.
     """
@@ -207,7 +214,7 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
     frames = range(scene.frame_start, scene.frame_end + 1)
     if not any(_moves(o) for o in things):
         frames = [scene.frame_current]
-    before, touched = {}, {}
+    before, touched, parts = {}, {}, {}
     for frame in frames:
         if len(frames) > 1:
             scene.frame_set(frame)
@@ -230,11 +237,19 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
                 now = old + (points - old) * (k / steps)
                 depth = np.nan_to_num(field.under(now), nan=-1.0)
                 if (depth > 0).any():
-                    none = [np.full(len(points), np.nan), np.zeros(len(points))]
-                    when = touched.setdefault(obj.name, none)
-                    new = (depth > 0) & np.isnan(when[0])
-                    when[0][new] = frame - 1 + k / steps if len(frames) > 1 else 0.0
-                    when[1] = np.maximum(when[1], depth)
+                    time = frame - 1 + k / steps if len(frames) > 1 else 0.0
+                    if obj.name not in touched:
+                        fresh = [
+                            [np.full(len(points), np.nan), np.zeros(len(points))]
+                            for _ in range(1 + 2 * len(cuts.get(obj.name, ())))
+                        ]
+                        touched[obj.name] = fresh[0]
+                        parts[obj.name] = {
+                            cut: fresh[1 + 2 * j : 3 + 2 * j] for j, cut in enumerate(cuts.get(obj.name, ()))
+                        }
+                    _note(touched[obj.name], depth, time)
+                    for cut, two in parts[obj.name].items():
+                        _note(two[time >= cut], depth, time)
                 cells = field.press(now, tris, frame - 1 + k / steps)
                 if cells is None or not crumbs or len(frames) == 1:
                     continue
@@ -244,7 +259,7 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
                     j = dice.randrange(len(cells[0]))
                     spot = field.low + np.array([cells[1][j], cells[0][j]]) * field.cell
                     thrown.append((frame - 1 + k / steps, *spot, *push))
-    return thrown, touched
+    return thrown, touched, parts
 
 
 def fly(thrown, field, tops, last, dice, mm, fps):
@@ -310,6 +325,10 @@ def group():
     high = m("ADD", high, m("MULTIPLY", own("rough"), m("SUBTRACT", 1.0, m("MULTIPLY", packed, 0.8))))
     given = {"Geometry": body, "Offset": t.node("ShaderNodeCombineXYZ", {2: high}).outputs[0]}
     body = t.node("GeometryNodeSetPosition", given).outputs[0]
+    # How thick it lies there now, for the material of what flows.
+    thick_ = m("MAXIMUM", m("SUBTRACT", high, own("sunk")), 1e-7)
+    given = {"Geometry": body, "Name": goo.DEEP, "Value": thick_}
+    body = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
     t.node("NodeGroupOutput", {0: t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]})
     return tree
 
@@ -589,9 +608,10 @@ def _run(ctx, v):
         if v["patch"] and v["stuff"] != SNOW:
             drop = _blur(drop, 8 * mm / cell)  # a spilt pool has a round edge
         field.lower(drop)  # there a foot must come down farther
-        thrown, touched = follow(
-            ctx, things, field, dice, v["crumbs"] if v["stuff"] == SNOW else 0.0, mm, tall
-        )
+        flows = v["stick"] and v["stuff"] != SNOW
+        cuts = {o.name: coat.cuts(o) for o in things} if flows else {}
+        crumbs = v["crumbs"] if v["stuff"] == SNOW else 0.0
+        thrown, touched, parts = follow(ctx, things, field, dice, crumbs, mm, tall, cuts)
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
     if v["stick"] and v["stuff"] != SNOW:
@@ -638,6 +658,7 @@ def _run(ctx, v):
         _put(mesh, f"high{k}", wider(tops[k], deep))
     edge = np.minimum(np.minimum(xx, nx - 1 - xx), np.minimum(yy, ny - 1 - yy)) * cell
     wave = _blur(lump, 2.5 * deep / cell / 2) * 0.7 * deep + lump * 0.006 * deep
+    _put(mesh, "sunk", wider(drop, 0.0))
     _put(mesh, "rough", wider(wave * np.clip(edge / deep, 0, 1), 0.0))
     mod = made[0].modifiers.new("雪", "NODES")
     mod.node_group = group()
@@ -675,7 +696,8 @@ def _run(ctx, v):
     if v["stick"] and v["stuff"] != SNOW:
         for obj in things:
             if obj.name in touched:
-                coats = coat.put_on(ctx, obj, *touched[obj.name], v["stuff"], v["stick"], deep, v["at"], mm)
+                got = touched[obj.name], parts[obj.name]
+                coats = coat.put_on(ctx, obj, *got, v["stuff"], v["stick"], deep, v["at"], mm)
                 for one in coats:
                     one[MARK] = mark
                 made += coats

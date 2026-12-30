@@ -85,33 +85,45 @@ def _points(mesh):
     return out.reshape(-1, 3)
 
 
-def put_on(ctx, obj, when, deep, kind, stick, high, key, mm):
+def cuts(obj):
+    """The frames from which something it wears is on its way off."""
+    socks = [o for o in bpy.data.objects if o.get(stocking.MARK) == obj.name]
+    return sorted({off for off in map(_off, socks) if np.isfinite(off)})
+
+
+def put_on(ctx, obj, touched, parts, kind, stick, high, key, mm):
     """Coats obj, or what it wore, where it has been in the stuff. Gives the new objects.
 
-    when: the frame each corner first got in, nan for never; deep: how deep; high: how deep the pool is.
+    touched: the frame each corner first got in, nan for never, and how deep; high: how deep the pool is.
+    parts: for each of the cuts, the same two of the time before it and of the time from it on.
     stick: how much of it stays. The modifiers of obj must not change its net.
     """
-    much = np.where(np.isnan(when), 0.0, np.clip(stick * deep / high, 0, 1.2))
-    since = np.nan_to_num(when, nan=1e9)
-    bare, made = np.ones(len(much), bool), []
+
+    def coat(when, deep):
+        some = np.where(np.isnan(when), 0.0, np.clip(stick * deep / high, 0, 1.2))
+        return some, np.nan_to_num(when, nan=1e9)
+
+    (much, since), made = coat(*touched), []
     ends = np.empty(2 * len(obj.data.edges), np.int32)
     obj.data.edges.foreach_get("vertices", ends)
     a, b = ends.reshape(-1, 2).T
-    for sock in [o for o in bpy.data.objects if o.get(stocking.MARK) == obj.name]:
+    # Where two lie over each other the leg is bare only once the last of them is off.
+    for sock in sorted((o for o in bpy.data.objects if o.get(stocking.MARK) == obj.name), key=_off):
+        never = np.full(len(much), np.nan), np.zeros(len(much))
+        worn, bare = parts.get(_off(sock), (touched, never))
+        (on, first), (skin, later) = coat(*worn), coat(*bare)
         tie = np.stack([peel._layer(sock.data, f"v{k}", np.int32) for k in range(3)], axis=1)
-        worn = since < _off(sock)
-        value = np.where(worn, much, 0.0)[tie].mean(axis=1)
+        value = on[tie].mean(axis=1)
         under = np.zeros(len(much), bool)
         under[tie.ravel()] = True
         for _ in range(4):  # the net of the stocking may be coarser than the leg's
             under[a] |= under[b]
             under[b] |= under[a]
-        bare &= ~(under & worn)
+        much, since = np.where(under, skin, much), np.where(under, later, since)
         if value.max() > 0:
-            made.append(_shell(ctx, sock, value, np.where(worn, since, 1e9)[tie].min(axis=1), kind, key, mm))
-    value = np.where(bare, much, 0.0)
-    if value.max() > 0:
-        made.append(_shell(ctx, obj, value, since, kind, key, mm))
+            made.append(_shell(ctx, sock, value, first[tie].min(axis=1), kind, key, mm))
+    if much.max() > 0:
+        made.append(_shell(ctx, obj, much, since, kind, key, mm))
     return made
 
 

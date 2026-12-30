@@ -12,7 +12,7 @@ import numpy as np
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import drops, eye_tears, knit, real_size, stuff, suds, thick, toon_nodes
 
-GROUP, VERSION, MARK, ON = "MRelay 喷滴", 3, "mrelay_squirt", "mrelay_squirt_on"
+GROUP, VERSION, MARK, ON = "MRelay 喷滴", 4, "mrelay_squirt", "mrelay_squirt_on"
 KINDS = {  # how fast it runs, m/s; how tough, Pa s
     "酸奶": (0.055, 7.0),
     "希腊酸奶": (0.022, 20.0),
@@ -58,6 +58,23 @@ def group():
     place = vec("ADD", place, vec("SCALE", gone, own("hold")))
     given = {"Mesh": these, "Position": place, "Radius": own("size")}
     points = t.node("GeometryNodeMeshToPoints", given).outputs[0]
+    # What stands on the thing turns with it: from how its triangle lay to how it lies now.
+    ground = t.node("GeometryNodeObjectInfo", {0: i["底下"]}, transform_space="RELATIVE").outputs["Geometry"]
+    ends = []
+    for k in range(2):
+        node = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
+        spot = t.node("GeometryNodeInputPosition").outputs[0]
+        for key, value in {"Geometry": ground, "Value": spot, "Index": own(f"v{k}", "INT")}.items():
+            t.put(next(s for s in node.inputs if s.name == key and s.enabled), value)
+        ends.append(next(s for s in node.outputs if s.enabled))
+
+    def lies(up, along):
+        given = {"Primary Axis": up, "Secondary Axis": along}
+        return t.node("FunctionNodeAxesToRotation", given, primary_axis="Z", secondary_axis="X").outputs[0]
+
+    was = lies(own("up", "FLOAT_VECTOR"), own("along", "FLOAT_VECTOR"))
+    was = t.node("FunctionNodeInvertRotation", {0: was}).outputs[0]
+    turned = lies(out, vec("SUBTRACT", ends[1], ends[0]))
     on_thread = m("GREATER_THAN", own("thread"), 0.5)
     apart = t.node("GeometryNodeSeparateGeometry", {0: points, 1: on_thread}, domain="POINT").outputs
 
@@ -92,9 +109,15 @@ def group():
     ball = t.node("GeometryNodeSetShadeSmooth", {0: ball}).outputs[0]
     ball = t.node("GeometryNodeSetMaterial", {"Geometry": ball, "Material": i["泡"]}).outputs[0]
     given = {"Geometry": single, "Name": "centre", "Value": t.node("GeometryNodeInputPosition").outputs[0]}
-    single = t.node(
-        "GeometryNodeStoreNamedAttribute", given, data_type="FLOAT_VECTOR", domain="POINT"
-    ).outputs[0]
+    keep = {"data_type": "FLOAT_VECTOR", "domain": "POINT"}
+    single = t.node("GeometryNodeStoreNamedAttribute", given, **keep).outputs[0]
+    for k in range(suds.WALLS):
+        wall = own(f"wall{k}", "FLOAT_VECTOR")
+        now = t.node("FunctionNodeRotateVector", {0: wall, 1: was}).outputs[0]
+        now = t.node("FunctionNodeRotateVector", {0: now, 1: turned}).outputs[0]
+        now = vec("ADD", wall, vec("SCALE", vec("SUBTRACT", now, wall), own("hold")))  # not those in the air
+        given = {"Geometry": single, "Name": f"wall{k}", "Value": now}
+        single = t.node("GeometryNodeStoreNamedAttribute", given, **keep).outputs[0]
     given = {"Points": single, "Instance": ball, "Scale": radius}
     balls = t.node("GeometryNodeInstanceOnPoints", given).outputs[0]
     balls = t.node("GeometryNodeRealizeInstances", {0: balls}).outputs[0]
@@ -186,6 +209,8 @@ def _mesh(frames, points, normals, over, metre):
     if soap:
         walls = np.zeros((len(rows), suds.WALLS, 3), np.float32)
         walls[soap] = [rows[k][8] for k in soap]
+        put("up", "FLOAT_VECTOR", "vector", out)
+        put("along", "FLOAT_VECTOR", "vector", points[ids[:, 1]] - points[ids[:, 0]])
         for k in range(suds.WALLS):
             put(f"wall{k}", "FLOAT_VECTOR", "vector", walls[:, k] * metre)
     data.update()

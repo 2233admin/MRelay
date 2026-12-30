@@ -137,11 +137,9 @@ class Suds:
         gone = (self.left <= 0) | (dice.random(len(r)) < dt * 0.035 * (r / self.big / 0.003) ** 1.5)
         if dice.random() < dt * self.leave:
             high = ((self.x - self.place) * self.out).sum(1)
-            loose = np.flatnonzero(
-                ~self.free & ~gone & (r > 0.0022 * self.big) & (high > np.quantile(high, 0.8))
-            )
-            if len(loose):
-                k = dice.choice(loose)
+            ready = ~self.free & ~gone & (r > 0.0022 * self.big)
+            if ready.any():  # one of the highest of those that can go; those in the air do not count
+                k = dice.choice(np.flatnonzero(ready & (high >= np.quantile(high[ready], 0.8))))
                 self.free[k], self.left[k] = True, dice.uniform(1.2, 3.5)
                 self.v[k] += self.out[k] * 0.12 + (0, 0, 0.08)
         self.burst += int(gone.sum())

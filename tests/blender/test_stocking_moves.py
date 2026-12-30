@@ -193,6 +193,39 @@ def test_the_coat_is_on_the_sock_and_goes_with_it():
     assert gone[:, 2].max() < 0.04, "it did not stay on the leg"
 
 
+def test_the_bare_foot_gets_its_own_coat_when_it_steps_in_again():
+    _sock()
+    leg, spot = bpy.data.objects["腿"], bpy.data.objects.new("这里", None)
+    bpy.context.scene.collection.objects.link(spot)
+    for frame, z in ((1, 0.05), (6, 0.006), (10, 0.05), (60, 0.05), (66, 0.0), (72, 0.05)):
+        leg.location.z = z
+        leg.keyframe_insert("location", frame=frame)
+    bpy.context.scene.frame_end = 80
+    _run("lookdev.stocking_off", objects="腿", start=16, seconds=1.5, fall=0.2, ground=-300.0)
+    how = {"stuff": "酸奶", "patch": True, "wide": 140.0, "long": 140.0, "high": 12.0, "fine": 3.0}
+    made = _run("lookdev.snow_field", objects="腿", at="这里", **how).outputs["objects"]
+    coats = [bpy.data.objects[n] for n in made if n.startswith("沾上的")]
+    assert len(coats) == 2, "one on the sock, one on the skin"
+    early = [len(_shape(o, 14)) > 0 for o in coats]
+    late = [len(_shape(o, 72)) > 0 for o in coats]
+    assert sorted(early) == [False, True] and all(late), "the skin is clean until it steps in itself"
+
+
+def test_a_pool_tells_its_material_how_thick_it_lies():
+    _sock()
+    spot = bpy.data.objects.new("这里", None)
+    bpy.context.scene.collection.objects.link(spot)
+    how = {"stuff": "酸奶", "patch": True, "wide": 140.0, "long": 140.0, "high": 12.0, "fine": 3.0}
+    made = _run("lookdev.snow_field", objects="腿", at="这里", stick=0.0, **how).outputs["objects"]
+    pool = bpy.data.objects[next(n for n in made if n.startswith("雪地"))]
+    high = _shape(pool, 1)[:, 2]
+    mesh = pool.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    deep = np.empty(len(mesh.vertices), np.float32)
+    mesh.attributes["mrelay_deep"].data.foreach_get("value", deep)
+    assert np.allclose(deep, np.maximum(high, 1e-7), atol=1e-6)
+    assert deep.min() < 0.001 and deep.max() > 0.008
+
+
 def test_a_ball_held_off_the_leg_leaves_a_film_between():
     sock = _sock()
     out = _run("lookdev.stocking_ball", objects="腿", size=24.0, off=10.0, side=90.0, seconds=2.0, low=0.4)

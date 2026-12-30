@@ -218,6 +218,43 @@ def test_bubbles_that_lean_on_each_other_share_a_flat_wall():
     assert np.isfinite(shown).all() and inside.sum() < 0.35 * round_.sum()
 
 
+def test_the_flat_walls_turn_with_the_thing_they_stand_on():
+    spot = bpy.data.objects.new("Spot", None)
+    spot.location = (0, 0, 0.12)
+    bpy.context.scene.collection.objects.link(spot)
+    assert _run(way="只要泡泡", suds="Spot", frames=2, bubble_size=2.0, leave=0.0, seed=1).ok
+    (made,) = _made()
+    # Only the bubbles: froth is melted together anew when it lies otherwise.
+    thread = np.empty(len(made.data.vertices), np.int32)
+    made.data.attributes["thread"].data.foreach_get("value", thread)
+    made.data.attributes["thread"].data.foreach_set("value", np.where(thread == -1, -1, -2).astype(np.int32))
+    frame = np.where(thread == -1, _kept(made, "frame"), 9.0).astype(np.float32)
+    made.data.attributes["frame"].data.foreach_set("value", frame)
+    before = _shown(made, 1)
+    ball = bpy.data.objects["Ball"]
+    ball.rotation_euler = (0.4, 0.0, 1.3)
+    after = _shown(made, 1)
+    turn, middle = np.array(ball.rotation_euler.to_matrix()), np.array(ball.location)
+    assert len(before) == len(after) and np.abs(after - before).max() > 0.02
+    # The balls they are made of do not turn, so only the shape can be compared, not point by point.
+    want = (before - middle) @ turn.T + middle
+    apart = [np.linalg.norm(after - p, axis=1).min() for p in want[::97]]
+    assert max(apart) < 0.0009
+
+
+def test_one_bubble_alone_can_leave_and_those_in_the_air_do_not_count():
+    some = suds.Suds.__new__(suds.Suds)
+    some.x = np.array([(0, 0, 0.005), (0, 0, 0.4), (0, 0, 0.5)])
+    some.r, some.free = np.full(3, 0.005), np.array([False, True, True])
+    some.place, some.out = np.zeros((3, 3)), np.tile((0.0, 0.0, 1.0), (3, 1))
+    some.v, some.left, some.big = np.zeros((3, 3)), np.full(3, 99.0), 1.0
+    some.leave, some.burst, some.dice = 1e9, 0, np.random.default_rng(1)
+    some._move = lambda dt, goo: None
+    some._keep = lambda keep: None
+    some.step(1e-6)
+    assert some.free.all()
+
+
 def test_dripping_falls_from_the_nozzle_and_ends_on_the_table():
     tap = bpy.data.objects.new("Tap", None)
     tap.location = (0.02, 0, 0.2)
