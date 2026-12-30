@@ -144,3 +144,8 @@ python evals/lookdev/run.py all --out D:/tmp/look --check                       
 绑定按 MetaHuman 的标准做，见 [绑定规范](docs/绑定规范.md)。绑好的角色可以交付成 FBX、USD、GLB 和 DNA。DNA 读写和表情求解来自 Epic Games 的 [OpenRigLogic](https://github.com/EpicGames/OpenRigLogic)（MIT），感谢开源。
 
 许可：GPL-3.0-only，见 `LICENSE` 与 `src/mrelay/infheart/THIRD_PARTY_NOTICES.md`。
+
+## 致谢
+
+- [qinglong-CPP3Dmodeling-skills](https://github.com/sdbds/qinglong-CPP3Dmodeling-skills)，青龙（@sdbds），AGPL-3.0。头发流程里的露脸重合标准、逐关验收、局部不许倒退和独立评审学自这个项目；它的脸部检查原样放在 `src/mrelay/character/groom/qinglong/`，带着自己的许可证，`groom.second` 用独立进程调用。
+- 头发工具用了谁的东西、学了谁的做法，见[借物表](docs/借物表.md)。
