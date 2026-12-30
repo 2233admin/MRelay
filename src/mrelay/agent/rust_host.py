@@ -119,17 +119,23 @@ def attach(bridge, launched: bool = True) -> None:
     refresh()
 
 
-def start(headless: bool = False, launched: bool = False):
-    """Load the bridge into this Blender and serve. Returns the module."""
-    if _bridge is not None:
-        return _bridge
-    _, path = components()
+def load():
+    """The bridge as a module, not serving: for what it computes."""
     module = sys.modules.get("bmcp_bridge")
     if module is None:
+        _, path = components()
         spec = importlib.util.spec_from_file_location("bmcp_bridge", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         sys.modules["bmcp_bridge"] = module
+    return module
+
+
+def start(headless: bool = False, launched: bool = False):
+    """Load the bridge into this Blender and serve. Returns the module."""
+    if _bridge is not None:
+        return _bridge
+    module = load()
     attach(module, launched=launched)
     module.start(headless=headless)
     return module

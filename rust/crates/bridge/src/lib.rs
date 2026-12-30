@@ -3,6 +3,7 @@
 //! Loaded by Blender as a native Python module. All tool logic lives here and
 //! talks to bpy through PyO3 on Blender's main thread.
 
+mod cloth;
 mod ctx;
 mod error;
 mod guard;
@@ -189,6 +190,7 @@ fn bmcp_bridge(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(host::limit, m)?)?;
     m.add_function(wrap_pyfunction!(saved_keys, m)?)?;
     m.add_function(wrap_pyfunction!(save_key, m)?)?;
+    m.add_class::<cloth::Cloth>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

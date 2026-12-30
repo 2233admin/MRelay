@@ -90,7 +90,7 @@ def test_shipped_rust_programs_are_built_from_this_source():
     stale = [name for name, p in records.items() if not p.is_file() or p.read_text().strip() != stamp]
     assert not stale, (
         f"rust/ 改过了，但 src/mrelay/bin/ 里 {', '.join(stale)} 的程序还是旧的。更新办法：\n"
-        "  1. 推送分支并开 PR，等 rust 工作流在三个平台编完\n"
+        "  1. 推送分支并开 PR，等 rust 工作流在 Windows 和 Linux 上编完\n"
         "  2. gh run download <运行号> -D <空目录>\n"
         "  3. python tools/build_rust.py --from <该目录>，提交 src/mrelay/bin/"
     )

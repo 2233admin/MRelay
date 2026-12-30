@@ -17,10 +17,14 @@ from mathutils import Matrix, Vector, noise
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
+from . import coat, melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
+from . import stuff as goo
 
-MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
+MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 2
 BITS, FALL = "MRelay 雪块", "MRelay 飘雪"
+SNOW = "雪"
+PLACE = "mrelay_patch_at"  # several patches can lie about, each at its own thing
+TOP = "mrelay_pool_top"  # how high it lay before anything was in it
 PACKED = "mrelay_packed"  # how far the snow is pressed together there now
 REST = 6  # frames without a change, after which a press counts as another one
 STEEP = 2.4  # how steep it can stand: about 67 degrees
@@ -44,15 +48,34 @@ def _only(ctx, wanted):
         ctx.scene.frame_set(now)
 
 
+def _tree(points, tris):
+    """To cast rays at some triangles of a large mesh: takes along only the corners they have."""
+    used, own = np.unique(tris, return_inverse=True)
+    return BVHTree.FromPolygons(points[used].tolist(), own.reshape(-1, 3).tolist())
+
+
 class Field:
     def __init__(self, low, high, cell, ground, deep):
+        """lower() then says how much lower the snow lies from place to place."""
         self.low, self.cell, self.ground, self.deep = np.array(low), cell, ground, deep
         self.count = np.maximum(np.ceil((np.array(high) - low) / cell).astype(int) + 1, 4)
         nx, ny = self.count
-        self.top = np.full((ny, nx), deep)
+        self.top, self.drop = np.full((ny, nx), deep), np.zeros((ny, nx))
         # Two presses each: when it begins, when it is done, how high the snow is then.
         self.first, self.last = np.full((2, ny, nx), np.nan), np.full((2, ny, nx), np.nan)
         self.after = np.full((2, ny, nx), deep)
+
+    def lower(self, drop):
+        self.top, self.drop = self.deep - drop, drop
+
+    def under(self, points):
+        """How deep in the snow each point is, below 0 above it; nan beside the field."""
+        x, y = np.rint((points[:, :2] - self.low) / self.cell).astype(int).T
+        inside = (x >= 0) & (y >= 0) & (x < self.count[0]) & (y < self.count[1])
+        out = np.full(len(points), np.nan)
+        x, y = x[inside], y[inside]
+        out[inside] = self.deep - self.drop[y, x] - (points[inside, 2] - self.ground)
+        return out
 
     def press(self, points, tris, frame):
         """One moment: pushes the snow down to the underside of what is in it. Gives back the cells moved."""
@@ -66,7 +89,7 @@ class Field:
         b = np.minimum(np.ceil((flat.max(axis=(0, 1)) - self.low) / self.cell).astype(int), self.count - 1)
         if (a > b).any():
             return None
-        tree = BVHTree.FromPolygons(points.tolist(), some.tolist())
+        tree = _tree(points, some)
         up, below = Vector((0, 0, 1)), self.ground - 10 * self.deep
         moved = []
         for y in range(a[1], b[1] + 1):
@@ -175,8 +198,15 @@ def _moves(obj):
     return False
 
 
-def follow(ctx, things, field, dice, crumbs, mm, tall):
-    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow.
+def _note(kept, depth, time):
+    """Keeps when each corner first got in, and how deep it got."""
+    kept[0][(depth > 0) & np.isnan(kept[0])] = time
+    np.maximum(kept[1], depth, out=kept[1])
+
+
+def follow(ctx, things, field, dice, crumbs, mm, tall, cuts):
+    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow
+    and how deep; then the same two once more before and from each of the frames in cuts of that thing.
 
     tall takes how high each corner of each thing is, frame by frame; None if nobody wants to know.
     """
@@ -184,7 +214,7 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
     frames = range(scene.frame_start, scene.frame_end + 1)
     if not any(_moves(o) for o in things):
         frames = [scene.frame_current]
-    before, touched = {}, {}
+    before, touched, parts = {}, {}, {}
     for frame in frames:
         if len(frames) > 1:
             scene.frame_set(frame)
@@ -205,14 +235,21 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
             steps = min(max(math.ceil(far / (0.9 * field.cell)), 1), 48)
             for k in range(1, steps + 1):
                 now = old + (points - old) * (k / steps)
-                depth = field.deep - (now[:, 2] - field.ground)
-                inside = (
-                    (now[:, :2] >= field.low) & (now[:, :2] <= field.low + (field.count - 1) * field.cell)
-                ).all(axis=1)
-                when = touched.setdefault(obj.name, [np.full(len(points), np.nan), np.zeros(len(points))])
-                new = inside & (depth > 0) & np.isnan(when[0])
-                when[0][new] = frame - 1 + k / steps if len(frames) > 1 else 0.0
-                when[1] = np.maximum(when[1], np.where(inside, depth, 0))
+                depth = np.nan_to_num(field.under(now), nan=-1.0)
+                if (depth > 0).any():
+                    time = frame - 1 + k / steps if len(frames) > 1 else 0.0
+                    if obj.name not in touched:
+                        fresh = [
+                            [np.full(len(points), np.nan), np.zeros(len(points))]
+                            for _ in range(1 + 2 * len(cuts.get(obj.name, ())))
+                        ]
+                        touched[obj.name] = fresh[0]
+                        parts[obj.name] = {
+                            cut: fresh[1 + 2 * j : 3 + 2 * j] for j, cut in enumerate(cuts.get(obj.name, ()))
+                        }
+                    _note(touched[obj.name], depth, time)
+                    for cut, two in parts[obj.name].items():
+                        _note(two[time >= cut], depth, time)
                 cells = field.press(now, tris, frame - 1 + k / steps)
                 if cells is None or not crumbs or len(frames) == 1:
                     continue
@@ -222,7 +259,7 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
                     j = dice.randrange(len(cells[0]))
                     spot = field.low + np.array([cells[1][j], cells[0][j]]) * field.cell
                     thrown.append((frame - 1 + k / steps, *spot, *push))
-    return thrown, touched
+    return thrown, touched, parts
 
 
 def fly(thrown, field, tops, last, dice, mm, fps):
@@ -288,6 +325,10 @@ def group():
     high = m("ADD", high, m("MULTIPLY", own("rough"), m("SUBTRACT", 1.0, m("MULTIPLY", packed, 0.8))))
     given = {"Geometry": body, "Offset": t.node("ShaderNodeCombineXYZ", {2: high}).outputs[0]}
     body = t.node("GeometryNodeSetPosition", given).outputs[0]
+    # How thick it lies there now, for the material of what flows.
+    thick_ = m("MAXIMUM", m("SUBTRACT", high, own("sunk")), 1e-7)
+    given = {"Geometry": body, "Name": goo.DEEP, "Value": thick_}
+    body = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
     t.node("NodeGroupOutput", {0: t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]})
     return tree
 
@@ -408,10 +449,12 @@ def fall_group():
     return tree
 
 
-def _clear(names=()):
+def _clear(names=(), place=None):
     """Takes away the fields these things press, or all of them, and the water they left."""
-    melt.dry(names)
     gone = [o for o in bpy.data.objects if MARK in o and (not names or set(names) & set(o[MARK].split("\n")))]
+    if place is not None:
+        gone = [o for o in gone if o.get(PLACE, place) == place]
+    melt.dry(names, place)
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
         bpy.data.objects.remove(old)
@@ -514,7 +557,7 @@ def _stick_on(ctx, obj, when, deep, field, much, stuff, mm, dice, still):
     return made
 
 
-def _thaw(ctx, obj, made, first, tall, mm, seconds, still):
+def _thaw(ctx, obj, made, first, tall, mm, seconds, still, place):
     """Lets what sticks to a thing melt, into the stocking if it wears one."""
     scene, mesh = ctx.scene, made.data
     start, end = scene.frame_start, scene.frame_end
@@ -528,7 +571,7 @@ def _thaw(ctx, obj, made, first, tall, mm, seconds, still):
     rows[:, 7], rows[:, 8] = melt.times(rows[:, 6] / mm, begins, fps, seconds)
     melt.shrink(made, rows[:, 7], rows[:, 8])
     first = np.where(np.isnan(first), np.nan, start) if still else first
-    return melt.soak(ctx, obj, rows, first, tall, range(start, end + 1), mm, seconds)
+    return melt.soak(ctx, obj, rows, first, tall, range(start, end + 1), mm, seconds, place)
 
 
 def _run(ctx, v):
@@ -536,9 +579,14 @@ def _run(ctx, v):
     names = [n.strip() for n in v["objects"].replace("，", ",").split(",") if n.strip()]
     if v["remove"]:
         return Result(True, "雪地清掉了", {"removed": _clear(names)})
-    things = toon_ops._targets(ctx, v["objects"], ("MESH",))
+    things = list(dict.fromkeys(toon_ops._targets(ctx, v["objects"], ("MESH",))))  # one named twice is one
     mark = "\n".join(o.name for o in things)
-    _clear([o.name for o in things])
+    if v["patch"] and not (v["wide"] and v["long"]):
+        raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
+    place = v["at"] if v["patch"] else None
+    wets = v["stuff"] == SNOW and v["melt"] and v["stick"]
+    if v["patch"] and wets and melt.full(place, [o.name for o in things]):
+        raise ValueError(f"一只丝袜最多记 {melt.MOST} 摊雪化的水：先用 remove 清掉几摊")
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
     still = not any(_moves(o) for o in things)
@@ -556,26 +604,48 @@ def _run(ctx, v):
                 f"雪地要 {many / 1e4:.0f} 万个点，太多：把 fine 调大，或用 wide、long 和 at 圈小一点"
             )
         field = Field(low, high, cell, v["ground"], deep)
-        thrown, touched = follow(ctx, things, field, dice, v["crumbs"], mm, tall)
+        drop = _verge(field, v["seed"]) if v["patch"] else np.zeros(field.top.shape)
+        if v["patch"] and v["stuff"] != SNOW:
+            drop = _blur(drop, 8 * mm / cell)  # a spilt pool has a round edge
+        field.lower(drop)  # there a foot must come down farther
+        flows = v["stick"] and v["stuff"] != SNOW
+        cuts = {o.name: coat.cuts(o) for o in things} if flows else {}
+        crumbs = v["crumbs"] if v["stuff"] == SNOW else 0.0
+        thrown, touched, parts = follow(ctx, things, field, dice, crumbs, mm, tall, cuts)
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
+    if v["stick"] and v["stuff"] != SNOW:
+        for obj in things:
+            if obj.name in touched and len(touched[obj.name][0]) != len(obj.data.vertices):
+                raise ValueError(f"{obj.name} 的修改器会改点数，没法沾上：先应用修改器，或者把 stick 设成 0")
+    _clear([o.name for o in things], place)  # only now: had it failed, the old ones would still be there
+    # Shown lower by that much, the snow there is thin to begin with.
+    field.after = np.minimum(field.after + drop, deep)
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
     ny, nx = field.top.shape
     x, y = field.low[0] + xx * cell, field.low[1] + yy * cell
     ids = np.arange(nx * ny).reshape(ny, nx)
     faces = np.stack([ids[:-1, :-1], ids[:-1, 1:], ids[1:, 1:], ids[1:, :-1]], axis=-1).reshape(-1, 4)
-    stuff = snow.material(mm, v["drawn"], PACKED)
-    fine = stuff if v["drawn"] else snow.loose(mm)
-    flat = np.stack([x, y, np.full_like(x, v["ground"])], axis=-1).reshape(-1, 3)
+    if v["stuff"] == SNOW:
+        stuff = snow.material(mm, v["drawn"], PACKED)
+        fine = stuff if v["drawn"] else snow.loose(mm)
+    else:  # it flows together: no grains, no sharp edges
+        stuff = fine = goo.material(ctx, v["stuff"])
+        soft = 0.35 * deep / cell
+        lump = _blur(lump, soft)
+        tops = np.minimum(np.stack([_blur(t, soft) for t in tops]), deep * 1.6)
+    flat = np.stack([x, y, np.full_like(x, v["ground"]) - drop], axis=-1).reshape(-1, 3)
     given = {"深": deep, "一直是最后": still}
     # Round it the snow goes on untouched, in a few large faces.
     around, wide = [], 6 * max(high - low)
     ring = np.concatenate([ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]])
+    ring = ring[:0] if v["patch"] else ring
     away = flat[ring] + (flat[ring] - flat.mean(axis=0)) * (wide / max(high - low))
     for k in range(len(ring)):
         n = (k + 1) % len(ring)
         around.append((len(flat) + k, len(flat) + n, ring[n], ring[k]))
-    flat, faces = np.concatenate([flat, away]), np.concatenate([faces, np.array(around)])
+    flat = np.concatenate([flat, away])
+    faces = np.concatenate([faces, np.array(around, dtype=faces.dtype).reshape(-1, 4)])
     made = [_new(ctx, "雪地", flat.tolist(), faces.tolist(), given, None, [stuff], mark)]
 
     def wider(value, rest):
@@ -588,14 +658,16 @@ def _run(ctx, v):
         _put(mesh, f"high{k}", wider(tops[k], deep))
     edge = np.minimum(np.minimum(xx, nx - 1 - xx), np.minimum(yy, ny - 1 - yy)) * cell
     wave = _blur(lump, 2.5 * deep / cell / 2) * 0.7 * deep + lump * 0.006 * deep
+    _put(mesh, "sunk", wider(drop, 0.0))
     _put(mesh, "rough", wider(wave * np.clip(edge / deep, 0, 1), 0.0))
     mod = made[0].modifiers.new("雪", "NODES")
     mod.node_group = group()
     for item in mod.node_group.interface.items_tree:
         if item.in_out == "INPUT" and item.name in given:
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
+    made[0]["mrelay_stuff"], made[0][TOP] = v["stuff"], v["ground"] + deep
     fps = scene.render.fps / scene.render.fps_base
-    rows = fly(thrown, field, tops, last, dice, mm, fps)
+    rows = fly(thrown, field, np.maximum(tops - drop, 0), last, dice, mm, fps)
     if len(rows):
         given = {"每秒几帧": fps, "料": fine}
         bits = _new(ctx, "雪块", np.zeros((len(rows), 3)).tolist(), [], given, bits_group(), [fine], mark)
@@ -621,17 +693,57 @@ def _run(ctx, v):
         made.append(_new(ctx, "飘雪", spots, [], given, fall_group(), [], mark))
         _put(made[-1].data, "luck", [[dice.random() for _ in range(3)] for _ in spots], "FLOAT_VECTOR")
     wetted = 0
-    if v["stick"]:
+    if v["stick"] and v["stuff"] != SNOW:
+        for obj in things:
+            if obj.name in touched:
+                got = touched[obj.name], parts[obj.name]
+                coats = coat.put_on(ctx, obj, *got, v["stuff"], v["stick"], deep, v["at"], mm)
+                for one in coats:
+                    one[MARK] = mark
+                made += coats
+    elif v["stick"]:
         for obj in things:
             if obj.name in touched:
                 one = _stick_on(ctx, obj, touched[obj.name], deep, field, v["stick"], fine, mm, dice, still)
                 made += [one] if one else []
                 if one and tall:
-                    wetted += _thaw(ctx, obj, one, touched[obj.name][0], tall[obj.name], mm, v["melt"], still)
+                    wetted += _thaw(
+                        ctx,
+                        obj,
+                        one,
+                        touched[obj.name][0],
+                        tall[obj.name],
+                        mm,
+                        v["melt"],
+                        still,
+                        melt.WHOLE if place is None else place,
+                    )
     ctx.view_layer.update()
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
     said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
+    if v["patch"]:
+        for obj in made:
+            obj[PLACE] = v["at"]
     return Result(True, said, {"objects": [o.name for o in made]})
+
+
+def _verge(field, seed):
+    """How much lower the snow is towards the rim of a patch; at the very rim it is under the ground."""
+    ny, nx = field.top.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    wide = 0.16 * min(nx, ny) * field.cell
+    across, along = np.abs(2 * xx / (nx - 1) - 1), np.abs(2 * yy / (ny - 1) - 1)
+    round_ = (across**2.6 + along**2.6) ** (1 / 2.6)  # between a circle and a square
+    edge = (1 - round_) * min(nx, ny) / 2 * field.cell / wide
+    rag = [
+        [
+            noise.fractal((x * field.cell / wide * 0.7, y * field.cell / wide * 0.7, seed + 0.5), 1.0, 2.0, 6)
+            for x in range(nx)
+        ]
+        for y in range(ny)
+    ]
+    share = np.clip(np.minimum(edge - 0.45 + 0.8 * np.array(rag), 8 * edge), 0, 1)
+    return field.deep * 1.25 * (1 - share * (2 - share))
 
 
 def _reach(ctx, things, top, still):
@@ -745,7 +857,7 @@ def _write(ctx, v):
 
 _GROUND = (
     Param("ground", "float", "地面多高，场景单位", default=0.0),
-    Param("high", "float", "雪有多厚，毫米", default=60.0, min=1.0, max=5000.0),
+    Param("high", "float", "雪有多厚，毫米；酸奶有 8 就够", default=60.0, min=1.0, max=5000.0),
 )
 REGISTRY.add(
     Operation(
@@ -759,10 +871,30 @@ REGISTRY.add(
             Param("wide", "float", "雪地左右多宽，毫米；0 按踩到的范围自己定", default=0.0, min=0.0, max=1e6),
             Param("long", "float", "雪地前后多长，毫米；0 同上", default=0.0, min=0.0, max=1e6),
             Param("at", "str", "定了宽和长时，雪地中心在哪个物体下面；留空为原点", default=""),
+            Param(
+                "patch",
+                "bool",
+                "只有这么一片雪，四周是干地面；要先定 wide 和 long，地面自己放一个平面",
+                default=False,
+            ),
+            Param(
+                "stuff",
+                "enum",
+                "地上是什么：雪，或者洒了一摊酸奶、蜂蜜；洒的东西配 patch 用",
+                default=SNOW,
+                choices=(SNOW, *goo.KINDS),
+            ),
             Param("fine", "float", "一格多少毫米，越小越细越慢", default=4.0, min=0.2, max=1000.0),
             Param("rim", "float", "边上堆起来几分", default=1.0, min=0.0, max=4.0),
-            Param("crumbs", "float", "溅出来的雪块几分；0 没有", default=1.0, min=0.0, max=10.0),
-            Param("stick", "float", "碰过雪的东西沾多少雪；0 不沾", default=1.0, min=0.0, max=5.0),
+            Param("crumbs", "float", "溅出来的雪块几分；0 没有，酸奶不溅", default=1.0, min=0.0, max=10.0),
+            Param(
+                "stick",
+                "float",
+                "碰过的东西沾多少；0 不沾。踩酸奶时穿着袜子就沾在袜子上，脱掉时一起走",
+                default=1.0,
+                min=0.0,
+                max=5.0,
+            ),
             Param(
                 "melt",
                 "float",

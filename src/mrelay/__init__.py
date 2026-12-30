@@ -42,13 +42,16 @@ from .lookdev import eye_tears as _eye_tears  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
 from .lookdev import front as _front  # noqa: F401  registers operations
 from .lookdev import hologram as _hologram  # noqa: F401  registers operations
+from .lookdev import knit as _knit  # noqa: F401  registers operations
 from .lookdev import light_through as _light_through  # noqa: F401  registers operations
 from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
+from .lookdev import peel as _peel  # noqa: F401  registers operations
 from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operations
 from .lookdev import photo_ops as _photo_ops  # noqa: F401  registers operations
 from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
+from .lookdev import prints as _prints  # noqa: F401  registers operations
 from .lookdev import real_size as _real_size  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
@@ -58,6 +61,7 @@ from .lookdev import skin as _skin  # noqa: F401  registers operations
 from .lookdev import slab as _slab  # noqa: F401  registers operations
 from .lookdev import snow as _snow  # noqa: F401  registers operations
 from .lookdev import snow_field as _snow_field  # noqa: F401  registers operations
+from .lookdev import squirt as _squirt  # noqa: F401  registers operations
 from .lookdev import stocking as _stocking  # noqa: F401  registers operations
 from .lookdev import strands as _strands  # noqa: F401  registers operations
 from .lookdev import thick as _thick  # noqa: F401  registers operations

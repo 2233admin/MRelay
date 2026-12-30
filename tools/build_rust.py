@@ -16,7 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "src" / "mrelay" / "bin"
-PLATFORMS = ("linux-x64", "macos-arm64", "windows-x64")
+# macOS is not kept up (bin/macos-arm64 stays as it last was); a Mac user can build it with this script.
+PLATFORMS = ("linux-x64", "windows-x64")
 
 
 def source_stamp() -> str:
@@ -37,7 +38,7 @@ def take(downloads: Path):
     """Copy the platform folders found under `downloads` (the artifacts of the rust workflow) into bin/."""
     found = {p.name: p for p in downloads.rglob("*") if p.is_dir() and p.name in PLATFORMS}
     if missing := [p for p in PLATFORMS if p not in found]:
-        raise SystemExit(f"{downloads} 里缺少 {', '.join(missing)}：三个平台的产物都要下载")
+        raise SystemExit(f"{downloads} 里缺少 {', '.join(missing)}：两个平台的产物都要下载")
     stamp = source_stamp()
     for name, folder in found.items():
         built_from = folder / "SOURCE"

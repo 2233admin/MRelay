@@ -63,11 +63,12 @@ def loose(mm):
     bump = t.node("ShaderNodeBump", {"Height": grain, "Distance": 1.1 * mm}).outputs[0]
     front = t.node("ShaderNodeBsdfDiffuse", {"Color": white, "Normal": bump}).outputs[0]
     back = t.node("ShaderNodeBsdfTranslucent", {"Color": white}).outputs[0]
-    body = t.node("ShaderNodeMixShader", {0: 0.45, 1: front, 2: back}).outputs[0]
+    body = t.node("ShaderNodeMixShader", {0: 0.5, 1: front, 2: back}).outputs[0]
     shine = t.node("ShaderNodeBsdfAnisotropic", {"Roughness": 0.3, "Normal": bump}).outputs[0]
     facing = t.node("ShaderNodeFresnel", {"IOR": 1.31}).outputs[0]
     look = t.node("ShaderNodeMixShader", {0: t.math("MULTIPLY", facing, 0.35), 1: body, 2: shine}).outputs[0]
-    t.node("ShaderNodeOutputMaterial", {0: look})
+    # Eevee has to be told that light gets through, or a lump stands in its own shadow and looks like gravel.
+    t.node("ShaderNodeOutputMaterial", {0: look, "Thickness": 3.0 * mm})
     return mat
 
 

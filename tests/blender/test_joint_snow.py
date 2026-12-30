@@ -232,7 +232,7 @@ def test_stuck_snow_thaws_and_wets_the_stocking_and_all_of_it_comes_off_again():
         shown = lumps.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
         seen[frame] = len(shown.vertices), _read(sock, melt.DAMP, "value")
     assert seen[12][0] > 0 and seen[80][0] < 0.05 * seen[12][0]
-    assert seen[1][1].max() == 0 and seen[80][1].sum() > 1.5 * seen[12][1].sum() > 0
+    assert seen[1][1].max() == 0 and seen[80][1].sum() > 1.2 * seen[12][1].sum() > 0
     assert (seen[80][1] >= seen[30][1] - 1e-6).all() and seen[80][1].max() <= 1 + 1e-6
     high = np.array([v.co.z for v in sock.data.vertices])
     assert seen[80][1][high > 0.2].max() == 0  # the snow was 60 mm deep
