@@ -12,6 +12,7 @@ import numpy as np
 from mathutils import Color
 
 from . import pencil
+from .pencil_graph import Eye, Graph
 
 
 def _read(attributes, name, count, width=1):
@@ -39,11 +40,12 @@ def _outline(points, half):
 
 
 def _drawn(drawing, view, lens, width, height):
-    """(kind, outline in pixels, colour, opacity) of every stroke of a drawing that can be seen."""
+    """(kind, hidden, outline in pixels, colour, opacity) of every stroke of a drawing."""
     attributes, count = drawing.attributes, len(drawing.attributes["position"].data)
     place = _read(attributes, "position", count, 3)
     radius, opacity = (_read(attributes, n, count) for n in ("radius", "opacity"))
-    kind, color = _read(attributes, "kind", count), _read(attributes, "vertex_color", count, 4)
+    kind, behind = (_read(attributes, n, count) for n in ("kind", "hidden"))
+    color = _read(attributes, "vertex_color", count, 4)
     clip = np.c_[place, np.ones(count)] @ view.T
     w = np.maximum(clip[:, 3:], 1e-6)
     flat = clip[:, :2] / w * (0.5, -0.5) + 0.5
@@ -54,7 +56,7 @@ def _drawn(drawing, view, lens, width, height):
         if half[a:b].max(initial=0.0) > 0.01:
             which = pencil.KINDS[round(float(kind[a]))]
             ring = _outline(flat[a:b].astype(float), half[a:b])
-            yield which, ring, color[a:b].mean(0), float(opacity[a:b].mean())
+            yield which, behind[a] > 0.5, ring, color[a:b].mean(0), float(opacity[a:b].mean())
 
 
 def strokes(scene, depsgraph, picks):
@@ -66,13 +68,13 @@ def strokes(scene, depsgraph, picks):
     camera = scene.camera.evaluated_get(depsgraph)
     lens = np.array(camera.calc_matrix_camera(depsgraph, x=int(width), y=int(height)))
     camera_view = lens @ np.array(camera.matrix_world.normalized().inverted())
-    for obj, v, hidden in picks:
+    for obj, v in picks:
         placed = obj.evaluated_get(depsgraph)
         view = camera_view @ np.array(placed.matrix_world)
         for layer in placed.data.layers:
             for frame in layer.frames[:1]:
-                for which, *rest in _drawn(frame.drawing, view, lens, width, height):
-                    yield v["name"], which, hidden, *rest
+                for stroke in _drawn(frame.drawing, view, lens, width, height):
+                    yield v["name"], *stroke
 
 
 def _hex(color):
@@ -80,11 +82,11 @@ def _hex(color):
     return "#" + "".join(f"{round(max(0.0, min(1.0, c)) * 255):02X}" for c in rgb)
 
 
-def write_svg(path, scene, depsgraph, picks, kinds):
+def write_svg(path, scene, depsgraph, picks, kinds, which):
     """One group per line set, in it one per kind of line; every stroke is a filled outline."""
     render, groups = scene.render, {}
     for name, (key, label, *_), hidden, ring, color, opacity in strokes(scene, depsgraph, picks):
-        if kinds and key not in kinds:
+        if (kinds and key not in kinds) or which not in ("全部", "被挡住的" if hidden else "看得见的"):
             continue
         shape = "M" + "L".join(f"{x:.2f} {y:.2f}" for x, y in ring) + "Z"
         fade = f' fill-opacity="{opacity:.3f}"' if opacity < 0.999 else ""
@@ -107,11 +109,12 @@ def write_svg(path, scene, depsgraph, picks, kinds):
 
 
 @contextmanager
-def alone(scene, picks, kinds):
+def alone(scene, picks, kinds, which):
     """While it lasts a render of the scene shows only these lines, on a clear ground."""
     shown = {obj for obj, *_ in picks}
-    layers = {layer for key, layer, *_ in pencil.KINDS if not kinds or key in kinds}
-    image, saved = scene.render.image_settings, []
+    mute = {label for key, label in pencil.KINDS if kinds and key not in kinds}
+    mute |= {"看得见的": {pencil.UNSEEN}, "被挡住的": {pencil.SEEN}}.get(which, set())
+    image, saved, turned = scene.render.image_settings, [], []
 
     def change(owner, name, value):
         saved.append((owner, name, getattr(owner, name)))
@@ -126,9 +129,11 @@ def alone(scene, picks, kinds):
         change(image, "color_mode", "RGBA")
         for obj in scene.objects:
             if obj in shown:
-                for mod in obj.modifiers:
-                    if mod.type == "LINEART":
-                        change(mod, "show_render", mod.show_render and mod.name in layers)
+                change(obj, "hide_render", False)
+                for name, (get, put) in pencil.dials(obj).items():
+                    if name in mute:
+                        turned.append((put, get()))
+                        put(0.0)
             elif obj.type == "GREASEPENCIL":
                 change(obj, "hide_render", True)
             else:  # hidden ones would no longer be traced; a hole in the picture is what they may leave
@@ -137,4 +142,54 @@ def alone(scene, picks, kinds):
     finally:
         for owner, name, value in reversed(saved):
             setattr(owner, name, value)
+        for put, value in turned:
+            put(value)
         bpy.context.view_layer.update()
+
+
+@contextmanager
+def by_depth(scene, picks, span):
+    """While it lasts the lines are grey: white at the near end of the span, black at the far one."""
+    if span is None:
+        yield
+        return
+    g = Graph("MRelay · 远近")
+    g.tree.interface.new_socket("0", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.tree.interface.new_socket("0", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    _, depth = Eye(g, scene.camera).seen(g.node("GeometryNodeInputPosition"))
+    # Written to be read back: the number in the file is the share of the way, not a brightness.
+    grey = g.math("POWER", g.no(g.between(depth, *span)), 2.2)
+    color = g.node("FunctionNodeCombineColor", {0: grey, 1: grey, 2: grey})
+    drawn = g.node("NodeGroupInput")
+    drawn = g.node(
+        "GeometryNodeSetGreasePencilColor", {0: drawn, "Color": color, "Opacity": 1.0}, mode="STROKE"
+    )
+    g.node("NodeGroupOutput", {0: drawn}, None)
+    objects, added = [obj for obj, *_ in picks], []
+    try:
+        for obj in objects:
+            mod = obj.modifiers.new("MRelay · 远近", "NODES")
+            mod.node_group = g.tree
+            added.append((obj, mod))
+        yield
+    finally:
+        for obj, mod in added:
+            obj.modifiers.remove(mod)
+        bpy.data.node_groups.remove(g.tree)
+
+
+def fill(file, color):
+    """Lays a picture with a clear ground on a colour."""
+    image = bpy.data.images.load(str(file))
+    try:
+        pixels = np.empty(len(image.pixels), np.float32)
+        image.pixels.foreach_get(pixels)
+        pixels = pixels.reshape(-1, 4)
+        ground = np.array(Color(color[:3]).from_scene_linear_to_srgb())
+        pixels[:, :3] = pixels[:, :3] * pixels[:, 3:] + ground * (1 - pixels[:, 3:])
+        pixels[:, 3] = 1.0
+        image.pixels.foreach_set(pixels.ravel())
+        image.file_format = "PNG"
+        image.save()
+    finally:
+        bpy.data.images.remove(image)

@@ -1124,7 +1124,7 @@ def through_group():
     What the face itself hides (the white behind the lids) is marked, so the copy does not bring it out.
     Hair may say where eyes show: Mask is a picture on it whose alpha is low there.
     """
-    group, new = _geometry_group(THROUGH, 2)
+    group, new = _geometry_group(THROUGH, 3)
     if not new:
         return group
     _socket(group, "Face", "NodeSocketObject")
@@ -1174,7 +1174,10 @@ def through_group():
         data_type="FLOAT_VECTOR",
     )
     paint = t.node("GeometryNodeImageTexture", {"Image": i["Mask"], "Vector": lock.outputs["Attribute"]})
-    veil = t.math("MULTIPLY", lock.outputs["Is Hit"], paint.outputs["Alpha"])
+    # Where no hair hangs before the eye there is nothing to show through: a copy would only cover tears.
+    masked = t.math("GREATER_THAN", t.node("FunctionNodeStringLength", {0: i["Mask UV"]}).outputs[0], 0.5)
+    missed = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, lock.outputs["Is Hit"]), masked)
+    veil = t.math("MULTIPLY_ADD", lock.outputs["Is Hit"], paint.outputs["Alpha"], missed)
     fine = t.node(
         "GeometryNodeStoreNamedAttribute", {"Geometry": fine, "Name": VEIL_ATTR, "Value": veil}
     ).outputs[0]
