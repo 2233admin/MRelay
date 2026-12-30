@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from mrelay.character import blade, drawing, reading, solve, strokes
+from mrelay.character import blade, drawing, solve, strokes
 
 SHEET = {"unit": 0.02, "ground": 300, "views": {"front": 100, "right": 300}}
 CENTER = [0.0, 0.3, 4.0]
@@ -197,7 +197,7 @@ def test_no_side_of_a_solved_lock_turns_back():
         "notches": [0.8],
     }
     found = drawing.backs([sheet], CENTER)
-    assert set(found) == {"0", "1"} and max(found.values()) < reading.BACK / 2
+    assert set(found) == {"0", "1"} and max(found.values()) < drawing.BACK / 2
 
 
 def test_the_scalp_never_comes_through_the_hair_but_bare_skin_stays():
@@ -335,8 +335,8 @@ def test_a_strand_over_the_hair_starts_on_the_hair_as_it_is_built():
 
 
 def test_what_the_lines_do_not_show_is_reported_as_wrong():
-    assert not reading.faults({"a|b": 4.1}, {"c": 4.5}, {"d": 4.0}, 280)
-    said = reading.faults({"a|b": 9.0, "b|c": 1.0}, {"c": 18.0}, {"d": 25.0}, 280)
+    assert not drawing.faults({"a|b": 4.1}, {"c": 4.5}, {"d": 4.0}, 280)
+    said = drawing.faults({"a|b": 9.0, "b|c": 1.0}, {"c": 18.0}, {"d": 25.0}, 280)
     assert [s.split()[0] for s in said] == ["a|b", "c", "d"]
 
 
