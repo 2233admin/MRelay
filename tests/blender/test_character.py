@@ -752,3 +752,31 @@ def test_a_shape_key_of_your_own_stays_put_across_presets(run):
     keys = head.data.shape_keys.key_blocks
     moved = max((a.co - b.co).length for a, b in zip(keys["mine"].data, keys["Basis"].data, strict=True))
     assert moved < 1e-5
+
+
+def test_the_model_matches_a_sheet_drawn_from_itself(run, tmp_path):
+    """Silhouettes of the base itself, front, side and back, must come out nearly the same."""
+    import numpy as np
+
+    from mrelay.character import ops
+    from mrelay.vision import raster
+
+    assert run("character.base", height=1.0).ok
+    bpy.context.view_layer.update()
+    corners = ops._triangles([o for o in bpy.context.view_layer.objects if o.type == "MESH"])
+    low, high = corners[..., 2].min(), corners[..., 2].max()
+    scale = (high - low) / 600
+    sheet = np.ones((660, 1500, 3), np.float32)
+    for column, view in enumerate(("front", "left", "back")):
+        axis, sign, *_ = ops.SEEN[view]
+        x = corners[..., axis] * sign / scale + 250 + 500 * column
+        flat = np.stack([x, 630 - (corners[..., 2] - low) / scale], axis=-1)
+        sheet[raster.covered(flat - 0.5, 660, 1500)] = 0.2
+    ops._picture(sheet, ops.prefs.project_root() / "self.png")
+    assert run("character.reference", path="self.png", views="front,left,back", height=float(high - low)).ok
+    doll = json.dumps([o.name for o in bpy.context.view_layer.objects if o.type == "MESH"])
+    bpy.ops.mesh.primitive_cube_add(
+        size=0.2, location=(0.0, 0.5, 0.1)
+    )  # something else standing on the floor
+    views = run("character.compare", names=doll).outputs["views"]
+    assert {name: view["iou"] > 0.97 for name, view in views.items()} == dict.fromkeys(views, True), views
