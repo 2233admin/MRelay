@@ -222,13 +222,18 @@ def _run(ctx, v):
     still = not any(snow_field._moves(o) for o in things)
     frames = [scene.frame_current] if still else list(range(scene.frame_start, scene.frame_end + 1))
     share = 1.0 if still else 1 - np.exp(-1 / fps / TAKES)
+    # Asked before the nodes are switched off that give the snow its height.
+    snowy = [
+        snow_field._shape(o, ctx.evaluated_depsgraph_get())
+        for o in bpy.data.objects
+        if snow_field.MARK in o and "from0" in o.data.attributes
+    ]
     with snow_field._only(ctx, things):
         low, high = snow_field._reach(ctx, things, level + soft + 2 * mm, still)
         ground = Ground(low - 6 * cell, high + 6 * cell, cell, level)
         if ground.film.size > 3e6:
             raise ValueError(f"地面要 {ground.film.size / 1e4:.0f} 万格，太多：把 fine 调大")
-        for snowy in [o for o in bpy.data.objects if snow_field.MARK in o and "from0" in o.data.attributes]:
-            points, tris = snow_field._shape(snowy, ctx.evaluated_depsgraph_get())
+        for points, tris in snowy:
             ground.cover(BVHTree.FromPolygons(points.tolist(), tris.tolist()))
         for frame in frames:
             if not still:

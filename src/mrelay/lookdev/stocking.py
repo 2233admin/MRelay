@@ -366,7 +366,7 @@ def _run(ctx, v):
             _key(sock.modifiers[-1], name, [(frame, now[name]) for frame, now in keys])
         how = {p.name: p.default for p in REGISTRY.get("lookdev.layers").params} | {"objects": sock.name}
         how |= {k: v[k] for k in ("torn", "hole", "at", "seed", "pills", "folds", "pull", "color", "thread")}
-        slab._run(ctx, how | {"preset": "黑丝袜", "gap": v["sheer"] or 1e-4, "ripped": rip})
+        slab._run(ctx, how | {"preset": "黑丝袜", "gap": v["sheer"] or 1e-4, "ripped": rip, "on_skin": True})
         made.append(sock.name)
     return Result(True, f"{'、'.join(made)}{real_size.note(ctx, objects)}", {"objects": made})
 

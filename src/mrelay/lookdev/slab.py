@@ -217,6 +217,7 @@ def build(
     fibre=1.0,
     worn=(1.0, 1.0, 0.0),
     rip=None,
+    on_skin=False,
 ):
     """A material out of the pile; sizes are those of the scene."""
     unit = real_size.mm(ctx, 1.0)
@@ -292,7 +293,7 @@ def build(
             cloth["缝"] = m("MULTIPLY", cloth["缝"], m("SUBTRACT", 1.0, used["球"]))
             cloth["深浅"] = m("MULTIPLY", cloth["深浅"], m("MULTIPLY_ADD", used["球"], 9.0, 1.0))
             share, normal = 1.0, knit["Normal"]
-            if level == len(pile) - 1:
+            if on_skin and level == len(pile) - 1:
                 own = max((SLABS[n].get("盖住", 1.0) for n in names if n), default=0.0)
                 veil = weave.veil(t, used["线粗"], own)
                 if torn:
@@ -355,7 +356,18 @@ def _run(ctx, v):
     light = weave.key_light(ctx, v["light"].strip())
     worn = (v["pull"], v["folds"], v["pills"])
     mat = build(
-        ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"], worn, v.get("ripped")
+        ctx,
+        pile,
+        objects,
+        color,
+        v["thread"],
+        holes,
+        loose,
+        light,
+        v["fibre"],
+        worn,
+        v.get("ripped"),
+        v.get("on_skin", False),
     )
     only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
     mat[MARK], old_ones = True, set()

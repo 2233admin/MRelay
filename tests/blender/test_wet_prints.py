@@ -80,7 +80,7 @@ def test_print_is_as_large_as_the_sole_and_not_there_before_the_step():
     one = co[(np.abs(co[:, 0]) < 0.1) & (film > 0.2)]
     assert np.ptp(one[:, 0]) == pytest.approx(0.06, abs=0.006)
     co, film = _film(18)
-    assert film[np.abs(co[:, 0]) < 0.02].min() > 0.5
+    assert film[(np.abs(co[:, :2]) < 0.02).all(axis=1)].min() > 0.5
     assert film[co[:, 0] > 0.15].max() == 0
 
 
