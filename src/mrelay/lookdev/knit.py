@@ -452,7 +452,9 @@ def _run(ctx, v):
             told.append(f"{made.name}：{rows} 行，每行 {wales} 针，飞毛 {hairs} 根")
     except Exception:
         if v["ball"]:
+            data = objects[0].data
             bpy.data.objects.remove(objects[0])
+            bpy.data.meshes.remove(data)
         raise
     return Result(True, "；".join(told) + real_size.note(ctx, objects), {"objects": names})
 

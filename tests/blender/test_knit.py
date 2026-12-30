@@ -122,6 +122,9 @@ def test_a_wrong_colour_or_an_endless_loop_count_leaves_nothing_behind():
     for how in ({"color": "white"}, {"color": "#GGGGGG"}, {"loop": 0.001}):
         assert not _run(preset="毛衣", **how).ok
         assert not bpy.data.hair_curves and not bpy.data.materials
+    # The ball made to show it on goes too, with its mesh.
+    assert not _run(objects="", ball=True, color="#GGGGGG").ok
+    assert [m.name for m in bpy.data.meshes] == ["Sock"] and len(bpy.data.objects) == 1
 
 
 def test_what_has_no_two_ends_is_refused():
