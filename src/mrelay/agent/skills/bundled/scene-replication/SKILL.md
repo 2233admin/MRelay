@@ -18,7 +18,8 @@ metadata:
 2. `sandbox.open`（`name`）：所有改动只在沙盒场景中完成。
 3. `sheet.new` 或 `sheet.add_image`：把参考图放进画板作为对照，再用 `sheet.arrange` 排列。
 4. 搭建：`geometry.add_primitive` 做体块；项目已有的资产用 `project.place_asset`（`job`，`align`）放入。
-5. 同机位对比：`shots.create_shot`（`mode` 为 static）设置相机，`observe.render`（`camera`）与参考图比较比例与轮廓。
+5. 参考图里有房子、台阶这类直边时，先用 `scene.match_camera`（`image`，`x_lines`、`y_lines`、`z_lines`，`measure`，`length`）反推机位；每条边从负端画到正端，返回的 `worst` 是最大误差（像素）。再用 `scene.picture_points` 把图上的点落到地面，照落点摆东西。
+6. 同机位对比：没有直边时`shots.create_shot`（`mode` 为 static）设置相机，`observe.render`（`camera`）与参考图比较比例与轮廓。
 
 ## 验收
 - `verify.in_frame`（`camera`，`objects`，`margin`）通过。

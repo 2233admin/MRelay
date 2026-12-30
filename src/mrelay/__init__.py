@@ -33,6 +33,8 @@ from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
+from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
+from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operations
 from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
@@ -44,6 +46,7 @@ from .project import drop as _drop
 from .project import library_ops as _library_ops
 from .project import ops as _project_ops  # noqa: F401  registers operations
 from .recipe import ops as _recipe_ops  # noqa: F401  registers operations
+from .scene import match_ops as _match_ops  # noqa: F401  registers operations
 from .scene import ops as _scene_ops
 from .scene import space_map as _space_map
 from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operations

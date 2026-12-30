@@ -87,11 +87,13 @@ Agent 通道用 Rust 写成，源码在 [rust/](rust/README.md)，随扩展附�
 
 ## 卡通渲染
 
-`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、材质包、明暗色带、阴影配色表、头发双层高光、按颜色认金属、暗部跟随环境色、明暗跟头骨转、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。`lookdev.toon_film` 一步把当前镜头做成动画电影的画面；`lookdev.picture_camera`、`picture_flatten`、`picture_compare` 照参考图反推相机、摊平描线、报出渲染差在哪。`lookdev.toon_tool` 提供距离形状和运算、坐标变换、噪声、OKLab 色带、六边形、旋涡、水波和分凹凸的曲率，其中能当蒙版的（形状、运算、噪声、六边形、水波、曲率）写 `into` 就能直接叠到材质的某个输入上，色带、坐标变换和旋涡放进材质后自己接线（形状、六边形、旋涡的着色器取自 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，GPL）。`lookdev.shader_nodes` 把 GLSL 或 HLSL 代码变成 Blender 节点组。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
+`lookdev.toon_apply` 把角色按部位换成三渲二材质，配套主光、粗细有变化的描边、笔触勾线、材质球测试图、眼睛透刘海、短毛、脸部阴影图、反射图、材质包、明暗色带、阴影配色表、头发双层高光、按颜色认金属、暗部跟随环境色、明暗跟头骨转、ACES 色彩管理和整帧后处理，随时能还原。`lookdev.toon_export` 把材质写成 MaterialX，另附同一套公式的网页 GLSL、虚幻 HLSL 和预览网页，`lookdev.toon_import` 读回来。`lookdev.toon_film` 一步把当前镜头做成动画电影的画面；`lookdev.picture_camera`、`picture_flatten`、`picture_compare` 照参考图反推相机、摊平描线、报出渲染差在哪。`lookdev.toon_tool` 提供距离形状和运算、坐标变换、噪声、OKLab 色带、六边形、旋涡、水波和分凹凸的曲率，其中能当蒙版的（形状、运算、噪声、六边形、水波、曲率）写 `into` 就能直接叠到材质的某个输入上，色带、坐标变换和旋涡放进材质后自己接线（形状、六边形、旋涡的着色器取自 [Goo Engine](https://github.com/dillongoostudios/goo-engine)，GPL）。`lookdev.shader_nodes` 把 GLSL 或 HLSL 代码变成 Blender 节点组。`lookdev.pencil_lines` 画线：外轮廓、内轮廓、相交、硬边、材质分界各有粗细，有笔压、远近变细、铅笔毛笔蜡笔、虚线和多个线集；`lookdev.pencil_render` 单独出线或存 SVG；`lookdev.pencil_zones` 是多级平涂、排线和笔触铺色的材质；`lookdev.pencil_paint` 把画面变成水彩或水粉。与 Pencil+ 4 的逐项对照见 [线条对照](docs/线条对照.md)。做法见技能 [toon-rendering](src/mrelay/agent/skills/bundled/toon-rendering/SKILL.md)。
 
 效果清单参考 [TalosShader](https://github.com/nekochan1122/TalosShader_koikatsu)（nekochan1122）和 [Character Material Bridge](https://github.com/X-I-Y-A-G/character-material-bridge-blender)（开发者：新杨XIYAG、死夢めぐり）的功能说明。明暗色带、阴影配色、头发高光、金属反光和暗部天光的算法是看它的终末地材质节点图学的，影调曲线是照它的调色结果拟合的，数值对着它的渲染调过。都供研究学习；节点和代码自己写，不含它们的着色器、贴图和游戏素材。
 
 脸部阴影图的五官识别和 SDF 合成直接用了 [Anime Face SDF Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker) 1.2.0（作者 Timeless0720，GPL-3.0-or-later）的源码，在 `src/mrelay/lookdev/afsb/`，改动写在各文件开头。
+
+线条的功能划分参照 [PSOFT Pencil+ 4](https://docs.psoft.co.jp/plb400w/en/latest/index.html) 的公开手册，没有用它的代码和素材。水彩参照公开论文：颜料浓淡公式来自 Bousseau 等 2006 年的 *Interactive watercolor rendering with temporal coherence and abstraction*，边缘积色、渗色和纸纹的拆法来自 Montesdeoca 等 2016、2017 年的论文，节点自己写。
 
 ## 联网与数据
 
@@ -126,6 +128,8 @@ blender --enable-event-simulate --python tools/headless.py -- --project <目录>
 - [架构与安全规则](docs/架构.md)
 - [功能清单与出网审计](docs/功能完整性对照.md)（明细见 `docs/inventory/`）
 - [设计规范](docs/设计规范.md)
+- [线条和手绘材质：与 Pencil+ 4 的对照](docs/线条对照.md)
+- [手绘背景：反推机位、花田小屋和逐项消融](docs/手绘背景.md)
 - [自带的资产](docs/资产.md)
 - 原版文件出处：`docs/provenance/原包文件索引.csv`
 

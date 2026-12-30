@@ -217,6 +217,13 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_light",
                 "lookdev.toon_outline",
                 "lookdev.toon_lines",
+                "lookdev.pencil_lines",
+                "lookdev.pencil_zones",
+                "lookdev.pencil_paint",
+                "lookdev.painted_surface",
+                "lookdev.painted_meadow",
+                "scene.match_camera",
+                "scene.picture_points",
                 "lookdev.toon_through",
                 "lookdev.toon_fur",
                 "lookdev.toon_post",
@@ -234,7 +241,14 @@ class MRELAY_PT_production_toon(Child, bpy.types.Panel):
                 "lookdev.toon_tool",
                 "lookdev.shader_nodes",
             ),
-            ("lookdev.toon_balls", "lookdev.toon_export", "lookdev.toon_import", "lookdev.toon_remove"),
+            (
+                "lookdev.toon_balls",
+                "lookdev.pencil_render",
+                "lookdev.toon_export",
+                "lookdev.toon_import",
+                "lookdev.pencil_remove",
+                "lookdev.toon_remove",
+            ),
         ):
             col = layout.column(align=True)
             for key in keys:
