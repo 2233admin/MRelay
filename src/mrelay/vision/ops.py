@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Eyes and a ruler for any picture and any mesh: what a picture is made of, how large everything in it is,
+how well a model fits it, how near things are, and what goes through what. None of it knows what it looks
+at. Every picture is written to the project's log folder and handed back as `picture`."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+
+import numpy as np
+
+from ..core.ops import REGISTRY, Operation, Param, Result
+from . import eye, photo, pixels, see, touch, view
+
+LONG = 900  # the longer side of a picture that is handed back
+INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
+CORNERS = 512  # as many points as model.step takes for an outline
+
+
+# ---------------------------------------------------------------- what comes in and goes out
+def _names(text, what="对象"):
+    """One name, or several as JSON."""
+    text = (text or "").strip()
+    try:
+        got = json.loads(text) if text.startswith("[") else [text]
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{what}写成一个名字，或者 JSON 数组：{error}") from None
+    if not got or not all(isinstance(n, str) and n for n in got):
+        raise ValueError(f"{what}写成一个名字，或者 JSON 数组")
+    return list(dict.fromkeys(got))
+
+
+def _objects(context, text):
+    out = []
+    for name in _names(text):
+        obj = context.scene.objects.get(name)
+        if obj is None or obj.type != "MESH":
+            raise ValueError(f"场景里没有这个网格：{name}")
+        out.append(obj)
+    return out
+
+
+def _mesh(context, obj):
+    """(points in the world, triangles) as one sees it, with its modifiers."""
+    if context.mode.startswith("EDIT"):
+        obj.update_from_editmode()
+    seen = obj.evaluated_get(context.evaluated_depsgraph_get())
+    mesh = seen.to_mesh()
+    try:
+        points = np.empty(len(mesh.vertices) * 3, np.float32)
+        mesh.vertices.foreach_get("co", points)
+        mesh.calc_loop_triangles()
+        triangles = np.empty(len(mesh.loop_triangles) * 3, np.int32)
+        mesh.loop_triangles.foreach_get("vertices", triangles)
+    finally:
+        seen.to_mesh_clear()
+    if not len(triangles):
+        raise ValueError(f"{obj.name} 没有面")
+    into = np.array(seen.matrix_world, float)
+    points, triangles = points.reshape(-1, 3) @ into[:3, :3].T + into[:3, 3], triangles.reshape(-1, 3)
+    if np.linalg.det(into[:3, :3]) < 0:
+        triangles = triangles[:, ::-1]  # mirrored by a negative scale: outside would be inside
+    return points, triangles
+
+
+def _colour(text):
+    if not text:
+        return None
+    try:
+        code = text.removeprefix("#")
+        return [int(code[i : i + 2], 16) / 255 for i in (0, 2, 4)] if len(code) == 6 else 1 / 0
+    except (ValueError, ZeroDivisionError):
+        raise ValueError(f"颜色写成 #rrggbb：{text}") from None
+
+
+def _seen(p):
+    """(the picture on white, where the thing is, the places of paper colour inside it)."""
+    rgba = photo.load(p["picture"])
+    there, holes = see.thing(rgba[..., :3], rgba[..., 3], _colour(p["paper"]))
+    if there.sum() < 16:
+        raise ValueError("图里只看见底色，没有东西。底色不在边上的话用 paper 告诉它")
+    if p["holes"]:
+        for hole in holes:
+            there = there & ~hole
+    return photo.on_paper(rgba), there, holes
+
+
+def _written(picture, name):
+    from ..blender import prefs
+
+    folder = prefs.log_dir() / "vision"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(photo.encode_png(np.asarray(picture, float), color=True))
+    return str(path)
+
+
+def _small(picture, *masks):
+    """The picture small enough to be handed back, masks along with it, and by how much it shrank."""
+    k = max(int(np.ceil(max(picture.shape[:2]) / LONG)), 1)
+    tall, wide = (s // k * k for s in picture.shape[:2])
+    cut = picture[:tall, :wide].reshape(tall // k, k, wide // k, k, -1).mean((1, 3))
+    return cut, [m[k // 2 : tall : k, k // 2 : wide : k] for m in masks], k
+
+
+def _box(mask):
+    y, x = np.nonzero(mask)
+    return [int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1]
+
+
+# ---------------------------------------------------------------- a picture
+def _pieces(p):
+    rgb, there, holes = _seen(p)
+    number = see.pieces(rgb, there, p["apart"], most=p["most"])
+    return rgb, there, holes, number
+
+
+def _parts(context, p):
+    rgb, there, holes, number = _pieces(p)
+    told = see.told(rgb, number)
+    small, (parts,), k = _small(rgb, number)
+    shown = small.copy()
+    line = np.zeros(parts.shape, bool)
+    line[:-1] |= parts[:-1] != parts[1:]
+    line[:, :-1] |= parts[:, :-1] != parts[:, 1:]
+    shown[line] = INK
+    for one in told:
+        x, y = (int(v / k) for v in one["at"])
+        photo.write(shown, x - 4, y - 6, one["part"], size=2, ground=0.7)
+    empty = [{"box": _box(h), "share": round(float(h.sum() / max(there.sum(), 1)), 4)} for h in holes]
+    out = {
+        "size": [rgb.shape[1], rgb.shape[0]],
+        "box": _box(there),
+        "parts": told,
+        "holes": empty,
+        "picture": _written(np.concatenate([small, shown], 1), f"parts-{Path(p['picture']).stem}.png"),
+    }
+    more = f"；里面有 {len(holes)} 处和底色一样，当作洞" if holes and p["holes"] else ""
+    return Result(True, f"拆出 {len(told)} 块，编号写在图上{more}", out)
+
+
+def _outline(mask):
+    """(the outer edge with no more corners than others take, how far it strays from the pixels)."""
+    line, off = pixels.outlines(mask)[0], 0.5
+    while len(short := pixels.simple(line, off)) > CORNERS:
+        off *= 1.5
+    return short, off
+
+
+def _measure(context, p):
+    if p["part"]:
+        rgb, _, _, number = _pieces(p)
+        mask = number == p["part"]
+        if not mask.any():
+            raise ValueError(
+                f"没有第 {p['part']} 块，一共 {number.max()} 块；编号要和 vision.parts 同样的设置"
+            )
+    else:
+        rgb, mask, _ = _seen(p)
+    left, top, right, bottom = _box(mask)
+    line, off = _outline(mask)
+    share, axis = see.even(mask)
+    k = p["height"] / (bottom - top) if p["height"] else 0
+    rows = [
+        {
+            "at": w["at"],
+            "y": w["y"],
+            "spans": w["spans"],
+            "width": sum(b - a for a, b in w["spans"]),
+        }
+        | ({"units": round(sum(b - a for a, b in w["spans"]) * k, 4)} if k else {})
+        for w in see.widths(mask, p["rows"])
+    ]
+    out = {
+        "box": [left, top, right, bottom],
+        "wide_to_tall": round((right - left) / (bottom - top), 4),
+        "area": int(mask.sum()),
+        "even": {"share": round(share, 3), "x": axis},
+        "widths": rows,
+        "corners": len(line),
+        "strays": round(off, 2),
+    }
+    said = f"宽 {right - left}、高 {bottom - top} 像素，左右对称 {share:.0%}"
+    if k:
+        out["view"] = {
+            "image": Path(p["picture"]).name,
+            "origin": "observed",
+            "anchor": [axis, bottom],
+            "pixels_per_unit": round(1 / k, 4),
+            "outline": line.round(1).tolist(),
+        }
+        said += f"；高 {p['height']:g} 时宽 {(right - left) * k:.4g}。view 可以直接交给 model.step 搭大形"
+    small, (m,), z = _small(rgb, mask)
+    shown = small * 0.6 + 0.4
+    shown[view.edge(m)] = INK
+    for w in rows:
+        for a, b in w["spans"]:
+            shown[min(w["y"] // z, len(shown) - 1), a // z : b // z] = OURS
+        photo.write(shown, 0, w["y"] // z - 5, w["width"], size=1.5)
+    out["picture"] = _written(shown, f"measure-{Path(p['picture']).stem}.png")
+    return Result(True, said, out)
+
+
+# ---------------------------------------------------------------- a model over a picture
+def _given(text):
+    """The camera an earlier call has found."""
+    try:
+        told = {k: float(v) for k, v in json.loads(text).items()}
+        return view.View(**told)
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("view 写上一次结果里的 outputs.view，原样") from None
+
+
+def _match(context, p):
+    rgb, want, _ = _seen(p)
+    corners = np.concatenate([q[t] for q, t in (_mesh(context, o) for o in _objects(context, p["objects"]))])
+    tall, wide = want.shape
+    others = []
+    if p["view"].strip():
+        at = _given(p["view"])
+        turn = at.turn
+    elif p["turn"].strip() in ("", "?"):
+        others = view.turned(want, corners, tilt=p["tilt"])
+        turn = others[0][0]
+    else:
+        turn = view.turn_of(p["turn"].strip())
+    if not p["view"].strip():
+        at, _ = view.placed(want, corners, turn, p["tilt"], 640)
+    have = view.outline(at, corners, tall, wide)
+    if not have.any():
+        raise ValueError("模型不在画面里，view 是别的图上的")
+    share, off = view.overlap(want, have), view.apart(want, have)
+    height = _box(want)[3] - _box(want)[1]
+    out = {
+        "turn": turn,
+        "view": {"turn": at.turn, "tilt": at.tilt, "scale": at.scale, "x": at.x, "y": at.y},
+        "overlap": round(share, 4),
+        "pixels": {k: round(off[k], 2) for k in ("mean", "most_95", "most")},
+        "of_height": {k: round(off[k] / height, 4) for k in ("mean", "most_95", "most")},
+        "spots": off["spots"],
+        "other_turns": [[t, round(s, 4)] for t, s in others[1:]],
+    }
+    small, (a, b), k = _small(rgb, want, have)
+    shown = small * 0.5 + 0.5
+    shown[a & b] = shown[a & b] * 0.6 + BOTH * 0.4
+    shown[a & ~b] = shown[a & ~b] * 0.4 + INK * 0.6
+    shown[b & ~a] = shown[b & ~a] * 0.4 + OURS * 0.6
+    for n, (x, y, _) in enumerate(off["spots"], 1):
+        photo.write(shown, int(x / k) + 3, int(y / k) + 3, n, size=2, ground=0.7)
+    out["picture"] = _written(np.concatenate([small, shown], 1), f"match-{Path(p['picture']).stem}.png")
+    mean = off["mean"]
+    said = [f"从 {turn:g}° 看，重合 {share:.1%}，轮廓平均差 {mean:.1f} 像素（高的 {mean / height:.1%}）"]
+    if off["spots"]:
+        x, y, d = off["spots"][0]
+        said.append(f"最差在 ({x:g}, {y:g})，{'多出' if d > 0 else '缺了'} {abs(d):g} 像素")
+    if others and view.placed(want, corners, turn + 90, p["tilt"])[1] > others[0][1] - 0.01:
+        said.append("转 90° 轮廓也差不多，角度只当参考")
+    elif others[1:] and others[0][1] - others[1][1] < 0.01:
+        said.append(f"光看轮廓分不出是 {turn:g}° 还是 {others[1][0]:g}°，知道的话用 turn 说明")
+    return Result(True, "；".join(said) + "。红：图上有、模型没有；蓝：模型多出来的", out)
+
+
+def _depth(context, p):
+    rgb, there, _, number = _pieces(p)
+    top, left = (slice(a, b) for a, b in zip(_box(there)[1::-1], _box(there)[:1:-1], strict=True))
+    near = eye.ask({"picture": rgb})["picture"]
+    low, high = np.percentile(near[there], [1, 99])
+    level = np.clip((near - low) / max(high - low, 1e-9), 0, 1)
+    parts = [
+        {"part": one["part"], "colour": one["colour"], "at": one["at"], "near": round(float(m), 3)}
+        for one in see.told(rgb, number)
+        for m in [np.median(level[number == one["part"]])]
+    ]
+    parts.sort(key=lambda one: -one["near"])
+    shown = np.where(there[..., None], level[..., None] * [1, 1, 1], [0.35, 0.45, 0.6])
+    small, _, k = _small(rgb)
+    deep, _, _ = _small(shown)
+    for one in parts:
+        photo.write(deep, one["at"][0] // k - 4, one["at"][1] // k - 6, one["part"], size=2, ground=0.6)
+    out = {"parts": parts, "at": [top.start, left.start]}
+    out["picture"] = _written(np.concatenate([small, deep], 1), f"depth-{Path(p['picture']).stem}.png")
+    order = "、".join(str(one["part"]) for one in parts[:8])
+    return Result(True, f"越白越近。由近到远：第 {order} 块。这是看图猜的，只分前后，不当尺寸用", out)
+
+
+# ---------------------------------------------------------------- what goes through what
+def _cross(context, p):
+    one = _objects(context, p["objects"])
+    two = _objects(context, p["others"]) if p["others"] else []
+    pairs = list(itertools.product(one, two)) if two else list(itertools.combinations(one, 2))
+    pairs = [(a, b) for a, b in pairs if a != b]
+    if not pairs:
+        raise ValueError("要两个以上的对象才能比")
+    solid = {o.name: touch.Solid(*_mesh(context, o)) for o in {o.name: o for o in one + two}.values()}
+    found = []
+    for a, b in pairs:
+        wrong = touch.between(solid[a.name], solid[b.name], p["least"])
+        if wrong:
+            wrong["at"] = [round(v, 5) for v in wrong["at"]]
+            found.append({"a": a.name, "b": b.name} | wrong | {"deep": round(wrong["deep"], 6)})
+    found.sort(key=lambda f: -f["deep"])
+    out = {"passed": not found, "checked": len(pairs), "wrong": found}
+    if not found:
+        return Result(True, f"查了 {len(pairs)} 对，都没有穿", out)
+    said = "；".join(
+        f"{f['a']} 和 {f['b']} 穿了 {f['deep']:.4g}" + ("，整个在里面" if f["whole"] else "")
+        for f in found[:4]
+    )
+    return Result(True, f"查了 {len(pairs)} 对，{len(found)} 对穿了：{said}。vision.push 可以推开", out)
+
+
+def _push(context, p):
+    obj = _objects(context, p["name"])[0]
+    others = [o for o in _objects(context, p["out_of"]) if o != obj]
+    if not others:
+        raise ValueError("要说从哪个对象里推出来")
+    if obj.data.shape_keys or obj.data.users > 1 or context.mode != "OBJECT":
+        raise ValueError(f"{obj.name} 有形态键、和别的对象共用网格，或者正在编辑，先处理好再推")
+    into = np.array(obj.matrix_world, float)
+    if abs(np.linalg.det(into[:3, :3])) < 1e-12:
+        raise ValueError(f"{obj.name} 被压扁了（缩放里有 0），推不了")
+    mesh = obj.data
+    local = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.vertices.foreach_get("co", local)
+    local = local.reshape(-1, 3).astype(float)
+    mesh.calc_loop_triangles()
+    triangles = np.empty(len(mesh.loop_triangles) * 3, np.int32)
+    mesh.loop_triangles.foreach_get("vertices", triangles)
+    start = local @ into[:3, :3].T + into[:3, 3]
+    solids = [touch.Solid(*_mesh(context, o)) for o in others]
+    shape = touch.Solid(start, triangles)
+    for other, solid in zip(others, solids, strict=True):
+        wrong = touch.between(shape, solid)
+        if wrong and wrong["whole"]:
+            raise ValueError(f"{obj.name} 和 {other.name} 一个整个在另一个里面，先移开；推只管套在外面的")
+    new, far, left = touch.pushed(start, triangles, solids, p["gap"], p["most"] or None)
+    moved = int((far > 0).sum())
+    if moved:
+        back = (new - into[:3, 3]) @ np.linalg.inv(into[:3, :3]).T
+        mesh.vertices.foreach_set("co", back.astype(np.float32).ravel())
+        mesh.update()
+    out = {"passed": not left, "moved": moved, "farthest": round(float(far.max()), 6), "left": left}
+    if not moved:
+        return Result(True, "本来就没有穿，没动" if not left else "一点都推不动", out)
+    said = f"动了 {moved} 个点，最远 {far.max():.4g}"
+    said += f"；还有 {left} 处太近，放宽 most 或者先改大形" if left else "，已经都在外面"
+    if obj.modifiers:
+        said += "。修改器之后的样子再用 vision.cross 查一遍"
+    return Result(True, said, out)
+
+
+# ---------------------------------------------------------------- operations
+PICTURE = Param("picture", "path", "图片文件", required=True)
+PAPER = Param("paper", "str", "底色 #rrggbb；空着就认边上最多的颜色", default="")
+HOLES = Param("holes", "bool", "里面和底色一样的地方当作洞；是眼白、白衣服就关掉", default=True)
+CUT = (
+    Param("apart", "float", "颜色差多少算两块，越小拆得越细", default=0.07, min=0.01, max=0.5),
+    Param("most", "int", "最多拆几块", default=24, min=1, max=99),
+)
+OBJECTS = Param("objects", "str", '网格对象名，一个或 JSON 数组，如 ["Mug", "Lid"]', required=True)
+
+
+def _add(ident, label, description, params, run, **more):
+    told = {"undo": False, "effect": "readonly"} | more
+    REGISTRY.add(Operation(id=ident, label=label, description=description, params=params, run=run, **told))
+
+
+_add(
+    "vision.parts",
+    "看图拆块",
+    "把任意一张图拆成一块块颜色连着的零件：编号、占多大、在哪、什么颜色、挨着谁。不下载模型，画的、渲的都行",
+    (PICTURE, PAPER, HOLES, *CUT),
+    _parts,
+)
+_add(
+    "vision.measure",
+    "量图",
+    "量图里的东西，或 vision.parts 拆出的某一块：外框、各个高度多宽、左右对不对称、外轮廓。"
+    "给了真实高度就换算成单位，outputs.view 可以直接当 model.step reference_blockout 的一个视图",
+    (
+        PICTURE,
+        PAPER,
+        HOLES,
+        *CUT,
+        Param("part", "int", "第几块；0 是整个", default=0, min=0, max=99),
+        Param("height", "float", "它实际多高（场景单位）；0 是不换算", default=0.0, min=0.0, max=100000.0),
+        Param("rows", "int", "量几个高度", default=12, min=1, max=100),
+    ),
+    _measure,
+)
+_add(
+    "vision.match",
+    "对图",
+    "把任意模型叠到图上，自己找位置、大小和角度，报重合多少、哪里多了、哪里缺了，差几个像素",
+    (
+        PICTURE,
+        OBJECTS,
+        Param("turn", "str", "从哪边看：front、right、back、left 或度数；空着就自己找", default=""),
+        Param("tilt", "float", "往下看几度", default=0.0, min=-90.0, max=90.0),
+        Param(
+            "view",
+            "str",
+            "上一次的 outputs.view：机位不再动，只比形状。模型还缺大件时要用，不然会为了多盖住一点而对歪",
+            default="",
+        ),
+        PAPER,
+        HOLES,
+    ),
+    _match,
+)
+_add(
+    "vision.depth",
+    "看远近",
+    "用深度模型猜一张图里谁在前谁在后。要先有 vision.tools 里的 深度 和 ONNX，在后台跑，看过的图不再算",
+    (PICTURE, PAPER, HOLES, *CUT),
+    _depth,
+)
+_add(
+    "vision.cross",
+    "查穿插",
+    "几个网格之间谁穿了谁、最深多少、在哪里、是不是整个藏在里面。算修改器以后的样子；读 passed",
+    (
+        OBJECTS,
+        Param("others", "str", "和哪些对象比；空着就在 objects 里两两比", default=""),
+        Param("least", "float", "多深才算（场景单位）", default=1e-4, min=0.0, max=1000.0),
+    ),
+    _cross,
+)
+_add(
+    "vision.push",
+    "推开穿插",
+    "把套在外面的软东西（衣服、罩子、头发）从里面的网格推出来，旁边的点跟着走一点，不留疙瘩。"
+    "只动这一个对象，会改它的形状；硬的东西请直接移开",
+    (
+        Param("name", "str", "动哪个对象", required=True),
+        Param("out_of", "str", "从哪些对象里推出来，一个或 JSON 数组", required=True),
+        Param("gap", "float", "留多大空隙（场景单位）", default=0.0, min=0.0, max=1000.0),
+        Param("most", "float", "最多推多远；0 是不限", default=0.0, min=0.0, max=100000.0),
+    ),
+    _push,
+    undo=True,
+    effect="undoable",
+)

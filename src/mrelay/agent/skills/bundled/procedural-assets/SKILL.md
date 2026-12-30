@@ -22,6 +22,13 @@ metadata:
 4. `recipe.save` 保存，`recipe.build` 用默认参数重建一次，和原来那件对比。
 5. `recipe.variants` 出 9 个以上，看总览图。有坏的就收紧那个参数的范围，或给它加约束，例如 `=min(a, b*0.5)`。
 
+## 照图做
+手上有参考图，就先量，别凭眼估。这几条命令什么图、什么模型都行，都不开窗口：
+1. `vision.parts` 看图上有几块、各是什么颜色、谁挨着谁。
+2. `vision.measure` 量每个高度多宽、左右对不对称。写上 `height`（实际多高），结果里的 `view` 就能直接交给 `model.step` 的 `reference_blockout` 搭大形；先用 `sheet.add_image` 把图载入。
+3. 搭好用 `vision.match` 叠回图上，看哪里多了、哪里缺了几个像素，先改差得最多的地方，再叠一次。
+4. `vision.cross` 查部件之间谁穿了谁。套在外面的软东西用 `vision.push` 推开，硬的直接移开。
+
 ## 交付
 不用开 Blender 窗口：`session` 的 `launch` 起一个后台的，做完用 `look` 出一张图给用户。
 
