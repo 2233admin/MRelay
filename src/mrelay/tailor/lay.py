@@ -9,6 +9,8 @@
     follow  waving along edges already laid           {"edges": ["Skirt.hem"], "waves": 30, "flare": 0}; flare
             turns it towards the right side by degrees
     loop    a flat closed loop, as a bow              {"side", "y", "z", "thick"}
+    pleats  a skirt with its knife pleats folded      {"side", "count", "period", "waist", "hip", "deep"}
+            already, round the hull of body and blouse; draft.py writes it
 
 Each returns the points and, for every point, the way the right side of the cloth faces. No bpy here.
 """
@@ -18,6 +20,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
+
+from . import bow as bows
 
 SIDE = {"front": -1.0, "back": 1.0}
 
@@ -237,7 +241,90 @@ def _long(curve):
     return np.linalg.norm(np.diff(curve, axis=0), axis=1).sum()
 
 
-WAYS = {"panel": panel, "flat": flat, "tube": tube, "cone": cone, "follow": follow, "loop": loop}
+def bow(uv, ring, guides, side="back", x=0.0, y=0.15, z=1.0, thick=0.03, tight=0.35, folds=4):
+    """A closed loop, folded small in the middle: see bow.py."""
+    return bows.folded(uv, np.ptp(ring[:, 0]), side, x, y, z, thick, tight, folds)
+
+
+def band(uv, ring, guides, side="back", x=0.0, y=0.15, z=1.0, deep=0.02):
+    """The band round the middle of a bow."""
+    return bows.band(uv, np.ptp(ring[:, 0]), side, x, y, z, deep)
+
+
+def _hulls(body, z, need):
+    """Closed curves round the body at the heights z, each `need` long where the body leaves room, by the
+    share of the way round from the middle of the front over the wearer's left; and the ways out."""
+    t = np.linspace(-math.pi / 2, 1.5 * math.pi, 361)
+    out = np.c_[np.cos(t), np.sin(t)]
+    share = np.linspace(0, 1, 361)
+    line, way, wide = [], [], [np.full(len(t), 0.02)]
+    for h in z:
+        near = body[np.abs(body[:, 2] - h) < 0.02]
+        wide.append(np.maximum(wide[-1], (near[:, :2] @ out.T).max(0)) if len(near) else wide[-1])
+    # it only widens downwards, and evenly, or the cloth would shear; and it turns no sharp corner
+    soft = np.array(wide[1:])
+    for how in (np.max, np.mean):
+        soft = how([np.roll(soft[:, :-1], k, axis=1) for k in range(-10, 11)], axis=0)
+        soft = np.pad(np.c_[soft, soft[:, 0]], ((4, 4), (0, 0)), mode="edge")
+        soft = how([soft[k : k + len(z)] for k in range(9)], axis=0)
+    for reach, long in zip(soft, need, strict=True):
+        room = max((long - reach.sum() * (t[1] - t[0])) / (2 * math.pi), 0.007)
+        r = reach + room
+        turn = np.gradient(np.r_[r[-2], r, r[1]], t[1] - t[0])[1:-1]  # a closed curve
+        curve = r[:, None] * out + turn[:, None] * np.c_[-out[:, 1], out[:, 0]]
+        d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(curve, axis=0), axis=1))]
+        line.append(np.c_[[np.interp(share, d / d[-1], c) for c in curve.T]].T)
+        way.append(np.c_[[np.interp(share, d / d[-1], c) for c in out.T]].T)
+    return np.array(line), np.array(way)
+
+
+def pleats(uv, ring, guides, side="front", count=10, period=0.126, waist=0.03, hip=0.05, deep=0.2, at=1.05,
+           thick=0.012, body=None):  # fmt: skip
+    """Folded as the iron leaves it. In every pleat the cloth runs forward past the next one's fold and back
+    under itself. It rises evenly on the way forward, like roof tiles, so the layers never meet, however
+    many lie over each other at the waist."""
+    u, y = uv[:, 0] - ring[:, 0].min(), ring[:, 1].max() - uv[:, 1]
+    if side == "back":  # the pleats go on in one direction all the way round
+        u = np.ptp(ring[:, 0]) - u
+    s = waist + (hip - waist) * np.clip(y / deep, 0, 1)
+    k = np.clip(np.round(u / period), 0, count)
+    f = u - k * period
+    front = f <= s / 2
+    along = k * s + np.where(front, f, s - f)
+    up = np.where(front, (2 * f + period) / (s + period), 1 - (2 * f - s) / np.maximum(period - s, 1e-6))
+    along += (0.5 - along / (count * s)) * 0.003  # the side seams start a little open
+    share = along / (2 * count * s) + (-0.25 if side == "front" else 0.25)
+
+    rows = np.linspace(0, max(y.max(), deep), 60)
+    lean = min((hip - waist) * count / math.pi / deep, 0.9)  # it slants out from waist to hip
+    fall = np.minimum(rows, deep) * math.sqrt(1 - lean * lean) + np.maximum(rows - deep, 0)
+    need = 2 * count * (waist + (hip - waist) * np.clip(rows / deep, 0, 1)) - math.pi * thick
+    line, way = _hulls(np.asarray(body, float), at - fall, need)
+    r = y / rows[-1] * (len(rows) - 1)
+    c = (share % 1.0) * 360
+    i, j = np.minimum(r.astype(int), len(rows) - 2), np.minimum(c.astype(int), 359)
+    a, b = (r - i)[:, None], (c - j)[:, None]
+
+    def read(q):
+        low, high = ((1 - b) * q[n, j] + b * q[n, j + 1] for n in (i, i + 1))
+        return (1 - a) * low + a * high
+
+    out = read(way)
+    flat = read(line) + (thick * up)[:, None] * out
+    return np.c_[flat, at - np.interp(y, rows, fall)], np.c_[out, np.zeros(len(out))]
+
+
+WAYS = {
+    "pleats": pleats,
+    "panel": panel,
+    "flat": flat,
+    "tube": tube,
+    "cone": cone,
+    "follow": follow,
+    "loop": loop,
+    "bow": bow,
+    "band": band,
+}
 
 
 def lay(place, uv, ring, guides, **more):

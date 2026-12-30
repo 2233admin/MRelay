@@ -140,12 +140,16 @@ def _toward(piece, height, way):
     return float(x[int(((near * looks).sum(1) / near.sum(1)).argmax())])
 
 
+def _unsealed(objects):
+    for obj in objects:
+        if old := obj.modifiers.get(SEAL):
+            obj.modifiers.remove(old)
+
+
 def _seal(pieces):
     """A modifier on every piece that closes what the solve left a few millimetres open. See seal.py."""
     objects = {n: bpy.data.objects[n] for n in pieces}
-    for obj in objects.values():
-        if old := obj.modifiers.get(SEAL):
-            obj.modifiers.remove(old)
+    _unsealed(objects.values())
     points = {n: _points(o)[0] for n, o in objects.items()}
     uv = {n: dress.flat_of(o) for n, o in objects.items()}
     points = {n: p for n, p in points.items() if len(p) == len(uv[n])}
@@ -166,10 +170,14 @@ def _seal(pieces):
         group.links.new(start.outputs[0], move.inputs["Geometry"])
         group.links.new(by.outputs["Attribute"], move.inputs["Offset"])
         group.links.new(move.outputs[0], end.inputs[0])
+    skin = bpy.data.objects.get(dress.FIGURE)
     for name, moved in seal.closed({n: points[n] for n in points}, uv, seams).items():
         obj = objects[name]
         if np.abs(moved).max() < 1e-5:
             continue
+        if skin is not None:  # what is drawn together must not be drawn into the arm
+            there = points[name] + moved
+            moved = dress.outside(there, dress.triangles(obj.data), skin, off=0.0012, rounds=6) - points[name]
         own = np.linalg.solve(np.array(obj.matrix_world.to_3x3()), moved.T).T
         layer = obj.data.attributes.get(SEAL) or obj.data.attributes.new(SEAL, "FLOAT_VECTOR", "POINT")
         layer.data.foreach_set("vector", own.astype("f4").ravel())
@@ -249,7 +257,7 @@ def finish(pattern, thickness=0.0015, smoothness=1):
     missing = sorted(set(pattern.outline) - set(pieces))
     if missing:
         raise ValueError(f"场景里没有这些板片：{', '.join(missing[:6])}；先打开解算好的文件")
-    _seal(pieces)
+    _unsealed(bpy.data.objects[n] for n in pieces)
     dress.api().add_finished_view(pieces, smoothness=smoothness, thickness=thickness, seam_lines=True)
     for name in pieces:
         cloth = pattern.cloths[pattern.info[name]["cloth"]]
@@ -269,4 +277,5 @@ def finish(pattern, thickness=0.0015, smoothness=1):
             off = _put(pattern, trim, side, number, turned)
             if off:
                 lost[f"{number} {trim['kind']} {side}".strip()] = off
+    _seal(pieces)  # last: with it on, every trim would take the solver's add-on seconds to place
     return {"trims": len(pattern.trims), "off_cloth": lost}

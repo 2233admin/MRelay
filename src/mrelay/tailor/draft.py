@@ -15,6 +15,8 @@ bodice   "ease": 0.12, "waist ease": 0.06 (all round), "darts": {"front": 0.14, 
 skirt    "long": 0.5, "ease": 0.04, "waist ease": 0.01, "flare": 0, "name": "Skirt front *", "back":
          "Skirt back *"; with "front waist": "Front *.waist", "back waist": "Back *.waist" its waist gets
          their lengths. Edges: hem, side, waist, center; darts "front 1", "front 2", "back 1", "back 2".
+         With "pleats": 20 (all round) and "deep": 0.038 it is a knife-pleated skirt, one straight cloth in
+         front ("Skirt front") and one behind, folded and pressed; edges hem, waist, side L, side R.
 sleeve   "name": "Sleeve *", "front": ["Front *.armhole"], "back": ["Back *.armhole"], "ease": 0.04,
          "cuff" (round the wrist), "long", "cap" (how high; lower is wider and easier to move in). It is
          drafted from the armholes and sewn into them. Edges: cuff, under back, cap back, cap front, under
@@ -147,7 +149,61 @@ class Draft:
         self.seams += [[f"{front}.{e}", f"{back}.{e}"] for e in ("side", "shoulder")]
         self.seams += [[_side(f"{n}.center", "L"), _side(f"{n}.center", "R")] for n in (front, back)]
 
+    def pleated(self, s):
+        """A skirt in knife pleats: one straight cloth. At the hip every pleat shows hip / count and `deep`
+        lies under it twice; towards the waist more goes under, and there it is sewn shut."""
+        count, deep, long = int(s["pleats"]), float(s.get("deep", 0.038)), float(s.get("long", 0.4))
+        if count < 4 or count % 2:
+            raise ValueError("skirt 的 pleats 是整圈的褶数，要是双数，至少 4")
+        each = count // 2
+        hip = (float(self.size["hip"]) + float(s.get("ease", 0.06))) / count
+        period, down = hip + 2 * deep, float(self.size.get("hip depth", 0.2))
+        z = float(self.size.get("waist height", 1.05))
+        names = s.get("name", "Skirt front"), s.get("back", "Skirt back")
+        for name, side, on in zip(names, ("front", "back"), ("Front *.waist", "Back *.waist"), strict=True):
+            on = s.get(f"{side} waist", on)
+            on = [on.replace("*", k, 1) for k in "LR"] if isinstance(on, str) else on
+            wide = self.long(on)
+            waist = wide / each
+            if not waist < period:
+                raise ValueError(f"{name}：腰上每褶露出 {waist:.3f}，比一褶的布 {period:.3f} 还宽；加深 deep")
+            place = {"kind": "pleats", "side": side, "count": each, "period": period, "at": z}
+            place |= {"waist": waist, "hip": hip, "deep": down}
+            box = [("hem", [[0, -long], [wide, -long]]), ("side L", [[wide, -long], [wide, 0]])]
+            box += [("waist", [[wide, 0], [0, 0]]), ("side R", [[0, 0], [0, -long]])]
+            self.put(name, [(e, np.array(c, float)) for e, c in box], s, place)
+            at = 0.0
+            for ref in on:
+                to = at + self.long(ref) / wide
+                self.seams.append([f"{name}.waist[{at:.6f}:{min(to, 1):.6f}]", ref])
+                at = to
+            self.pleats({"piece": name, "edge": "waist", "to": "hem", "count": each, "deep": period - waist})
+            x = np.vstack([p.curve for p in self.pieces[name]])[:, 0]
+            lines, press = {}, {}
+            for k in range(each):
+                inner = (k + 0.5) * period
+                outer = [(k * period + shown / 2, -y) for shown, y in ((waist, 0.0), (hip, down))]
+                for fold, angle, way in (
+                    ("over", -170, [*outer, (outer[1][0], -long)]),
+                    ("under", 170, [(inner, 0.0), (inner, -long)]),
+                ):
+                    way = [[x.min() + a if side == "front" else x.max() - a, b] for a, b in way]
+                    way = [list(run) for run in pairwise(way)]
+                    lines[f"{fold} {k + 1}"], press[f"{fold} {k + 1}"] = way, angle
+            # large faces would cut through the layer below where the hip turns
+            self.info[name] |= {"lines": lines, "press": press, "mesh": float(s.get("mesh", deep / 4.5))}
+            # the hem has a point at every fold, or a face there would lie across it
+            parts = self.pieces[name]
+            k = _only(parts, "hem")
+            (a, y), b = parts[k].curve[0], parts[k].curve[-1][0]
+            feet = [a, *sorted(way[-1][-1][0] for way in lines.values()), b]
+            feet = [np.array([[p, y], [q, y]]) for p, q in pairwise(feet)]
+            parts[k : k + 1] = [parts[k].share(c, i, len(feet)) for i, c in enumerate(feet)]
+        self.seams += [[f"{names[0]}.side {k}", f"{names[1]}.side {k}"] for k in "LR"]
+
     def skirt(self, s):
+        if "pleats" in s:
+            return self.pleated(s)
         made = blocks.skirt(
             self.size,
             s.get("long", 0.5),

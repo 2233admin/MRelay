@@ -12,11 +12,30 @@ import bpy
 from ..blender import prefs
 from ..core import procenv
 from ..core.ops import REGISTRY, Operation, Param, Result, inside, project_path
-from . import bake, blocks, draft, dress, figure, finish, lay, logic, paper, pattern, rest, seal, shapes, tape
+from . import (
+    bake,
+    blocks,
+    draft,
+    dress,
+    figure,
+    finish,
+    lay,
+    logic,
+    norms,
+    paper,
+    pattern,
+    rest,
+    seal,
+    shapes,
+    tape,
+)
 
 _JOBS: dict[str, Any] = {}
 _WORKER = Path(__file__).with_name(logic.WORKER)
 _NAME = Param("name", "str", "衣服名", required=True)
+_STRENGTHEN = Param(
+    "strengthen", "float", "穿的时候布临时硬几倍，好摆平；细化时恢复", default=1.0, min=1.0, max=20.0
+)
 _PATTERN = Param("pattern", "str", "版图 JSON，或项目里 .json 文件的路径", required=True)
 
 _FORMAT = (
@@ -134,6 +153,15 @@ def _paper(ctx, v):
     return Result(True, said, out)
 
 
+def _norms(ctx, v):
+    if not v["pattern"]:
+        return Result(True, f"{len(norms.TABLE)} 条真实尺寸，每条带出处", {"table": norms.table()})
+    plan = _read(v)
+    odd, blank = norms.compare(plan), norms.unread(plan)
+    said = f"{len(odd)} 处和真实衣服不一样，{len(blank)} 种裁片还没写参考了哪份资料"
+    return Result(not odd, said, {"differs": odd, "no_reference": blank, "table": norms.table()})
+
+
 def _dress(ctx, v):
     plan = _read(v)
     dress.api()
@@ -150,10 +178,24 @@ def _dress(ctx, v):
     except ValueError:
         raise ValueError('axes 写成 {"arm L": [[起点], [方向]], ...}') from None
     path = _folder(v["name"]) / "dressed.blend"
+    for cloth in plan.cloths.values():
+        cloth["bend"] *= v["strengthen"]
     work, start = dress.dress(
-        ctx, plan, prefs.project_root() / "tailor" / "mannequin.blend", body, axes, v["lift"], v["detail"]
+        ctx,
+        plan.upto(0),
+        prefs.project_root() / "tailor" / "mannequin.blend",
+        body,
+        axes,
+        v["lift"],
+        v["detail"],
     )
-    return _hung(v["name"], path, work, start)
+    got = _hung(v["name"], path, work, start)
+    if more := len(set(plan.layer.values())) - 1:
+        got.message += f"；停稳后还有 {more} 层，用 tailor.layer"
+    if odd := norms.compare(plan):
+        got.outputs["norms"] = odd
+        got.message += f"；{len(odd)} 处尺寸和真实衣服不一样，看 norms"
+    return got
 
 
 def _refine(ctx, v):
@@ -164,6 +206,20 @@ def _refine(ctx, v):
     for cloth in plan.cloths.values():
         cloth.update(cloth["fine"])
     return _hung(v["name"], path, *dress.refine(ctx, plan, v["detail"], path))
+
+
+def _layer(ctx, v):
+    plan = _read(v)
+    path = _folder(v["name"]) / "dressed.blend"
+    if Path(bpy.data.filepath).parent == path.parent:
+        raise ValueError("name 换一个新名字，上一层要留着")
+    for cloth in plan.cloths.values():
+        cloth["bend"] *= v["strengthen"]
+    number, work, start = dress.layer(ctx, plan, v["detail"], path)
+    got = _hung(v["name"], path, work, start)
+    more = len({k for k in plan.layer.values() if k > number})
+    got.message += f"；这是第 {number + 1} 层，" + (f"后面还有 {more} 层" if more else "都穿上了，接下来细化")
+    return got
 
 
 def _hung(name, path, work, start):
@@ -353,6 +409,19 @@ REGISTRY.add(
 )
 REGISTRY.add(
     Operation(
+        id="tailor.norms",
+        label="和真实衣服比尺寸",
+        description="What real garments measure (bows, ruffles, gathers, flared skirts, bands), each with "
+        "the page it was read on; with a pattern, what in it lies outside. For each part look up sewing "
+        "instructions with sizes first, draft from them, and name the page in the pattern's refs.",
+        params=(Param("pattern", "str", "版图 JSON 或 .json 路径；空着只列表", default=""),),
+        run=_norms,
+        undo=False,
+        effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
         id="tailor.steps",
         label="制版步骤说明",
         description='How to draft with the steps of a pattern\'s "draft": blocks from measurements, darts '
@@ -400,8 +469,25 @@ REGISTRY.add(
             Param(
                 "detail", "float", "网格间距乘多少：1 试穿，0.5 左右出成品", default=1.0, min=0.25, max=3.0
             ),
+            _STRENGTHEN,
         ),
         run=_dress,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.layer",
+        label="再穿一层",
+        description='Put the next of the pattern\'s "layers" on over what hangs still, as one drapes in '
+        "Marvelous Designer: inner pieces first, then what is sewn onto them. Open the solved.blend "
+        "of the layer before, give a new name, then tailor.solve. When all are on, tailor.refine.",
+        params=(
+            Param("name", "str", "这一层存成什么名字", required=True),
+            _PATTERN,
+            Param("detail", "float", "网格间距乘多少，和上一层一样", default=1.0, min=0.25, max=3.0),
+            _STRENGTHEN,
+        ),
+        run=_layer,
     )
 )
 REGISTRY.add(

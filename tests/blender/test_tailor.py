@@ -192,6 +192,11 @@ def test_refining_needs_the_garment_on_screen():
         op("tailor.refine", name="belt-2", pattern=json.dumps({"pieces": {"A": {"shape": STRIP}}}))
 
 
+def test_a_layer_needs_the_one_before_on_screen():
+    with pytest.raises(ValueError, match="上一层"):
+        op("tailor.layer", name="belt-3", pattern=json.dumps({"pieces": {"A": {"shape": STRIP}}}))
+
+
 SIZE = {
     "bust": 0.84, "waist": 0.66, "hip": 0.91, "back length": 0.38, "arm length": 0.52, "wrist": 0.15,
 }  # fmt: skip
@@ -312,6 +317,10 @@ def test_no_stitch_is_left_between_points_that_become_one():
     w.join("Front", [0, 1, 2], "Back", [0, 1, 2])
     w.join("Front", [2, 3, 4], "Stand", [6, 7, 8])
     assert w.join("Back", [2, 3, 4], "Stand", [6, 5, 4]) == ([3, 4], [5, 4])
+    w = Welds()  # two seams close a corner: the ten millimetres between them have nothing left to sew
+    w.join("Skirt", [0, 1], "Front", [0, 1])
+    w.join("Skirt", [2, 3], "Front", [2, 3])
+    assert w.join("Skirt", [1, 2], "Front", [1, 2]) == ([], [])
 
 
 def test_a_flat_face_over_the_body_is_no_hole_but_a_point_under_the_skin_is():

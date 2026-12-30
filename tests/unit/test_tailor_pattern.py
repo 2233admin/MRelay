@@ -257,3 +257,28 @@ def test_a_fold_goes_with_its_seam_and_a_lining_makes_a_cloth_of_its_own():
     assert plan.folds == {0: 170.0}
     soft, firm = (plan.cloths[plan.info[n]["cloth"]] for n in ("Stand", "Leaf"))
     assert firm["bend"] >= 30 > soft["bend"]
+
+
+def test_a_layer_brings_its_ruffle_and_leaves_out_what_is_not_on_yet():
+    def strip(long):
+        return {"shape": {"kind": "strip", "long": long, "high": 0.1}, "place": {}}
+
+    data = {
+        "pieces": {"Top": strip(0.6), "Skirt": strip(0.6), "Apron": strip(0.3)},
+        "seams": [["Apron.top", "Skirt.top[0:0.5]"], ["Skirt.top", "Top.bottom", {"fold": 20}]],
+        "frills": {"Hem": {"on": ["Skirt.bottom"], "ratio": 1.8, "high": 0.05}},
+        "bows": {"Bow": {"wide": 0.2, "z": 1.0, "on": "Top"}},
+        "layers": [["Skirt"], ["Apron", "Bow"]],
+    }
+    p = pattern.Pattern(data)
+    assert p.layer["Top"] == 0
+    assert p.layer["Skirt"] == p.layer["Hem"] == 1
+    assert p.layer["Bow knot"] == p.layer["Bow tail L"] == p.layer["Apron"] == 2
+    first, second = p.upto(0), p.upto(1)
+    assert set(first.outline) == {"Top"}
+    assert first.seams == []
+    assert set(second.outline) == {"Top", "Skirt", "Hem"}
+    assert len(second.seams) == 2
+    assert list(second.folds.values()) == [20]
+    assert not second.tacks
+    assert p.upto(2).stages == p.stages

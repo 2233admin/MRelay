@@ -28,7 +28,7 @@ def state(moved, fps):
     slope, now = np.polyfit(np.arange(LOOK) - LOOK + 1.0, np.log(last), 1)
     keeps = float(np.exp(slope))
     left = float(np.exp(now) * keeps / (1 - keeps)) if keeps < 0.995 else None
-    still = float(last.max()) * fps < SPEED / 10  # numbers this small are rounding, not motion
+    still = float(last.max()) * fps < SPEED / 5  # under a millimetre a second nobody sees it move
     calm = float(last.max()) * fps < 2 * SPEED and speed < SPEED
     return {
         "speed": round(speed, 2),

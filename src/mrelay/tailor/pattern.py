@@ -4,8 +4,8 @@
 A pattern is JSON, in metres:
 
     pieces  name -> {"shape": {...}, "cloth": name, "place": {...}, "lines": {...},
-            "allowance": {edge: metres, for tailor.paper}, "hold": [edges that stay on the body, as a
-            waistband does], "fused": true (a firm lining ironed on: collar, cuff, waistband, placket),
+            "allowance": {edge: metres, for tailor.paper}, "hold": [edges pinned to the body, as a
+            waistband is, until a later layer holds it], "fused": true (a firm lining: collar, cuff, placket),
             "press": {"a line": 170} (folded there with the iron)}.
             A name ending in "*" is a left and a right piece.
     seams   [["Piece.edge", "Other.edge[0.2:0.8]"], ...]. The longer edge is gathered into the shorter one.
@@ -15,8 +15,13 @@ A pattern is JSON, in metres:
     frills  name -> {"on": ["Skirt.hem", ...], "ratio": 1.8, "high": 0.06, "cloth", "closed": false,
             "waves", "flare", "gap", "mesh"}
             A gathered strip along those edges: its piece, seams and place are worked out here.
+    bows    name -> {"wide", "high", "knot", "on", "side", "z", "tails", ...}: see bow.py
     size, draft   the measurements and the pattern maker's steps, see draft.py: they write pieces and seams
     tacks   [["Bow", [x, y], "Waistband"], ...]: a spot of one piece held on the piece under it
+    layers  [["Skirt *"], ["Apron", "Bow"], ...]: what goes on once the rest hangs still, layer by layer, as
+            one drapes by hand; whatever is not named goes on first. A ruffle comes with what it is sewn to
+            and a bow with its knot, unless named.
+    refs    {"Bow": "https://..."}: where it was read how the part is really made, see norms.py
     trims   [...] what is put on after the solve, see finish.py
     cloths  name -> {"density", "young", "bend", "friction", "strain", "color", "thread", "twill"}
 
@@ -26,13 +31,14 @@ Every outline runs counter-clockwise. No bpy here.
 from __future__ import annotations
 
 import colorsys
+import copy
 import math
 import re
 from itertools import pairwise
 
 import numpy as np
 
-from . import blocks, draft
+from . import blocks, bow, draft
 from .curve import bezier, length
 
 CLOTH = {
@@ -47,8 +53,20 @@ CLOTH = {
     "color": [0.8, 0.8, 0.8],
 }
 _REF = re.compile(r"(?P<piece>.+)\.(?P<edge>[^.\[\]]+)(?:\[(?P<a>[\d.]+):(?P<b>[\d.]+)\])?")
-_FIELDS = {"mesh", "pieces", "seams", "stages", "cloths", "seconds", "source", "frills", "tacks", "trims"}
-_FIELDS |= {"size", "draft"}
+_FIELDS = {
+    "mesh",
+    "pieces",
+    "seams",
+    "stages",
+    "cloths",
+    "seconds",
+    "source",
+    "frills",
+    "tacks",
+    "trims",
+    "bows",
+}
+_FIELDS |= {"size", "draft", "refs", "layers"}
 
 
 def outline(edges):
@@ -106,9 +124,9 @@ class Pattern:
             raise ValueError("mesh 要在 0.003 到 0.1 之间，seconds 要在 2 到 60 之间")
         self.cloths = {n: {**CLOTH, **c} for n, c in data.get("cloths", {}).items()} or {"cloth": dict(CLOTH)}
         self.outline, self.info, self.lines, self.flipped = {}, {}, {}, set()
-        self.trims = data.get("trims", [])
+        self.trims, self.data = data.get("trims", []), data
         data, self.chains = draft.resolve(data)
-        data = _frilled(data, self.chains)
+        data = _frilled(bow.written(data), self.chains)
         for name, piece in data["pieces"].items():
             shape = dict(piece["shape"])
             kind = shape.pop("kind", "edges")
@@ -167,6 +185,41 @@ class Pattern:
             twice = {n for n in flat if flat.count(n) > 1}
             wrong = sorted(set(flat) ^ set(self.outline) | twice)
             raise ValueError(f"stages 要把每块板片正好放一次，问题在：{wrong}")
+        self.layer, self.whole = self._layers(data), self
+
+    def _layers(self, data):
+        """{piece: the layer it goes on with}, the first being 0."""
+        named = {}
+        for k, names in enumerate(data.get("layers", []), 1):
+            for n in names:
+                ones = [one for one, _ in self._sides(n)]
+                if not set(ones) <= set(self.outline):
+                    raise ValueError(f"layers 里的 {n} 不是板片")
+                named |= dict.fromkeys(ones, k)
+        out = {n: named.get(n, 0) for n in self.outline}
+        for bow_ in data.get("bows") or {}:
+            for n in out:
+                if n.startswith(f"{bow_} ") and n not in named:
+                    out[n] = out[bow_]
+        for a, b in self.seams:  # a ruffle, wherever the seam names it
+            for one, host in ((a[0], b[0]), (b[0], a[0])):
+                if one not in named and self.info[one].get("place", {}).get("kind") == "follow":
+                    out[one] = max(out[one], out[host])
+        return out
+
+    def upto(self, layer):
+        """The pattern as far as this layer: what is not on yet is left out, with its seams."""
+        part = copy.copy(self)
+        keep = {n for n, k in self.layer.items() if k <= layer}
+        for name in ("outline", "info", "lines"):
+            setattr(part, name, {n: v for n, v in getattr(self, name).items() if n in keep})
+        kept = [k for k, (a, b) in enumerate(self.seams) if a[0] in keep and b[0] in keep]
+        part.seams = [self.seams[k] for k in kept]
+        part.folds = {i: self.folds[k] for i, k in enumerate(kept) if k in self.folds}
+        part.against = {i: self.against[k] for i, k in enumerate(kept) if k in self.against}
+        part.tacks = [t for t in self.tacks if t[0] in keep and t[2] in keep]
+        part.stages = [s for s in ([n for n in stage if n in keep] for stage in self.stages) if s]
+        return part
 
     @staticmethod
     def _sides(name):
@@ -254,6 +307,8 @@ class Pattern:
     def places(self, detail=1.0):
         """Where the points lie on every sewn edge: {piece: {edge: shares}}. Edges of one length are cut into
         the same cells, and seams begin and end on points, so the solver can make one cloth of the two."""
+        if self.whole is not self:  # a layer more must not move the points of what hangs already
+            return self.whole.places(detail)
         h = {n: float(i.get("mesh", self.mesh)) * detail for n, i in self.info.items()}
         inside = {(n, e) for n, lines in self.lines.items() for e, _ in lines}
         taken = {}
