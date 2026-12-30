@@ -90,42 +90,18 @@ def net(top, low, spurs=(), columns=14, rows=3):
     return np.array(points), quads, np.array(thick), np.array(height), pins
 
 
-def drape(quads, wanted, gap, pins, passes=300):
+# PROTECTED-FITTING-HOOK: BEGIN plate_drape
+def drape(quads, wanted, gap, pins, passes=300, *, points=None):
     """Depths of a sheet pulled taut over the surface: pinned at its tips, it bridges hollows and never goes behind.
 
-    Front is -Y; NaN is where the ray missed.
+    Front is -Y; NaN is where the ray missed. Uses Projected SOR (with optional edge-length weighting).
     """
-    beside = [set() for _ in range(len(wanted))]
-    for q in quads:
-        for a, b in zip(q, (*q[1:], q[0]), strict=True):
-            beside[a].add(b)
-            beside[b].add(a)
-    known = ~np.isnan(wanted)
-    if not known.any():
-        raise ValueError("这片在头的正面投影里找不到表面")
-    y = np.where(known, wanted, np.nanmean(wanted))
-    limit = np.where(known, wanted, np.inf)
-    held = np.zeros(len(wanted), bool)
-    held[list(pins)] = True
-    held &= known
-    start = np.concatenate([[0], np.cumsum([len(n) for n in beside])[:-1]])
-    flat = np.concatenate([sorted(n) for n in beside])
-    size = np.array([len(n) for n in beside])
+    from ..fitting.surface_opt import drape_psor
 
-    def around(values):
-        return np.add.reduceat(values[flat], start) / size
+    return drape_psor(quads, wanted, gap, pins, passes=passes, points=points)
 
-    for _ in range(passes):
-        y = np.where(held, limit, np.minimum(around(y), limit))
-    # A taut sheet kinks where it leaves an edge of the surface: ease forward around the kink, less toward the tips.
-    free = np.where(held, 0.0, 1.0)
-    for _ in range(3):
-        free = np.where(held, 0.0, around(free))
-    eased = np.minimum(y, np.minimum.reduceat(y[flat], start))
-    for _ in range(6):
-        eased = around(eased)
-    y = np.minimum(y * (1 - free) + eased * free, limit)
-    return y - gap
+
+# PROTECTED-FITTING-HOOK: END plate_drape
 
 
 def thicken(points, quads, normals, thick, edge=0.6):

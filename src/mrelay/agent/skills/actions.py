@@ -35,6 +35,7 @@ DROPPED = (
     "computer-use",
     "shot-breakdown",
     "delivery-check",
+    "mrelay-3d-rsi-modeling",
 )
 
 

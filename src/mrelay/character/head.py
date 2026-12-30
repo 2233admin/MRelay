@@ -33,14 +33,16 @@ def _spline(points, n, closed=False):
 class Surface:
     """Distance from the centre of the head in every direction, smooth through the given points."""
 
+    # PROTECTED-FITTING-HOOK: BEGIN head_surface_init
     def __init__(self, points, ease=0.008):
+        from ..fitting.surface_opt import solve_rbf_weights
+
         p = np.array(points, float) - CENTRE
         p = np.vstack([p, p[p[:, 0] > 1e-6] * [-1, 1, 1]])
-        far = np.linalg.norm(p, axis=1)
-        self.at = p / far[:, None]
-        line = np.c_[np.ones(len(p)), self.at]
-        k = self._reach(self.at) - ease * np.eye(len(p))
-        self.w = np.linalg.solve(np.block([[k, line], [line.T, np.zeros((4, 4))]]), np.r_[far, np.zeros(4)])
+        far = np.maximum(np.linalg.norm(p, axis=1), 1e-12)
+        self.at, self.w, self.cond = solve_rbf_weights(p / far[:, None], far, ease=ease)
+
+    # PROTECTED-FITTING-HOOK: END head_surface_init
 
     def _reach(self, q):
         return np.sqrt(((q[:, None] - self.at[None]) ** 2).sum(2) + 0.004)
@@ -227,34 +229,22 @@ def build(n):
     return p, faces, parts
 
 
+# PROTECTED-FITTING-HOOK: BEGIN head_relax_sphere
 def _relax(p, faces, held, surface, turns=60):
-    """Even out the net without leaving the surface."""
-    on = np.array(sorted(set(range(len(p))) - held))
-    middle = np.abs(p[:, 0]) < 1e-4
-    pairs = np.unique(np.sort(np.vstack([faces[:, [i, (i + 1) % 4]] for i in range(4)]), axis=1), axis=0)
-    count = np.bincount(pairs.ravel(), minlength=len(p)).astype(float)
-    p[on] = surface(p[on])
-    for _ in range(turns):
-        total = np.zeros_like(p)
-        np.add.at(total, pairs[:, 0], p[pairs[:, 1]])
-        np.add.at(total, pairs[:, 1], p[pairs[:, 0]])
-        mean = total / count[:, None]
-        q = p.copy()
-        q[on] = surface(p[on] + 0.5 * (mean - p)[on])
-        q[middle, 0] = 0
-        q[middle] = np.where(np.isin(np.flatnonzero(middle), on)[:, None], surface(q[middle]), p[middle])
-        p = q
-    return p
+    """Even out the net without leaving the surface using edge-length-weighted tangential relaxation."""
+    from ..fitting.surface_opt import relax_mesh_weighted
+
+    return relax_mesh_weighted(p, faces, held, surface, turns=turns)
 
 
 def _sphere(points, size):
-    """Centre of a ball of this size that passes through the points, bulging to the front."""
-    at = points.mean(0) + np.array([0, size, 0])
-    for _ in range(40):
-        d = at - points
-        far = np.linalg.norm(d, axis=1, keepdims=True)
-        at = at - (d / far * (far - size)).mean(0)
-    return at
+    """Centre of a ball of this size that passes through the points, bulging to the front (Gauss-Newton)."""
+    from ..fitting.surface_opt import fit_sphere_gn
+
+    return fit_sphere_gn(points, size)
+
+
+# PROTECTED-FITTING-HOOK: END head_relax_sphere
 
 
 def _disc(ball, size, middle, wide, tall, rings, n=24, lift=0.0):

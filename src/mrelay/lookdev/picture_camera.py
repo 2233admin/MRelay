@@ -32,29 +32,22 @@ def _view(p):
     return eye, np.stack([right, down, ahead], 1)
 
 
-def _fit(off, start, rounds=60):
-    """Least squares by Levenberg and Marquardt."""
-    p, damp = np.array(start, float), 1e-2
-    e = off(p)
-    for _ in range(rounds):
-        slope = np.stack([(off(p + d) - e) / 1e-5 for d in np.eye(len(p)) * 1e-5], 1)
-        square, pull = slope.T @ slope, slope.T @ e
-        better = False
-        for _ in range(8):
-            try:
-                step = np.linalg.solve(square + damp * np.diag(np.diag(square) + 1e-9), -pull)
-            except np.linalg.LinAlgError:
-                damp *= 4
-                continue
-            tried = off(p + np.clip(step, -0.5, 0.5))
-            if np.isfinite(tried).all() and tried @ tried < e @ e:
-                gain = 1 - (tried @ tried) / max(e @ e, 1e-30)
-                p, e, damp, better = p + np.clip(step, -0.5, 0.5), tried, max(damp / 3, 1e-9), True
-                break
-            damp *= 4
-        if not better or gain < 1e-9:
-            break
-    return p, float(e @ e)
+# PROTECTED-FITTING-HOOK: BEGIN picture_camera_fit
+def _fit(off, start, rounds=60, *, robust_delta=None, robust_slice=None, group_size=1):
+    """Least squares / robust Huber-IRLS by central-difference Levenberg-Marquardt."""
+    from ..fitting.robust_lm import levenberg_marquardt
+
+    return levenberg_marquardt(
+        off,
+        start,
+        rounds=rounds,
+        robust_delta=robust_delta,
+        robust_slice=robust_slice,
+        group_size=group_size,
+    )
+
+
+# PROTECTED-FITTING-HOOK: END picture_camera_fit
 
 
 def _box(p):
@@ -112,14 +105,33 @@ def solve(shape, points, width, height, across=None, center=None):
         middle = [] if center is None else flat(center, p)[0] * 200
         return np.concatenate([rim * 200, level, middle, held])
 
-    best = None
-    for around in np.linspace(-np.pi, np.pi, 12, endpoint=False):
-        for up in (0.35, 0.8, 1.2):
-            start = [np.log(3.0), around, up, 0.0, np.log(1.2), 0.0, 0.0]
-            fit = _fit(off, [*start, 0.3, -1.2] if shape == "box" else start, 25)
-            if best is None or fit[1] < best[1]:
-                best = fit
-    p, _ = _fit(off, best[0], 200)
+    # PROTECTED-FITTING-HOOK: BEGIN picture_camera_multistart
+    from ..fitting.robust_lm import multistart_lm
+
+    starts = [
+        [*([np.log(3.0), around, up, 0.0, np.log(1.2), 0.0, 0.0]), *([0.3, -1.2] if shape == "box" else [])]
+        for around in np.linspace(-np.pi, np.pi, 12, endpoint=False)
+        for up in (0.35, 0.8, 1.2)
+    ]
+    if shape == "box":
+        data_len = 2 * int(known.sum())
+        r_delta, r_slice, g_size = 3.0, slice(0, data_len), 2
+    else:
+        data_len = len(points)
+        r_delta, r_slice, g_size = 3.0, slice(0, data_len), 1
+    p, _ = multistart_lm(
+        off,
+        starts,
+        coarse_rounds=8,
+        refine_top=3,
+        refine_rounds=25,
+        polish_rounds=80,
+        robust_delta=r_delta,
+        robust_slice=r_slice,
+        group_size=g_size,
+        redescending_polish=True,
+    )
+    # PROTECTED-FITTING-HOOK: END picture_camera_multistart
     eye, turn = _view(p)
     lens = float(np.exp(p[4]))
     if shape == "box":

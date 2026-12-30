@@ -1,0 +1,21 @@
+{
+  "maintainer_policy": "Human-reviewed seal only. Automated agents must not modify or reseal.",
+  "schema_version": 1,
+  "sealed_files": {
+    "src/mrelay/fitting/__init__.py": "0f736c17261d352bb24655a5e5a6e3e8b3a18dcf632753ecfaa9a492f708071c",
+    "src/mrelay/fitting/robust_lm.py": "3ed531d734a58ebdc5d560dd57e0dcbc11932c33d454ae11c0059c9eb82bf33b",
+    "src/mrelay/fitting/surface_opt.py": "cd5a9fe236de3688957cbf36e861e6f325245e30bed66ccac852eeaa5c5579b0",
+    "src/mrelay/fitting/topology.py": "b191f728f4605600ba0ef558d511485f62a2b6b2e9229a6c66bd33ac76c22c20",
+    "src/mrelay/fitting/turnaround.py": "427830096369b627c05982cfae42196373fd396691af86772d84e74984ee913a",
+    "tests/unit/test_fitting_guard.py": "a2bd43d06978550d75e9a7e4b1534b764d635776f60e903be07020dd9ff4da2f"
+  },
+  "sealed_hooks": {
+    "src/mrelay/character/head.py::head_relax_sphere": "2056720a013451949f2946f86c3901a62ffefb4669c86ef5011a9528680877f7",
+    "src/mrelay/character/head.py::head_surface_init": "e882c554725d81905628ba15f240f08c7a93a5b8858f455ee06702127585e5b2",
+    "src/mrelay/character/plate.py::plate_drape": "986eba8c3e663ab3a16b9c76787e1b7b8f449019d1536527b28843c8fdcba622",
+    "src/mrelay/character/trace.py::trace_astar_path": "e55afc099e2aebe520639af0fc8194142021cd219ddf8c2fafa1b4dbc4f99e82",
+    "src/mrelay/character/trace.py::trace_snap": "891355d715d41016402da1e5a17b92fdc8bfac6e50a8f6d6e10759218b4d2348",
+    "src/mrelay/lookdev/picture_camera.py::picture_camera_fit": "4322ad967a4522569577be11562401d3cf02606ddcafb770c2c1d54b4e23a511",
+    "src/mrelay/lookdev/picture_camera.py::picture_camera_multistart": "f620a8ce6d73faccb66e95b82a637abdd5846f3252a1a15f71358e23322a695f"
+  }
+}
