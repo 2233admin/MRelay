@@ -117,6 +117,16 @@ def test_dry_feet_leave_nothing_and_remove_cleans_up():
     assert not [m for m in bpy.data.materials if m.name.startswith("湿脚印")]
 
 
+def test_a_sole_of_two_triangles_prints_as_a_whole():
+    bpy.ops.mesh.primitive_cube_add(size=0.06, location=(0, 0, 0.03))
+    bpy.context.object.name = "脚"
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    for frame in (1, 5000):  # nothing moves: it is there from the start and does not dry
+        co, film = _film(frame)
+        inside = (np.abs(co[:, :2]) < 0.025).all(axis=1)
+        assert inside.sum() > 500 and film[inside].min() > 0.5
+
+
 def _patch(**how):
     at = bpy.data.objects.new("雪在这", None)
     bpy.context.scene.collection.objects.link(at)

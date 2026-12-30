@@ -20,6 +20,7 @@ from . import real_size, snow_field, stocking, thick, toon_nodes, toon_ops
 MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 1
 FILM = "mrelay_print"  # how much water stands there now; 1 is a full print
 TAKES = 0.15  # seconds until the ground has most of what it can get
+LONG_AGO = -1e5  # frames
 HOLDS = 2.5  # a soaked sole has water for so many full prints
 
 
@@ -99,7 +100,7 @@ class Ground:
         if not len(near):
             return gone
         some = tris[near]
-        # Only the cells about the corners that are near are looked at.
+        # Only the cells about the corners that are near are looked at, and those inside large triangles.
         at = np.rint((points[np.unique(some)][:, :2] - self.low) / self.cell).astype(int)
         seen = np.zeros_like(self.free)
         wide = 2
@@ -108,6 +109,12 @@ class Ground:
                 x, y = at[:, 0] + dx, at[:, 1] + dy
                 ok = (x >= 0) & (y >= 0) & (x < self.count[0]) & (y < self.count[1])
                 seen[y[ok], x[ok]] = True
+        flat = (points[some][:, :, :2] - self.low) / self.cell
+        a = np.maximum(np.floor(flat.min(axis=1)).astype(int), 0)
+        b = np.minimum(np.ceil(flat.max(axis=1)).astype(int), self.count - 1)
+        for (x0, y0), (x1, y1) in zip(a, b, strict=True):
+            if max(x1 - x0, y1 - y0) > 2 * wide:
+                seen[y0 : y1 + 1, x0 : x1 + 1] = True
         tree = snow_field._tree(points, some)
         up, below = Vector((0, 0, 1)), self.level - 1e3 * soft
         cells, corners, press = [], [], []
@@ -271,8 +278,9 @@ def _run(ctx, v):
     mesh = bpy.data.meshes.new("湿脚印")
     mesh.from_pydata(places.tolist(), [], faces.reshape(-1, 4).tolist())
     mesh.shade_smooth()
-    begins = -1e9 if still else first[rows, cols]
-    till = -1e9 if still else last[rows, cols]
+    # Long ago, but nothing against the time that a print takes which does not dry.
+    begins = LONG_AGO if still else first[rows, cols]
+    till = LONG_AGO + 1 if still else last[rows, cols]
     for name, value in (("most", film[rows, cols]), ("from", begins), ("till", till)):
         data = mesh.attributes.new(name, "FLOAT", "POINT").data
         data.foreach_set("value", np.broadcast_to(value, len(used)).astype(np.float32))
