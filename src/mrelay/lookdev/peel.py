@@ -429,7 +429,10 @@ class Job:
         metres = 0.001 / mm
         thick = min(THICK * float(np.median(self.net.long)) * metres, 0.007)
         shape = _raw(lies[mine] * metres), _raw(faces, np.uint32), _raw(self.ways.s * metres)
-        self.cloth = rust_host.load().Cloth(*shape, snug=0.9, thick=thick, grip=grip[0], stick=grip[1])
+        bridge = rust_host.load()
+        if not hasattr(bridge, "Cloth"):
+            raise ValueError(f"{rust_host.folder().name} 的 Rust 组件里没有布料，这个平台用不了")
+        self.cloth = bridge.Cloth(*shape, snug=0.9, thick=thick, grip=grip[0], stick=grip[1])
 
 
 def _split(sock, lies, near):

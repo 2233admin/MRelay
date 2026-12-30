@@ -26,16 +26,32 @@ from ..core.ops import REGISTRY, Operation, Param, Result
 from . import coat, melt, real_size, snow_field, stocking, thick, toon_nodes, toon_ops
 from . import stuff as goo
 
-MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 3
+MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 4
 WATER = "水"
 FLOORS = ("光滑", "吸水")
 FILM = "mrelay_print"  # how much water stands there now; 1 is a full print
 TAKES = 0.15  # seconds until the ground has most of what it can get
 LONG_AGO = -1e5  # frames
 TIMES = 4  # a place can be trodden wet so often; each time is kept by itself
-ENDS = ("", *(str(k) for k in range(1, TIMES)))
+LAYERS = 8  # so many prints can lie in one another, the drops being one of them
+ENDS = ("", *(str(k) for k in range(1, LAYERS)))
 PAUSE = 3  # frames without contact, after which it counts as another time
 HOLDS = 2.5  # a soaked sole has water for so many full prints
+
+
+def _pieces(ties, count):
+    """A number for each piece of what is tied together; ties: rows of what hangs on each other."""
+    mark = np.arange(count)
+    while len(ties):
+        least = mark[ties].min(axis=1)
+        new = mark.copy()
+        for k in range(ties.shape[1]):
+            np.minimum.at(new, ties[:, k], least)
+        new = new[new]
+        if np.array_equal(new, mark):
+            break
+        mark = new
+    return mark
 
 
 class Sole:
@@ -86,17 +102,7 @@ class Sole:
     def feet(self, points, tris):
         """Which foot each point is on: a number for each piece that hangs together."""
         if self.foot is None:
-            mark = np.arange(len(points))
-            while True:
-                least = mark[tris].min(axis=1)
-                new = mark.copy()
-                for k in range(3):
-                    np.minimum.at(new, tris[:, k], least)
-                new = new[new]
-                if np.array_equal(new, mark):
-                    break
-                mark = new
-            self.foot = mark
+            self.foot = _pieces(tris, len(points))
         return self.foot
 
     def water(self, frame):
@@ -180,6 +186,73 @@ class Ground:
         for k in range(3):
             gone += np.bincount(corners[:, k], flow * self.cell**2 / 3, len(points))
         return gone
+
+    def prints(self, near):
+        """[(film, first, last)]: the prints, those less than near cells apart each in a layer of its own.
+
+        What the water does afterwards goes on within a layer, so no print changes one that was there before.
+        """
+        ny, nx = self.free.shape
+        k, y, x = np.nonzero(self.film > 1e-5)
+        first, last, count = self.first[k, y, x], self.last[k, y, x], len(k)
+        ids = np.full(self.film.shape, -1)
+        ids[k, y, x] = np.arange(count)
+        ties = [np.empty((0, 2), int)]
+        used = np.unique(k).tolist()
+        for a in used:
+            for b in used:
+                for one, other in (
+                    (ids[a, 1:], ids[b, :-1]),
+                    (ids[a, :, 1:], ids[b, :, :-1]),
+                ):
+                    both = (one >= 0) & (other >= 0)
+                    one, other = one[both], other[both]
+                    # Side by side and trodden together: the same step.
+                    same = np.maximum(first[one], first[other]) <= np.minimum(last[one], last[other]) + PAUSE
+                    ties.append(np.stack([one[same], other[same]], axis=1))
+        mark = _pieces(np.concatenate(ties), count)
+        while True:
+            _, mark = np.unique(mark, return_inverse=True)
+            many = mark.max(initial=-1) + 1
+            begins, box = np.full(many, 1e9), np.full((4, many), 1e9)
+            np.minimum.at(begins, mark, first)
+            for side, value in zip(box, (y, x, -y, -x), strict=True):
+                np.minimum.at(side, mark, value)
+            top, left, bottom, right = box[0], box[1], -box[2], -box[3]
+
+            def close(n, top=top, left=left, bottom=bottom, right=right):
+                return (
+                    (top <= bottom[n] + near)
+                    & (bottom >= top[n] - near)
+                    & (left <= right[n] + near)
+                    & (right >= left[n] - near)
+                )
+
+            # The toes and the ball of a foot that come down together are one print too.
+            ties = [
+                (n, m)
+                for n in range(many)
+                for m in np.flatnonzero(close(n) & (np.abs(begins - begins[n]) <= PAUSE)).tolist()
+                if m > n
+            ]
+            if not ties:
+                break
+            mark = _pieces(np.array(ties), many)[mark]
+        layer = np.full(many, -1)
+        for n in np.argsort(begins, kind="stable").tolist():
+            taken = set(layer[close(n)].tolist())
+            layer[n] = next((c for c in range(LAYERS - 1) if c not in taken), LAYERS - 2)
+        out = []
+        for c in range(layer.max(initial=-1) + 1):
+            its = layer[mark] == c
+            film = np.zeros((ny, nx))
+            begin, till = np.full((ny, nx), 1e9), np.full((ny, nx), -1e9)
+            at = y[its], x[its]
+            np.maximum.at(film, at, self.film[k, y, x][its])
+            np.minimum.at(begin, at, first[its])
+            np.maximum.at(till, at, last[its])
+            out.append((film, begin, till))
+        return out
 
 
 def _noise(dice, shape, wide):
@@ -265,9 +338,9 @@ class Drops:
                 self.rows.append((frame + 1, x, y, min(0.7 * np.exp(self.dice.normal(0, 0.4)), 2.5)))
 
     def stamp(self, film, first, last, free, low, cell):
-        """Puts them into the film; cell is in the units of the scene."""
+        """Puts them into the film, a later one round what is there; cell is in the units of the scene."""
         ny, nx = film.shape
-        for frame, x, y, size in self.rows:
+        for frame, x, y, size in sorted(self.rows):
             size = max(size * self.mm / cell, 0.8)
             u, v = (x - low[0]) / cell, (y - low[1]) / cell
             wide = int(np.ceil(1.4 * size)) + 1
@@ -283,7 +356,7 @@ class Drops:
             fresh = (new > 0.01) & (film[here] < 0.02)
             first[here] = np.where(fresh, frame, first[here])
             last[here] = np.where(fresh, frame + 1, last[here])
-            film[here] = np.maximum(film[here], new)
+            film[here] = np.where(fresh, new, film[here])
 
 
 def group():
@@ -385,7 +458,9 @@ def _box(obj):
     shown = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     corners = np.array([shown.matrix_world @ Vector(c) for c in shown.bound_box])
     low, high = corners.min(axis=0), corners.max(axis=0)
-    high[2] = max(high[2], obj.get(snow_field.TOP, high[2]))  # as it was before anything trod it flat
+    if snow_field.TOP in obj:  # as it was before anything trod it flat, whatever the frame is now
+        low[2], high[2] = -np.inf, obj[snow_field.TOP]
+        return low, high
     return low - (0, 0, high[2] - low[2]), high
 
 
@@ -397,11 +472,10 @@ def _soles(things, mm, wet):
     return out
 
 
-def _spill(ground, time, drops, dice, floor, uneven, mm):
+def _spill(ground, layer, dice, floor, uneven, mm):
     """What becomes of the water: (how much, when it comes, when all of it is there), twice as fine."""
-    stands, first, last = ground.film[time], ground.first[time], ground.last[time]
+    stands, first, last = layer
     # A rim that the water creeps into gets wet with its nearest neighbour.
-    last = np.where(last > 1e8, -1e9, last)
     for _ in range(int(np.ceil(8 * mm / ground.cell))):
         for axis in (0, 1):
             for step in (-1, 1):
@@ -425,10 +499,7 @@ def _spill(ground, time, drops, dice, floor, uneven, mm):
             pores = np.clip(0.5 + 0.9 * uneven * _noise(dice, film.shape, 6 / cell), 0.02, 1.4)
             film = drink(np.minimum(film, 1.2), cell, pores)
     film = np.where(free, np.minimum(film, 1.0), 0.0)
-    film = np.where(first < 1e8, film, 0.0)
-    if drops:
-        drops.stamp(film, first, last, free, ground.low, ground.cell / 2)
-    return film, first, last
+    return np.where(first < 1e8, film, 0.0), first, last
 
 
 def _run(ctx, v):
@@ -485,12 +556,17 @@ def _run(ctx, v):
         raise ValueError("没有湿的地方踩到干地面：检查 ground，或者看看走上干地面的时候袜子湿了没有")
     # The same unevenness each time: it is the floor's.
     times = [
-        _spill(ground, k, None if k else drops, copy.deepcopy(dice), v["floor"], v["uneven"], mm)
-        for k in range(TIMES)
-        if not k or ground.film[k].max() > 0.01
+        _spill(ground, layer, copy.deepcopy(dice), v["floor"], v["uneven"], mm)
+        for layer in ground.prints(int(np.ceil(20 * mm / cell)))
     ]
     cell /= 2
-    wet = np.max([film for film, _, _ in times], axis=0) > 0.01
+    if drops.rows:
+        free = np.repeat(np.repeat(ground.free, 2, 0), 2, 1)
+        fell = np.zeros(free.shape), np.full(free.shape, 1e9), np.full(free.shape, -1e9)
+        drops.stamp(*fell, free, ground.low, cell)
+        times.append(fell)
+    most = np.max([film for film, _, _ in times], axis=0)
+    wet = most > 0.01
     y, x = np.nonzero(wet[:-1, :-1] | wet[1:, :-1] | wet[:-1, 1:] | wet[1:, 1:])
     nx = wet.shape[1]
     faces = np.stack([y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x], axis=1)
@@ -530,9 +606,9 @@ def _run(ctx, v):
         if item.name in given:
             getattr(thick_mod.properties.inputs, item.identifier).value = given[item.name]
     ctx.view_layer.update()
-    area = float((film > 0.1).sum()) * (v["fine"] / 2) ** 2 / 100
-    said = f"湿脚印一共 {area:.0f} 平方厘米，最湿 {film.max():.2f}{real_size.note(ctx, things)}"
-    return Result(True, said, {"object": made.name, "wettest": float(film.max())})
+    area = float((most > 0.1).sum()) * (v["fine"] / 2) ** 2 / 100
+    said = f"湿脚印一共 {area:.0f} 平方厘米，最湿 {most.max():.2f}{real_size.note(ctx, things)}"
+    return Result(True, said, {"object": made.name, "wettest": float(most.max())})
 
 
 REGISTRY.add(

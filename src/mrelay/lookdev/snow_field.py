@@ -593,6 +593,10 @@ def _run(ctx, v):
         )
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
+    if v["stick"] and v["stuff"] != SNOW:
+        for obj in things:
+            if obj.name in touched and len(touched[obj.name][0]) != len(obj.data.vertices):
+                raise ValueError(f"{obj.name} 的修改器会改点数，没法沾上：先应用修改器，或者把 stick 设成 0")
     _clear([o.name for o in things], place)  # only now: had it failed, the old ones would still be there
     # Shown lower by that much, the snow there is thin to begin with.
     field.after = np.minimum(field.after + drop, deep)
@@ -666,16 +670,13 @@ def _run(ctx, v):
         given = {"每秒几帧": fps, "多高": room, "毫米": mm, "雪花": flake}
         made.append(_new(ctx, "飘雪", spots, [], given, fall_group(), [], mark))
         _put(made[-1].data, "luck", [[dice.random() for _ in range(3)] for _ in spots], "FLOAT_VECTOR")
-    wetted, bare = 0, []
+    wetted = 0
     if v["stick"] and v["stuff"] != SNOW:
         for obj in things:
             if obj.name in touched:
                 coats = coat.put_on(
                     ctx, obj, *touched[obj.name], v["stuff"], v["stick"], deep, v["at"] or "all", mm
                 )
-                if coats is None:
-                    bare.append(obj.name)
-                    continue
                 for one in coats:
                     one[MARK] = mark
                 made += coats
@@ -694,12 +695,10 @@ def _run(ctx, v):
                         mm,
                         v["melt"],
                         still,
-                        place or "all",
+                        melt.WHOLE if place is None else place,
                     )
     ctx.view_layer.update()
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
-    if bare:
-        water += f"，{'、'.join(bare)} 的修改器会改点数，没法沾上（先应用修改器）"
     said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
     if v["patch"]:
         for obj in made:

@@ -360,3 +360,49 @@ def test_the_low_rim_of_a_patch_is_not_deep():
     field.lower(drop)
     deep = field.under(np.array([[0.0, 0.05, 0.01], [0.05, 0.05, 0.01], [0.3, 0.05, 0.01]]))
     assert deep[0] < 0 and abs(deep[1] - 0.03) < 1e-9 and np.isnan(deep[2])
+
+
+@pytest.mark.parametrize("shift", (0.0, 0.02, 0.064))
+def test_a_later_step_over_part_of_a_print_leaves_the_first_alone(shift):
+    """On itself, over half of it, and right beside it: with all that the water does afterwards."""
+    tris = np.array([[0, 1, 2], [0, 2, 3]])
+    corners = np.array([[0.03, 0.03, 0], [0.09, 0.03, 0], [0.09, 0.09, 0], [0.03, 0.09, 0]])
+    seen = []
+    for steps in (((5, 0.0),), ((5, 0.0), (40, shift))):
+        ground = prints.Ground([0.0, 0.0], [0.2, 0.12], 0.002, 0.0)
+        for begin, x in steps:
+            for frame in range(begin, begin + 10):
+                has = np.full(4, 0.5 if begin == 5 else 1.0)
+                ground.tread(corners + np.array([x, 0, 0]), tris, has, 0.002, 0.3, frame)
+        layers = ground.prints(10)
+        assert len(layers) == len(steps)
+        dice = [np.random.default_rng(3) for _ in layers]
+        out = [prints._spill(ground, a, d, "光滑", 1.0, 0.001) for a, d in zip(layers, dice, strict=True)]
+        shown = np.zeros_like(out[0][0])
+        for film, first, last in out:
+            x = np.clip((20 - first) / np.maximum(last - first, 1e-3), 0, 1)
+            shown = np.maximum(shown, film * x * x * (3 - 2 * x))
+        seen.append(shown)
+    assert seen[0].max() > 0.3 and np.array_equal(*seen)
+
+
+def test_a_rolling_foot_is_one_print_and_a_far_one_shares_its_layer():
+    ground = prints.Ground([0.0, 0.0], [0.5, 0.1], 0.002, 0.0)
+    ground.film[0, 10:30, 10:80] = 0.7
+    ground.first[0, 10:30, 10:80] = 5 + np.arange(70) // 6  # from the heel to the toes
+    ground.last[0, 10:30, 10:80] = 12 + np.arange(70) // 6
+    ground.film[0, 10:30, 150:200], ground.first[0, 10:30, 150:200] = 0.6, 50
+    ground.last[0, 10:30, 150:200] = 60
+    layers = ground.prints(10)
+    assert len(layers) == 1 and (layers[0][0] > 0).sum() == 20 * 120
+
+
+def test_a_patch_without_a_place_keeps_its_water_too():
+    sock = _leg_in_two_patches()
+    how = {"objects": "脚", "patch": True, "wide": 200.0, "long": 200.0, "crumbs": 0.0, "fine": 8.0}
+    how |= {"high": 30.0, "melt": 0.5}
+    _run("lookdev.snow_field", **how)
+    one = _damp(sock, 17)
+    assert one.max() > 0.5
+    _run("lookdev.snow_field", at="乙", **how)
+    assert set(melt.held(sock)) == {"", "乙"} and np.allclose(_damp(sock, 17), one, atol=1e-4)

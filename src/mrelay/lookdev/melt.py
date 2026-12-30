@@ -16,6 +16,7 @@ import numpy as np
 from . import stocking, toon_nodes, weave, wet
 
 THAW, SEEP, LAYER, VERSION = "MRelay 雪化", "MRelay 雪水", "MRelay 湿布", 3
+WHOLE = "\n"  # the snow that is no patch; nothing in the scene has such a name
 SLOTS, MOST = "mrelay_damp", 8  # each patch wets a stocking by itself, so many at most
 ENDS = ("", *(str(k) for k in range(1, MOST)))
 DAMP, MARK = "mrelay_damp", "mrelay_damp_layer"
@@ -36,13 +37,13 @@ def held(sock):
     """What wetted a stocking: {which patch: the suffix of its attributes}."""
     if sock.get(SLOTS):
         return json.loads(sock[SLOTS])
-    return {"all": ""} if sock.data.attributes.get("damp_most") else {}
+    return {WHOLE: ""} if sock.data.attributes.get("damp_most") else {}
 
 
 def full(place, names):
     """Whether these stockings have no room left for the water of one more patch."""
     socks = [o for o in bpy.data.objects if o.get(stocking.MARK) in names]
-    return any(place not in (has := held(o)) and "all" not in has and len(has) >= MOST for o in socks)
+    return any(place not in (has := held(o)) and WHOLE not in has and len(has) >= MOST for o in socks)
 
 
 def _socket(mod, name, value):
@@ -155,7 +156,7 @@ def dry(names, place=None):
     for obj in [
         o for o in bpy.data.objects if stocking.MARK in o and (not names or o[stocking.MARK] in names)
     ]:
-        rest = {k: end for k, end in held(obj).items() if place is not None and k not in (place, "all")}
+        rest = {k: end for k, end in held(obj).items() if place is not None and k not in (place, WHOLE)}
         for end in set(ENDS) - set(rest.values()):
             for name in ("damp_from", "damp_till", "damp_most"):
                 if (old := obj.data.attributes.get(name + end)) is not None:
@@ -224,7 +225,7 @@ def spread(give, first, last, ends, size, room, heights, fps):
     return begins, np.maximum(till, begins + 1), top
 
 
-def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds, place="all"):
+def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds, place=WHOLE):
     """Wets the stockings on obj with what thaws there.
 
     lumps: rows of (three corners, their weights, radius, begins, ends). touched: when each corner of obj was

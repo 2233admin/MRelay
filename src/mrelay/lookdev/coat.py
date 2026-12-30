@@ -89,10 +89,8 @@ def put_on(ctx, obj, when, deep, kind, stick, high, key, mm):
     """Coats obj, or what it wore, where it has been in the stuff. Gives the new objects.
 
     when: the frame each corner first got in, nan for never; deep: how deep; high: how deep the pool is.
-    stick: how much of it stays. None if the modifiers of obj change its net.
+    stick: how much of it stays. The modifiers of obj must not change its net.
     """
-    if len(when) != len(obj.data.vertices):
-        return None  # its modifiers change the net: there is nothing to tie a coat to
     much = np.where(np.isnan(when), 0.0, np.clip(stick * deep / high, 0, 1.2))
     since = np.nan_to_num(when, nan=1e9)
     bare, made = np.ones(len(much), bool), []

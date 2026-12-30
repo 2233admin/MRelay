@@ -239,8 +239,10 @@ def test_how_much_sticks_is_a_dial_and_changing_nets_are_told():
         size[stick] = len(_shape(bpy.data.objects[coat], 40))
     assert size[1.5] > size[0.3]
     foot.modifiers.new("细", "SUBSURF")
-    out = _run("lookdev.snow_field", stick=1.0, **how)
-    assert "修改器" in out.message and not any(n.startswith("沾上的") for n in out.outputs["objects"])
+    there = {o.name for o in bpy.data.objects}
+    out = _run("lookdev.snow_field", ok=False, stick=1.0, **how)
+    assert "修改器" in out.message and {o.name for o in bpy.data.objects} == there  # the old coat too
+    _run("lookdev.snow_field", stick=0.0, **how)
 
 
 def test_two_patches_both_keep_their_prints_off():
@@ -275,3 +277,25 @@ def test_the_water_goes_away_with_the_stocking():
     assert sole.water(30).min() > 0.9
     sole.off = 25
     assert sole.water(24).min() > 0.9 and sole.water(30).max() == 0
+
+
+def test_a_bridge_without_cloth_is_told(monkeypatch):
+    _sock()
+    monkeypatch.setattr(peel.rust_host, "load", lambda: object())
+    out = _run("lookdev.stocking_ball", ok=False, objects="腿", size=24.0, seconds=1.0)
+    assert "没有布料" in out.message
+
+
+def test_a_pool_is_as_high_as_it_was_poured_whenever_one_asks():
+    _steps()
+    how = {"objects": "脚", "stuff": "酸奶", "patch": True, "wide": 140.0, "long": 140.0}
+    made = _run("lookdev.snow_field", high=8.0, fine=3.0, **how).outputs["objects"]
+    pool = next(bpy.data.objects[n] for n in made if snow_field.TOP in bpy.data.objects[n])
+    boxes = []
+    for frame in (1, 60):
+        bpy.context.scene.frame_set(frame)
+        boxes.append(prints._box(pool))
+    tops = [_shape(pool, frame)[:, 2].max() for frame in (1, 60)]
+    assert max(tops) > pool[snow_field.TOP]  # what was pushed up stands higher than it was poured
+    assert boxes[0][1][2] == boxes[1][1][2] == pool[snow_field.TOP] and np.isinf(boxes[0][0][2])
+    assert np.allclose([b[0][:2] for b in boxes], boxes[0][0][:2])
