@@ -266,7 +266,7 @@ def _solve(ctx, v):
 
 def _move(ctx, v):
     plan, folder = _read(v), _folder(v["name"])
-    if Path(bpy.data.filepath).parent == folder:
+    if Path(bpy.data.filepath).parent == folder or (folder / "solved.blend").is_file():
         raise ValueError("name 换一个新名字，停稳的那一级要留着")
     if _now(folder) == "running":
         raise ValueError(f"{v['name']} 还在解算")
@@ -277,8 +277,10 @@ def _move(ctx, v):
         procenv.resolve(prefs.process_policy(), python)
     except procenv.ProcessDenied:
         raise ValueError(f"先在 MRelay 偏好设置的外部程序里登记 {python}") from None
-    body = bpy.data.objects.get(v["body"]) if v["body"] else ctx.scene.get(dress.BODY)
-    body = body or bpy.data.objects.get(dress.FIGURE)
+    if v["body"]:
+        body = bpy.data.objects.get(v["body"])
+    else:
+        body = ctx.scene.get(dress.BODY) or bpy.data.objects.get(dress.FIGURE)
     if body is None or body.type != "MESH":
         raise ValueError(f"没有网格 {v['body'] or '身体'}")
     folder.mkdir(parents=True, exist_ok=True)
@@ -304,10 +306,12 @@ def _moved(ctx, v):
     plan, folder = _read(v), _folder(v["name"])
     if _now(folder) != "done" or not (folder / "moved.npz").is_file():
         raise ValueError(f"{v['name']} 还没算完，先看 tailor.status")
-    found = move.show(ctx, plan, folder, v["start"])
-    good = not found["through"] and found["stretch"] < 1.1
+    found = move.show(ctx, plan, folder, v["start"] if v["start"] >= 0 else None)
+    good = not found["through"] and found["stretch"] < 1.1 and not found["torn"]
     said = f"{found['frames']} 帧；最多一帧有 {found['through']} 个点在身体里，"
     said += f"布最多比开始时长 {found['stretch']:.2f} 倍"
+    if found["torn"]:
+        said += f"；第 {found['torn_frame'] + 1} 帧有 {found['torn']} 个面被扯住"
     return Result(good, said, found)
 
 
@@ -617,7 +621,7 @@ REGISTRY.add(
         params=(
             _NAME,
             _PATTERN,
-            Param("start", "int", "从第几帧放", default=1),
+            Param("start", "int", "从第几帧放，-1 是解算时的那一帧", default=-1, min=-1),
         ),
         run=_moved,
         undo=False,

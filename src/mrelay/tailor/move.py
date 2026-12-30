@@ -27,6 +27,7 @@ HOW = {
 }
 NEAR = 0.3  # of the body, only what is this near the cloth can touch it, at any time
 CACHE = "mrelay_move"
+TORN = 1.5  # a triangle pulled this far beyond how it started hangs on something
 WEIGH = 0.2  # kg to the square metre of a cloth of density 1, a shirt cotton
 
 
@@ -70,13 +71,15 @@ def pack(ctx, pattern, body, start, end, keep, folder, how):
         if wide > 0.02:
             scene.frame_set(before)
             raise ValueError(f"缝还开着 {wide * 1000:.0f} 毫米：时间轴先停在衣服停稳的那一帧")
-    for frame in range(start, end + 1):
-        scene.frame_set(frame)
-        at, skin_tri = _shown(body)
-        if frames and len(at) != len(frames[0]):
-            raise ValueError(f"{body.name} 的点数在动画里变了，关掉会改点数的修改器")
-        frames.append(at)
-    scene.frame_set(before)
+    try:
+        for frame in range(start, end + 1):
+            scene.frame_set(frame)
+            at, skin_tri = _shown(body)
+            if frames and len(at) != len(frames[0]):
+                raise ValueError(f"{body.name} 的点数在动画里变了，关掉会改点数的修改器")
+            frames.append(at)
+    finally:
+        scene.frame_set(before)
     frames = np.array(frames)
     low, high = cloth.points.min(0) - NEAR, cloth.points.max(0) + NEAR
     close = ((frames[0] > low) & (frames[0] < high)).all(1)
@@ -127,16 +130,17 @@ def pack(ctx, pattern, body, start, end, keep, folder, how):
         stretch=np.clip(density * young, 500, 5e3)[cloth.of],
         hinges=hinge, bend=limp,
         keep=np.where(ironed | still, 1.0, keep),
-        skin=skin, skin_tri=skin_tri, turns=turns, places=places,
+        start=start, skin=skin, skin_tri=skin_tri, turns=turns, places=places,
         how=json.dumps({**HOW, "fps": scene.render.fps / scene.render.fps_base, **how}),
     )  # fmt: skip
     return {"points": len(cloth.points), "faces": len(cloth.tri), "skin": len(used), "crossing": len(under)}
 
 
 def show(ctx, pattern, folder, start):
-    """Play moved.npz on the pieces, from frame `start` on. Each gets a point cache of its own."""
+    """Play moved.npz on the pieces, from frame `start` on (None is where it was taken), each from a point
+    cache of its own."""
     job, moved = np.load(folder / "job.npz"), np.load(folder / "moved.npz")["points"]
-    scene = ctx.scene
+    scene, start = ctx.scene, int(job["start"]) if start is None else start
     pieces = list(pattern.outline)
     objects = {n: bpy.data.objects[n] for n in pieces if n in bpy.data.objects}
     if len(objects) < len(pieces):
@@ -175,7 +179,7 @@ def _inside(tree, point, by=0.0005):
 def judge(moved, job):
     """Points of the cloth inside the body, and how far threads are pulled, at the worst of the frames."""
     skin, tri, cut, poses = job["skin"], job["skin_tri"], job["tri"], job["poses"]
-    through, stretch = [], []
+    through, stretch, torn = [], [], []
 
     def pulled(now):
         sides = np.stack([now[cut[:, k]] - now[cut[:, 0]] for k in (1, 2)], axis=2)
@@ -185,10 +189,14 @@ def judge(moved, job):
     for now, body in zip(moved, skin, strict=True):
         tree = dress._tree(body, tri)
         through.append(sum(_inside(tree, p) for p in now))
-        stretch.append(np.percentile(pulled(now) / start, 99))
+        longer = pulled(now) / start
+        stretch.append(np.percentile(longer, 99))
+        torn.append(int((longer > TORN).sum()))
     return {
         "through": int(max(through)),
         "through_frame": int(np.argmax(through)),
         "through_mean": round(float(np.mean(through)), 1),
         "stretch": round(float(max(stretch)), 3),
+        "torn": max(torn),  # triangles, in the worst frame: a snag is small, and 99 % of the cloth hides it
+        "torn_frame": int(np.argmax(torn)),
     }

@@ -397,8 +397,12 @@ def test_cloth_goes_to_the_moving_body_and_comes_back(tmp_path):
 
     lifted = job["points"] + np.linspace(0, 0.05, 9)[:, None, None] * (0, -1, 0)
     np.savez(tmp_path / "moved.npz", points=lifted.astype("f4"))
-    told = move.show(bpy.context, plan, tmp_path, 1)
-    assert told["frames"] == 9 and told["stretch"] < 1.01 and scene.frame_end == 9
+    told = move.show(bpy.context, plan, tmp_path, None)
+    assert told["frames"] == 9 and not told["torn"] and told["stretch"] < 1.01 and scene.frame_end == 9
+    lifted[5, 0] += (0.3, 0, 0)  # one point that hung on something
+    np.savez(tmp_path / "moved.npz", points=lifted.astype("f4"))
+    caught = move.show(bpy.context, plan, tmp_path, 1)
+    assert caught["torn"] and caught["torn_frame"] == 5
     before = dress.world(bpy.data.objects["Sway A"])
     scene.frame_set(9)
     shown = bpy.data.objects["Sway A"].evaluated_get(bpy.context.evaluated_depsgraph_get())

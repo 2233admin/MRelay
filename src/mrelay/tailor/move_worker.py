@@ -24,6 +24,7 @@ sys.path.pop(0)
 FOLDER, DEVICE = Path(sys.argv[1]), sys.argv[2]
 REPORT = FOLDER / "report.json"
 REACH = 0.002  # the skin goes no further than this in a step
+FADE = 0.03  # cloth further from the skin than this is not carried along
 told = {"started": time.time(), "step": "open", "done": False, "error": ""}
 
 
@@ -165,27 +166,33 @@ def main():
         step: float,
         x: wp.array[wp.vec3],
         v: wp.array[wp.vec3],
+        gone: wp.array[wp.vec3],
     ):
-        """Cloth that lies on the skin goes with it before anything is solved: a thigh moves further in a step
-        than contact reaches. All layers go alike, less with distance, so none passes another."""
+        """Cloth close to the skin goes with it before anything is solved: a thigh moves further in a step
+        than contact reaches. All layers go alike, less with distance, so none passes another. The speed this
+        is worth is taken off for the solve and given back by `settle`: it pushes nothing, the view moves."""
         i = wp.tid()
+        gone[i] = wp.vec3(0.0)
         hit = wp.mesh_query_point_sign_normal(skin, x[i], none)
         if not hit.result:
             return
         off = x[i] - wp.mesh_eval_position(skin, hit.face, hit.u, hit.v)
         far = wp.length(off)
-        away = hit.sign * off / far if far > 1e-6 else wp.mesh_eval_face_normal(skin, hit.face)
         a = wp.mesh_get_index(skin, hit.face * 3)
         b = wp.mesh_get_index(skin, hit.face * 3 + 1)
         c = wp.mesh_get_index(skin, hit.face * 3 + 2)
-        go = wp.dot(by[a] * hit.u + by[b] * hit.v + by[c] * (1.0 - hit.u - hit.v), away)
-        go = wp.max(go, 0.0) * wp.clamp((none - far) / (none - full), 0.0, 1.0)
-        if hit.sign < 0.0:  # it slipped in: out again, a little at a time
+        go = by[a] * hit.u + by[b] * hit.v + by[c] * (1.0 - hit.u - hit.v)
+        gone[i] = go * wp.clamp((none - far) / (none - full), 0.0, 1.0)
+        if hit.sign < 0.0 and far < full:  # it slipped in: out again, a little at a time
+            away = hit.sign * off / far if far > 1e-6 else wp.mesh_eval_face_normal(skin, hit.face)
             x[i] = x[i] + away * wp.min(far + 0.0005, 0.0005)
-        if go <= 0.0:
-            return
-        x[i] = x[i] + away * go
-        v[i] = v[i] + away * wp.max(go / step - wp.dot(v[i], away), 0.0)
+        x[i] = x[i] + gone[i]
+        v[i] = v[i] - gone[i] / step
+
+    @wp.kernel
+    def settle(gone: wp.array[wp.vec3], step: float, v: wp.array[wp.vec3]):
+        i = wp.tid()
+        v[i] = v[i] + gone[i] / step
 
     @wp.kernel
     def follow(by: wp.array[wp.vec3], first: int, now: wp.array[wp.vec3], x: wp.array[wp.vec3]):
@@ -203,7 +210,8 @@ def main():
     surface = wp.Mesh(points=at_skin, indices=wp.array(skin_tri.astype("i4").ravel(), dtype=int))
     by = wp.zeros(m, dtype=wp.vec3)
     full = how["margin"] + how["gap"]
-    none = full + 2.5 * fastest
+    none = max(FADE, full + 2.5 * fastest)
+    gone = wp.zeros(n, dtype=wp.vec3)
     pipeline = newton.CollisionPipeline(model)
     contacts = pipeline.contacts()
 
@@ -215,7 +223,7 @@ def main():
                 carry,
                 dim=n,
                 inputs=[surface.id, by, full, none, step],
-                outputs=[now.particle_q, now.particle_qd],
+                outputs=[now.particle_q, now.particle_qd, gone],
             )
             wp.launch(follow, dim=m, inputs=[by, n], outputs=[at_skin, now.particle_q])
             surface.refit()
@@ -223,6 +231,7 @@ def main():
             wp.launch(ride, dim=n, inputs=given, outputs=[now.particle_f])
             wp.copy(control.particle_target_q, now.particle_q)  # or the solver puts the body back
             solver.step(now, then, control, contacts, step)
+            wp.launch(settle, dim=n, inputs=[gone, step], outputs=[then.particle_qd])
             wp.launch(tick, dim=1, inputs=[clock])
 
     graph = None
@@ -242,7 +251,7 @@ def main():
         solver.rebuild_bvh(one)
         for _ in range(per // 2):
             wp.capture_launch(graph) if graph else pair()
-        got = one.particle_q.numpy()[:n]
+        got = one.particle_q.numpy()[:n].copy()  # on the CPU it is a view
         if not np.isfinite(got).all():
             raise RuntimeError(f"第 {frame} 帧布飞了：substeps 加大，或者动作放慢")
         if frame >= wait - 1:
