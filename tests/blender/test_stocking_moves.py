@@ -206,3 +206,48 @@ def test_a_ball_held_off_the_leg_leaves_a_film_between():
     # Above and below it the cloth hangs free, away from the leg and from the ball.
     free = (np.hypot(now[:, 0], now[:, 1]) > 0.041) & (away > 0.016)
     assert free.sum() > 10
+
+
+def test_what_fails_leaves_everything_as_it_was():
+    _steps()
+    how = {"objects": "脚", "stuff": "酸奶", "patch": True, "high": 8.0, "fine": 3.0}
+    made = _run("lookdev.snow_field", wide=140.0, long=140.0, **how).outputs["objects"]
+    _run("lookdev.snow_field", ok=False, **how)  # no size given
+    assert all(name in bpy.data.objects for name in made)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, drips=0.0)
+    prints_ = [o.name for o in bpy.data.objects if prints.MARK in o]
+    _run("lookdev.wet_prints", ok=False, objects="脚", wet=0.0)
+    _run("lookdev.wet_prints", ok=False, objects="脚", wet=1.0, fine=0.05)
+    assert prints_ and all(name in bpy.data.objects for name in prints_)
+
+
+def test_how_much_sticks_is_a_dial_and_changing_nets_are_told():
+    size = {}
+    how = {
+        "objects": "脚",
+        "stuff": "酸奶",
+        "patch": True,
+        "wide": 140.0,
+        "long": 140.0,
+        "high": 8.0,
+        "fine": 3.0,
+    }
+    foot = _steps()
+    for stick in (0.3, 1.5):
+        made = _run("lookdev.snow_field", stick=stick, **how).outputs["objects"]
+        coat = next(n for n in made if n.startswith("沾上的"))
+        size[stick] = len(_shape(bpy.data.objects[coat], 40))
+    assert size[1.5] > size[0.3]
+    foot.modifiers.new("细", "SUBSURF")
+    out = _run("lookdev.snow_field", stick=1.0, **how)
+    assert "修改器" in out.message and not any(n.startswith("沾上的") for n in out.outputs["objects"])
+
+
+def test_two_patches_both_keep_their_prints_off():
+    ground = prints.Ground([0.0, 0.0], [0.1, 0.1], 0.01, 0.0)
+    from mathutils.bvhtree import BVHTree
+
+    for x in (0.0, 0.06):
+        corners = [(x, 0, 0.01), (x + 0.03, 0, 0.01), (x + 0.03, 0.1, 0.01), (x, 0.1, 0.01)]
+        ground.cover(BVHTree.FromPolygons(corners, [(0, 1, 2, 3)]))
+    assert not ground.free[5, 1] and not ground.free[5, 8] and ground.free[5, 4]

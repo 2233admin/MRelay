@@ -24,6 +24,7 @@ MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
 BITS, FALL = "MRelay 雪块", "MRelay 飘雪"
 SNOW = "雪"
 PLACE = "mrelay_patch_at"  # several patches can lie about, each at its own thing
+TOP = "mrelay_pool_top"  # how high it lay before anything was in it
 PACKED = "mrelay_packed"  # how far the snow is pressed together there now
 REST = 6  # frames without a change, after which a press counts as another one
 STEEP = 2.4  # how steep it can stand: about 67 degrees
@@ -419,10 +420,12 @@ def fall_group():
 
 def _clear(names=(), place=None):
     """Takes away the fields these things press, or all of them, and the water they left."""
-    melt.dry(names)
     gone = [o for o in bpy.data.objects if MARK in o and (not names or set(names) & set(o[MARK].split("\n")))]
+    every = len(gone)
     if place is not None:
         gone = [o for o in gone if o.get(PLACE, place) == place]
+    if len(gone) == every:  # another patch that stays has its water in the stockings too
+        melt.dry(names)
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
         bpy.data.objects.remove(old)
@@ -549,11 +552,11 @@ def _run(ctx, v):
         return Result(True, "雪地清掉了", {"removed": _clear(names)})
     things = toon_ops._targets(ctx, v["objects"], ("MESH",))
     mark = "\n".join(o.name for o in things)
+    if v["patch"] and not (v["wide"] and v["long"]):
+        raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
     _clear([o.name for o in things], v["at"] if v["patch"] else None)
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
-    if v["patch"] and not (v["wide"] and v["long"]):
-        raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
     still = not any(_moves(o) for o in things)
     tall = {} if v["melt"] and v["stick"] else None
     with _only(ctx, things):
@@ -622,7 +625,7 @@ def _run(ctx, v):
     for item in mod.node_group.interface.items_tree:
         if item.in_out == "INPUT" and item.name in given:
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
-    made[0]["mrelay_stuff"] = v["stuff"]
+    made[0]["mrelay_stuff"], made[0][TOP] = v["stuff"], v["ground"] + deep
     fps = scene.render.fps / scene.render.fps_base
     rows = fly(thrown, field, np.maximum(tops - drop, 0), last, dice, mm, fps)
     if len(rows):
@@ -649,11 +652,16 @@ def _run(ctx, v):
         given = {"每秒几帧": fps, "多高": room, "毫米": mm, "雪花": flake}
         made.append(_new(ctx, "飘雪", spots, [], given, fall_group(), [], mark))
         _put(made[-1].data, "luck", [[dice.random() for _ in range(3)] for _ in spots], "FLOAT_VECTOR")
-    wetted = 0
+    wetted, bare = 0, []
     if v["stick"] and v["stuff"] != SNOW:
         for obj in things:
             if obj.name in touched:
-                coats = coat.put_on(ctx, obj, *touched[obj.name], v["stuff"], deep, v["at"] or "all", mm)
+                coats = coat.put_on(
+                    ctx, obj, *touched[obj.name], v["stuff"], v["stick"], deep, v["at"] or "all", mm
+                )
+                if coats is None:
+                    bare.append(obj.name)
+                    continue
                 for one in coats:
                     one[MARK] = mark
                 made += coats
@@ -666,6 +674,8 @@ def _run(ctx, v):
                     wetted += _thaw(ctx, obj, one, touched[obj.name][0], tall[obj.name], mm, v["melt"], still)
     ctx.view_layer.update()
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
+    if bare:
+        water += f"，{'、'.join(bare)} 的修改器会改点数，没法沾上（先应用修改器）"
     said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
     if v["patch"]:
         for obj in made:

@@ -623,6 +623,11 @@ def _run_ball(ctx, v):
 
         try:
             worst = max(worst, _play(ctx, sock, first, frames, near, mm, (0.3, 0.05), act))
+        except Exception:
+            mesh = ball.data
+            bpy.data.objects.remove(ball)
+            bpy.data.meshes.remove(mesh)
+            raise
         finally:
             scene.frame_set(now)
         made.append(ball.name)

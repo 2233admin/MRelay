@@ -21,7 +21,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, snow_field, stocking, thick, toon_nodes, toon_ops
+from . import coat, real_size, snow_field, stocking, thick, toon_nodes, toon_ops
 from . import stuff as goo
 
 MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 2
@@ -59,6 +59,7 @@ class Sole:
             self.when = np.empty((3, len(mesh.vertices)), dtype=np.float32)
             for k, name in enumerate(("damp_from", "damp_till", "damp_most")):
                 mesh.attributes[name].data.foreach_get("value", self.when[k])
+        self.off = coat._off(sock) if sock else np.inf  # from then on the foot is bare
         self.wet, self.lost, self.size, self.foot = wet, None, None, None
 
     def shape(self, deps):
@@ -93,7 +94,7 @@ class Sole:
         return self.foot
 
     def water(self, frame):
-        if self.when is None:
+        if self.when is None or frame >= self.off:  # the water went away with the stocking
             has = np.full(len(self.lost), self.wet)
         else:
             begin, till, most = self.when
@@ -106,6 +107,8 @@ class Ground:
     def __init__(self, low, high, cell, level):
         self.low, self.cell, self.level = np.array(low), cell, level
         self.count = np.maximum(np.ceil((np.array(high) - low) / cell).astype(int) + 1, 4)
+        if (many := float(np.prod(self.count.astype(float)))) > 3e6:
+            raise ValueError(f"地面要 {many / 1e4:.0f} 万格，太多：把 fine 调大")
         shape = tuple(self.count[::-1])
         self.film, self.free = np.zeros(shape), np.ones(shape, dtype=bool)
         self.first, self.last = np.full(shape, 1e9), np.full(shape, 1e9)
@@ -115,7 +118,7 @@ class Ground:
         for y, x in np.ndindex(self.free.shape):
             at = self.low + np.array([x, y]) * self.cell
             hit = tree.ray_cast(Vector((*at, self.level + 1e4 * self.cell)), Vector((0, 0, -1)))[0]
-            self.free[y, x] = hit is None or hit.z <= self.level + 0.1 * self.cell
+            self.free[y, x] &= hit is None or hit.z <= self.level + 0.1 * self.cell
 
     def tread(self, points, tris, has, soft, share, frame):
         """One moment of contact. Gives back how much film each point of the sole gave, times its area."""
@@ -261,7 +264,7 @@ class Drops:
             turn = np.arctan2(yy - v, xx - u)
             bow = self.dice.uniform(-0.12, 0.12, 2)
             r = np.hypot(xx - u, yy - v) / size / (1 + bow[0] * np.sin(2 * turn) + bow[1] * np.cos(3 * turn))
-            new = np.sqrt(np.clip(1.25 - r**2, 0, 1)) * (r < 1.12)
+            new = np.sqrt(np.clip(1.25 - r**2, 0, 1)) * (r < 1.12) * free[here]
             fresh = (new > 0.01) & (film[here] < 0.02)
             first[here] = np.where(fresh, frame, first[here])
             last[here] = np.where(fresh, frame + 1, last[here])
@@ -365,6 +368,7 @@ def _box(obj):
     shown = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     corners = np.array([shown.matrix_world @ Vector(c) for c in shown.bound_box])
     low, high = corners.min(axis=0), corners.max(axis=0)
+    high[2] = max(high[2], obj.get(snow_field.TOP, high[2]))  # as it was before anything trod it flat
     return low - (0, 0, high[2] - low[2]), high
 
 
@@ -413,9 +417,8 @@ def _run(ctx, v):
     things = toon_ops._targets(ctx, v["objects"], ("MESH",))
     names = [o.name for o in things]
     kind = v["stuff"]
-    removed = _clear(names, None if v["remove"] else kind)
     if v["remove"]:
-        return Result(True, "湿脚印擦掉了", {"removed": removed})
+        return Result(True, "湿脚印擦掉了", {"removed": _clear(names)})
     mm, scene = real_size.mm(ctx, 1.0), ctx.scene
     soles = _soles(things, mm, v["wet"])
     if not v["wet"] and all(s.when is None for s in soles):
@@ -439,8 +442,6 @@ def _run(ctx, v):
         low, high = snow_field._reach(ctx, things, level + soft + 2 * mm, still)
         around = 60 * mm if drops.much else 12 * mm
         ground = Ground(low - around, high + around, cell, level)
-        if ground.film.size > 3e6:
-            raise ValueError(f"地面要 {ground.film.size / 1e4:.0f} 万格，太多：把 fine 调大")
         for points, tris in snowy:
             ground.cover(BVHTree.FromPolygons(points.tolist(), tris.tolist()))
         for frame in frames:
@@ -479,6 +480,7 @@ def _run(ctx, v):
         ],
         axis=1,
     )
+    _clear(names, kind)  # only now: had it failed, the old ones would still be there
     mesh = bpy.data.meshes.new("湿脚印")
     mesh.from_pydata(places.tolist(), [], faces.reshape(-1, 4).tolist())
     mesh.shade_smooth()
