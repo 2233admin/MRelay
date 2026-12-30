@@ -52,6 +52,7 @@ from .scene import space_map as _space_map
 from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operations
 from .scheduling import runner as _scheduler
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
+from .tailor import ops as _tailor_ops  # noqa: F401  registers operations
 
 _infheart = None
 

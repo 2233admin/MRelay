@@ -1,0 +1,94 @@
+{
+ "source": "TreapGoGo/deepseek-whale-girl, dafeiyu-mature-character-sheet.png (MIT)",
+ "mesh": 0.014, "frames": 80,
+ "cloths": {
+  "Navy":       {"young": 3000, "bend": 5.0, "color": [0.018, 0.024, 0.075]},
+  "Navy firm":  {"young": 6000, "bend": 30, "friction": 0.5, "color": [0.018, 0.024, 0.075]},
+  "Skirt":      {"young": 4000, "bend": 25, "color": [0.018, 0.024, 0.075]},
+  "Frill":      {"young": 3000, "bend": 6, "color": [0.85, 0.86, 0.9]},
+  "White":      {"young": 2500, "bend": 1.5, "color": [0.85, 0.86, 0.9]},
+  "White firm": {"young": 6000, "bend": 30, "friction": 0.5, "color": [0.85, 0.86, 0.9]}
+ },
+ "pieces": {
+  "Corset front": {"cloth": "Navy firm", "shape": {"kind": "strip", "long": 0.365, "high": 0.10, "top": 0.385}, "place": {"kind": "panel", "side": "front", "y": -0.20, "z": 1.04}},
+  "Corset back":  {"cloth": "Navy firm", "shape": {"kind": "strip", "long": 0.365, "high": 0.10, "top": 0.385}, "place": {"kind": "panel", "side": "back", "y": 0.20, "z": 1.04}},
+  "Bust": {"cloth": "White", "shape": {"edges": {
+     "bottom": [[-0.13, 0], [0.13, 0]], "side L": [[0.13, 0], [0.15, 0.045], [0.15, 0.09], [0.135, 0.13]],
+     "top": [[0.135, 0.13], [-0.135, 0.13]], "side R": [[-0.135, 0.13], [-0.15, 0.09], [-0.15, 0.045], [-0.13, 0]]}},
+     "place": {"kind": "panel", "side": "front", "y": -0.22, "z": 1.145}},
+  "Bust band": {"cloth": "White", "shape": {"kind": "strip", "long": 0.24, "high": 0.02}, "place": {"kind": "panel", "side": "front", "y": -0.22, "z": 1.278}},
+  "Side *": {"cloth": "Navy", "shape": {"edges": {
+     "bottom": [[0.085, 0], [0.1925, 0]], "side": [[0.1925, 0], [0.235, 0.10]],
+     "arm lo": [[0.235, 0.10], [0.195, 0.10], [0.155, 0.14], [0.150, 0.20]], "arm hi": [[0.150, 0.20], [0.142, 0.281]],
+     "shoulder": [[0.142, 0.281], [0.100, 0.298]], "inner hi": [[0.100, 0.298], [0.106, 0.128]],
+     "inner lo": [[0.106, 0.128], [0.112, 0.085], [0.100, 0.04], [0.085, 0]]}},
+     "place": {"kind": "panel", "side": "front", "y": -0.225, "z": 1.145}},
+  "Back": {"cloth": "Navy", "shape": {"edges": {
+     "bottom": [[-0.1925, 0], [0.1925, 0]], "side L": [[0.1925, 0], [0.225, 0.10]],
+     "arm lo L": [[0.225, 0.10], [0.19, 0.10], [0.155, 0.13], [0.150, 0.19]], "arm hi L": [[0.150, 0.19], [0.142, 0.279]],
+     "shoulder L": [[0.142, 0.279], [0.100, 0.296]],
+     "neck": [[[0.100, 0.296], [0.100, 0.22], [0.07, 0.17], [0, 0.17]], [[0, 0.17], [-0.07, 0.17], [-0.100, 0.22], [-0.100, 0.296]]],
+     "shoulder R": [[-0.100, 0.296], [-0.142, 0.279]], "arm hi R": [[-0.142, 0.279], [-0.150, 0.19]],
+     "arm lo R": [[-0.150, 0.19], [-0.155, 0.13], [-0.19, 0.10], [-0.225, 0.10]], "side R": [[-0.225, 0.10], [-0.1925, 0]]}},
+     "place": {"kind": "panel", "side": "back", "y": 0.22, "z": 1.145}},
+  "Sleeve band *": {"cloth": "Navy firm", "shape": {"kind": "strip", "long": 0.30, "high": 0.018}, "place": {"kind": "tube", "axis": "arm *", "at": 0.105, "wrap": 353}},
+  "Puff *": {"cloth": "Navy", "shape": {"kind": "strip", "long": 0.46, "high": 0.15, "top": 0.42}, "place": {"kind": "tube", "axis": "arm *", "at": 0.262, "wrap": 353}},
+  "Sleeve *": {"cloth": "Navy", "shape": {"kind": "strip", "long": 0.215, "high": 0.20, "top": 0.265}, "place": {"kind": "tube", "axis": "arm *", "at": 0.468, "wrap": 353}},
+  "Cuff *": {"cloth": "Navy firm", "shape": {"kind": "strip", "long": 0.205, "high": 0.034}, "place": {"kind": "tube", "axis": "arm *", "at": 0.506, "wrap": 353}},
+
+  "Skirt front": {"cloth": "Skirt", "shape": {"kind": "sector", "inner": 0.43, "high": 0.30, "sweep": 180}, "place": {"kind": "cone", "side": "front", "at": 1.038, "wrap": 180, "shift": 0.014}},
+  "Skirt back":  {"cloth": "Skirt", "shape": {"kind": "sector", "inner": 0.43, "high": 0.30, "sweep": 180}, "place": {"kind": "cone", "side": "back", "at": 1.038, "wrap": 180, "shift": 0.014}},
+  "Hem frill front": {"cloth": "Frill", "shape": {"kind": "strip", "long": 1.80, "high": 0.07}, "place": {"kind": "follow", "edges": ["Skirt front.hem"], "waves": 31}},
+  "Hem frill back":  {"cloth": "Frill", "shape": {"kind": "strip", "long": 1.80, "high": 0.07}, "place": {"kind": "follow", "edges": ["Skirt back.hem"], "waves": 31}},
+
+  "Waistband front": {"cloth": "White firm", "shape": {"kind": "strip", "long": 0.405, "high": 0.028}, "place": {"kind": "tube", "side": "front", "at": 1.05, "wrap": 175, "shift": 0.014}},
+  "Waistband back":  {"cloth": "White firm", "shape": {"kind": "strip", "long": 0.405, "high": 0.028}, "place": {"kind": "tube", "side": "back", "at": 1.05, "wrap": 175, "shift": 0.014},
+      "lines": {"left": [[0.01, 0.002], [0.01, 0.026]], "right": [[-0.01, 0.002], [-0.01, 0.026]]}},
+  "Apron": {"cloth": "Frill", "shape": {"edges": {
+     "rim": [[[-0.13, 0], [-0.17, -0.06], [-0.205, -0.12], [-0.20, -0.18]], [[-0.20, -0.18], [-0.19, -0.255], [-0.10, -0.28], [0, -0.28]],
+             [[0, -0.28], [0.10, -0.28], [0.19, -0.255], [0.20, -0.18]], [[0.20, -0.18], [0.205, -0.12], [0.17, -0.06], [0.13, 0]]],
+     "top": [[0.13, 0], [-0.13, 0]]}}, "place": {"kind": "flat", "side": "front", "y": -0.165, "z": 1.052}},
+  "Apron frill": {"cloth": "Frill", "shape": {"kind": "strip", "long": 1.12, "high": 0.042}, "place": {"kind": "follow", "edges": ["Apron.rim"], "waves": 20}},
+
+  "Shoulder frill *": {"cloth": "Frill", "mesh": 0.008, "shape": {"kind": "strip", "long": 0.27, "high": 0.05}, "place": {"kind": "follow", "edges": ["Side *.arm hi", "Back.arm hi *"], "waves": 4, "flare": 35}},
+
+  "Collar stand": {"cloth": "White firm", "mesh": 0.010, "shape": {"kind": "strip", "long": 0.43, "high": 0.026}, "place": {"kind": "tube", "axis": "neck", "side": "front", "at": 1.45, "wrap": 354},
+      "lines": {"left": [[0.006, 0.003], [0.006, 0.023]], "right": [[-0.006, 0.003], [-0.006, 0.023]]}},
+  "Collar leaf": {"cloth": "White firm", "mesh": 0.010, "shape": {"kind": "sector", "inner": 0.425, "high": 0.040, "sweep": 110}, "place": {"kind": "cone", "axis": "neck", "side": "back", "at": 1.482, "wrap": 325}},
+
+  "Cuff frill *": {"cloth": "White", "mesh": 0.010, "shape": {"kind": "strip", "long": 0.30, "high": 0.038}, "place": {"kind": "follow", "edges": ["Cuff *.bottom"], "waves": 6, "flare": 45, "gap": 0.012}},
+  "Bow": {"cloth": "White firm", "shape": {"kind": "strip", "long": 0.46, "high": 0.09}, "place": {"kind": "loop", "side": "back", "y": 0.215, "z": 1.062, "thick": 0.03}, "lines": {"pinch": [[0, 0], [0, 0.09]]}},
+  "Bow tail *": {"cloth": "White", "shape": {"edges": {
+     "top": [[0.03, 0], [-0.03, 0]], "inner": [[-0.03, 0], [-0.045, -0.27]], "foot": [[-0.045, -0.27], [0.045, -0.30]], "outer": [[0.045, -0.30], [0.03, 0]]}},
+     "place": {"kind": "flat", "side": "back", "x": 0.05, "y": 0.175, "z": 1.052}},
+  "Tie": {"cloth": "Navy firm", "mesh": 0.009, "shape": {"kind": "strip", "long": 0.25, "high": 0.05}, "place": {"kind": "loop", "side": "front", "y": -0.105, "z": 1.43, "thick": 0.018}, "lines": {"pinch": [[0, 0], [0, 0.05]]}},
+  "Tie tail *": {"cloth": "Navy", "mesh": 0.009, "shape": {"edges": {
+     "top": [[0.014, 0], [-0.014, 0]], "inner": [[-0.014, 0], [-0.022, -0.095]], "foot": [[-0.022, -0.095], [0.026, -0.11]], "outer": [[0.026, -0.11], [0.014, 0]]}},
+     "place": {"kind": "panel", "side": "front", "x": 0.027, "y": -0.095, "z": 1.425}}
+ },
+ "seams": [
+  ["Corset front.end 1", "Corset back.end 1"], ["Corset front.end 2", "Corset back.end 2"],
+  ["Side L.bottom", "Corset front.top[0:0.279]"], ["Bust.bottom", "Corset front.top[0.279:0.721]"], ["Side R.bottom", "Corset front.top[0.721:1]"],
+  ["Back.bottom", "Corset back.top"], ["Bust.side *", "Side *.inner lo"], ["Bust.top", "Bust band.bottom"],
+  ["Side *.side", "Back.side *"], ["Side *.shoulder", "Back.shoulder *"],
+  ["Sleeve band *.end 1", "Sleeve band *.end 2"], ["Puff *.end 1", "Puff *.end 2"], ["Sleeve *.end 1", "Sleeve *.end 2"], ["Cuff *.end 1", "Cuff *.end 2"],
+  ["Puff *.top", "Sleeve band *.bottom"], ["Puff *.bottom", "Sleeve *.top"], ["Sleeve *.bottom", "Cuff *.top"],
+  ["Skirt front.waist", "Corset front.bottom"], ["Skirt back.waist", "Corset back.bottom"],
+  ["Skirt front.end 1", "Skirt back.end 1"], ["Skirt front.end 2", "Skirt back.end 2"],
+  ["Hem frill front.bottom", "Skirt front.hem"], ["Hem frill back.bottom", "Skirt back.hem"],
+  ["Hem frill front.end 1", "Hem frill back.end 1"], ["Hem frill front.end 2", "Hem frill back.end 2"],
+  ["Waistband front.end 1", "Waistband back.end 1"], ["Waistband front.end 2", "Waistband back.end 2"],
+  ["Apron.top", "Waistband front.bottom[0.2:0.8]"], ["Apron frill.bottom", "Apron.rim"],
+  ["Shoulder frill *.bottom[0:0.5]", "Side *.arm hi"], ["Shoulder frill *.bottom[0.5:1]", "Back.arm hi *"],
+  ["Collar stand.end 1", "Collar stand.end 2"], ["Collar leaf.waist[0:0.5]", "Collar stand.top[0:0.5]"], ["Collar leaf.waist[0.5:1]", "Collar stand.top[0.5:1]"],
+  ["Cuff frill *.bottom", "Cuff *.bottom"], ["Cuff frill *.end 1", "Cuff frill *.end 2"],
+  ["Bow.pinch", "Bow.end 1"], ["Bow.end 1", "Waistband back.left"], ["Bow.end 2", "Waistband back.right"],
+  ["Bow tail L.top", "Waistband back.bottom[0.52:0.6]"], ["Bow tail R.top", "Waistband back.bottom[0.4:0.48]"],
+  ["Tie.pinch", "Tie.end 1"], ["Tie.end 1", "Collar stand.left"], ["Tie.end 2", "Collar stand.right"],
+  ["Tie tail L.top", "Collar stand.bottom[0.51:0.56]"], ["Tie tail R.top", "Collar stand.bottom[0.44:0.49]"]
+ ],
+ "stages": [
+  ["Corset front", "Corset back", "Bust", "Bust band", "Side *", "Back", "Sleeve *", "Cuff *"], ["Puff *"], ["Sleeve band *"],
+  ["Skirt front", "Skirt back"], ["Hem frill front", "Hem frill back"], ["Waistband front", "Waistband back"], ["Apron"], ["Apron frill"], ["Shoulder frill *"], ["Cuff frill *"], ["Collar stand"], ["Collar leaf"], ["Bow tail *"], ["Bow"], ["Tie tail *"], ["Tie"]
+ ]
+}
