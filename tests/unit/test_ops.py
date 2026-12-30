@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from mrelay.core import audit
@@ -99,3 +101,18 @@ def test_agent_paths_confined_to_project(tmp_path):
             "delivery.import_file", {"source": str(root / "a.usd")}, None, actor=actor, project_root=root
         )
         assert r.ok
+
+
+def test_a_broken_json_argument_is_named():
+    reg = Registry()
+    reg.add(
+        Operation(
+            id="character.shape",
+            label="s",
+            description="s",
+            params=(Param("tip", "str", "t", default="{}"), Param("locks", "str", "l", default="{}")),
+            run=lambda ctx, v: Result(True, str([json.loads(v["tip"]), json.loads(v["locks"])])),
+        )
+    )
+    result = reg.invoke("character.shape", {"locks": "blunt"}, None, actor="test")
+    assert not result.ok and "locks" in result.message and "tip" not in result.message
