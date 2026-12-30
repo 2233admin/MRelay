@@ -258,3 +258,25 @@ def test_a_collar_that_touches_the_neck_opens_wider_all_round():
     points = fitting._clear("Collar", np.vstack([low, high]), ring, way)
     assert not fitting.notes
     assert np.linalg.norm(points[:, :2], axis=1).min() > 0.06
+
+
+def test_even_edges_are_joined_and_gathered_ones_stay_stitched():
+    from mrelay.tailor.dress import alike
+
+    edge = np.c_[np.linspace(0, 0.2, 11), np.zeros(11)]
+    assert alike(edge, edge * 1.05)
+    assert not alike(edge * 2.2, edge)
+    assert not alike(edge, edge[:-1])
+
+
+def test_a_seam_from_left_to_right_is_named():
+    """A skirt was once sewn to the wrong half of the back, and its waist never closed."""
+    from mrelay.tailor.dress import swapped
+
+    for name, x in (("Back L", 0.3), ("Back R", -0.3), ("Skirt", 0.0)):
+        grid(name, False).location.x = x
+    bpy.context.view_layer.update()
+    points = [v.co.x for v in bpy.data.objects["Skirt"].data.vertices]
+    left = [k for k, x in enumerate(points) if x > 0.2]
+    joined = [["Skirt", left, "Back L", left, "right one"], ["Skirt", left, "Back R", [0, 1], "wrong one"]]
+    assert swapped(joined) == ["wrong one"]

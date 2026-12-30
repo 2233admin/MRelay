@@ -475,8 +475,14 @@ class Dressing:
                 off = [np.linalg.norm(line - o, axis=1).sum() for o in (other, other[::-1])]
                 back = off[0] > off[1]
             rb = rb[::-1] if back else rb
+            # a stitch alone gives way under a heavy skirt; edges that are not gathered become one cloth
             self.api.sew_seam(
-                one.obj.name, ra, two.obj.name, rb, name=f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60]
+                one.obj.name,
+                ra,
+                two.obj.name,
+                rb,
+                name=f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60],
+                weld_when_closed=alike(one.uv[ra], two.uv[rb]),
             )
             self.sewn.add(k)
             self.joined.append([one.obj.name, ra, two.obj.name, rb, f"{_said(a)} - {_said(b)}"])
@@ -527,6 +533,20 @@ def start(solver):
     }
 
 
+def swapped(joined, least=0.03):
+    """Seams that tie the left of the body to the right: a slip in the pattern no solve can close."""
+    found = []
+    for a, ra, b, rb, name in joined:
+        x, y = (np.mean([points[k, 0] for k in run]) for points, run in ((_at(a), ra), (_at(b), rb)))
+        if x * y < 0 and min(abs(x), abs(y)) > least:
+            found.append(name)
+    return found
+
+
+def _at(name):
+    return world(bpy.data.objects[name])
+
+
 def damping(work):
     """Braking under which a hem swings out once and stops. The drape at rest is the same without it."""
     weight = points = 0.0
@@ -565,7 +585,7 @@ def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0, drap
     solver.param.sew_first_frames = FPS  # a second for the seams, then the cloth falls
     solver.param.vertex_air_damp = damping(work)
     ctx.scene.render.fps = FPS
-    return work, start(solver)
+    return work, {**start(solver), "swapped": swapped(work.joined)}
 
 
 def refine(ctx, pattern, detail, path):
@@ -588,6 +608,14 @@ def refine(ctx, pattern, detail, path):
     ctx.scene.frame_start = 1
     ctx.scene.frame_set(1)
     return dress(ctx, pattern, None, body, detail=detail, drape=drape)
+
+
+def alike(a, b):
+    """Whether two edges are cut into the same cells, so that the solver can join them; it allows a tenth."""
+    if len(a) != len(b):
+        return False
+    x, y = (np.linalg.norm(np.diff(c, axis=0), axis=1) for c in (a, b))
+    return bool((np.abs(x - y) <= 0.09 * np.maximum(x, y)).all())
 
 
 def _along(points, n=33):

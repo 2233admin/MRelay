@@ -308,5 +308,8 @@ def test_a_fitting_changes_one_width_and_no_other():
         assert moved[k] == pytest.approx(0.01, abs=1e-6)
         assert moved[1 - k] == pytest.approx(0, abs=1e-6)
     assert widths(back=0.02)[2] == pytest.approx(plain[2] + 0.01, abs=1e-3)
+    backs = [blocks.bodice(SIZE, fit=f)["back"] for f in ({}, {"long": 0.02})]
+    drop = [np.ptp(np.vstack([c for _, c in b])[:, 1]) for b in backs]
+    assert drop[1] - drop[0] == pytest.approx(0.02, abs=1e-3)
     with pytest.raises(ValueError, match="fit"):
         widths(waist=0.01)

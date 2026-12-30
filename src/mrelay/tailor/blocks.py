@@ -22,7 +22,8 @@ from .curve import bezier, length
 # side, back,
 # centre back
 STEEP = np.array((0.75, 1.25))  # how the sleeve cap falls half-way down, against its chord
-FIT = {"chest": 0.0, "back": 0.0, "shoulder": 0.0}  # metres wider from armhole to armhole, or point to point
+# metres wider from armhole to armhole or point to point, and longer from shoulder to waist
+FIT = {"chest": 0.0, "back": 0.0, "shoulder": 0.0, "long": 0.0}
 ARMHOLE = 0.105  # metres an armhole is longer than the upper arm is round, at least
 CUP = 12.5  # bust over under bust of the figures the formulas were made for, a B cup, in cm
 WAIST = {
@@ -69,10 +70,11 @@ def _with_darts(start, end, darts):
 
 def bodice(size, ease=0.12, waist_ease=0.06, darts=None, fit=None):
     """{"front": edges, "back": edges}. `ease` and `waist_ease` go all round; `darts` changes WAIST, `fit` the
-    widths of FIT, as after a fitting."""
+    measures of FIT, as after a fitting."""
     fit = {**FIT, **(fit or {})}
     if set(fit) != set(FIT) or max(map(abs, fit.values())) > 0.06:
         raise ValueError(f"fit 可用 {sorted(FIT)}，每项不超过 0.06 米")
+    size = {k: float(v) + fit["long"] if k in ("back length", "front length") else v for k, v in size.items()}
     made = _bodice(size, ease, waist_ease, darts, fit, 0.0)
     if "upper arm" in size:  # an armhole an arm goes through and can be lifted in; else it is cut deeper
         want = float(size["upper arm"]) + ARMHOLE

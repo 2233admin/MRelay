@@ -166,9 +166,11 @@ def _refine(ctx, v):
 def _hung(name, path, work, start):
     bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True)
     faces = sum(len(p.obj.data.polygons) for p in work.pieces.values())
-    ready = not start["crossing"] and not start["off_pattern"] and not start["over_strain"]
+    ready = not any(start[k] for k in ("crossing", "off_pattern", "over_strain", "swapped"))
     said = "可以解算"
-    if start["crossing"]:
+    if start["swapped"]:
+        said = f"缝线把身体左右接反了：{'、'.join(start['swapped'][:5])}，改 seams"
+    elif start["crossing"]:
         said = f"还有 {start['crossing']} 处相交，先改摆位"
     elif start["off_pattern"]:
         said = f"{'、'.join(list(start['off_pattern'])[:5])} 起始长度离板片太远，解算会拒绝"
