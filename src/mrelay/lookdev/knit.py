@@ -320,7 +320,7 @@ def _clear(gone):
     return len(gone)
 
 
-MARK, PER = "mrelay_knit", 14
+MARK, HIGH, PER = "mrelay_knit", "mrelay_knit_high", 14
 
 
 def _knit(ctx, obj, v, mm):
@@ -405,6 +405,7 @@ def _knit(ctx, obj, v, mm):
     if plies == 2:
         given["纤维粗"] = 0.11
     thick.finish(ctx, obj, made, group(), given, [mat], MARK)
+    made[HIGH] = 1.6 * fat / mm  # how high it stands over the thing, mm
     if v["asset"]:
         for thing in (mat, group()):
             thing.asset_mark()

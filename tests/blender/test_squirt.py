@@ -1,0 +1,169 @@
+"""Stuff squirted and dripped onto a ball: stays outside, never on a beat, on the timeline, off again."""
+
+import bpy
+import numpy as np
+import pytest
+
+from mrelay.core.ops import REGISTRY
+from mrelay.lookdev import drops, real_size, squirt
+
+FRAMES = 60
+
+
+@pytest.fixture(autouse=True)
+def _scene(enabled):
+    """A ball of 9 cm, 3 cm over the table."""
+    for kind in ("objects", "meshes", "materials", "node_groups"):
+        for item in list(getattr(bpy.data, kind)):
+            getattr(bpy.data, kind).remove(item)
+    scene = bpy.context.scene
+    scene.pop(real_size.METRE, None)
+    scene.render.fps, scene.render.fps_base, scene.frame_start = 24, 1.0, 1
+    _ball(1.0)
+    yield
+
+
+def _ball(metre):
+    bpy.ops.mesh.primitive_ico_sphere_add(
+        subdivisions=5, radius=0.045 * metre, location=(0, 0, 0.075 * metre)
+    )
+    bpy.context.object.name = "Ball"
+    bpy.context.view_layer.update()
+
+
+def _run(**how):
+    given = {"objects": "Ball", "frames": FRAMES, "seed": 3} | how
+    out = REGISTRY.invoke("lookdev.squirt", given, bpy.context, actor="human")
+    bpy.context.view_layer.update()
+    return out
+
+
+def _made():
+    return [o for o in bpy.data.objects if o.get(squirt.MARK)]
+
+
+def _kept(made, name, wide=1):
+    field = "vector" if wide == 3 else "value"
+    out = np.empty(len(made.data.vertices) * wide, np.float32)
+    made.data.attributes[name].data.foreach_get(field, out)
+    return out.reshape(-1, 3) if wide == 3 else out
+
+
+def _shown(made, frame):
+    bpy.context.scene.frame_set(frame)
+    mesh = made.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    out = np.empty(len(mesh.vertices) * 3, np.float32)
+    mesh.vertices.foreach_get("co", out)
+    return out.reshape(-1, 3)
+
+
+@pytest.mark.parametrize("power", [1.5, 9.0])
+def test_nothing_goes_through_the_ball_however_hard_it_is_squirted(power):
+    assert _run(power=power).ok
+    (made,) = _made()
+    far = np.linalg.norm(_kept(made, "position", 3) - (0, 0, 0.075), axis=1)
+    lies = _kept(made, "hold") > 0
+    assert lies.any()
+    # A trace is sunk in so that only a low cap of it shows: by less than half its radius, never all of it.
+    size = _kept(made, "size")
+    assert (far > 0.0449 - 0.5 * size).all() and (far + size)[lies].min() > 0.045
+    # In the air nothing is ever inside, nor behind it on the way the stream had.
+    assert far[~lies].min() > 0.0445
+
+
+def test_no_two_squeezes_are_alike_and_a_seed_brings_the_same_again():
+    assert _run().ok
+    first = _kept(_made()[0], "position", 3)
+    assert _run().ok
+    assert np.array_equal(first, _kept(_made()[0], "position", 3))
+    assert _run(seed=4).ok
+    other = _kept(_made()[0], "position", 3)
+    assert other.shape != first.shape or not np.allclose(other, first)
+    given = {"jet": True, "seconds": 8.0, "speed": 0.05, "mu": 7.0, "size": 1, "power": 1.5, "count": 9}
+    flow = drops.Flow(None, (0, 0, 0), (0, 0.1, 0), 0.0, seed=1, spread=0.01, **given)
+    starts, long, hard, _ = zip(*flow.squeezes, strict=True)
+    gaps = np.diff(starts)
+    assert len(gaps) > 5
+    for of in (gaps, long, hard):
+        assert np.std(of) > 0.1 * np.mean(of)
+
+
+def test_drops_come_spread_over_the_time_not_all_at_once():
+    given = {"jet": False, "seconds": 6.0, "speed": 0.05, "mu": 7.0, "size": 1, "power": 1.5, "count": 26}
+    flow = drops.Flow(None, (0, 0, 0.2), (0, 0, 0), 0.0, seed=1, spread=0.01, **given)
+    starts = np.sort([d.start for d in flow.drops])
+    assert 3.0 < starts[-1] < 4.5 and np.count_nonzero(starts < 0.6) < 10
+    assert np.std(np.diff(starts)) > 0.4 * np.mean(np.diff(starts))
+
+
+def test_dripping_falls_from_the_nozzle_and_ends_on_the_table():
+    tap = bpy.data.objects.new("Tap", None)
+    tap.location = (0.02, 0, 0.2)
+    bpy.context.scene.collection.objects.link(tap)
+    bpy.context.view_layer.update()
+    assert _run(way="滴", nozzle="Tap", spread=3.0, frames=96, count=30).ok
+    (made,) = _made()
+    spots, frame = _kept(made, "position", 3), _kept(made, "frame")
+    assert abs(spots[frame < 6][:, 0].mean() - 0.02) < 0.008
+    assert spots[frame == 95][:, 2].min() < 0.002
+    assert spots[:, 2].min() > -0.001
+
+
+def test_it_is_on_the_timeline_and_goes_with_the_ball():
+    assert _run(start=10).ok
+    (made,) = _made()
+    assert len(_shown(made, 5)) == 0
+    late = _shown(made, 10 + FRAMES - 1)
+    assert len(late) > 500 and np.allclose(late, _shown(made, 300))
+    assert not made.data.materials[0].name.startswith("Material")
+    high = late[late[:, 2] > 0.06]
+    ball = bpy.data.objects["Ball"]
+    ball.location.z += 0.5
+    moved = _shown(made, 10 + FRAMES - 1)
+    assert len(moved[moved[:, 2] > 0.56]) == pytest.approx(len(high), rel=0.05)
+    deep = np.linalg.norm(high - (0, 0, 0.075), axis=1).min()
+    assert np.linalg.norm(moved[moved[:, 2] > 0.56] - (0, 0, 0.575), axis=1).min() == pytest.approx(
+        deep, abs=1e-3
+    )
+
+
+def test_threads_are_drawn_as_round_lines():
+    assert _run(frames=96).ok
+    (made,) = _made()
+    frame, thread = _kept(made, "frame"), np.empty(len(made.data.vertices), np.int32)
+    made.data.attributes["thread"].data.foreach_get("value", thread)
+    some = int(frame[thread > 0][0])
+    one = (frame == some) & (thread == thread[(frame == some) & (thread > 0)][0])
+    line = _kept(made, "position", 3)[one]
+    shown = _shown(made, some + 1)
+    middle = line[len(line) // 2]
+    near = np.linalg.norm(shown - middle, axis=1).min()
+    assert near < 0.004
+
+
+def test_a_scene_in_other_units_gives_the_same_only_larger():
+    assert _run().ok
+    small = _kept(_made()[0], "position", 3)
+    bpy.data.objects.remove(bpy.data.objects["Ball"])
+    bpy.context.scene[real_size.METRE] = 10.0
+    _ball(10.0)
+    assert _run().ok
+    large = _kept(_made()[-1], "position", 3)
+    # The ball is not the same to the last bit, so the two part a little with time.
+    many = np.count_nonzero(_kept(_made()[-1], "frame") < 8)
+    assert np.allclose(large[:many] / 10, small[:many], atol=2e-3)
+
+
+def test_a_refusal_keeps_the_older_one_and_remove_takes_all():
+    assert _run().ok
+    (made,) = _made()
+    assert not _run(nozzle="Nobody").ok
+    at = bpy.data.objects.new("At", None)
+    at.location = (0, 0, 0.075)
+    bpy.context.scene.collection.objects.link(at)
+    assert not _run(nozzle="At").ok
+    assert _made() == [made]
+    assert _run(preset="蜂蜜").ok
+    assert len(_made()) == 1 and "蜂蜜" in _made()[0].name
+    assert _run(remove=True).ok
+    assert not _made() and not bpy.data.materials
