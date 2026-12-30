@@ -5,9 +5,11 @@ A pattern is JSON, in metres:
 
     pieces  name -> {"shape": {...}, "cloth": name, "place": {...}, "lines": {...},
             "allowance": {edge: metres, for tailor.paper}, "hold": [edges that stay on the body, as a
-            waistband does]}.
+            waistband does], "fused": true (a firm lining ironed on: collar, cuff, waistband, placket),
+            "press": {"a line": 170} (folded there with the iron)}.
             A name ending in "*" is a left and a right piece.
     seams   [["Piece.edge", "Other.edge[0.2:0.8]"], ...]. The longer edge is gathered into the shorter one.
+            A third entry {"fold": 170} folds the first piece over the second, as a collar over its stand.
     stages  [[names], ...]: the first is drawn onto the figure, the later ones hang loose
             and the solve pulls them shut.
     frills  name -> {"on": ["Skirt.hem", ...], "ratio": 1.8, "high": 0.06, "cloth", "closed": false,
@@ -30,7 +32,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from . import draft
+from . import blocks, draft
 from .curve import bezier, length
 
 CLOTH = {
@@ -85,7 +87,7 @@ def drawn(edges):
     return [(n, np.asarray(c, float)) for n, c in edges.items()]
 
 
-SHAPES = {"edges": outline, "strip": strip, "sector": sector, "drawn": drawn}
+SHAPES = {"edges": outline, "strip": strip, "sector": sector, "leaf": blocks.leaf, "drawn": drawn}
 
 
 def mirrored(edges):
@@ -135,6 +137,14 @@ class Pattern:
                 if side == "R":
                     self.flipped.add(one)
         self.seams = []
+        for info in self.info.values():
+            if info.pop(
+                "fused", False
+            ):  # a firm lining ironed on: thicker, and far harder to bend than to stretch
+                c, name = self.cloths[info["cloth"]], info["cloth"] + " fused"
+                firm = {"density": c["density"] * 1.4, "young": max(2 * c["young"], 6000.0)}
+                self.cloths[name] = {**c, **firm, "bend": max(6 * c["bend"], 30.0)}
+                info["cloth"] = name
         self.against = {}  # by seam: whether its two edges run towards each other, where that is known
         self.folds = {}  # by seam: the angle in degrees it is pressed to, a collar over its stand
         for one, two, *how in data.get("seams", []):

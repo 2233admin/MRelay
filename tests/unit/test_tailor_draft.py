@@ -313,3 +313,44 @@ def test_a_fitting_changes_one_width_and_no_other():
     assert drop[1] - drop[0] == pytest.approx(0.02, abs=1e-3)
     with pytest.raises(ValueError, match="fit"):
         widths(waist=0.01)
+
+
+def test_a_collar_is_as_long_as_its_neckline_and_its_leaf_reaches_over_the_stand():
+    p = plan({"do": "bodice"}, {"do": "collar", "stand": 0.03, "fall": 0.045, "point": 0.03})
+    neck = sum(length(p.edge(f"{n} {s}", "neck")) for n in ("Front", "Back") for s in "LR")
+    stand, leaf = (dict(p.outline[n]) for n in ("Collar stand", "Collar"))
+    assert length(stand["bottom"]) == pytest.approx(neck, rel=1e-3)
+    assert length(stand["top"]) < length(stand["bottom"])  # it leans to the neck
+    assert length(leaf["inner"]) == pytest.approx(length(stand["top"]), rel=1e-3)
+    assert length(leaf["outer"]) > length(stand["bottom"])  # else it could not lie over the seam
+    assert length(leaf["end 1"]) > 0.055 and length(leaf["end 1"]) == pytest.approx(length(leaf["end 2"]))
+    assert list(p.folds.values()) == [170.0]
+    assert p.stages[-2:] == [["Collar stand"], ["Collar"]]
+    assert p.info["Collar"]["cloth"].endswith(" fused")
+    assert "Collar" not in plan({"do": "bodice"}, {"do": "collar", "fall": 0}).outline
+    with pytest.raises(ValueError, match="盖得住领座"):
+        plan({"do": "bodice"}, {"do": "collar", "stand": 0.04, "fall": 0.03})
+
+
+def test_a_cuff_hangs_from_the_sleeve_and_is_closed():
+    p = plan(
+        {"do": "bodice"},
+        {"do": "sleeve", "long": 0.4},
+        {"do": "band", "name": "Cuff *", "on": ["Sleeve *.cuff"]},
+    )
+    sewn = {frozenset(end[:2] for end in seam) for seam in p.seams}
+    assert {("Cuff L", "top"), ("Sleeve L", "cuff")} in sewn
+    assert {("Cuff L", "end 1"), ("Cuff L", "end 2")} in sewn
+    assert p.info["Cuff L"]["place"]["at"] > p.info["Sleeve L"]["place"]["at"]
+
+
+def test_broad_shoulders_widen_the_back_and_not_the_cup():
+    narrow, broad = blocks.bodice(FULL), blocks.bodice({**FULL, "back width": 0.38})
+
+    def reach(made, half, edge):
+        return max(c[:, 0].max() for e, c in made[half] if e == edge)
+
+    assert reach(broad, "back", "shoulder") > reach(narrow, "back", "shoulder") + 0.004
+    assert reach(broad, "front", "neck") > reach(narrow, "front", "neck")
+    sides = [sum(c[:, 0].max() for e, c in made[h] if e == "side") for made in (narrow, broad) for h in made]
+    assert sum(sides[:2]) == pytest.approx(sum(sides[2:]), abs=2e-3)  # as wide round the bust as before

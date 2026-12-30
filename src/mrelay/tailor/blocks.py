@@ -23,8 +23,8 @@ from .curve import bezier, length
 # centre back
 STEEP = np.array((0.75, 1.25))  # how the sleeve cap falls half-way down, against its chord
 # metres wider from armhole to armhole or point to point, and longer from shoulder to waist
-FIT = {"chest": 0.0, "back": 0.0, "shoulder": 0.0, "long": 0.0}
-ARMHOLE = 0.105  # metres an armhole is longer than the upper arm is round, at least
+FIT = {"chest": 0.0, "back": 0.0, "shoulder": 0.0, "neck": 0.0, "long": 0.0}
+ARMHOLE = 0.135  # metres an armhole is longer than the upper arm is round, at least
 CUP = 12.5  # bust over under bust of the figures the formulas were made for, a B cup, in cm
 WAIST = {
     "front": 0.14,
@@ -98,10 +98,13 @@ def _bodice(size, ease, waist_ease, darts, fit, deeper):
     F = min(B, 100 * float(size["under bust"]) + CUP) if "under bust" in size else B
     full = (B - F) / 2
     whole = B / 2 + e
-    back_width, chest = F / 8 + 7.4 + 50 * fit["back"], F / 8 + 6.2 + 50 * fit["chest"]
+    # broad shoulders over a narrow ribcage: back, chest and neck go by them, else the armholes stay open
+    frame = max(F, min(8 * (50 * float(size.get("back width", 0))) - 59.2, 1.25 * F))
+    back_width, chest = frame / 8 + 7.4 + 50 * fit["back"], frame / 8 + 6.2 + 50 * fit["chest"]
     bl = L - (F / 12 + 13.7)  # the bust line
-    neck = F / 24 + 3.4
-    corner = chest + F / 32 + full  # from the centre front: where the front armhole turns
+    neck = frame / 24 + 3.4 + 50 * fit["neck"]
+    # from the centre front: where the front armhole turns
+    corner = max(F / 8 + 6.2 + 50 * fit["chest"] + F / 32 + full, chest + 2)
     side = (back_width + whole - corner) / 2  # from the centre back
     if "front bust" in size:  # a full bust needs its width in front, not half of the girth on either side
         side = B / 2 - 50 * float(size["front bust"]) + e / 2
@@ -219,7 +222,7 @@ def sleeve(size, front, back, ease=0.04, cuff=None, long=None, cap=None):
     cuff = 100 * cuff if cuff else wrist + 4
     high = 100 * cap if cap else 0.3 * (front + back)  # a shirt or dress; 0.36 for a coat worn arms down
     if not cap and "upper arm" in size:  # room to bend and lift the arm goes before a high cap
-        wide = 100 * float(size["upper arm"]) + 5
+        wide = 100 * float(size["upper arm"]) + 4.5
         if wide > 0.97 * (front + back):
             raise ValueError(
                 f"袖窿一圈 {front + back:.0f} 厘米，装不下 {wide:.0f} 厘米的袖肥；上衣的 ease 加大"
@@ -362,20 +365,24 @@ def collar(long, stand=0.03, fall=0.045, point=0.03):
     if not 0 <= point <= 0.08:
         raise ValueError("point 要在 0 到 0.08 米")
 
-    def ring(inner, deep, rise):
-        turn = 4 * rise / inner  # half the angle: the middle of the arc stands `rise` off its ends
-        r, t = inner / (2 * turn), np.linspace(-turn, turn, 60)
-        way = np.c_[np.sin(t), -np.cos(t)]
-        return (r + deep) * way, r * way[::-1]
-
-    low, top = ring(long, stand, 0.012)
+    low, top = _bent(long, stand, 0.012)
     size = long / length(low)
     low, top = low * size, top * size  # the lower edge is the one that has to fit
     foot = [("bottom", low), ("end 1", bezier([low[-1], top[0]], 12)), ("top", top)]
     foot.append(("end 2", bezier([top[-1], low[0]], 12)))
-    if not fall:
-        return foot, None
-    low, top = ring(length(top), fall, 0.022)
+    return foot, leaf(length(top), fall, point) if fall else None
+
+
+def _bent(inner, deep, rise):
+    turn = 4 * rise / inner  # half the angle: the middle of the arc stands `rise` off its ends
+    r, t = inner / (2 * turn), np.linspace(-turn, turn, 60)
+    way = np.c_[np.sin(t), -np.cos(t)]
+    return (r + deep) * way, r * way[::-1]
+
+
+def leaf(inner, high, point=0.03):
+    """The part of a collar that is turned down, `inner` long where it is sewn to the stand."""
+    low, top = _bent(inner, high, 0.022)
     if point:  # from the shoulder on the outer edge draws out into the tip
         k = 45
         on = low[k] - low[k - 1]
@@ -386,5 +393,7 @@ def collar(long, stand=0.03, fall=0.045, point=0.03):
         far = np.linalg.norm(tip - low[k]) / 3
         side = bezier([low[k], low[k] + on * far, tip - past * far, tip], 30)
         low = np.vstack([side[::-1] * (-1, 1), low[len(low) - k : k], side])
-    leaf = [("outer", low), ("end 1", bezier([low[-1], top[0]], 16)), ("inner", top)]
-    return foot, [*leaf, ("end 2", bezier([top[-1], low[0]], 16))]
+    return [
+        ("outer", low), ("end 1", bezier([low[-1], top[0]], 16)), ("inner", top),
+        ("end 2", bezier([top[-1], low[0]], 16)),
+    ]  # fmt: skip

@@ -8,8 +8,8 @@ import numpy as np
 
 TIGHT = 0.012  # metres: a fold that bends round less than this is a crease nobody drew
 CRUSHED = 0.94  # cloth shorter than this along itself is pushed together, not hanging
-ROUGH, GATHERED = 0.2, 0.5  # share of a piece that may be creased: a plain one, one that is gathered
-PUSHED = 0.1  # share that may be crushed
+ROUGH, GATHERED = 0.32, 0.5  # share of a piece that may be creased: a plain one, one that is gathered
+PUSHED = 0.24  # share that may be crushed
 RUFFLE = 0.1  # metres: a gathered strip narrower than this is a frill, and all folds
 
 

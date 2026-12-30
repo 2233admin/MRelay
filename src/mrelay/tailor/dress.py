@@ -24,6 +24,7 @@ SHOULDER = (0.165, 1.37)
 MANNEQUIN = 1.69
 SEAMS = "mrelay_tailor_seams"
 BODY = "mrelay_tailor_body"  # the scene knows who wears it
+PULL = 4.0  # of the thread: at 1 a sleeve stayed a centimetre off its armhole; what has closed is welded
 GAP = 0.0012
 FPS = 6  # frames kept; the solver takes 10 ms steps between them whatever this is
 BRAKE = 8.0  # per second; a 30 cm skirt swings at 5.7 rad/s
@@ -445,7 +446,10 @@ class Dressing:
         p, info = self.pattern, self.pattern.info[name]
         h = float(info.get("mesh", p.mesh)) * self.detail
         edges = p.outline[name]
-        piece = Piece(name, edges, p.lines[name], h, self.places.get(name))
+        try:
+            piece = Piece(name, edges, p.lines[name], h, self.places.get(name))
+        except ValueError as error:
+            raise ValueError(f"{name}：{error}") from None
         if self.drape:
             # beside a stitch the solver lets two sheets stand in each other; on finer cells that is a real
             # crossing, so every seam starts a little open and is sewn shut again
@@ -515,7 +519,7 @@ class Dressing:
             points, out = lay.leaned(points, out, line)
         if loose:
             points = self._clear(name, points, piece.tri, out)
-            points = _stretched_back(points, piece.uv, piece.tri, low=0.0)  # beyond 1.5 it is refused
+            points = _stretched_back(points, piece.uv, piece.tri, low=0.58)  # it refuses 0.5 and 1.5
             points = outside(points, piece.tri, self.figure)
         t = points[piece.tri]
         normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
@@ -545,7 +549,7 @@ class Dressing:
             ra, rb = runs or self.welds.stitch(a[0], ra, b[0], rb)
             one, two = self.pieces[a[0]].obj.name, self.pieces[b[0]].obj.name
             called = f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60]
-            how = {"weld_when_closed": joined, "weld": True}
+            how = {"weld_when_closed": joined, "weld": True, "stitch_stiffness": PULL}
             if k in self.pattern.folds:
                 how |= {"fold_angle": self.pattern.folds[k], "fold_side": two}
             elif joined:  # pressed open: the strip along a seam is stiffer than the cloth, and lies flat
@@ -553,6 +557,45 @@ class Dressing:
             self.api.sew_seam(one, ra, two, rb, name=called, **how)
             self.sewn.add(k)
             self.joined.append([one, ra, two, rb, f"{_said(a)} - {_said(b)}"])
+
+    def arrange(self, objects):
+        """The first layer round the body. Sometimes a piece comes out crumpled, one sleeve of two: a little
+        more or less off the skin and it lies well, so try, and keep the best."""
+        start = [np.array([v.co for v in o.data.vertices]) for o in objects]
+        best, failed = None, None
+
+        def put(places):
+            for obj, co in zip(objects, places, strict=True):
+                obj.data.vertices.foreach_set("co", np.asarray(co, "f4").ravel())
+                obj.data.update()
+
+        for clearance in (0.004, 0.005, 0.0035, 0.006):
+            put(start)
+            try:
+                got = self.api.arrange_on([o.name for o in objects], clearance=clearance)
+            except ValueError as error:
+                failed = error
+                continue
+            bad = sum((got.get("crumpled") or {}).values())
+            if best is None or bad < best[0]:
+                best = bad, got, [np.array([v.co for v in o.data.vertices]) for o in objects]
+            if not bad:
+                break
+        if best is None:
+            raise failed
+        put(best[2])
+        return best[1]
+
+    def press(self, name):
+        """Lines of a piece the iron has folded: "press": {"crease": 170}."""
+        info = self.pattern.info[name]
+        for line, angle in info.get("press", {}).items():
+            if line not in {n for n, _ in self.pattern.lines[name]}:
+                raise ValueError(f"{name}：press 里的 {line} 不是它 lines 里的线")
+            group = self.groups[info["cloth"]]
+            self.api.set_fold_lines(
+                group.uuid, self.pieces[name].obj.name, [self.run(name, line)], angle=angle
+            )
 
     def hold(self, names):
         for name in names:
@@ -566,11 +609,12 @@ class Dressing:
         for number, stage in enumerate(self.pattern.stages):
             for name in stage:
                 self.cut(name, loose=number > 0)
+                self.press(name)
             self.sew()
             if number == 0 and self.drape:
                 self.hold(stage)
             elif number == 0:
-                got = self.api.arrange_on([self.pieces[n].obj.name for n in stage], clearance=0.004)
+                got = self.arrange([self.pieces[n].obj for n in stage])
                 self.notes.append(str(got["message"])[:300])
                 self.trees.clear()  # everything has moved
                 self.hold(stage)
@@ -649,7 +693,7 @@ def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0, drap
     ctx.scene[BODY] = figure
     solver.param.frame_rate, solver.param.use_scene_fps = FPS, False
     solver.param.frame_count = round(pattern.seconds * FPS)
-    solver.param.sew_first_frames = FPS  # a second for the seams, then the cloth falls
+    solver.param.sew_first_frames = 2 * FPS  # two seconds for the seams, then the cloth falls
     solver.param.vertex_air_damp = damping(work)
     ctx.scene.render.fps = FPS
     return work, {**start(solver), "swapped": swapped(work.joined)}
@@ -758,7 +802,13 @@ def check(objects, near=0.013):
             found = crossings(tree, faces) if a == b else crossings(tree, faces, seen[b][0])
             if found:
                 pairs[f"{a} / {b}"] = len(found)
+            skin = [n for n in (a, b) if "Pattern" not in bpy.data.objects[n].data.uv_layers]
             for f, g in found:
+                if a != b and len(skin) == 1:
+                    # a flat face over a round body cuts its corner; the garment is through where a point is in
+                    cloth, face = (b, seen[b][1][g]) if skin[0] == a else (a, faces[f])
+                    if not any(sunk(seen[skin[0]][0], p) for p in seen[cloth][2][list(face)]):
+                        continue
                 # where they cross, from both faces alike; only cloth sewn there, on both sides, may touch
                 at = (points[list(faces[f])].mean(0) + seen[b][2][list(seen[b][1][g])].mean(0)) / 2
                 away += not all(
@@ -767,6 +817,12 @@ def check(objects, near=0.013):
     return {"pairs": pairs, "total": sum(pairs.values()), "away_from_seams": int(away), "open_seams_mm": gaps,
             "speed_mm_s": speed(objects), "rough": rough(objects, {n: v[2] for n, v in seen.items()}),
             }  # fmt: skip
+
+
+def sunk(tree, point, by=0.001):
+    """Whether a point lies under the skin."""
+    near, normal, _, _ = tree.find_nearest(point)
+    return near is not None and float(np.dot(np.subtract(point, near), normal)) < -by
 
 
 def rough(objects, points):

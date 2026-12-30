@@ -6,12 +6,12 @@ is an object with "do"; lengths are metres, everything after "do" and "piece" ma
 value is shown:
 
 bodice   "ease": 0.12, "waist ease": 0.06 (all round), "darts": {"front": 0.14, ...} (how the waist is
-         taken in), "fit": {"chest": 0, "back": 0, "shoulder": 0, "long": 0} (wider across, longer to the
-         waist, after a fitting), "name": "Front *", "back": "Back *". The Bunka block. Edges: waist, side,
-         armhole, shoulder, neck, center; darts: front: "bust" (in the armhole), "front", "side front"; back:
-         "blade" (in the shoulder), "back", "side back". Fitted: ease 0.09 and waist ease 0.05; a shirt 0.12
-         and more. A real corset is drawn smaller than the body, which gives way; here the body is hard and
-         the seams would stay open.
+         taken in), "fit": {"chest": 0, "back": 0, "shoulder": 0, "neck": 0, "long": 0.005} (wider across,
+         longer to the waist, after a fitting), "name": "Front *", "back": "Back *". The Bunka block.
+         Edges: waist, side, armhole, shoulder, neck, center; darts: front: "bust" (in the armhole), "front",
+         "side front"; back: "blade" (in the shoulder), "back", "side back". Fitted: ease 0.09 and waist
+         ease 0.05; a shirt 0.12 and more. A real corset is drawn smaller than the body, which gives way; here
+         the body is hard and the seams would stay open.
 skirt    "long": 0.5, "ease": 0.04, "waist ease": 0.01, "flare": 0, "name": "Skirt front *", "back":
          "Skirt back *"; with "front waist": "Front *.waist", "back waist": "Back *.waist" its waist gets
          their lengths. Edges: hem, side, waist, center; darts "front 1", "front 2", "back 1", "back 2".
@@ -20,11 +20,13 @@ sleeve   "name": "Sleeve *", "front": ["Front *.armhole"], "back": ["Back *.armh
          drafted from the armholes and sewn into them. Edges: cuff, under back, cap back, cap front, under
          front.
 band     "name", "on": [edges it is sewn to, in order], "high": 0.04, "rise": 0 (0.01 to 0.015 for a
-         collar stand), "extra": 0 (to overlap). Edges: bottom, end 1, top, end 2.
+         collar stand), "extra": 0 (to overlap). Edges: bottom, end 1, top, end 2. On "Sleeve *.cuff" it is
+         a cuff: it goes on where the sleeve ends, and is closed; draft the sleeve so much shorter ("long").
 collar   "name": "Collar", "stand": 0.03 (high), "fall": 0.045 (how deep the leaf is at the back; 0 for
          a stand alone), "point": 0.03 (how far its tips reach past the leaf), "on": the necklines from the
          wearer's right front to the left. Drafted from the length of the neckline. Pieces "Collar stand"
-         (bottom, end 1, top, end 2) and "Collar" (outer, end 1, inner, end 2). Give it a firm cloth.
+         (bottom, end 1, top, end 2) and "Collar" (outer, end 1, inner, end 2). Collars and
+         bands are fused, lined with something firm; "fused": false leaves them soft.
 turn     "piece", "dart", "to": edge, "at": 0.5: the dart is shut and opens there instead. "part": 0.5
          with "name" leaves half of it; "fill": true gives cloth instead of a dart: a skirt dart turned
          into the hem.
@@ -101,7 +103,7 @@ class Draft:
         self.pieces[name] = [Part(e, c, (name, e), float(k)) for k, (e, c) in enumerate(edges)]
         self.info[name] = {
             "place": step.get("place") or place,
-            **({"cloth": step["cloth"]} if "cloth" in step else {}),
+            **{k: step[k] for k in ("cloth", "fused") if k in step},
         }
 
     def get(self, name):
@@ -132,7 +134,11 @@ class Draft:
 
     def bodice(self, s):
         made = blocks.bodice(
-            self.size, s.get("ease", 0.12), s.get("waist ease", 0.06), s.get("darts"), s.get("fit")
+            self.size,
+            s.get("ease", 0.12),
+            s.get("waist ease", 0.06),
+            s.get("darts"),
+            {"long": 0.005, **(s.get("fit") or {})},
         )
         front, back = s.get("name", "Front *"), s.get("back", "Back *")
         z = float(self.size.get("waist height", 1.05))
@@ -180,16 +186,27 @@ class Draft:
         self.seams.append([f"{name}.under front", f"{name}.under back"])
 
     def band(self, s):
-        long = self.long(s["on"]) + s.get("extra", 0.0)
-        self.put(s["name"], blocks.band(long, s.get("high", 0.04), s.get("rise", 0.0)), s, self.upright(1.0))
+        s = {"fused": True, **s}
+        long, high = self.long(s["on"]) + s.get("extra", 0.0), s.get("high", 0.04)
+        place, by, first = self.upright(1.0), "bottom", s["on"][0].rpartition(".")
+        end = self.info[first[0]]["place"] if first[0] in self.info else {}
+        if first[2].split("[")[0] == "cuff" and "at" in end:  # it goes on where the sleeve ends
+            by, place = "top", {**end, "at": float(end["at"]) + high + 0.004, "wrap": 330}
+            place.pop("cap", None)
+        self.put(s["name"], blocks.band(long, high, s.get("rise", 0.0)), s, place)
         at, whole = s.get("extra", 0.0) / 2, long
         for ref in s["on"]:
-            end = at + self.long(ref)
-            self.seams.append([f"{s['name']}.bottom[{at / whole:.6f}:{min(end / whole, 1):.6f}]", ref])
-            at = end
+            to = at + self.long(ref)
+            a, b = at / whole, min(to / whole, 1)
+            a, b = (1 - b, 1 - a) if by == "top" else (a, b)
+            self.seams.append([f"{s['name']}.{by}[{max(a, 0):.6f}:{b:.6f}]", ref])
+            at = to
+        if by == "top" and not s.get("extra"):
+            self.seams.append([f"{s['name']}.end 1", f"{s['name']}.end 2"])
 
     def collar(self, s):
         """A stand round the neck and, unless "fall" is 0, the leaf that is turned down over it."""
+        s = {"fused": True, **s}
         name, on = s.get("name", "Collar"), s.get("on", NECK)
         long = self.long(on)
         stand, leaf = blocks.collar(long, s.get("stand", 0.03), s.get("fall", 0.045), s.get("point", 0.03))

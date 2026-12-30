@@ -312,3 +312,15 @@ def test_no_stitch_is_left_between_points_that_become_one():
     w.join("Front", [0, 1, 2], "Back", [0, 1, 2])
     w.join("Front", [2, 3, 4], "Stand", [6, 7, 8])
     assert w.join("Back", [2, 3, 4], "Stand", [6, 5, 4]) == ([3, 4], [5, 4])
+
+
+def test_a_flat_face_over_the_body_is_no_hole_but_a_point_under_the_skin_is():
+    from mrelay.tailor import dress
+
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.1, segments=64, ring_count=32)
+    body = bpy.context.object
+    tree = dress._tree(
+        dress.points_of(body.data, body.matrix_world), [tuple(p.vertices) for p in body.data.polygons]
+    )
+    assert not dress.sunk(tree, (0.1005, 0, 0)) and not dress.sunk(tree, (0.0998, 0, 0))
+    assert dress.sunk(tree, (0.095, 0, 0))

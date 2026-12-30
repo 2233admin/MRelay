@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -227,3 +228,32 @@ def test_every_trimming_lies_on_the_cloth_at_its_size():
         assert len(faces) == len(slots) and max(max(f) for f in faces) < len(points), name
         assert points[:, 2].min() > -0.004, name
         assert 0.015 < np.ptp(points[:, 0]) < 0.024, name
+
+
+def test_two_edges_of_one_length_get_the_same_points_and_seams_end_on_one():
+    def strip(long, mesh):
+        return {"shape": {"kind": "strip", "long": long, "high": 0.1}, "mesh": mesh}
+
+    plan = pattern.Pattern({
+        "pieces": {"Long": strip(0.30, 0.013), "A": strip(0.047, 0.02), "B": strip(0.253, 0.01)},
+        "seams": [["A.top", "Long.bottom[0:0.156667]"], ["B.top", "Long.bottom[0.156667:1]"]],
+    })  # fmt: skip
+    at = plan.places()
+    for one, two in plan.seams:
+        cut = [pattern.share(range(len(at[p][e])), a, b, False, at[p][e]) for p, e, a, b in (one, two)]
+        assert len(cut[0]) == len(cut[1])
+    assert min(abs(v - 0.156667) for v in at["Long"]["bottom"]) < 1e-6
+    assert all(b > a for a, b in pairwise(at["Long"]["bottom"]))
+
+
+def test_a_fold_goes_with_its_seam_and_a_lining_makes_a_cloth_of_its_own():
+    strip = {"shape": {"kind": "strip", "long": 0.3, "high": 0.05}}
+    plan = pattern.Pattern(
+        {
+            "pieces": {"Stand": strip, "Leaf": {**strip, "fused": True}},
+            "seams": [["Leaf.top", "Stand.top", {"fold": 170}]],
+        }
+    )
+    assert plan.folds == {0: 170.0}
+    soft, firm = (plan.cloths[plan.info[n]["cloth"]] for n in ("Stand", "Leaf"))
+    assert firm["bend"] >= 30 > soft["bend"]

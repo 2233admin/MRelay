@@ -247,11 +247,23 @@ def _check(ctx, v):
     moving = found["speed_mm_s"] is not None and found["speed_mm_s"] > 2 * rest.SPEED
     off = found["away_from_seams"]
     said = f"{len(objects)} 件，相交 {found['total']} 对，其中 {off} 对不在缝边，{loose} 条缝没合拢"
+    if loose:
+        said += "".join(
+            f"（{hint}）" for word, hint in OPEN.items() if any(word in s for s in found["open_seams_mm"])
+        )
     if moving:
         said += f"，布还没停（每秒 {found['speed_mm_s']:.0f} 毫米）"
     if found["rough"]:
         said += f"，{len(found['rough'])} 块不平整：{'、'.join(list(found['rough'])[:6])}"
     return Result(not off and not loose and not moving and not found["rough"], said, found)
+
+
+# what a fitter lets out when a seam stays open
+OPEN = {
+    "armhole": "袖窿没合上：后背和肩太窄就加 fit 的 back、shoulder，袖山太低就加 sleeve 的 cap",
+    "shoulder": "肩缝没合上：衣长不够，加 fit 的 long",
+    "waist": "腰缝没合上：腰太紧或衣长不够，加 waist ease 或 fit 的 long",
+}
 
 
 def _bake(ctx, v):
