@@ -33,6 +33,7 @@ from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import cel_ops as _cel_ops  # noqa: F401  registers operations
 from .lookdev import cel_surface as _cel_surface  # noqa: F401  registers operations
+from .lookdev import eye_ops as _eye_ops  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
 from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
