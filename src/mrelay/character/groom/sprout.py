@@ -160,15 +160,17 @@ def grow(guide, x, name, points, hair, under=None, source=""):
 
     begin, net = len(v), np.array([ring] + [[len(v) + 6 * k + c for c in range(6)] for k in range(many)])
     kept, owner = list(x[1]), list(x[5]["face"])
+    was = kept[n]  # the hair it grows from may be wound the other way round, then so are all the new faces
+    way = 1 if was[(was.index(q[0]) + 1) % 4] == q[1] else -1
     for cell, f in zip(cells, changed, strict=True):
-        kept[cell] = f
+        kept[cell] = f[::way]
     me = len(x[5]["name"])
-    kept += extra
+    kept += [f[::way] for f in extra]
     owner += [me] * len(extra)
     for r in range(many):
         for c in range(6):
             d = (c + 1) % 6
-            kept.append((int(net[r, c]), int(net[r + 1, c]), int(net[r + 1, d]), int(net[r, d])))
+            kept.append((int(net[r, c]), int(net[r + 1, c]), int(net[r + 1, d]), int(net[r, d]))[::way])
             owner.append(me)
     meta = dict(x[5])
     meta["name"] = [*meta["name"], name]

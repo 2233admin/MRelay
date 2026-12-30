@@ -224,6 +224,66 @@ def test_what_was_moved_by_hand_survives_a_change_of_the_group(head):
     assert "没能带过来" in result.message
 
 
+def _facing_out(obj, head):
+    """Share of the area that looks away from the middle of the head, 0..1, and the volume the faces hold."""
+    out = area = volume = 0
+    for p in obj.data.polygons:
+        away = obj.matrix_world @ p.center - head.location
+        look = (obj.matrix_world.to_3x3() @ p.normal).dot(away)
+        out, area, volume = out + p.area * (look > 0), area + p.area, volume + p.area * look
+    return out / area, volume
+
+
+STROKE = "[[60, 0.2, 0.05], [62, 0.6, 0.05], [64, 0.9, 0.1]]"
+
+
+def test_every_section_faces_out(head):
+    from mrelay.character.groom import strand
+
+    for section, kind in strand.SECTIONS.items():
+        result = ok("groom.draw", part="翘毛", points=STROKE, values=json.dumps({"section": section}))
+        group = result.outputs["group"]
+        share, volume = _facing_out(hair_of(group), head)
+        assert volume > 0, section
+        if not kind["closed"]:  # one sheet: all of it is seen from outside
+            assert share > 0.99, section
+        found = {p["kind"] for p in ok("groom.check").outputs["problems"]}
+        assert "面朝反了" not in found, section
+        ok("groom.delete", group=group)
+
+
+def test_a_lock_that_grows_out_of_a_loose_one_faces_the_same_way(head):
+    group = ok("groom.draw", part="后发", points=STROKE, name="大", values='{"width": 0.9}').outputs["group"]
+    ok("groom.draw", group=group, points="[[62, 0.5, 0.1], [66, 0.8, 0.2], [70, 1.0, 0.3]]", name="小")
+    ok("groom.set_params", group=group, lock="小", values='{"from": "大"}')
+    assert "面朝反了" not in {p["kind"] for p in ok("groom.check").outputs["problems"]}
+    assert _facing_out(hair_of(group), head)[1] > 0
+
+
+def test_a_file_from_before_keeps_what_was_moved_by_hand(head, tmp_path):
+    """Up to 2026-12 the faces of single locks were wound the other way round, and files are full of them."""
+    group = ok("groom.draw", part="翘毛", points=STROKE).outputs["group"]
+    obj = hair_of(group)
+    old = [(f[0], f[3], f[2], f[1]) for f in (tuple(p.vertices) for p in obj.data.polygons)]
+    for p, corners in zip(obj.data.polygons, old, strict=True):
+        p.vertices = corners
+    obj.data.update()
+    obj.data.vertices[20].co.x += 0.05 * head.dimensions.z
+    begin, name = points(obj), head.name
+    assert _facing_out(obj, head)[1] < 0
+    path = str(tmp_path / "old.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path)
+
+    head, high = bpy.data.objects[name], bpy.data.objects[name].dimensions.z
+    result = ok("groom.set_params", group=group, values='{"hair.thickness": 0.11}')
+    assert "没能带过来" not in result.message
+    ok("groom.set_params", group=group, values='{"hair.thickness": null}')
+    obj = hair_of(group)
+    assert np.abs(points(obj) - begin).max() < 1e-3 * high
+    assert _facing_out(obj, head)[1] > 0
+
+
 def test_a_change_from_inside_edit_mode_keeps_the_edit(head):
     ok("groom.add_group", part="前发")
     obj = hair_of("前发")
