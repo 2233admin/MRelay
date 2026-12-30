@@ -21,7 +21,8 @@ def group():
     socket(tree, "Geometry", "NodeSocketGeometry")
     socket(tree, "谁身上", "NodeSocketObject")
     socket(tree, "料", "NodeSocketMaterial")
-    socket(tree, "哪一摊", "NodeSocketString")
+    for name in ("much", "from", "home"):
+        socket(tree, name, "NodeSocketString")
     for name in ("厚", "毫米"):
         socket(tree, name, "NodeSocketFloat", default=0.001, low=0.0, high=1e6)
     socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
@@ -29,13 +30,7 @@ def group():
     i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
 
     def own(name, kind="FLOAT"):
-        whole = t.node("GeometryNodeStringJoin")
-        tree.links.new(i["哪一摊"], whole.inputs["Strings"])
-        whole.inputs["Delimiter"].default_value = ""
-        ending = t.node("FunctionNodeInputString")
-        ending.string = name
-        tree.links.new(ending.outputs[0], whole.inputs["Strings"])
-        return t.node("GeometryNodeInputNamedAttribute", {0: whole.outputs[0]}, data_type=kind).outputs[0]
+        return t.node("GeometryNodeInputNamedAttribute", {0: i[name]}, data_type=kind).outputs[0]
 
     body = t.node("GeometryNodeObjectInfo", {0: i["谁身上"]}, transform_space="RELATIVE").outputs["Geometry"]
     frame = t.node("GeometryNodeInputSceneTime").outputs["Frame"]
@@ -132,7 +127,8 @@ def _shell(ctx, on, much, since, kind, key, mm):
     made.data.materials.append(mat)
     mod = made.modifiers.new("沾上的料", "NODES")
     mod.node_group = tree = group()
-    given = {"谁身上": on, "料": mat, "哪一摊": key, "厚": 1.1 * mm, "毫米": mm}
+    given = {"谁身上": on, "料": mat, "厚": 1.1 * mm, "毫米": mm}
+    given |= {name: key + name for name in ("much", "from", "home")}
     for item in tree.interface.items_tree:
         if item.in_out == "INPUT" and item.name in given:
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
