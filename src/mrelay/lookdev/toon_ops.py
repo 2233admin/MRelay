@@ -286,6 +286,18 @@ def _face(scene, objects=()):
     return None
 
 
+def _on_face(part, face):
+    """Whether this is a small mesh that lies on the face: lashes, brows. Not the face of somebody else."""
+    boxes = []
+    for obj in (part, face):
+        corners = np.array([obj.matrix_world @ Vector(c) for c in obj.bound_box])
+        boxes.append((corners.min(0), corners.max(0)))
+    (low, high), (least, most) = boxes
+    room = 0.15 * (most - least).max()
+    areas = [sum(p.area for p in o.data.polygons) * _scale(o) ** 2 for o in (part, face)]
+    return bool((low > least - room).all() and (high < most + room).all() and areas[0] < 0.5 * areas[1])
+
+
 def _shown_uv(mesh):
     return next((u for u in mesh.uv_layers if u.active_render), mesh.uv_layers[0])
 
@@ -1612,6 +1624,10 @@ def _character(ctx, v):
     face = max(
         (n for n in faces if n in solid), key=lambda n: bpy.data.objects[n].dimensions.length, default=None
     )
+    # Lashes painted with the face's picture count as face. Without them the bare edge of the iris would show.
+    seen += [
+        n for n in faces if n in solid and n != face and _on_face(*(bpy.data.objects[k] for k in (n, face)))
+    ]
     if seen and hair and face:
         # Named here: the face may be known by its material alone.
         through = _with_defaults("lookdev.toon_through", objects=",".join(seen), face=face)
@@ -1890,10 +1906,10 @@ def _through(ctx, v):
     for obj in objects:
         mask = dict(zip(("Hair", "Mask", "Mask UV"), veil or (None, None, ""), strict=True))
         _node_modifier(obj, group, Length=distance / _scale(obj), Face=face, **mask)
-    _set_input(objects, "Through Alpha", v["alpha"] or (1.0 if veil else 0.45))
+    _set_input(objects, "Through Alpha", v["alpha"] or 0.45)
     message = f"{len(objects)} 个物体会透过刘海显示"
     if veil:
-        message += f"，哪里透、透多少按 {veil[0].name} 贴图的透明通道"
+        message += f"，哪里透按 {veil[0].name} 贴图的透明通道"
     if face is None:
         message += "；没找到脸，眼皮后面的部分也会露出来，请在 face 里写脸的物体名"
     return Result(
@@ -2900,7 +2916,7 @@ for _op in (
             Param(
                 "alpha",
                 "float",
-                "盖在刘海上的不透明度；0 为自动：有透明通道时照它来，没有时 0.45",
+                "眼睛盖在刘海上最多多浓；贴图的透明通道只管哪里透。0 为自动，等于 0.45；1 会完全盖住头发",
                 default=0.0,
                 min=0.0,
                 max=1.0,

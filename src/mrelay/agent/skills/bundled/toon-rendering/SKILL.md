@@ -23,6 +23,13 @@ metadata:
    - `width` 是占角色总高的千分比；`taper` 让发梢、指尖收细；`light` 让受光面细、背光面粗；`distance` 让镜头拉远拉近时画面上的粗细不变（角色特写和全身来回切时开到 1）。
    - `paint=true` 建顶点组“描边粗细”，用户在权重绘制里画：1 全宽，0 没有线。嘴角、鼻底、关节这些要断线的地方用它。
    - 出成片用 `lookdev.toon_lines` 代替描边壳：外轮廓、内轮廓、结构线各一支笔，两端有笔压；`hidden=true` 画隐藏线，`wobble` 手抖，`overshoot` 出头。它按相机算，先摆好相机；每帧重算，预览动画时用描边壳更快。
+   - 要三渲二的线用 `lookdev.pencil_lines`：外轮廓、内轮廓、相交、硬边、材质分界、选定边各有粗细（像素），有笔压、远近变细、铅笔和毛笔笔刷、随表面取色。换 `name` 再调一次就多一个线集，点名 `objects` 或 `materials` 的线集优先。`lookdev.pencil_render` 单独出线或存 SVG，`lookdev.pencil_zones` 换成多级平涂加排线的材质，`lookdev.pencil_paint` 把整张画面变成水彩或水粉（吉卜力式的背景用水粉，材质用 `pencil_zones` 的 `dabs` 一笔笔铺色、`ragged` 把树冠轮廓碎成叶片），`lookdev.pencil_remove` 去掉。
+   - 每种线要不同的笔：先 `lookdev.pencil_pen` 做笔，再在线集的 `pens` 写 `外轮廓=粗笔,硬边=棕笔`；换材质的线色就再加一个写了 `materials` 的线集。
+   - 要像 Pencil+ 那样把明暗切成几级：`lookdev.pencil_material`，`positions` 写每级起止（留空就是过渡），`colors` 写每级颜色；几个材质要一起改就写同一个 `position_group`、`color_group`。分通道出图再加 `lookdev.pencil_elements`。
+   - 要赛璐璐的平涂：`lookdev.cel_paint`。软边、更多级影、贴图、窗格高光、手绘金属用 `lookdev.cel_surface`，没写的项会回到默认，要一次写全。
+   - 要 80、90 年代或吉卜力的味道、胶片显色：先把材质做好，再用 `lookdev.material_post` 接在后面，哪种材质都行，`remove` 去掉。要颗粒、光晕、分层 EXR 再加 `lookdev.cel_stand` 和 `lookdev.cel_layers`。
+   - 线要像笔刷盖出来的（点、排线、开槽、散点）：线集或笔的 `stamp`，间隔、拉长、转角、散开都能调；隐藏线要单独的笔就在 `pens` 写 `隐藏线=笔名`。
+   - 要吉卜力式的手绘背景：`lookdev.painted_surface` 一类一类画（地面先画“草地”），再用 `lookdev.painted_meadow` 铺草花，最后 `lookdev.pencil_paint` 水粉收尾。先拉开明暗、保住 `edges` 的结构线，再谈笔痕；有参考图时先 `scene.match_camera` 对机位。
    - `lookdev.toon_balls`：渲染一张材质球对照图。调完参数先看球，再看角色；写 `objects` 就用这些物体上的材质。
 5. `lookdev.toon_through`：只选眼睛、眼白、睫毛、眉毛。刘海贴图的透明通道画了透光区时会自动照它来（返回里的 `hair` 写着用了哪个物体），不想用就写 `hair=none`。没透出来就加大 `distance`，不该透的地方透了就减小。
 6. `lookdev.toon_fur`：只给毛领、耳朵、尾巴，默认不加。
@@ -38,7 +45,7 @@ metadata:
      1. `lookdev.picture_camera`：在图上量一个方盒子的 6、7 个角，或一个圆的一圈边，反推相机和物体的长宽高比例。用圆时 `across` 必填。`off` 是最远的点差几个像素，大于 5 先重新量点。
      2. `lookdev.picture_flatten`：把图上的一个平面摊成正上方看的样子，照着描轮廓、摆位置。石板、砖、花纹要逐块描，不要随机生成。在参考图上量好的点写进 `points`，返回的 `places` 就是建模用的 X、Y。
      3. 建模，用 `toon_film` 上画面，出一张图。
-     4. `lookdev.picture_compare`：返回按严重程度排好的 `problems`，每条带位置和两边的数字，另存一张并排图。先改“轮廓只对上”，再改颜色，最后改光斑大小、亮线和斑驳。改一处，渲一次，比一次。
+     4. `lookdev.picture_compare`：返回按严重程度排好的 `problems`，每条带位置和两边的数字，另存一张并排图。先改“轮廓只对上”，再补“细节不够”的地方，然后改颜色，最后改光斑大小、亮线和斑驳。改一处，渲一次，比一次。
      参考图上叠了漏光或字幕时，把那块写进 `ignore`（矩形，或一张白色表示不比的 .png），别照着它调材质。
    - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
