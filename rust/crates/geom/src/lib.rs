@@ -1,6 +1,7 @@
 //! Pure-Rust geometry analysis on raw mesh buffers. No Blender, no Python:
 //! everything here is plain arrays in, numbers out, and unit-tested.
 
+pub mod cloth;
 pub mod pixels;
 
 use std::collections::HashMap;
