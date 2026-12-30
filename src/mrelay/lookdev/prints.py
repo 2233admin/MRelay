@@ -15,21 +15,26 @@ Legakis and Dorsey describe in "Rendering of Wet Materials" (1999). The prints l
 sheet of their own; the ground and its material stay as they are.
 """
 
+import copy
+
 import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import coat, real_size, snow_field, stocking, thick, toon_nodes, toon_ops
+from . import coat, melt, real_size, snow_field, stocking, thick, toon_nodes, toon_ops
 from . import stuff as goo
 
-MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 2
+MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 3
 WATER = "水"
 FLOORS = ("光滑", "吸水")
 FILM = "mrelay_print"  # how much water stands there now; 1 is a full print
 TAKES = 0.15  # seconds until the ground has most of what it can get
 LONG_AGO = -1e5  # frames
+TIMES = 4  # a place can be trodden wet so often; each time is kept by itself
+ENDS = ("", *(str(k) for k in range(1, TIMES)))
+PAUSE = 3  # frames without contact, after which it counts as another time
 HOLDS = 2.5  # a soaked sole has water for so many full prints
 
 
@@ -55,10 +60,11 @@ class Sole:
         else:
             self.corners, self.tris = None, None
         self.when = None
-        if sock and mesh.attributes.get("damp_most"):
-            self.when = np.empty((3, len(mesh.vertices)), dtype=np.float32)
-            for k, name in enumerate(("damp_from", "damp_till", "damp_most")):
-                mesh.attributes[name].data.foreach_get("value", self.when[k])
+        if sock and (ends := melt.held(sock).values()):
+            self.when = np.empty((len(ends), 3, len(mesh.vertices)), dtype=np.float32)
+            for row, end in zip(self.when, ends, strict=True):
+                for k, name in enumerate(("damp_from", "damp_till", "damp_most")):
+                    mesh.attributes[name + end].data.foreach_get("value", row[k])
         self.off = coat._off(sock) if sock else np.inf  # from then on the foot is bare
         self.wet, self.lost, self.size, self.foot = wet, None, None, None
 
@@ -97,9 +103,9 @@ class Sole:
         if self.when is None or frame >= self.off:  # the water went away with the stocking
             has = np.full(len(self.lost), self.wet)
         else:
-            begin, till, most = self.when
+            begin, till, most = self.when.swapaxes(0, 1)
             x = np.clip((frame - begin) / np.maximum(till - begin, 1e-3), 0, 1)
-            has = np.maximum(most * x * x * (3 - 2 * x), self.wet)
+            has = np.maximum((most * x * x * (3 - 2 * x)).max(axis=0), self.wet)
         return np.maximum(has - self.lost, 0)
 
 
@@ -110,8 +116,11 @@ class Ground:
         if (many := float(np.prod(self.count.astype(float)))) > 3e6:
             raise ValueError(f"地面要 {many / 1e4:.0f} 万格，太多：把 fine 调大")
         shape = tuple(self.count[::-1])
-        self.film, self.free = np.zeros(shape), np.ones(shape, dtype=bool)
-        self.first, self.last = np.full(shape, 1e9), np.full(shape, 1e9)
+        self.free = np.ones(shape, dtype=bool)
+        # For each time a place is trodden: all that stands there after it, and when it comes.
+        self.film = np.zeros((TIMES, *shape))
+        self.first, self.last = np.full((TIMES, *shape), 1e9), np.full((TIMES, *shape), 1e9)
+        self.time = np.zeros(shape, dtype=int)
 
     def cover(self, tree):
         """No prints where something, such as snow, already lies on the ground."""
@@ -156,12 +165,18 @@ class Ground:
         if not cells:
             return gone
         (y, x), corners = np.array(cells).T, np.array(corners)
-        flow = share * np.maximum(has[corners].mean(axis=1) * np.array(press) - self.film[y, x], 0)
-        some = flow > 1e-5
-        y, x, corners, flow = y[some], x[some], corners[some], flow[some]
-        self.film[y, x] += flow
-        self.first[y, x] = np.minimum(self.first[y, x], frame - 1)
-        self.last[y, x] = frame
+        time = self.time[y, x]
+        there, last = self.film[time, y, x], self.last[time, y, x]
+        want = np.maximum(has[corners].mean(axis=1) * np.array(press) - there, 0)
+        # What comes later must not change how the place looked before: it is another time, if worth it.
+        anew = (last < 1e8) & (frame - last > PAUSE)
+        some = (share * want > 1e-5) & (~anew | ((want > 0.02) & (time < TIMES - 1)))
+        y, x, corners, flow, there = y[some], x[some], corners[some], share * want[some], there[some]
+        time = time[some] + anew[some]
+        self.time[y, x] = time
+        self.film[time, y, x] = there + flow
+        self.first[time, y, x] = np.minimum(self.first[time, y, x], frame - 1)
+        self.last[time, y, x] = frame
         for k in range(3):
             gone += np.bincount(corners[:, k], flow * self.cell**2 / 3, len(points))
         return gone
@@ -289,9 +304,11 @@ def group():
         return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type="FLOAT").outputs[0]
 
     frame = t.node("GeometryNodeInputSceneTime").outputs["Frame"]
-    much = m("MULTIPLY", own("most"), t.step(frame, own("from"), own("till")))
-    age = m("MAXIMUM", m("SUBTRACT", frame, own("till")), 0.0)
-    much = m("MAXIMUM", m("SUBTRACT", much, m("DIVIDE", age, i["几帧干"])), 0.0)
+    much = 0.0
+    for end in ENDS:
+        now = m("MULTIPLY", own("most" + end), t.step(frame, own("from" + end), own("till" + end)))
+        age = m("MAXIMUM", m("SUBTRACT", frame, own("till" + end)), 0.0)
+        much = m("MAXIMUM", much, m("SUBTRACT", now, m("DIVIDE", age, i["几帧干"])))
     given = {"Geometry": i["Geometry"], "Name": FILM, "Value": much}
     body = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
     # What is thick has a height and ends somewhere; water is only a film.
@@ -380,18 +397,19 @@ def _soles(things, mm, wet):
     return out
 
 
-def _spill(ground, drops, dice, floor, uneven, mm):
+def _spill(ground, time, drops, dice, floor, uneven, mm):
     """What becomes of the water: (how much, when it comes, when all of it is there), twice as fine."""
+    stands, first, last = ground.film[time], ground.first[time], ground.last[time]
     # A rim that the water creeps into gets wet with its nearest neighbour.
-    first, last = ground.first, np.where(ground.last > 1e8, -1e9, ground.last)
+    last = np.where(last > 1e8, -1e9, last)
     for _ in range(int(np.ceil(8 * mm / ground.cell))):
         for axis in (0, 1):
             for step in (-1, 1):
-                first = np.where(ground.film > 1e-5, first, np.minimum(first, np.roll(first, step, axis)))
-                last = np.where(ground.film > 1e-5, last, np.maximum(last, np.roll(last, step, axis)))
+                first = np.where(stands > 1e-5, first, np.minimum(first, np.roll(first, step, axis)))
+                last = np.where(stands > 1e-5, last, np.maximum(last, np.roll(last, step, axis)))
     first, last, free = (np.repeat(np.repeat(a, 2, 0), 2, 1) for a in (first, last, ground.free))
     cell = ground.cell / 2 / mm
-    film = snow_field._blur(np.repeat(np.repeat(ground.film, 2, 0), 2, 1), 1.2 / cell)
+    film = snow_field._blur(np.repeat(np.repeat(stands, 2, 0), 2, 1), 1.2 / cell)
     if uneven:
         # Skin and boards are not flat: here more stays, there less.
         rough = 0.6 * _noise(dice, film.shape, 22 / cell) + 0.6 * _noise(dice, film.shape, 5 / cell)
@@ -408,7 +426,8 @@ def _spill(ground, drops, dice, floor, uneven, mm):
             film = drink(np.minimum(film, 1.2), cell, pores)
     film = np.where(free, np.minimum(film, 1.0), 0.0)
     film = np.where(first < 1e8, film, 0.0)
-    drops.stamp(film, first, last, free, ground.low, ground.cell / 2)
+    if drops:
+        drops.stamp(film, first, last, free, ground.low, ground.cell / 2)
     return film, first, last
 
 
@@ -464,11 +483,16 @@ def _run(ctx, v):
                         drops.watch((n, side), points[its], has[its], soft, level, frame)
     if ground.film.max() < 0.01:
         raise ValueError("没有湿的地方踩到干地面：检查 ground，或者看看走上干地面的时候袜子湿了没有")
-    film, first, last = _spill(ground, drops, dice, v["floor"], v["uneven"], mm)
+    # The same unevenness each time: it is the floor's.
+    times = [
+        _spill(ground, k, None if k else drops, copy.deepcopy(dice), v["floor"], v["uneven"], mm)
+        for k in range(TIMES)
+        if not k or ground.film[k].max() > 0.01
+    ]
     cell /= 2
-    wet = film > 0.01
+    wet = np.max([film for film, _, _ in times], axis=0) > 0.01
     y, x = np.nonzero(wet[:-1, :-1] | wet[1:, :-1] | wet[:-1, 1:] | wet[1:, 1:])
-    nx = film.shape[1]
+    nx = wet.shape[1]
     faces = np.stack([y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x], axis=1)
     used, faces = np.unique(faces, return_inverse=True)
     rows, cols = np.divmod(used, nx)
@@ -485,11 +509,12 @@ def _run(ctx, v):
     mesh.from_pydata(places.tolist(), [], faces.reshape(-1, 4).tolist())
     mesh.shade_smooth()
     # Long ago, but nothing against the time that a print takes which does not dry.
-    begins = LONG_AGO if still else first[rows, cols]
-    till = LONG_AGO + 1 if still else last[rows, cols]
-    for name, value in (("most", film[rows, cols]), ("from", begins), ("till", till)):
-        data = mesh.attributes.new(name, "FLOAT", "POINT").data
-        data.foreach_set("value", np.broadcast_to(value, len(used)).astype(np.float32))
+    for end, (film, first, last) in zip(ENDS, times, strict=False):
+        begins = LONG_AGO if still else first[rows, cols]
+        till = LONG_AGO + 1 if still else last[rows, cols]
+        for name, value in (("most", film[rows, cols]), ("from", begins), ("till", till)):
+            data = mesh.attributes.new(name + end, "FLOAT", "POINT").data
+            data.foreach_set("value", np.broadcast_to(value, len(used)).astype(np.float32))
     mesh.materials.append(material(mm, v["dark"], v["floor"]) if kind == WATER else goo.material(ctx, kind))
     made = bpy.data.objects.new("湿脚印", mesh)
     made[MARK], made["mrelay_stuff"] = "\n".join(names), kind

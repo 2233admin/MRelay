@@ -56,13 +56,26 @@ def _tree(points, tris):
 
 class Field:
     def __init__(self, low, high, cell, ground, deep):
+        """lower() then says how much lower the snow lies from place to place."""
         self.low, self.cell, self.ground, self.deep = np.array(low), cell, ground, deep
         self.count = np.maximum(np.ceil((np.array(high) - low) / cell).astype(int) + 1, 4)
         nx, ny = self.count
-        self.top = np.full((ny, nx), deep)
+        self.top, self.drop = np.full((ny, nx), deep), np.zeros((ny, nx))
         # Two presses each: when it begins, when it is done, how high the snow is then.
         self.first, self.last = np.full((2, ny, nx), np.nan), np.full((2, ny, nx), np.nan)
         self.after = np.full((2, ny, nx), deep)
+
+    def lower(self, drop):
+        self.top, self.drop = self.deep - drop, drop
+
+    def under(self, points):
+        """How deep in the snow each point is, below 0 above it; nan beside the field."""
+        x, y = np.rint((points[:, :2] - self.low) / self.cell).astype(int).T
+        inside = (x >= 0) & (y >= 0) & (x < self.count[0]) & (y < self.count[1])
+        out = np.full(len(points), np.nan)
+        x, y = x[inside], y[inside]
+        out[inside] = self.deep - self.drop[y, x] - (points[inside, 2] - self.ground)
+        return out
 
     def press(self, points, tris, frame):
         """One moment: pushes the snow down to the underside of what is in it. Gives back the cells moved."""
@@ -215,14 +228,13 @@ def follow(ctx, things, field, dice, crumbs, mm, tall):
             steps = min(max(math.ceil(far / (0.9 * field.cell)), 1), 48)
             for k in range(1, steps + 1):
                 now = old + (points - old) * (k / steps)
-                depth = field.deep - (now[:, 2] - field.ground)
-                inside = (
-                    (now[:, :2] >= field.low) & (now[:, :2] <= field.low + (field.count - 1) * field.cell)
-                ).all(axis=1)
-                when = touched.setdefault(obj.name, [np.full(len(points), np.nan), np.zeros(len(points))])
-                new = inside & (depth > 0) & np.isnan(when[0])
-                when[0][new] = frame - 1 + k / steps if len(frames) > 1 else 0.0
-                when[1] = np.maximum(when[1], np.where(inside, depth, 0))
+                depth = np.nan_to_num(field.under(now), nan=-1.0)
+                if (depth > 0).any():
+                    none = [np.full(len(points), np.nan), np.zeros(len(points))]
+                    when = touched.setdefault(obj.name, none)
+                    new = (depth > 0) & np.isnan(when[0])
+                    when[0][new] = frame - 1 + k / steps if len(frames) > 1 else 0.0
+                    when[1] = np.maximum(when[1], depth)
                 cells = field.press(now, tris, frame - 1 + k / steps)
                 if cells is None or not crumbs or len(frames) == 1:
                     continue
@@ -421,11 +433,9 @@ def fall_group():
 def _clear(names=(), place=None):
     """Takes away the fields these things press, or all of them, and the water they left."""
     gone = [o for o in bpy.data.objects if MARK in o and (not names or set(names) & set(o[MARK].split("\n")))]
-    every = len(gone)
     if place is not None:
         gone = [o for o in gone if o.get(PLACE, place) == place]
-    if len(gone) == every:  # another patch that stays has its water in the stockings too
-        melt.dry(names)
+    melt.dry(names, place)
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
         bpy.data.objects.remove(old)
@@ -528,7 +538,7 @@ def _stick_on(ctx, obj, when, deep, field, much, stuff, mm, dice, still):
     return made
 
 
-def _thaw(ctx, obj, made, first, tall, mm, seconds, still):
+def _thaw(ctx, obj, made, first, tall, mm, seconds, still, place):
     """Lets what sticks to a thing melt, into the stocking if it wears one."""
     scene, mesh = ctx.scene, made.data
     start, end = scene.frame_start, scene.frame_end
@@ -542,7 +552,7 @@ def _thaw(ctx, obj, made, first, tall, mm, seconds, still):
     rows[:, 7], rows[:, 8] = melt.times(rows[:, 6] / mm, begins, fps, seconds)
     melt.shrink(made, rows[:, 7], rows[:, 8])
     first = np.where(np.isnan(first), np.nan, start) if still else first
-    return melt.soak(ctx, obj, rows, first, tall, range(start, end + 1), mm, seconds)
+    return melt.soak(ctx, obj, rows, first, tall, range(start, end + 1), mm, seconds, place)
 
 
 def _run(ctx, v):
@@ -554,7 +564,9 @@ def _run(ctx, v):
     mark = "\n".join(o.name for o in things)
     if v["patch"] and not (v["wide"] and v["long"]):
         raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
-    _clear([o.name for o in things], v["at"] if v["patch"] else None)
+    place = v["at"] if v["patch"] else None
+    if v["patch"] and v["melt"] and v["stick"] and melt.full(place, [o.name for o in things]):
+        raise ValueError(f"一只丝袜最多记 {melt.MOST} 摊雪化的水：先用 remove 清掉几摊")
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
     still = not any(_moves(o) for o in things)
@@ -572,15 +584,17 @@ def _run(ctx, v):
                 f"雪地要 {many / 1e4:.0f} 万个点，太多：把 fine 调大，或用 wide、long 和 at 圈小一点"
             )
         field = Field(low, high, cell, v["ground"], deep)
+        drop = _verge(field, v["seed"]) if v["patch"] else np.zeros(field.top.shape)
+        if v["patch"] and v["stuff"] != SNOW:
+            drop = _blur(drop, 8 * mm / cell)  # a spilt pool has a round edge
+        field.lower(drop)  # there a foot must come down farther
         thrown, touched = follow(
             ctx, things, field, dice, v["crumbs"] if v["stuff"] == SNOW else 0.0, mm, tall
         )
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
-    drop = _verge(field, v["seed"]) if v["patch"] else 0.0
-    if v["patch"] and v["stuff"] != SNOW:
-        drop = _blur(drop, 8 * mm / cell)  # a spilt pool has a round edge
-    # Shown lower by that much, the snow there is thin to begin with, and a foot must come down farther.
+    _clear([o.name for o in things], place)  # only now: had it failed, the old ones would still be there
+    # Shown lower by that much, the snow there is thin to begin with.
     field.after = np.minimum(field.after + drop, deep)
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
     ny, nx = field.top.shape
@@ -671,7 +685,17 @@ def _run(ctx, v):
                 one = _stick_on(ctx, obj, touched[obj.name], deep, field, v["stick"], fine, mm, dice, still)
                 made += [one] if one else []
                 if one and tall:
-                    wetted += _thaw(ctx, obj, one, touched[obj.name][0], tall[obj.name], mm, v["melt"], still)
+                    wetted += _thaw(
+                        ctx,
+                        obj,
+                        one,
+                        touched[obj.name][0],
+                        tall[obj.name],
+                        mm,
+                        v["melt"],
+                        still,
+                        place or "all",
+                    )
     ctx.view_layer.update()
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
     if bare:

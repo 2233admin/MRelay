@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import prints, real_size, snow_field, stocking
+from mrelay.lookdev import melt, prints, real_size, snow_field, stocking
 
 
 @pytest.fixture(autouse=True)
@@ -271,3 +271,92 @@ def test_drops_fall_beside_the_prints():
 
     assert beside(0.0) == 0
     assert beside(6.0) > 10
+
+
+def _leg_in_two_patches():
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.04, depth=0.4, vertices=48, location=(0, 0, 0.2))
+    leg = bpy.context.object
+    bpy.ops.object.transform_apply()
+    leg.name = "脚"
+    _run("lookdev.stocking", objects="脚", top=300.0, fine=4.0)
+    for frame, x, z in ((1, 0, 0.1), (5, 0, 0), (12, 0, 0), (16, 0.2, 0.1), (20, 0.4, 0), (45, 0.4, 0)):
+        leg.location = (x, 0, z)
+        leg.keyframe_insert("location", frame=frame)
+    for name, x in (("甲", 0.0), ("乙", 0.4)):
+        at = bpy.data.objects.new(name, None)
+        bpy.context.scene.collection.objects.link(at)
+        at.location.x = x
+    return next(o for o in bpy.data.objects if stocking.MARK in o)
+
+
+def _damp(sock, frame):
+    bpy.context.scene.frame_set(frame)
+    mesh = sock.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    out = np.empty(len(mesh.vertices))
+    mesh.attributes[melt.DAMP].data.foreach_get("value", out)
+    return out
+
+
+def test_each_patch_keeps_the_water_it_left_in_a_stocking():
+    sock = _leg_in_two_patches()
+    how = {"objects": "脚", "patch": True, "wide": 200.0, "long": 200.0, "crumbs": 0.0, "fine": 8.0}
+    how |= {"high": 30.0, "melt": 0.5}
+    _run("lookdev.snow_field", at="甲", **how)
+    one = _damp(sock, 17)  # between the two, above both
+    assert one.max() > 0.5
+    _run("lookdev.snow_field", at="乙", **how)
+    assert (_damp(sock, 17) >= one - 1e-4).all()
+    bpy.context.scene.frame_set(1)  # the lumps lie by the pose it is in when this is run
+    _run("lookdev.snow_field", at="甲", **how)  # again: in its own place, not a third
+    assert len(melt.held(sock)) == 2 and np.allclose(_damp(sock, 17), one, atol=0.02)
+    assert len([m for m in sock.modifiers if m.node_group.name == melt.SEEP]) == 1
+    _run("lookdev.snow_field", at="乙", **(how | {"melt": 0.0}))
+    assert list(melt.held(sock)) == ["甲"] and np.allclose(_damp(sock, 17), one, atol=0.02)
+    _run("lookdev.snow_field", objects="脚", remove=True)
+    assert not melt.held(sock) and "damp_most" not in sock.data.attributes
+
+
+def test_a_later_step_does_not_change_how_a_print_looked_before():
+    seen = []
+    for steps in (((5, 0.0),), ((5, 0.0), (40, 0.0))):
+        for old in list(bpy.data.objects):
+            bpy.data.objects.remove(old)
+        _block(steps)
+        _run("lookdev.wet_prints", objects="脚", wet=0.6, dry=0.0, **EVEN)
+        seen.append(([_film(f)[1].sum() for f in (8, 20, 34)], _film(60)[1].sum()))
+    assert np.allclose(seen[0][0], seen[1][0], rtol=1e-4)
+    assert seen[1][1] >= seen[0][1] * 0.999
+
+
+def test_ground_keeps_each_time_by_itself():
+    ground = prints.Ground([0.0, 0.0], [0.1, 0.1], 0.01, 0.0)
+    points = np.array([[0.02, 0.02, 0], [0.08, 0.02, 0], [0.08, 0.08, 0], [0.02, 0.08, 0]], dtype=float)
+    tris = np.array([[0, 1, 2], [0, 2, 3]])
+    for frame in range(5, 15):
+        ground.tread(points, tris, np.full(4, 0.5), 0.002, 0.3, frame)
+    was = [a[0].copy() for a in (ground.film, ground.first, ground.last)]
+    for frame in range(40, 50):
+        ground.tread(points, tris, np.full(4, 1.0), 0.002, 0.3, frame)
+    assert all(
+        np.array_equal(a, b[0]) for a, b in zip(was, (ground.film, ground.first, ground.last), strict=True)
+    )
+    assert ground.film[1, 5, 5] > 0.9 > ground.film[0, 5, 5] > 0.4 and ground.first[1, 5, 5] == 39
+
+
+def test_drops_stay_off_what_is_covered():
+    drops = prints.Drops(np.random.default_rng(1), 1.0, 0.001, 24)
+    drops.rows = [(3, 0.025, 0.025, 4.0)]
+    film, first, last = np.zeros((50, 50)), np.full((50, 50), 1e9), np.full((50, 50), -1e9)
+    free = np.ones((50, 50), dtype=bool)
+    free[:, 26:] = False
+    drops.stamp(film, first, last, free, (0.0, 0.0), 0.001)
+    assert film[:, :26].max() > 0.5 and film[:, 26:].max() == 0 and first[:, 26:].min() > 1e8
+
+
+def test_the_low_rim_of_a_patch_is_not_deep():
+    field = snow_field.Field([0.0, 0.0], [0.1, 0.1], 0.01, 0.0, 0.04)
+    drop = np.zeros(field.top.shape)
+    drop[:, 0] = 0.05
+    field.lower(drop)
+    deep = field.under(np.array([[0.0, 0.05, 0.01], [0.05, 0.05, 0.01], [0.3, 0.05, 0.01]]))
+    assert deep[0] < 0 and abs(deep[1] - 0.03) < 1e-9 and np.isnan(deep[2])

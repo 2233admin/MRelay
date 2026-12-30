@@ -251,3 +251,27 @@ def test_two_patches_both_keep_their_prints_off():
         corners = [(x, 0, 0.01), (x + 0.03, 0, 0.01), (x + 0.03, 0.1, 0.01), (x, 0.1, 0.01)]
         ground.cover(BVHTree.FromPolygons(corners, [(0, 1, 2, 3)]))
     assert not ground.free[5, 1] and not ground.free[5, 8] and ground.free[5, 4]
+
+
+def test_a_ball_whose_cloth_fails_is_taken_away_again(monkeypatch):
+    _sock()
+    before = set(bpy.data.objects.keys()), len(bpy.data.meshes)
+
+    def broken(*_, **__):
+        raise RuntimeError("坏了")
+
+    monkeypatch.setattr(peel, "_play", broken)
+    _run("lookdev.stocking_ball", ok=False, objects="腿", size=24.0, seconds=1.0)
+    assert (set(bpy.data.objects.keys()), len(bpy.data.meshes)) == before
+
+
+def test_the_water_goes_away_with_the_stocking():
+    sock = _sock()
+    count = len(sock.data.vertices)
+    for name, value in (("damp_from", 1.0), ("damp_till", 2.0), ("damp_most", 1.0)):
+        sock.data.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", [value] * count)
+    sole = prints.Sole(bpy.data.objects["腿"], sock, 0.001, 0.0)
+    sole.shape(bpy.context.evaluated_depsgraph_get())
+    assert sole.water(30).min() > 0.9
+    sole.off = 25
+    assert sole.water(24).min() > 0.9 and sole.water(30).max() == 0

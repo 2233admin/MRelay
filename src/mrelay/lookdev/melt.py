@@ -8,12 +8,16 @@ more than the cloth can hold runs down, whichever way that is in each frame. Kep
 wet and how wet, so the frames can be shown in any order.
 """
 
+import json
+
 import bpy
 import numpy as np
 
 from . import stocking, toon_nodes, weave, wet
 
-THAW, SEEP, LAYER, VERSION = "MRelay 雪化", "MRelay 雪水", "MRelay 湿布", 2
+THAW, SEEP, LAYER, VERSION = "MRelay 雪化", "MRelay 雪水", "MRelay 湿布", 3
+SLOTS, MOST = "mrelay_damp", 8  # each patch wets a stocking by itself, so many at most
+ENDS = ("", *(str(k) for k in range(1, MOST)))
 DAMP, MARK = "mrelay_damp", "mrelay_damp_layer"
 FILM = 0.05  # mm of water a thin stocking holds
 PACKED = 0.12  # how much of loose snow is water
@@ -26,6 +30,19 @@ def times(rows, begins, fps, seconds):
     """(frame a lump begins to thaw, frame it is gone): twice as thick takes twice as long."""
     size = rows / 2.0  # against a lump 2 mm in radius
     return begins, begins + np.maximum(size, 0.15) * seconds * fps
+
+
+def held(sock):
+    """What wetted a stocking: {which patch: the suffix of its attributes}."""
+    if sock.get(SLOTS):
+        return json.loads(sock[SLOTS])
+    return {"all": ""} if sock.data.attributes.get("damp_most") else {}
+
+
+def full(place, names):
+    """Whether these stockings have no room left for the water of one more patch."""
+    socks = [o for o in bpy.data.objects if o.get(stocking.MARK) in names]
+    return any(place not in (has := held(o)) and "all" not in has and len(has) >= MOST for o in socks)
 
 
 def _socket(mod, name, value):
@@ -54,9 +71,11 @@ def _time_group(name, build):
     toon_nodes._socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
     t = toon_nodes._Tree(tree)
     body = t.node("NodeGroupInput").outputs[0]
-    share = _soft(
-        t, t.node("GeometryNodeInputSceneTime").outputs["Frame"], _own(t, "damp_from"), _own(t, "damp_till")
-    )
+    frame = t.node("GeometryNodeInputSceneTime").outputs["Frame"]
+
+    def share(end=""):
+        return _soft(t, frame, _own(t, "damp_from" + end), _own(t, "damp_till" + end))
+
     t.node("NodeGroupOutput", {0: build(t, body, share)})
     return tree
 
@@ -65,7 +84,7 @@ def thaw_group():
     """Before the lumps are melted together: each has the size that is left of it."""
 
     def build(t, body, share):
-        left = t.math("POWER", t.math("SUBTRACT", 1.0, share), 0.6)
+        left = t.math("POWER", t.math("SUBTRACT", 1.0, share()), 0.6)
         body = _store(t, body, "radius", t.math("MULTIPLY", _own(t, "radius"), left))
         return _store(t, body, "lift", t.math("MULTIPLY", _own(t, "lift"), left))
 
@@ -73,10 +92,15 @@ def thaw_group():
 
 
 def seep_group():
-    """How wet the cloth is now."""
-    return _time_group(
-        SEEP, lambda t, body, share: _store(t, body, DAMP, t.math("MULTIPLY", _own(t, "damp_most"), share))
-    )
+    """How wet the cloth is now: as wet as the patch makes it that wets it most."""
+
+    def build(t, body, share):
+        much = 0.0
+        for end in ENDS:
+            much = t.math("MAXIMUM", much, t.math("MULTIPLY", _own(t, "damp_most" + end), share(end)))
+        return _store(t, body, DAMP, much)
+
+    return _time_group(SEEP, build)
 
 
 def layer_group():
@@ -126,18 +150,24 @@ def _cover(mat, mm):
     mat[MARK] = True
 
 
-def dry(names):
-    """Takes the water off the stockings of these things (of all, without names)."""
+def dry(names, place=None):
+    """Takes the water off the stockings of these things (of all, without names); with place, that patch's."""
     for obj in [
         o for o in bpy.data.objects if stocking.MARK in o and (not names or o[stocking.MARK] in names)
     ]:
+        rest = {k: end for k, end in held(obj).items() if place is not None and k not in (place, "all")}
+        for end in set(ENDS) - set(rest.values()):
+            for name in ("damp_from", "damp_till", "damp_most"):
+                if (old := obj.data.attributes.get(name + end)) is not None:
+                    obj.data.attributes.remove(old)
+        if rest:
+            obj[SLOTS] = json.dumps(rest)
+            continue
+        obj.pop(SLOTS, None)
         for mod in [
             k for k in obj.modifiers if k.type == "NODES" and k.node_group and k.node_group.name == SEEP
         ]:
             obj.modifiers.remove(mod)
-        for name in ("damp_from", "damp_till", "damp_most"):
-            if (old := obj.data.attributes.get(name)) is not None:
-                obj.data.attributes.remove(old)
         for mat in [s.material for s in obj.material_slots if s.material and s.material.get(MARK)]:
             node = mat.node_tree.nodes.get("湿布")
             if node and node.inputs[0].links:
@@ -194,11 +224,12 @@ def spread(give, first, last, ends, size, room, heights, fps):
     return begins, np.maximum(till, begins + 1), top
 
 
-def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds):
+def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds, place="all"):
     """Wets the stockings on obj with what thaws there.
 
     lumps: rows of (three corners, their weights, radius, begins, ends). touched: when each corner of obj was
-    first in the snow (nan: never). tall: how high each corner of obj is, frame by frame.
+    first in the snow (nan: never). tall: how high each corner of obj is, frame by frame. place: which patch
+    the water is from; what others left there stays.
     """
     fps = ctx.scene.render.fps / ctx.scene.render.fps_base
     socks = [o for o in bpy.data.objects if o.get(stocking.MARK) == obj.name]
@@ -243,10 +274,13 @@ def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds):
             return (tall[min(k, len(tall) - 1)][corners] * weights).sum(axis=0) / mm
 
         begins, till, most = spread(give, first, last, ends, size, frames, heights, fps)
+        has = held(sock)
+        end = has[place] = next(e for e in ENDS if e not in has.values())
         for name, value in (("damp_from", begins), ("damp_till", till), ("damp_most", most)):
-            mesh.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", value)
-        mod = sock.modifiers.new("雪水", "NODES")
-        mod.node_group = seep_group()
+            mesh.attributes.new(name + end, "FLOAT", "POINT").data.foreach_set("value", value)
+        sock[SLOTS] = json.dumps(has)
+        if not any(k.type == "NODES" and k.node_group and k.node_group.name == SEEP for k in sock.modifiers):
+            sock.modifiers.new("雪水", "NODES").node_group = seep_group()
         for mat in {s.material for s in sock.material_slots if s.material}:
             _cover(mat, mm)
     return len(socks)
