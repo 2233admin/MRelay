@@ -342,6 +342,8 @@ def step(ctx):
         notify('before',ctx,j,role)
     if role in ('复核','导出','预览') and 'pending' not in j:
         geometry_gate.enforce(ctx,j)
+    if not manual and role.startswith('建模') and p['model']['source']=='create':
+        j.setdefault('assembly_origin',tuple(scene.cursor.location))
     if not manual and not native.advance(ctx,j,role):
         return
     share=next((r for r in p.get('object_work',[]) if r['agent_name']==role),None)
@@ -375,7 +377,7 @@ def step(ctx):
         m=p['model']
         assignment=next((r for r in p.get('assignments',[]) if r['agent_name']==role),None)
         if assignment:
-            origin=j.setdefault('assembly_origin',tuple(ctx.scene.cursor.location))
+            origin=j['assembly_origin']
             count=j.get('partial',{}).get(role,0)
             batch=m['parts'][assignment['start']+count:assignment['end']]
             created=modeling.generate(ctx,batch[:1] if seq else batch,origin=origin)
@@ -408,7 +410,7 @@ def step(ctx):
                 v.region_3d.view_distance=radius*3.3
         msg=(f'已交接 {len(created)} 件 · ' if assignment else '主体 · ')+obj.name
     elif role=='灯光':
-        studio.lights(scene,j['center'],j['radius'],p['light']['lighting'])
+        j['lights']=[o.session_uid for o in studio.lights(scene,j['center'],j['radius'],p['light']['lighting'])]
         msg=LIGHTS[p['light']['lighting']]
         obj=next((o for o in scene.objects if o.type=='LIGHT'),j['objects'][0])
     elif role=='摄影':
@@ -431,9 +433,8 @@ def step(ctx):
         obj=j['objects'][0]
         if ('camera' in j and scene.camera!=j['camera']) or any(o.name not in scene.objects for o in j['objects']):
             raise ValueError('复核发现相机或主体已变')
-        if any(o.type=='MESH' and not o.data.polygons for o in j['objects']):raise ValueError('空网格')
-        checks=handoff.verify(ctx,j)
-        msg=f"已核对 {len(j['objects'])} 个对象 · {checks} 项检查通过"
+        j['checked']=handoff.said(j,handoff.verify(ctx,j))
+        msg=f"已核对 {len(j['objects'])} 个对象 · {j['checked']}"
         if j.get('mesh_summary'):log(j,j.get('mesh_label',j['mesh_summary']))
         if j.get('visual'):msg+=' · '+j['visual']
     elif role=='导出':
@@ -480,7 +481,7 @@ def step(ctx):
         elapsed=time.time()-j['events'][0]['time']
         labels={'png':'PNG','jpg':'JPG','jpeg':'JPG','glb':'GLB','usdc':'USD','usd':'USD','usda':'USD'}
         formats=[labels.get(Path(x).suffix[1:].lower()) for x in j['files']]
-        lines=[f"{len(j['objects'])} 个对象 · 用时 {elapsed:.1f} 秒",j.get('mesh_label'),j.get('visual')]
+        lines=[f"{len(j['objects'])} 个对象 · 用时 {elapsed:.1f} 秒",j.get('mesh_label'),j.get('visual'),j.get('checked')]
         if any(formats):
             for group in (('PNG','JPG'),('GLB','USD')):
                 lines.append('   ·   '.join(f'{k} × {formats.count(k)}' for k in group if k in formats))
