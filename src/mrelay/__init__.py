@@ -57,6 +57,7 @@ from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operatio
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import shelf as _shelf
 from .lookdev import shelf_ops as _shelf_ops  # noqa: F401  registers operations
+from .lookdev import showcase as _showcase  # noqa: F401  registers operations
 from .lookdev import skin as _skin  # noqa: F401  registers operations
 from .lookdev import slab as _slab  # noqa: F401  registers operations
 from .lookdev import snow as _snow  # noqa: F401  registers operations
