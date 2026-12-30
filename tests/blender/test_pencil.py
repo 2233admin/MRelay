@@ -870,3 +870,28 @@ def test_lines_alone_put_the_output_back(enabled):
     result = _run("lookdev.pencil_render")
     assert (image.file_format, image.color_depth, image.color_mode) == ("OPEN_EXR", "32", "RGB")
     assert Path(result.outputs["file"]).name in result.message
+
+
+@pytest.mark.parametrize("mark", [toon_nodes.THROUGH_ATTR, toon_nodes.SHELL_ATTR])
+def test_copies_made_for_show_get_no_line(enabled, mark):
+    """The eyes moved in front of the bangs, and fur shells, carry their attribute. Here one stands aside."""
+    _camera()
+    group = bpy.data.node_groups.new("copy", "GeometryNodeTree")
+    for way, kind in (("INPUT", "NodeSocketGeometry"), ("OUTPUT", "NodeSocketGeometry")):
+        group.interface.new_socket("Geometry", in_out=way, socket_type=kind)
+    nodes, link = group.nodes, group.links.new
+    source, out = nodes.new("NodeGroupInput"), nodes.new("NodeGroupOutput")
+    moved = nodes.new("GeometryNodeTransform")
+    moved.inputs["Translation"].default_value = (1.5, 0, 0)
+    stored = nodes.new("GeometryNodeStoreNamedAttribute")
+    stored.inputs["Name"].default_value, stored.inputs["Value"].default_value = mark, 1.0
+    join = nodes.new("GeometryNodeJoinGeometry")
+    link(source.outputs[0], moved.inputs["Geometry"])
+    link(moved.outputs[0], stored.inputs["Geometry"])
+    link(stored.outputs[0], join.inputs[0])
+    link(source.outputs[0], join.inputs[0])
+    link(join.outputs[0], out.inputs[0])
+    _ball("Ball", at=(-0.75, 0, 0), radius=0.6).modifiers.new("copy", "NODES").node_group = group
+    _run("lookdev.pencil_lines", **_bare(outline=2.0))
+    ((_, points, _, _),) = _strokes()
+    assert points[:, 0].max() < 0  # around the ball itself, on the left

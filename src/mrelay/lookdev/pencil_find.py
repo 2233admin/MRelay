@@ -14,6 +14,7 @@ import math
 import bpy
 
 from .pencil_graph import Eye, Graph
+from .toon_nodes import SHELL_ATTR, THROUGH_ATTR
 
 # Setting, name. The first kind that wants an edge gets it, so none is drawn twice.
 KINDS = (
@@ -57,7 +58,11 @@ def _scene_mesh(g, eye, collection, culled, clear=()):
     gone = _is_one_of(g, clear)
     if culled:  # Backface Culling of the material counts for lines as well
         gone = g.math("MAXIMUM", gone, g.times(_is_one_of(g, culled), g.no(g.named("front"))))
-    return g.drop(mesh, gone, "FACE") if clear or culled else mesh
+    # The eyes and brows moved in front of the bangs, and fur shells, are only for show: no line of
+    # their own, and they hide none.
+    for copy in (THROUGH_ATTR, SHELL_ATTR):
+        gone = g.math("MAXIMUM", gone, g.more(g.named(copy), 0.0))
+    return g.drop(mesh, gone, "FACE")
 
 
 def _is_one_of(g, mats):
