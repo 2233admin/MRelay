@@ -353,7 +353,8 @@ class Dressing:
                 self.trees[o.name] = _tree(world(o), [f.vertices for f in o.data.polygons])
         trees = list(self.trees.values())
         off = out.mean(0)
-        off = off / np.linalg.norm(off) if np.linalg.norm(off) > 0.2 else np.zeros(3)
+        # a piece that goes all round has no side to move to: it opens wider instead
+        off = off / np.linalg.norm(off) if np.linalg.norm(off[:2]) > 0.2 else out
         best = None
         for away, up in LIFTS:
             moved = points + away * off + (0, 0, up)

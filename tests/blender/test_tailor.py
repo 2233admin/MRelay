@@ -239,3 +239,22 @@ def test_folds_are_baked_onto_the_flat_piece(tmp_path):
 def test_baking_needs_the_garment_on_screen():
     with pytest.raises(ValueError, match="烘焙"):
         op("tailor.bake", name="belt", pattern=json.dumps({"pieces": {"Gone": {"shape": STRIP}}}))
+
+
+def test_a_collar_that_touches_the_neck_opens_wider_all_round():
+    from mrelay.tailor import dress
+
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.06, depth=0.1, vertices=64)
+    fitting = dress.Dressing.__new__(dress.Dressing)
+    fitting.figure, fitting.pieces, fitting.trees, fitting.notes = bpy.context.object, {}, {}, []
+    bpy.context.view_layer.update()
+    k = np.linspace(0, 2 * np.pi, 49)[:-1]
+    out = np.c_[np.cos(k), np.sin(k), 0 * k]
+    low, high = out * 0.058 + (0, 0, -0.02), out * 0.064 + (0, 0, 0.02)  # leans outwards, so it also looks up
+    ring = [(i, (i + 1) % 48, 48 + (i + 1) % 48, 48 + i) for i in range(48)]
+    way = np.vstack([out, out])
+    way[:, 2] = 0.5
+    way /= np.linalg.norm(way, axis=1)[:, None]
+    points = fitting._clear("Collar", np.vstack([low, high]), ring, way)
+    assert not fitting.notes
+    assert np.linalg.norm(points[:, :2], axis=1).min() > 0.06

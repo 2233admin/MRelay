@@ -9,7 +9,8 @@ bodice   "ease": 0.12, "waist ease": 0.06 (all round), "darts": {"front": 0.14, 
          taken in), "fit": {"chest": 0, "back": 0, "shoulder": 0} (wider across after a fitting), "name":
          "Front *", "back": "Back *". The Bunka block. Edges: waist, side, armhole, shoulder, neck, center;
          darts: front: "bust" (in the armhole), "front", "side front"; back: "blade" (in the shoulder),
-         "back", "side back". A corset wants ease 0.02 to 0.04, a dress 0.06, a shirt 0.10 and more.
+         "back", "side back". Fitted: ease 0.09 and waist ease 0.05; a shirt 0.12 and more. A real corset is
+         drawn smaller than the body, which gives way; here the body is hard and the seams would stay open.
 skirt    "long": 0.5, "ease": 0.04, "waist ease": 0.01, "flare": 0, "name": "Skirt front *", "back":
          "Skirt back *"; with "front waist": "Front *.waist", "back waist": "Back *.waist" its waist gets
          their lengths. Edges: hem, side, waist, center; darts "front 1", "front 2", "back 1", "back 2".
