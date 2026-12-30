@@ -25,7 +25,7 @@ HOW = {
     "thread": 2e3,
     "pairs": 64,  # contacts kept for one point; Newton drops the rest without a word
 }
-NEAR = 0.3  # of the body, only what is this near the cloth can touch it
+NEAR = 0.3  # of the body, only what is this near the cloth can touch it, at any time
 CACHE = "mrelay_move"
 WEIGH = 0.2  # kg to the square metre of a cloth of density 1, a shirt cotton
 
@@ -80,16 +80,16 @@ def pack(ctx, pattern, body, start, end, keep, folder, how):
     frames = np.array(frames)
     low, high = cloth.points.min(0) - NEAR, cloth.points.max(0) + NEAR
     close = ((frames[0] > low) & (frames[0] < high)).all(1)
-    skin_tri = skin_tri[close[skin_tri].all(1)]
-    used, skin_tri = np.unique(skin_tri, return_inverse=True)
-    skin_tri = skin_tri.reshape(-1, 3)
-    if not len(used):
+    if not close[skin_tri].all(1).any():
         raise ValueError(f"第 {start} 帧 {body.name} 离衣服太远：动作要从衣服停稳时的站姿开始")
+    turns, places = motion.trunk(frames[:, np.unique(skin_tri[close[skin_tri].all(1)])])
+    skin = motion.seen(frames, turns, places)
+    close = ((skin > low) & (skin < high)).all(2).any(0)  # also a hand that comes down on the skirt later
+    used, skin_tri = np.unique(skin_tri[close[skin_tri].all(1)], return_inverse=True)
+    skin, skin_tri = skin[:, used], skin_tri.reshape(-1, 3)
     under = dress.crossings(
         dress._tree(cloth.points, cloth.tri), cloth.tri, dress._tree(frames[0][used], skin_tri)
     )
-    turns, places = motion.trunk(frames[:, used])
-    skin = motion.seen(frames[:, used], turns, places)
 
     of = [pattern.cloths[pattern.info[n]["cloth"]] for n in cloth.names]
     density, young, bend = (np.array([c[k] for c in of], float) for k in ("density", "young", "bend"))

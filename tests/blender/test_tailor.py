@@ -443,3 +443,33 @@ def test_a_solver_that_died_says_where_and_why(tmp_path, monkeypatch):
     told = op("tailor.status", name="sway")
     assert not told.ok and "open" in told.message and "3221225477" in told.message
     assert "access violation" in told.outputs["trace"]
+
+
+def test_a_hand_that_comes_to_the_cloth_later_is_part_of_the_body(tmp_path):
+    from mrelay.tailor import dress, move, pattern
+
+    one = {"shape": {"kind": "strip", "long": 0.2, "high": 0.1}}
+    plan = pattern.Pattern({"mesh": 0.02, "pieces": {"Lone": one}})
+    piece = dress.Piece("Lone", plan.outline["Lone"], [], 0.02)
+    piece.make(bpy.context, np.c_[piece.uv[:, 0], np.zeros(len(piece.uv)), piece.uv[:, 1]], 0.0, False)
+    line = np.linspace(-0.2, 0.2, 9)
+    trunk = [(x, 0.02, z) for z in line for x in line]
+    hand = [(1.0, -0.05, 0.0), (1.05, -0.05, 0.0), (1.0, -0.05, 0.05)]
+    faces = [(k, k + 1, k + 10, k + 9) for k in range(72) if k % 9 < 8]
+    mesh = bpy.data.meshes.new("Body with a hand")
+    mesh.from_pydata([*trunk, *hand], [], [*faces, (81, 82, 83)])
+    body = bpy.data.objects.new("Body with a hand", mesh)
+    bpy.context.collection.objects.link(body)
+    body.shape_key_add(name="Basis")
+    key = body.shape_key_add(name="Reach")
+    for k in (81, 82, 83):
+        key.data[k].co.x -= 1.0
+    for frame, value in ((1, 0.0), (9, 1.0)):
+        key.value = value
+        key.keyframe_insert("value", frame=frame)
+    bpy.context.scene.frame_set(1)
+    got = move.pack(bpy.context, plan, body, 1, 9, 0.8, tmp_path, {})
+    job = np.load(tmp_path / "job.npz")
+    assert got["skin"] == 84 and len(job["skin_tri"]) == 129
+    np.testing.assert_allclose(job["skin"][-1][81], (0.0, -0.05, 0.0), atol=1e-5)
+    np.testing.assert_allclose(job["places"], 0, atol=1e-5)  # the hand does not turn the view
