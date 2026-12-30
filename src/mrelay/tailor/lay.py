@@ -25,7 +25,7 @@ def frame(guides, axis, side):
     """Start, direction, the middle of the piece, and the way +x of the piece turns."""
     if axis not in guides:
         raise ValueError(f"没有 {axis} 这条轴；可用 {sorted(guides)}")
-    start, along = (np.asarray(v, float) for v in guides[axis])
+    start, along = (np.asarray(v, float) for v in guides[axis][:2])
     along = along / np.linalg.norm(along)
     if axis.startswith("arm"):
         over = np.cross(along, (0.0, 1.0, 0.0))
@@ -58,6 +58,15 @@ def flat(uv, ring, guides, side="front", x=0.0, y=-0.13, z=1.0):
     )
 
 
+def _middle(guide, start, along, d):
+    """The middle of the limb at the distances `d`: an elbow or a knee is not on the straight axis."""
+    middle = start + d[:, None] * along
+    if len(guide) > 2:
+        bent = np.asarray(guide[2], float)
+        middle += np.c_[[np.interp(d, bent[:, 0], bent[:, i]) for i in (1, 2, 3)]].T
+    return middle
+
+
 def tube(uv, ring, guides, axis="body", side="front", at=1.0, wrap=350.0, shift=0.0, turned=0.0):
     start, along, o, f = frame(guides, axis, side)
     turn = math.radians(wrap)
@@ -65,7 +74,8 @@ def tube(uv, ring, guides, axis="body", side="front", at=1.0, wrap=350.0, shift=
     r = _width(uv, ring) / turn
     out = np.cos(k)[:, None] * o + np.sin(k)[:, None] * f
     up = -1.0 if axis.startswith("arm") else 1.0  # an arm is measured from the shoulder outwards
-    return start + (at + up * uv[:, 1])[:, None] * along + r[:, None] * out + shift * o, out
+    d = at + up * uv[:, 1]
+    return _middle(guides[axis], start, along, d) + r[:, None] * out + shift * o, out
 
 
 def cone(uv, ring, guides, axis="body", side="front", at=1.0, wrap=180.0, shift=0.0):
@@ -80,7 +90,7 @@ def cone(uv, ring, guides, axis="body", side="front", at=1.0, wrap=180.0, shift=
     fall = math.sqrt(1 - lean * lean)
     down = 1.0 if axis.startswith("arm") else -1.0
     d = at + down * (r - np.hypot(*ring.T).min()) * fall
-    return start + d[:, None] * along + (r * lean)[
+    return _middle(guides[axis], start, along, d) + (r * lean)[
         :, None
     ] * out + shift * o, fall * out - down * lean * along
 

@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+import time
 from pathlib import Path
 
 WORKER = "solve_worker.py"
+BEAT = 20  # seconds; the worker writes its report at least this often
 _NAME = re.compile(r"[\w\-]{1,40}")
 
 
@@ -30,9 +33,18 @@ def report(path: Path) -> dict:
         return {}
 
 
-def state(code: int | None, told: dict) -> str:
+def quiet(path: Path) -> float:
+    """Seconds since the worker last wrote its report."""
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return math.inf
+
+
+def state(code: int | None, told: dict, silent: float = math.inf) -> str:
+    """`code` is None while the process runs; a worker of an earlier Blender is known by its fresh report."""
     if told.get("error"):
         return "failed"
     if told.get("done"):
         return "done"
-    return "running" if code is None else "failed"
+    return "running" if code is None or (told and silent < BEAT * 6) else "failed"

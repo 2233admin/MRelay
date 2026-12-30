@@ -13,18 +13,25 @@ import traceback
 from pathlib import Path
 
 import bpy
+import numpy as np
 from bl_ext.user_default.ppf_contact_solver.mcp.decorators import get_handler_registry
+
+sys.path.insert(0, str(Path(__file__).parent))
+import logic
+import rest
 
 SOLVER, DEVICE = sys.argv[-2:]
 BLEND = Path(bpy.data.filepath)
 REPORT = BLEND.with_name("report.json")
 IDLE = ("Ready to Run", "Resumable")
 FAILED = ("Simulation Failed", "Error", "Protocol Version Mismatch")
+beat = [0.0]
 told = {"started": time.time(), "step": "open", "done": False, "error": ""}
 
 
 def tell(**now):
     told.update(now, seconds=round(time.time() - told["started"], 1))
+    beat[0] = time.time()
     REPORT.write_text(json.dumps(told, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
@@ -54,13 +61,42 @@ def linked(key):
     return bool(now[key])
 
 
+class Watch:
+    """Reads the points the solver writes for every frame, so that it can be stopped once the cloth rests."""
+
+    def __init__(self, project, fps, after):
+        self.project, self.fps, self.after = project, fps, after
+        self.folder, self.next, self.last, self.moved, self.now = None, after, None, [], {}
+
+    def look(self, frame):
+        if self.folder is None:
+            found = Path(SOLVER).glob(f"local/share/ppf-cts/*/{self.project}/session/output")
+            self.folder = next(iter(found), None)
+        while self.folder and self.next < frame:  # the newest one may still be being written
+            path = self.folder / f"vert_{self.next}.bin"
+            if not path.is_file():
+                break
+            points = np.fromfile(path, "<f4").reshape(-1, 3)
+            if self.last is not None and len(self.last) == len(points):
+                self.moved += rest.steps([self.last, points])
+                self.now = rest.state(self.moved, self.fps)
+            self.last, self.next = points, self.next + 1
+            if self.now.get("settled"):
+                break
+        return self.now
+
+
 def steps():
     """Yields while it waits; the timer below comes back."""
     yield 2.0  # the add-on's own start-up timers
     tell(step="settings")
-    call("set_scene_parameters", project_name=f"mrelay-{int(time.time())}")
+    project = f"mrelay-{int(time.time())}"
+    call("set_scene_parameters", project_name=project)
     scene = call("get_scene_parameters")
-    frames = scene["parameters"]["frame_count"]
+    given = scene["parameters"]
+    frames, fps = given["frame_count"], given["frame_rate"]
+    # nothing falls before the seams are sewn, and it takes a moment to get going
+    watch = Watch(project, fps, given.get("sew_first_frames", 0) + round(fps / 2))
     call("set_current_frame", frame=scene["effective_start_frame"])
     tell(step="connect", frames=frames)
     how = {"device": "CPU"} if DEVICE == "CPU" else {"device": "GPU", "gpu_backend": DEVICE}
@@ -81,15 +117,20 @@ def steps():
             break
     tell(step="solve")
     call("run_simulation")
-    short = None
+    short, stopped = None, False
     while True:
         yield 0.5
         now = remote()
         frame = (now.get("server_response") or {}).get("frame")
         tell(frame=frame)
+        if frame is not None and not stopped:
+            tell(rest=watch.look(int(frame)))
+            if watch.now.get("settled") and int(frame) < frames - 1 and now["current_status"] not in IDLE:
+                call("terminate_simulation")
+                stopped = True
         if now["current_status"] not in IDLE or now["frames_arriving"] or frame is None:
             short = None
-        elif int(frame) >= frames - 1:
+        elif stopped or int(frame) >= frames - 1:
             break
         else:
             short = short or time.time()
@@ -108,7 +149,9 @@ def steps():
             raise RuntimeError(last.get("message") or "没有取回全部帧")
         break
     tell(step="save")
-    bpy.context.scene.frame_set(frames)
+    shown = scene["effective_start_frame"] + max(now["fetched_count"], 1)
+    bpy.context.scene.frame_end = shown
+    bpy.context.scene.frame_set(shown)
     bpy.ops.wm.save_as_mainfile(filepath=str(BLEND.with_name("solved.blend")))
     tell(done=True, step="done")
 
@@ -131,11 +174,17 @@ work = steps()
 
 def turn():
     try:
-        return next(work)
+        wait = next(work)
+        if time.time() - beat[0] > logic.BEAT:
+            tell()
+        return wait
     except StopIteration:
         pass
     except Exception as error:
-        tell(error=f"{type(error).__name__}: {error}", trace=traceback.format_exc()[-1500:])
+        try:
+            tell(error=f"{type(error).__name__}: {error}", trace=traceback.format_exc()[-1500:])
+        except OSError as unwritten:  # a full disk must not keep the solver running
+            print("report not written:", unwritten)
     end = closing()
     bpy.app.timers.register(lambda: next(end, None), first_interval=0.5)
     return None

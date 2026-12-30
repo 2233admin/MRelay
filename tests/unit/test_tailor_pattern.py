@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -136,5 +137,86 @@ def test_a_solve_is_done_only_when_the_worker_says_so(tmp_path):
     assert logic.state(0, {"step": "solve"}) == "failed"
     assert logic.state(0, {"done": True}) == "done"
     assert logic.state(None, {"error": "x"}) == "failed"
+    assert logic.state(0, {"step": "solve"}, silent=5) == "running"  # an earlier Blender started it
+    assert logic.state(0, {"step": "solve"}, silent=900) == "failed"
+    assert logic.state(0, {"done": True}, silent=1) == "done"
+    assert logic.quiet(tmp_path / "none") == math.inf
     with pytest.raises(ValueError):
         logic.folder(tmp_path, "../x")
+
+
+def test_left_and_right_get_the_same_cells():
+    run = range(6)  # five cells, shared at the middle
+    left, right = pattern.share(run, 0, 0.5), pattern.share(run, 0.5, 1, mirrored=True)
+    assert left == [0, 1, 2] and right == [3, 4, 5]
+    assert pattern.share(run, 0.5, 1) == [2, 3, 4, 5]
+
+
+def test_edges_that_share_a_partner_have_one_colour():
+    strip = {"shape": {"kind": "strip", "long": 0.4, "high": 0.1}}
+    seams = [["A.top[0:0.5]", "B.bottom"], ["A.top[0.5:1]", "C.bottom"], ["B.top", "C.top"]]
+    svg = pattern.sheet(pattern.Pattern({"pieces": {n: strip for n in "ABC"}, "seams": seams}))
+    used = re.findall(r'stroke="(#[0-9a-f]{6})"', svg)
+    assert sorted(used.count(c) for c in set(used)) == [2, 3]
+
+
+def test_a_frill_writes_its_own_piece_seams_and_stage():
+    skirt = {"shape": {"kind": "strip", "long": 0.6, "high": 0.2}}
+    short = {"shape": {"kind": "strip", "long": 0.3, "high": 0.2}}
+    frill = {"on": ["A.top", "B.top"], "ratio": 2.0, "high": 0.05}
+    p = pattern.Pattern(
+        {"pieces": {"A": skirt, "B": short}, "frills": {"F": frill}, "stages": [["A"], ["B"]]}
+    )
+    assert p.stages == [["A"], ["B"], ["F"]]
+    for mine, host in p.seam_lengths():
+        assert mine == pytest.approx(2 * host, rel=1e-4)
+    assert [a[2:] for a, _ in p.seams] == [
+        pytest.approx((0, 2 / 3), abs=1e-5),
+        pytest.approx((2 / 3, 1), abs=1e-5),
+    ]
+
+
+def test_a_closed_frill_on_a_pair_is_a_pair_joined_at_its_ends():
+    cuff = {"shape": {"kind": "strip", "long": 0.2, "high": 0.03}}
+    frill = {"on": ["Cuff *.bottom"], "ratio": 1.5, "high": 0.03, "closed": True}
+    p = pattern.Pattern({"pieces": {"Cuff *": cuff}, "frills": {"Frill *": frill}})
+    assert {"Frill L", "Frill R"} <= set(p.outline)
+    assert sum(a[:2] == ("Frill R", "end 1") and b[:2] == ("Frill R", "end 2") for a, b in p.seams) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"frills": {"F": {"on": ["A.nothing"]}}},
+        {"frills": {"F": {"on": ["A.top[0:0.5]"]}}},
+        {"frills": {"F": {"on": ["A.top"], "ratio": 9}}},
+        {"frills": {"F": {"on": ["A.top"], "size": 1}}},
+        {"tacks": [["A", [0, 0], "Z"]]},
+    ],
+)
+def test_a_wrong_frill_or_tack_is_refused(extra):
+    with pytest.raises(ValueError):
+        pattern.Pattern({"pieces": {"A": {"shape": {"kind": "strip", "long": 0.6, "high": 0.2}}}, **extra})
+
+
+def test_cloth_rests_only_when_it_has_almost_no_way_left():
+    from mrelay.tailor import rest
+
+    steps = np.arange(30)
+    assert rest.state(list(50 * 0.6**steps), 6)["settled"]
+    assert not rest.state([0.8] * 30, 6)["settled"]  # slow, but it does not slow down
+    assert not rest.state(list(0.3 * 1.1 ** steps[:12]), 6)["settled"]
+    assert not rest.state([0.0] * 3, 6)["settled"]
+    assert rest.state([0.0] * 9, 6)["settled"]
+    moved = rest.steps([np.zeros((9, 3)), np.full((9, 3), 0.001)])
+    assert moved == [pytest.approx(3**0.5)]
+
+
+def test_every_trimming_lies_on_the_cloth_at_its_size():
+    from mrelay.tailor import shapes
+
+    for name, make in shapes.MADE.items():
+        points, faces, slots = make(0.02)
+        assert len(faces) == len(slots) and max(max(f) for f in faces) < len(points), name
+        assert points[:, 2].min() > -0.004, name
+        assert 0.015 < np.ptp(points[:, 0]) < 0.024, name

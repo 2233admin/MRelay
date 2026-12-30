@@ -3,11 +3,17 @@
 
 A pattern is JSON, in metres:
 
-    pieces  name -> {"shape": {...}, "cloth": name, "place": {...}, "lines": {...}}.
+    pieces  name -> {"shape": {...}, "cloth": name, "place": {...}, "lines": {...},
+            "hold": [edges that stay on the body, as a waistband does]}.
             A name ending in "*" is a left and a right piece.
     seams   [["Piece.edge", "Other.edge[0.2:0.8]"], ...]. The longer edge is gathered into the shorter one.
     stages  [[names], ...]: the first is drawn onto the figure, the later ones hang loose
             and the solve pulls them shut.
+    frills  name -> {"on": ["Skirt.hem", ...], "ratio": 1.8, "high": 0.06, "cloth", "closed": false,
+            "waves", "flare", "gap", "mesh"}
+            A gathered strip along those edges: its piece, seams and place are worked out here.
+    tacks   [["Bow", [x, y], "Waistband"], ...]: a spot of one piece held on the piece under it
+    trims   [...] what is put on after the solve, see finish.py
     cloths  name -> {"density", "young", "bend", "friction", "strain", "color"}
 
 Every outline runs counter-clockwise. No bpy here.
@@ -30,7 +36,7 @@ CLOTH = {
     "color": [0.8, 0.8, 0.8],
 }
 _REF = re.compile(r"(?P<piece>.+)\.(?P<edge>[^.\[\]]+)(?:\[(?P<a>[\d.]+):(?P<b>[\d.]+)\])?")
-_FIELDS = {"mesh", "pieces", "seams", "stages", "cloths", "frames", "source"}
+_FIELDS = {"mesh", "pieces", "seams", "stages", "cloths", "seconds", "source", "frills", "tacks", "trims"}
 
 
 def bezier(points, n=40):
@@ -93,11 +99,13 @@ class Pattern:
         if set(data) - _FIELDS:
             raise ValueError(f"不认识的字段：{sorted(set(data) - _FIELDS)}；可用 {sorted(_FIELDS)}")
         self.mesh = float(data.get("mesh", 0.013))
-        self.frames = int(data.get("frames", 70))
-        if not 0.003 <= self.mesh <= 0.1 or not 10 <= self.frames <= 1000:
-            raise ValueError("mesh 要在 0.003 到 0.1 之间，frames 要在 10 到 1000 之间")
+        self.seconds = float(data.get("seconds", 10))
+        if not 0.003 <= self.mesh <= 0.1 or not 2 <= self.seconds <= 60:
+            raise ValueError("mesh 要在 0.003 到 0.1 之间，seconds 要在 2 到 60 之间")
         self.cloths = {n: {**CLOTH, **c} for n, c in data.get("cloths", {}).items()} or {"cloth": dict(CLOTH)}
         self.outline, self.info, self.lines, self.flipped = {}, {}, {}, set()
+        self.trims = data.get("trims", [])
+        data = _frilled(data)
         for name, piece in data["pieces"].items():
             shape = dict(piece["shape"])
             kind = shape.pop("kind", "edges")
@@ -113,6 +121,9 @@ class Pattern:
             for one, side in self._sides(name):
                 self.lines[one] = mirrored(lines) if side == "R" else lines
                 self.outline[one] = mirrored(edges) if side == "R" else edges
+                wrong = set(piece.get("hold", [])) - {n for n, _ in [*edges, *lines]}
+                if wrong:
+                    raise ValueError(f"{name}：hold 里的边 {sorted(wrong)} 找不到")
                 self.info[one] = _swap({"cloth": next(iter(self.cloths)), **piece}, side)
                 if side == "R":
                     self.flipped.add(one)
@@ -120,6 +131,13 @@ class Pattern:
         for pair in data.get("seams", []):
             for side in "LR" if "*" in "".join(pair) else " ":
                 self.seams.append(tuple(self.ref(end.replace("*", side)) for end in pair))
+        self.tacks = []
+        for upper, at, under in data.get("tacks", []):
+            for one, side in self._sides(upper):
+                other = under.replace("*", side)
+                if one not in self.outline or other not in self.outline:
+                    raise ValueError(f"tacks 里的 {upper} 或 {under} 找不到")
+                self.tacks.append((one, (-at[0] if side == "R" else at[0], at[1]), other))
         given = [[one for n in stage for one, _ in self._sides(n)] for stage in data.get("stages", [])]
         self.stages = given or [list(self.outline)]
         flat = [n for stage in self.stages for n in stage]
@@ -175,6 +193,63 @@ class Pattern:
         return said
 
 
+def _frilled(data):
+    """The pattern with every frill written out as a piece, its seams and a stage of its own."""
+    frills = data.get("frills")
+    if not frills:
+        return data
+    data = {**data, "pieces": dict(data["pieces"]), "seams": list(data.get("seams", []))}
+    stages = [list(s) for s in data.get("stages", [])] or [list(data["pieces"])]
+    known = {"on", "ratio", "high", "cloth", "waves", "flare", "gap", "mesh", "after", "closed"}
+    for name, f in frills.items():
+        if set(f) - known:
+            raise ValueError(f"花边 {name} 不认识的字段：{sorted(set(f) - known)}；可用 {sorted(known)}")
+        if name in data["pieces"]:
+            raise ValueError(f"花边 {name} 和板片重名")
+        longs = []
+        for text in f["on"]:
+            m = _REF.fullmatch(text)
+            host = m and data["pieces"].get(m["piece"])
+            if not host:
+                raise ValueError(f"花边 {name} 要缝的 {text} 找不到")
+            curve = _edges(host).get(m["edge"]) or _edges(host).get(m["edge"].replace("*", "L"))
+            if curve is None:
+                raise ValueError(f"花边 {name} 要缝的 {text} 找不到")
+            if m["a"]:
+                raise ValueError(f"花边 {name}：{text} 不能只取一段，把那条边拆成两条")
+            longs.append(length(np.array(curve)))
+        whole, ratio, high = sum(longs), float(f.get("ratio", 1.8)), float(f.get("high", 0.05))
+        if not 1.05 <= ratio <= 4:
+            raise ValueError(f"花边 {name} 的 ratio 要在 1.05 到 4 之间")
+        closed = bool(f.get("closed"))
+        waves = int(f.get("waves") or max(3, round(whole / (0.9 * high))))
+        piece = {"shape": {"kind": "strip", "long": whole * ratio, "high": high}}
+        piece["place"] = {"kind": "follow", "edges": f["on"], "waves": waves}
+        piece["place"].update({k: f[k] for k in ("flare", "gap") if k in f})
+        piece.update({k: f[k] for k in ("cloth", "mesh") if k in f})
+        data["pieces"][name] = piece
+        at = 0.0
+        for text, one in zip(f["on"], longs, strict=True):
+            end = 1.0 if text == f["on"][-1] else at + one / whole
+            data["seams"].append([f"{name}.bottom[{at:.6f}:{end:.6f}]", text])
+            at = end
+        if closed:
+            data["seams"].append([f"{name}.end 1", f"{name}.end 2"])
+        hosts = [_REF.fullmatch(t)["piece"] for t in f["on"]] + ([f["after"]] if "after" in f else [])
+        k = max(i for i, stage in enumerate(stages) for n in stage if n in hosts)
+        stages.insert(k + 1, [name])
+    data["stages"] = stages
+    return data
+
+
+def _edges(piece):
+    shape = dict(piece["shape"])
+    kind = shape.pop("kind", "edges")
+    return {
+        n: c.tolist() for n, c in (SHAPES[kind](shape["edges"]) if kind == "edges" else SHAPES[kind](**shape))
+    }
+
+
 def _swap(value, side):
     """The right-hand piece's placing: every "*" becomes its side."""
     if isinstance(value, dict):
@@ -184,13 +259,32 @@ def _swap(value, side):
     return value.replace("*", side) if isinstance(value, str) and side else value
 
 
+def share(run, a, b, mirrored=False):
+    """The part of a run of vertices from a to b, 0 to 1 along it; at least one edge. A right piece is counted
+    from the other end, like its left one, so that both get the same number of cells."""
+    if mirrored:
+        return share(list(run)[::-1], 1 - b, 1 - a)[::-1]
+    r = [int(k) for k in run]
+    n = len(r) - 1
+    first = min(round(round(a * n, 6)), n - 1)
+    return r[first : max(round(round(b * n, 6)), first + 1) + 1]
+
+
 def sheet(pattern, scale=1400, wide=1950):
     """The pattern sheet as SVG at one scale: edges that are sewn together share a colour."""
-    colour = {}
-    for k, (a, b) in enumerate(pattern.seams):
+    colour, root = {}, {}
+
+    def top(edge):
+        while root.setdefault(edge, edge) != edge:
+            edge = root[edge]
+        return edge
+
+    for a, b in pattern.seams:  # edges that share a partner are one family
+        root[top(b[:2])] = top(a[:2])
+    for k, edge in enumerate(dict.fromkeys(top(a[:2]) for a, _ in pattern.seams)):
         c = "#" + "".join(f"{int(255 * v):02x}" for v in colorsys.hsv_to_rgb(k * 0.618 % 1, 0.85, 0.75))
-        colour.setdefault(a[:2], c)
-        colour.setdefault(b[:2], c)
+        colour[edge] = c
+    colour = {edge: colour[top(edge)] for edge in list(root)}
     x, y, row, out = 30.0, 60.0, 0.0, []
     for name, edges in pattern.outline.items():
         if name in pattern.flipped:

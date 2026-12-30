@@ -12,7 +12,7 @@ import bpy
 from ..blender import prefs
 from ..core import procenv
 from ..core.ops import REGISTRY, Operation, Param, Result, inside, project_path
-from . import dress, lay, logic, pattern
+from . import dress, figure, finish, lay, logic, pattern, rest, shapes, tape
 
 _JOBS: dict[str, Any] = {}
 _WORKER = Path(__file__).with_name(logic.WORKER)
@@ -20,7 +20,7 @@ _NAME = Param("name", "str", "衣服名", required=True)
 _PATTERN = Param("pattern", "str", "版图 JSON，或项目里 .json 文件的路径", required=True)
 
 _FORMAT = (
-    'Pattern JSON in metres: {"mesh": 0.013, "frames": 70, "cloths": {name: {"young", "bend", "density", '
+    'Pattern JSON in metres: {"mesh": 0.013, "seconds": 10, "cloths": {name: {"young", "bend", "density", '
     '"friction", "strain", "color"}}, "pieces": {name: {"cloth", "shape", "lines", "place"}}, '
     '"seams": [["Front.hem", "Skirt.waist[0:0.5]"]], "stages": [[names]]}. '
     "A name ending in * is a left and a right piece. Outlines run counter-clockwise. "
@@ -29,6 +29,10 @@ _FORMAT = (
     '{"edges": {name: line of 2 points, or 4 Bezier points, or a list of those}}. '
     "lines are inner sewing lines, written like edges. "
     f"place.kind: {', '.join(sorted(lay.WAYS))}. The longer edge of a seam is gathered. "
+    '"frills": {name: {"on": ["Skirt.hem"], "ratio": 1.8, "high": 0.06, "cloth", "closed", "waves", "flare", '
+    '"gap", "mesh"}} writes a gathered strip, its seams and its stage by itself. '
+    '"tacks": [["Bow", [x, y], "Waistband"]] holds a spot on the piece under it. '
+    "The solve ends when the cloth rests, at the latest after `seconds`. "
     "The first stage is drawn onto the body, later ones hang loose and the solve closes their seams."
 )
 
@@ -51,6 +55,34 @@ def _folder(name: str) -> Path:
     folder = inside(logic.folder(root, name), root)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _body(ctx, v):
+    if v["name"] in bpy.data.objects:
+        raise ValueError(f"场景里已有 {v['name']}")
+    shape = {k: v[k] for k in ("woman", "height", "weight", "muscle", "proportions", "bust", "waist", "hips")}
+    obj = figure.make(v["name"], **shape)
+    got = _girths(obj)
+    return Result(True, f"{obj.name}：{_said(got)}", got)
+
+
+def _girths(obj):
+    points, faces = dress.world(obj), dress.triangles(obj.data)
+    return tape.measure(points, faces, tape.bends(points, faces, dress.guides(points)))
+
+
+def _said(got):
+    return "身高 {:.0f}，胸 {:.0f}，腰 {:.0f}，臀 {:.0f} 厘米".format(
+        got["height"] * 100, *(got[k][1] * 100 for k in ("bust", "waist", "hip"))
+    )
+
+
+def _measure(ctx, v):
+    obj = bpy.data.objects.get(v["body"])
+    if obj is None or obj.type != "MESH":
+        raise ValueError(f"没有网格 {v['body']}")
+    got = _girths(obj)
+    return Result(True, f"{obj.name}：{_said(got)}", got)
 
 
 def _sheet(ctx, v):
@@ -80,10 +112,10 @@ def _dress(ctx, v):
         axes = json.loads(v["axes"]) if v["axes"] else {}
     except ValueError:
         raise ValueError('axes 写成 {"arm L": [[起点], [方向]], ...}') from None
-    work, start = dress.dress(
-        ctx, plan, prefs.project_root() / "tailor" / "mannequin.blend", body, axes, v["lift"]
-    )
     path = _folder(v["name"]) / "dressed.blend"
+    work, start = dress.dress(
+        ctx, plan, prefs.project_root() / "tailor" / "mannequin.blend", body, axes, v["lift"], v["detail"]
+    )
     bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True)
     faces = sum(len(p.obj.data.polygons) for p in work.pieces.values())
     ready = not start["crossing"]
@@ -97,8 +129,7 @@ def _solve(ctx, v):
     blend = folder / "dressed.blend"
     if not blend.is_file():
         raise ValueError("先运行 tailor.dress")
-    running = _JOBS.get(v["name"])
-    if running is not None and running.poll() is None:
+    if _now(folder) == "running":
         raise ValueError(f"{v['name']} 还在解算")
     home = Path(v["solver"]).expanduser()
     if not home.is_absolute() or not (home / "target").is_dir():
@@ -112,20 +143,34 @@ def _solve(ctx, v):
     proc = procenv.spawn(
         prefs.process_policy(), command, feature="tailor.solve", cwd=folder, quiet=True, env_allow=allow
     )
-    _JOBS[v["name"]] = proc
+    _JOBS[folder] = proc
     return Result(True, f"{v['name']} 开始解算，用 tailor.status 看进度", {"pid": proc.pid})
 
 
+def _now(folder):
+    """Where the solve of this garment stands, also one that an earlier Blender started."""
+    path, proc = folder / "report.json", _JOBS.get(folder)
+    if proc is None:
+        return logic.state(0, logic.report(path), logic.quiet(path))
+    code = proc.poll()
+    if code is not None:
+        procenv.stop(proc)  # with what it may have left running
+    return logic.state(code, logic.report(path))
+
+
 def _status(ctx, v):
-    folder, proc = _folder(v["name"]), _JOBS.get(v["name"])
-    told = logic.report(folder / "report.json")
-    if proc is None and not told:
+    folder = _folder(v["name"])
+    now, told = _now(folder), logic.report(folder / "report.json")
+    if folder not in _JOBS and not told:
         raise ValueError(f"{v['name']} 没有解算过")
-    now = logic.state(proc.poll() if proc is not None else 0, told)
     result = str(folder / "solved.blend") if now == "done" else ""
+    moved = told.get("rest") or {}
+    said = told.get("error", "")
+    if now == "done":
+        said = "布停稳了" if moved.get("settled") else "时间用完布还没停，把版图的 seconds 加大再算"
     return Result(
-        now != "failed",
-        f"{v['name']}：{now} {told.get('error', '')}".strip(),
+        now != "failed" and (now != "done" or bool(moved.get("settled"))),
+        f"{v['name']}：{now} {said}".strip(),
         {**told, "state": now, "result": result},
     )
 
@@ -135,20 +180,66 @@ def _check(ctx, v):
     missing = [n for n in names if n not in bpy.data.objects]
     if missing:
         raise ValueError(f"没有物体：{', '.join(missing)}")
+    body = ctx.scene.get(dress.BODY) or bpy.data.objects.get(dress.FIGURE)
     objects = [bpy.data.objects[n] for n in names] or [
-        o
-        for o in ctx.scene.objects
-        if o.type == "MESH" and (o.name == dress.FIGURE or "Pattern" in o.data.uv_layers)
+        o for o in ctx.scene.objects if o.type == "MESH" and (o == body or "Pattern" in o.data.uv_layers)
     ]
     if not objects:
         raise ValueError("场景里没有板片，写明 objects")
     found = dress.check(objects)
     loose = len(found["open_seams_mm"])
+    moving = found["speed_mm_s"] is not None and found["speed_mm_s"] > 2 * rest.SPEED
     off = found["away_from_seams"]
     said = f"{len(objects)} 件，相交 {found['total']} 对，其中 {off} 对不在缝边，{loose} 条缝没合拢"
-    return Result(not off and not loose, said, found)
+    if moving:
+        said += f"，布还没停（每秒 {found['speed_mm_s']:.0f} 毫米）"
+    return Result(not off and not loose and not moving, said, found)
 
 
+def _finish(ctx, v):
+    plan = _read(v)
+    dress.api()
+    got = finish.finish(plan, v["thickness"] / 1000, v["smooth"])
+    lost = sum(got["off_cloth"].values())
+    said = f"{got['trims']} 样配件，布厚 {v['thickness']:g} 毫米"
+    if lost:
+        said += f"，{len(got['off_cloth'])} 样伸到布外面"
+    return Result(not lost, said, got)
+
+
+REGISTRY.add(
+    Operation(
+        id="tailor.body",
+        label="出人体",
+        description="Make a realistic grown figure to dress, arms held off, with MPFB (MakeHuman for "
+        "Blender; the user installs it, its bodies are CC0). Returns the girths, see tailor.measure.",
+        params=(
+            Param("name", "str", "物体名", default=dress.FIGURE),
+            Param("woman", "float", "1 女，0 男", default=1.0, min=0.0, max=1.0),
+            Param("height", "float", "高矮", default=0.6, min=0.0, max=1.0),
+            Param("weight", "float", "胖瘦", default=0.42, min=0.0, max=1.0),
+            Param("muscle", "float", "肌肉", default=0.5, min=0.0, max=1.0),
+            Param("proportions", "float", "比例，1 最理想", default=1.0, min=0.0, max=1.0),
+            Param("bust", "float", "胸", default=0.8, min=0.0, max=1.0),
+            Param("waist", "float", "腰，负数更细", default=-0.6, min=-1.0, max=1.0),
+            Param("hips", "float", "臀，正数更宽", default=0.25, min=-1.0, max=1.0),
+        ),
+        run=_body,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.measure",
+        label="量体",
+        description="Tape-measure a figure in metres before drafting: bust, waist, hip, neck, height, "
+        "and girths along trunk, legs and arms as [place, girth]. A place is a height; for arms it is the "
+        "distance from the shoulder.",
+        params=(Param("body", "str", "人体网格的名字", default=dress.FIGURE),),
+        run=_measure,
+        undo=False,
+        effect="readonly",
+    )
+)
 REGISTRY.add(
     Operation(
         id="tailor.sheet",
@@ -171,9 +262,12 @@ REGISTRY.add(
         params=(
             _NAME,
             _PATTERN,
-            Param("body", "str", "穿在哪个网格上，留空用插件自带的 169 厘米人台", default=""),
+            Param("body", "str", "穿在哪个网格上，留空用解算器自带的橱窗人台", default=""),
             Param("axes", "str", '自己的身体要写的轴 JSON {"arm L": [[起点],[方向]]}', default=""),
             Param("lift", "float", "人台手臂抬高的角度", default=40.0, min=0.0, max=80.0),
+            Param(
+                "detail", "float", "网格间距乘多少：1 试穿，0.5 左右出成品", default=1.0, min=0.25, max=3.0
+            ),
         ),
         run=_dress,
     )
@@ -213,5 +307,27 @@ REGISTRY.add(
         run=_check,
         undo=False,
         effect="readonly",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.finish",
+        label="衣服收尾",
+        description="On the solved garment: join the seams, give the cloth its thickness, and put on "
+        'the "trims" of the pattern, a list. {"kind": "stitch", "on": "Skirt.hem", "offset", "thread", '
+        '"gap", "length", "color"} sews a visible row; '
+        '{"kind": "hem", "on": "Piece.edge", "width", "layers"} turns an edge back; '
+        '{"kind": "print", "on": "Piece", "at": [x, y], "size", "shapes": [{"color", "edges"}]} is a print; '
+        f"solid ones are {', '.join(sorted(shapes.MADE))} "
+        'with "on", "at", "size", "turn", "lift", "color", "metal", "color 2". '
+        "`at` is in the flat piece's own metres; "
+        '"toward": [x, y, z] picks the x that looks that way. '
+        "Call it again after changing the list; nothing is solved.",
+        params=(
+            _PATTERN,
+            Param("thickness", "float", "布的厚度，毫米", default=1.5, min=0.0, max=10.0),
+            Param("smooth", "int", "每个面再细分几次，只影响显示", default=1, min=0, max=3),
+        ),
+        run=_finish,
     )
 )

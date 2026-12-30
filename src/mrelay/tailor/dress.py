@@ -15,13 +15,18 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from . import cut as cutting
-from . import lay
+from . import lay, rest, tape
+from .pattern import share
 
 FIGURE = "Figure"
 EXAMPLE = "tailor-pencil-skirt"
 SHOULDER = (0.165, 1.37)
+MANNEQUIN = 1.69
 SEAMS = "mrelay_tailor_seams"
+BODY = "mrelay_tailor_body"  # the scene knows who wears it
 GAP = 0.0012
+FPS = 6  # frames kept; the solver takes 10 ms steps between them whatever this is
+BRAKE = 8.0  # per second; a 30 cm skirt swings at 5.7 rad/s
 SHRUNK, STRETCHED = 0.5, 1.5  # the solver refuses a start further from the flat piece
 LIFTS = [(0, 0), (0.004, 0), (0.008, 0), (0, 0.006), (0, -0.006), (0.014, 0), (0.008, 0.008), (0.02, 0),
          (0, 0.014), (0, -0.014), (0.03, 0), (0.02, 0.014), (0.045, 0), (0, 0.025), (0.06, 0)]  # fmt: skip
@@ -82,18 +87,52 @@ def mannequin(ctx, store, lift):
 
 
 def world(obj):
-    return np.array([obj.matrix_world @ v.co for v in obj.data.vertices])
+    return points_of(obj.data, obj.matrix_world)
+
+
+def triangles(mesh):
+    mesh.calc_loop_triangles()
+    out = np.empty(len(mesh.loop_triangles) * 3, "i4")
+    mesh.loop_triangles.foreach_get("vertices", out)
+    return out.reshape(-1, 3)
+
+
+def points_of(mesh, matrix):
+    flat = np.empty(len(mesh.vertices) * 3, "f4")
+    mesh.vertices.foreach_get("co", flat)
+    m = np.array(matrix)
+    return flat.reshape(-1, 3).astype(float) @ m[:3, :3].T + m[:3, 3]
+
+
+def flat_of(obj):
+    """The place of every vertex on its own flat piece."""
+    uv = np.empty((len(obj.data.vertices), 2))
+    corners = np.empty(len(obj.data.loops) * 2, "f4")
+    obj.data.uv_layers["Pattern"].uv.foreach_get("vector", corners)
+    at = np.empty(len(obj.data.loops), "i4")
+    obj.data.loops.foreach_get("vertex_index", at)
+    uv[at] = corners.reshape(-1, 2)
+    return uv - (obj["mrelay_table"], 0)
 
 
 def guides(points):
-    """The axes of a standing figure in metres, arms out: body, neck, both arms from the shoulder on."""
-    out = {"body": [[0, 0, 0], [0, 0, 1]], "neck": [[0, 0.014, 0], [0, 0, 1]]}
+    """The axes of a standing figure in metres, arms out: body, neck, legs from the floor up, arms from
+    the shoulder on."""
+    size = points[:, 2].max() / MANNEQUIN
+    neck = points[np.abs(points[:, 2] - 0.845 * points[:, 2].max()) < 0.01 * size]
+    middle = float((neck[:, 1].min() + neck[:, 1].max()) / 2)
+    out = {"body": [[0, 0, 0], [0, 0, 1]], "neck": [[0, middle, 0], [0, 0, 1]]}
     for side, s in (("L", 1), ("R", -1)):
+        leg = [points[(np.abs(points[:, 2] - z * size) < 0.02) & (points[:, 0] * s > 0)] for z in (0.4, 0.62)]
+        if len(leg[0]) and len(leg[1]):
+            low, high = ((q.min(0) + q.max(0)) / 2 for q in leg)
+            along = (high - low) / (high - low)[2]
+            out["leg " + side] = [(low - along * low[2]).tolist(), along.tolist()]
         reach = points[points[:, 0] * s > 0.25]
         if not len(reach):
             continue
         tip = reach[np.argmax(reach[:, 0] * s)]
-        start = np.array((s * 0.178, 0, 1.369))
+        start = np.array((s * 0.178, 0, 1.369)) * size
         along = (tip - start) * (1, 0, 1)
         along /= np.linalg.norm(along)
         for _ in range(4):
@@ -133,42 +172,47 @@ class Piece:
         mesh.shade_smooth()
         self.obj = bpy.data.objects.new(self.name, mesh)
         ctx.scene.collection.objects.link(self.obj)
+        self.obj["mrelay_table"] = float(table)
+        self.obj["mrelay_runs"] = json.dumps({k: [int(v) for v in run] for k, run in self.runs.items()})
         layer = mesh.uv_layers.new(name="Pattern")
         layer.uv.foreach_set("vector", np.add(self.uv, (table, 0))[tri.ravel()].astype("f4").ravel())
 
 
+def edge_run(name, edge, a=0.0, b=1.0):
+    """The vertices along an edge of a piece that is in the scene."""
+    obj = bpy.data.objects[name]
+    return share(json.loads(obj["mrelay_runs"])[edge], a, b, bool(obj.get("mrelay_mirrored")))
+
+
 class Dressing:
-    def __init__(self, pattern, figure, axes, solver):
+    def __init__(self, pattern, figure, axes, solver, detail=1.0):
+        self.detail, self.trees = detail, {}
         self.pattern, self.figure, self.axes, self.api = pattern, figure, axes, solver
         self.pieces, self.sewn, self.table, self.notes, self.joined = {}, set(), 0.0, [], []
-        body = solver.create_group("Body", "STATIC")
-        body.add(figure.name)
-        self.groups = {name: self._cloth(name, c) for name, c in pattern.cloths.items()}
+        self.materials, self.groups, self.made = {}, {}, []
+
+    def _group(self, name, kind):
+        self.made.append(self.api.create_group(name, kind))
+        return self.made[-1]
 
     def _cloth(self, name, c):
-        group = self.api.create_group(name, "SHELL")
+        group = self._group(name, "SHELL")
         p = group.param
         p.use_group_bounding_box_diagonal, p.contact_gap = False, GAP
         p.shell_density, p.shell_young_modulus, p.shell_poisson_ratio = c["density"], c["young"], 0.35
         p.bend, p.friction = c["bend"], c["friction"]
         p.enable_strain_limit, p.strain_limit_percent, p.ease_in = True, c["strain"], True
-        material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+        material = bpy.data.materials.new(name)  # never the user's own of that name
+        self.materials[name] = material
         material.diffuse_color = (*c["color"], 1)
         material.use_nodes = True
-        shader = material.node_tree.nodes.get("Principled BSDF")
+        shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
         shader.inputs["Base Color"].default_value = (*c["color"], 1)
         shader.inputs["Roughness"].default_value = 0.85
         return group
 
     def run(self, piece, edge, a=0.0, b=1.0):
-        return self._share(self.pieces[piece].runs[edge], a, b)
-
-    @staticmethod
-    def _share(run, a, b):
-        r = [int(k) for k in run]
-        n = len(r) - 1
-        first = min(round(a * n), n - 1)
-        return r[first : max(round(b * n), first + 1) + 1]
+        return share(self.pieces[piece].runs[edge], a, b, piece in self.pattern.flipped)
 
     def _path(self, refs):
         """The laid edges end to end, and at each point the way out of the cloth there."""
@@ -204,8 +248,10 @@ class Dressing:
 
     def _clear(self, name, points, faces, out):
         """The smallest move at which the piece touches neither the figure nor what already hangs there."""
-        shown = [self.figure, *(c.obj for c in self.pieces.values())]
-        trees = [_tree(world(o), [f.vertices for f in o.data.polygons]) for o in shown]
+        for o in (self.figure, *(c.obj for c in self.pieces.values())):
+            if o.name not in self.trees:
+                self.trees[o.name] = _tree(world(o), [f.vertices for f in o.data.polygons])
+        trees = list(self.trees.values())
         off = out.mean(0)
         off = off / np.linalg.norm(off) if np.linalg.norm(off) > 0.2 else np.zeros(3)
         best = None
@@ -228,7 +274,8 @@ class Dressing:
             for mine, other in ((a, b), (b, a)):
                 if mine[0] == name and other[0] in self.pieces:
                     line = _along(world(self.pieces[other[0]].obj)[self.run(*other)])
-                    joins.append((self._share(piece.runs[mine[1]], *mine[2:]), line))
+                    run = share(piece.runs[mine[1]], *mine[2:], name in self.pattern.flipped)
+                    joins.append((run, line))
         if not joins:
             return place
         best = None
@@ -246,7 +293,7 @@ class Dressing:
 
     def cut(self, name, loose):
         p, info = self.pattern, self.pattern.info[name]
-        h = float(info.get("mesh", p.mesh))
+        h = float(info.get("mesh", p.mesh)) * self.detail
         edges = p.outline[name]
         piece = Piece(name, edges, p.lines[name], h)
         place = info.get("place", {})
@@ -273,7 +320,8 @@ class Dressing:
         piece.make(bpy.context, points, self.table + wide / 2, bool(flip))
         self.table += wide + 0.05
         piece.obj.data.materials.clear()
-        piece.obj.data.materials.append(bpy.data.materials[info["cloth"]])
+        piece.obj.data.materials.append(self.materials[info["cloth"]])
+        piece.obj["mrelay_mirrored"] = name in p.flipped
         self.pieces[name] = piece
         group = self.groups[info["cloth"]]
         group.add(piece.obj.name)
@@ -298,9 +346,17 @@ class Dressing:
                 one.obj.name, ra, two.obj.name, rb, name=f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60]
             )
             self.sewn.add(k)
-            self.joined.append([one.obj.name, ra, two.obj.name, rb])
+            self.joined.append([one.obj.name, ra, two.obj.name, rb, f"{_said(a)} - {_said(b)}"])
+
+    def hold(self, names):
+        for name in names:
+            for edge in self.pattern.info[name].get("hold", []):
+                self.api.hold_edge(self.pieces[name].obj.name, self.run(name, edge), self.figure.name)
 
     def dress(self):
+        self._group("Body", "STATIC").add(self.figure.name)
+        for name, c in self.pattern.cloths.items():
+            self.groups[name] = self._cloth(name, c)
         for number, stage in enumerate(self.pattern.stages):
             for name in stage:
                 self.cut(name, loose=number > 0)
@@ -308,8 +364,18 @@ class Dressing:
             if number == 0:
                 got = self.api.arrange_on([self.pieces[n].obj.name for n in stage], clearance=0.004)
                 self.notes.append(str(got["message"])[:300])
+                self.trees.clear()  # everything has moved
+                self.hold(stage)
                 if got["stretched"]:
                     self.notes.append(f"第一层有 {got['stretched']} 个三角绷得太紧，板片要放宽")
+        for k, (upper, (x, y), under) in enumerate(self.pattern.tacks):
+            table = self.pieces[upper].obj["mrelay_table"]
+            self.api.tack(upper, (x + table, y), under, name=f"Tack {k}", radius=0.012)
+
+
+def _said(ref):
+    piece, edge, a, b = ref
+    return f"{piece}.{edge}" + ("" if (a, b) == (0, 1) else f"[{a:.3g}:{b:.3g}]")
 
 
 def start(solver):
@@ -324,16 +390,42 @@ def start(solver):
     }
 
 
-def dress(ctx, pattern, store, body=None, axes=None, lift=40.0):
+def damping(work):
+    """Braking under which a hem swings out once and stops. The drape at rest is the same without it."""
+    weight = points = 0.0
+    for name, piece in work.pieces.items():
+        a, b, c = (piece.uv[piece.tri[:, k]] for k in range(3))
+        e, f = b - a, c - a
+        area = np.abs(e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]).sum() / 2
+        weight += area * work.pattern.cloths[work.pattern.info[name]["cloth"]]["density"]
+        points += len(piece.uv)
+    return BRAKE * weight / points / 100  # the solver brakes a point with 100 x this x its speed, in newtons
+
+
+def dress(ctx, pattern, store, body=None, axes=None, lift=40.0, detail=1.0):
     solver = api()
-    figure = body or mannequin(ctx, store, lift)
-    work = Dressing(pattern, figure, {**guides(world(figure)), **(axes or {})}, solver)
-    work.dress()
+    before, work = set(bpy.data.objects), None
+    try:
+        figure = body or mannequin(ctx, store, lift)
+        points = world(figure)
+        known = tape.bends(points, triangles(figure.data), guides(points))
+        work = Dressing(pattern, figure, {**known, **(axes or {})}, solver, detail)
+        work.dress()
+    except Exception:  # half a garment would only be in the way of the next try
+        for group in work.made if work else []:
+            group.delete()
+        for obj in set(bpy.data.objects) - before:
+            bpy.data.objects.remove(obj)
+        for material in work.materials.values() if work else []:
+            bpy.data.materials.remove(material)
+        raise
     ctx.scene[SEAMS] = json.dumps(work.joined)
-    settle = max(10, round(pattern.frames * 0.3))
-    solver.param.frame_count = pattern.frames
-    solver.param.gravity = (0, 0, -0.5)  # first the seams close, then the cloth falls
-    solver.param.dyn("gravity").time(settle).hold().time(round(settle * 1.7)).change((0, 0, -9.8))
+    ctx.scene[BODY] = figure
+    solver.param.frame_rate, solver.param.use_scene_fps = FPS, False
+    solver.param.frame_count = round(pattern.seconds * FPS)
+    solver.param.sew_first_frames = FPS  # a second for the seams, then the cloth falls
+    solver.param.vertex_air_damp = damping(work)
+    ctx.scene.render.fps = FPS
     return work, start(solver)
 
 
@@ -345,39 +437,63 @@ def _along(points, n=33):
 def open_seams(scene, points, wide=0.01):
     """Seams the solve did not pull shut, widest first, in millimetres."""
     found = {}
-    for a, ra, b, rb in json.loads(scene.get(SEAMS, "[]")):
+    for a, ra, b, rb, name in json.loads(scene.get(SEAMS, "[]")):
         if a in points and b in points:
             gap = np.linalg.norm(_along(points[a][ra]) - _along(points[b][rb]), axis=1).max()
             if gap > wide:
-                found[f"{a} - {b}"] = max(round(gap * 1000), found.get(f"{a} - {b}", 0))
+                found[name] = max(round(gap * 1000), found.get(name, 0))
     return dict(sorted(found.items(), key=lambda kv: -kv[1]))
 
 
 def check(objects, near=0.013):
-    """Crossing faces of what is on screen now, how many are not at a seam, and the seams left open."""
+    """Crossing faces of what is on screen now, how many are not at a seam, the seams left open, and how fast
+    the cloth still moves: a frame of cloth that is on its way says nothing about how the garment hangs."""
     graph = bpy.context.evaluated_depsgraph_get()
     seen = {}
     for obj in objects:
         shown = obj.evaluated_get(graph)
         mesh = shown.to_mesh()
-        points = np.array([obj.matrix_world @ v.co for v in mesh.vertices])
+        points = points_of(mesh, obj.matrix_world)
         faces = [tuple(p.vertices) for p in mesh.polygons]
-        count = {}
-        for f in faces:
-            for a, b in zip(f, f[1:] + f[:1], strict=True):
-                count[frozenset((a, b))] = count.get(frozenset((a, b)), 0) + 1
-        rim = points[sorted({v for e, n in count.items() if n == 1 for v in e})]
-        seen[obj.name] = (_tree(points, faces), faces, points, rim)
+        seen[obj.name] = (_tree(points, faces), faces, points)
         shown.to_mesh_clear()
-    rims = np.vstack([s[3] for s in seen.values() if len(s[3])] or [np.full((1, 3), 1e9)])
+    sewn = {}
+    for a, ra, b, rb, _ in json.loads(bpy.context.scene.get(SEAMS, "[]")):
+        for name, run in ((a, ra), (b, rb)):
+            sewn.setdefault(name, set()).update(run)
+    sewn = {n: seen[n][2][sorted(run)] for n, run in sewn.items() if n in seen}
     names, pairs, away = list(seen), {}, 0
     gaps = open_seams(bpy.context.scene, {n: s[2] for n, s in seen.items()})
     for i, a in enumerate(names):
-        tree, faces, points, _ = seen[a]
+        tree, faces, points = seen[a]
         for b in names[i:]:
             found = crossings(tree, faces) if a == b else crossings(tree, faces, seen[b][0])
             if found:
                 pairs[f"{a} / {b}"] = len(found)
-            for f, _ in found:
-                away += np.linalg.norm(rims - points[list(faces[f])].mean(0), axis=1).min() > near
-    return {"pairs": pairs, "total": sum(pairs.values()), "away_from_seams": int(away), "open_seams_mm": gaps}
+            for f, g in found:
+                # where they cross, from both faces alike; only cloth sewn there, on both sides, may touch
+                at = (points[list(faces[f])].mean(0) + seen[b][2][list(seen[b][1][g])].mean(0)) / 2
+                away += not all(
+                    n in sewn and np.linalg.norm(sewn[n] - at, axis=1).min() <= near for n in {a, b}
+                )
+    return {"pairs": pairs, "total": sum(pairs.values()), "away_from_seams": int(away), "open_seams_mm": gaps,
+            "speed_mm_s": speed(objects)}  # fmt: skip
+
+
+def speed(objects):
+    """What 99 of 100 points of the cloth stay under since the frame before; None on the first frame."""
+    scene = bpy.context.scene
+    now = scene.frame_current
+    cloth = [o for o in objects if "Pattern" in o.data.uv_layers]
+    if not cloth or now <= scene.frame_start:
+        return None
+    seen = []
+    for frame in (now - 1, now):
+        scene.frame_set(frame)
+        graph = bpy.context.evaluated_depsgraph_get()
+        points = []
+        for obj in cloth:
+            mesh = obj.evaluated_get(graph).data
+            points.append(points_of(mesh, obj.matrix_world))
+        seen.append(np.vstack(points))
+    return round(rest.steps(seen)[0] * scene.render.fps, 1)
