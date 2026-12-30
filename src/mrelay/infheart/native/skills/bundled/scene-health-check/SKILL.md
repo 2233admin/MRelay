@@ -14,19 +14,15 @@ metadata:
 
 ## 交付网格门禁
 
-沿用 mesh-workflow 的 contract，不用临时选区取代交付清单。在物体模式读取当前帧求值网格。直接通过 Python 修改几何或 UV 的执行者应先调用 mesh.update()。Studio 优先调用只读工具 mrelay_pipeline_gate，按下方关键字传参。工具不可用且获授权时才用 mp.step。替换对象和必检项。
+沿用 mesh-workflow 约定的检查字段，不用临时选区取代交付清单。在物体模式读取当前帧求值网格。直接通过 Python 修改几何或 UV 的执行者应先调用 mesh.update()。Studio 优先调用只读工具 mrelay_pipeline_gate，按下方字段传参。外部 Agent 用 model.gate，names 写成 JSON 文本。替换对象和必检项。
 
-~~~python
-import bpy
-from MRelay.automation import modeling_plan as mp
-report = mp.step(bpy.context, "pipeline_gate", names=["Body"],
-                 limit_exclusive=12000, closed=True, require_uv=True,
-                 require_materials=True)
-print(report["triangles"], report["asset_observations"])
-print(report["issues"], report["routing"])
+~~~json
+{"names": ["Body"], "limit_exclusive": 12000, "closed": true, "require_uv": true, "require_materials": true}
 ~~~
 
-- limit_exclusive 为 1 至 12000 的整数。全部交付网格合计恰好达到上限也失败。require_connected 逐个网格查连通性，不能用它证明各部件装配正确。
+读取返回的 triangles、asset_observations、issues 和 routing。视口中已停用的对象会被拒绝，先启用再检查。
+
+- limit_exclusive 为 1 至 2000000 的整数，默认 12000。全部交付网格合计恰好达到上限也失败。require_connected 逐个网格查连通性，不能用它证明各部件装配正确。
 - require_uv 检查渲染 UV 缺失、非有限值和退化三角形。另查重叠、拉伸和纹素密度。require_materials 通过后仍需核对纹理和实际着色。
 - require_rig 检查可用于视口和渲染的骨架修改器与变形骨。require_weights 同时要求骨架和顶点组，检查未绑定、权重归一和 max_influences。角色另测极端姿态、穿插、表情、物理和动态阴影。
 - VRM 等交付另查格式版本、骨骼映射、MToon、ORM、法线和描边，按实际要求重载文件并检查。未执行的项目保持未验证。

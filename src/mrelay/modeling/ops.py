@@ -3,14 +3,22 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
+import tempfile
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import bpy
+import numpy as np
 
-from ..core.ops import REGISTRY, Operation, Param, Result
+from ..core.ops import REGISTRY, Operation, Param, Result, project_path
+from ..vision import photo
 
 GATE_FLAGS = ("require_connected", "require_rig", "require_weights", "require_materials", "require_uv")
+GAP = 8  # pixels between the pictures of a sheet
 
 
 def _tools():
@@ -39,11 +47,52 @@ def _list(ctx, v):
     return Result(True, f"{len(steps)} 个建模步骤", {"steps": steps})
 
 
+def _pixels(data: bytes):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "part.png"
+        path.write_bytes(data)
+        return photo.load(path)[..., :3]
+
+
+def _sheet(images) -> dict[str, Any]:
+    """The pictures of one step on one sheet in the project, read row by row in the order of image_order."""
+    from ..blender.prefs import project_root
+
+    parts = [_pixels(base64.b64decode(image.data)) for image in images]
+    tall, wide = (max(p.shape[k] for p in parts) for k in (0, 1))
+    columns = min(range(1, len(parts) + 1), key=lambda n: max(n * wide, math.ceil(len(parts) / n) * tall))
+    rows = math.ceil(len(parts) / columns)
+    sheet = np.ones((rows * (tall + GAP) - GAP, columns * (wide + GAP) - GAP, 3), np.float32)
+    for n, part in enumerate(parts):
+        y, x = n // columns * (tall + GAP), n % columns * (wide + GAP)
+        sheet[y : y + part.shape[0], x : x + part.shape[1]] = part
+    name = f".mrelay/renders/model-{uuid4().hex[:8]}.png"
+    target = project_path(name, project_root())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(photo.encode_png(sheet, color=True))
+    return {"picture": name, "picture_columns": columns}
+
+
+def _refused(name: str, params: dict[str, Any], report: dict[str, Any]) -> str:
+    """Why an edit was undone, or nothing. reference_* steps keep what they built or only preview a fit."""
+    if report.get("passed", True) or (name.startswith("reference_") and not params.get("apply")):
+        return ""
+    if name == "reference_curve_fit":
+        return f"会翻转 {report['flipped_triangles']} 个三角面，新增 {report['new_intersections']} 处自交"
+    return next((f"{i['object']}：{i['fix']}" for i in report["issues"] if i["blocking"]), "几何检查未通过")
+
+
 def _step(ctx, v):
     tools = _tools()
     name, params, _ = tools.validate_model_step({"tool": v["tool"], "params": _object(v["params"])})
     reply = tools.model_result(name, params, False)
-    return Result(True, f"{name} 已完成", json.loads(reply.text))
+    report = json.loads(reply.text)
+    reason = _refused(name, params, report)
+    if reason:
+        return Result(False, f"{name} 没有生效，模型保持原样。{reason}", report)
+    if reply.images:
+        report |= _sheet(reply.images)
+    return Result(True, f"{name} 已完成", report)
 
 
 def _gate(ctx, v):
@@ -55,7 +104,12 @@ def _gate(ctx, v):
         raise ValueError(f"当前视图层没有这些对象：{absent}")
     args = {key: v[key] for key in ("limit_exclusive", "closed", *GATE_FLAGS)}
     report = json.loads(_tools().pipeline_result({"names": names, **args}).text)
-    return Result(True, "验收通过" if report["passed"] else "验收未通过", report)
+    if report["passed"]:
+        part = "。面太多，贴得太近会闪的地方只查了一部分" if report["surface_scan"] == "incomplete" else ""
+        return Result(True, f"验收通过{part}", report)
+    first = report["routing"]["tasks"][0]
+    count = len(report["routing"]["tasks"])
+    return Result(True, f"验收未通过，{count} 项要修。{first['object']}：{first['fix']}", report)
 
 
 def _select(ctx, v):
@@ -100,7 +154,8 @@ REGISTRY.add(
         id="model.step",
         label="执行建模步骤",
         description="Run one modeling step from model.list_steps. params is JSON object text with "
-        "every argument, including target. Start measured shapes, lofts and paths with reference_blockout.",
+        "every argument, including target. Start measured shapes, lofts and paths with reference_blockout. "
+        "reference_crop and reference_review return a picture.",
         params=(
             Param("tool", "str", "步骤名", required=True),
             Param("params", "str", "参数，JSON 对象文本", default="{}"),
@@ -116,7 +171,7 @@ REGISTRY.add(
         "optionally UVs, materials and rig. Read passed and routing.tasks, repair, then run it again.",
         params=(
             Param("names", "str", '对象名，JSON 数组文本，如 ["Body"]', required=True),
-            Param("limit_exclusive", "int", "总三角面上限（不含）", default=12000, min=1, max=12000),
+            Param("limit_exclusive", "int", "总三角面上限（不含）", default=12000, min=1, max=2_000_000),
             Param("closed", "bool", "要求封闭", default=True),
             *(Param(flag, "bool", flag, default=False) for flag in GATE_FLAGS),
         ),

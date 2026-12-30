@@ -1,4 +1,4 @@
-import bpy, sys, json, tempfile
+import bpy, sys, json, math, tempfile
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
@@ -32,7 +32,7 @@ ctx.collection.objects.link(finish)
 
 def depth_warnings(x, z, flip=False, reverse=False):
     finish.location = (x, 0, z)
-    finish.scale.x = -1 if flip else 1
+    finish.rotation_euler.x = math.pi if flip else 0
     report = check([finish, plane] if reverse else [plane, finish], False)
     risks = [i for i in report['issues'] if i['code'] == 'z_fighting_risk']
     assert not risks or report['passed']
