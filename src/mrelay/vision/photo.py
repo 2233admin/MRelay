@@ -9,21 +9,22 @@ import zlib
 
 import numpy as np
 
-_KIND = {1: 0, 3: 2, 4: 6}  # channels -> the number PNG has for them
+_KIND = {1: 0, 2: 4, 3: 2, 4: 6}  # channels -> the number PNG has for them
 
 
 def _chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
 
-def encode_png(data, color: bool = False) -> bytes:
-    """8-bit PNG of 1, 3 or 4 channels, without view transforms; ``color`` adds an sRGB chunk."""
+def encode_png(data, color: bool = False, bits: int = 8) -> bytes:
+    """PNG of 1 to 4 channels, 8 or 16 bits each, without view transforms; ``color`` adds an sRGB chunk."""
     height, width = data.shape[:2]
     channels = 1 if data.ndim == 2 else data.shape[2]
-    samples = np.rint(np.clip(data, 0, 1) * 255).astype(np.uint8).reshape(height, -1)
+    samples = np.rint(np.clip(data, 0, 1) * (2.0**bits - 1)).astype(f">u{bits // 8}")
+    samples = np.frombuffer(samples.tobytes(), np.uint8).reshape(height, -1)
     filtered = np.zeros((height, 1 + samples.shape[1]), dtype=np.uint8)
     filtered[:, 1:] = samples
-    header = struct.pack(">IIBBBBB", width, height, 8, _KIND[channels], 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, bits, _KIND[channels], 0, 0, 0)
     out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
     if color:
         out += _chunk(b"sRGB", b"\x00")

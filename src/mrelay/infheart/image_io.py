@@ -7,17 +7,22 @@ from types import SimpleNamespace
 
 import numpy as np
 
-UINT8, FLOAT = "uint8", "float"
-_TYPES = {UINT8: np.uint8, FLOAT: np.float32}
+from ..vision import photo
+
+UINT8, UINT16, FLOAT = "uint8", "uint16", "float"
+_TYPES = {UINT8: np.uint8, UINT16: np.uint16, FLOAT: np.float32}
 _errors = []
 
 
 def _as(pixels, kind):
-    if kind == UINT8 and pixels.dtype != np.uint8:
-        return (np.clip(pixels, 0, 1) * 255 + 0.5).astype(np.uint8)
-    if kind == FLOAT and pixels.dtype == np.uint8:
-        return pixels.astype(np.float32) / 255
-    return pixels.astype(_TYPES[kind], copy=False)
+    to = _TYPES[kind]
+    if pixels.dtype == to:
+        return pixels
+    if pixels.dtype in (np.uint8, np.uint16):  # whole numbers stand for shares of the largest one
+        pixels = pixels.astype(np.float32) / np.iinfo(pixels.dtype).max
+    if kind == FLOAT:
+        return pixels.astype(to)
+    return (np.clip(pixels, 0, 1) * float(np.iinfo(to).max) + 0.5).astype(to)
 
 
 class ImageSpec:
@@ -66,7 +71,7 @@ class ImageBuf:
 
     def _put(self, pixels):
         if pixels.dtype != np.uint8:
-            pixels = pixels.astype(np.float32, copy=False)
+            pixels = _as(pixels, FLOAT)
         kind = UINT8 if pixels.dtype == np.uint8 else FLOAT
         extra = self._spec.extra
         self._pixels = pixels
@@ -125,13 +130,24 @@ class ImageBuf:
     def set_write_format(self, _format):
         """The kind of file decides it."""
 
-    def write(self, path, _dtype=None, fileformat=None):
+    def write(self, path, dtype=None, fileformat=None):
         import imbuf
 
         end = (fileformat or str(path).rsplit(".", 1)[-1]).lower().lstrip(".")
+        if dtype == UINT16 and end == "png":  # imbuf only writes eight bits
+            try:
+                with open(path, "wb") as file:
+                    file.write(photo.encode_png(_as(self._pixels, FLOAT), bits=16))
+            except OSError as error:
+                self._error = str(error)
+                _errors.append(self._error)
+                return False
+            return True
         ends = {"jpg": "JPEG", "jpeg": "JPEG", "exr": "OPEN_EXR", "tif": "TIFF", "tiff": "TIFF", "hdr": "HDR"}
         deep = end in ("exr", "hdr")
-        pixels = _as(self._pixels, FLOAT if deep else UINT8)  # what the kind of file holds, whatever was asked
+        pixels = _as(
+            self._pixels, FLOAT if deep else UINT8
+        )  # what the kind of file holds, whatever was asked
         full = np.full((*pixels.shape[:2], 4), 1 if deep else 255, pixels.dtype)
         full[..., :3] = pixels[..., :3] if pixels.shape[2] >= 3 else pixels[..., :1]
         if pixels.shape[2] in (2, 4):
@@ -225,8 +241,12 @@ class ImageInput:
     def spec(self, *_):
         return self._buffer.spec()
 
-    def read_image(self, *_, format=FLOAT, **__):
-        return self._buffer.get_pixels(format)
+    def read_image(self, *told, format=FLOAT):
+        """`([subimage, miplevel,] [chbegin, chend,] [format])`, as OpenImageIO takes them."""
+        if told and isinstance(told[-1], str):
+            *told, format = told
+        pixels = self._buffer.get_pixels(format)
+        return pixels[..., told[-2] : told[-1]] if len(told) > 1 else pixels
 
     def geterror(self, *_):
         return ""

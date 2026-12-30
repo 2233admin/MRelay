@@ -1,5 +1,7 @@
 """The Studio's pictures without OpenImageIO: Blender's own reader and writer, checked against another one."""
 
+import zlib
+
 import numpy as np
 import pytest
 
@@ -33,6 +35,36 @@ def test_jpeg_float_and_what_cannot_be_read(tmp_path):
     broken = own.ImageBuf(str(tmp_path / "b.png"))
     assert broken.has_error and not broken.initialized and broken.geterror()
     assert own.ImageInput.open(str(tmp_path / "none.png")) is None and own.geterror()
+
+
+def test_the_kind_of_number_is_taken_as_openimageio_takes_it(tmp_path):
+    pixels = RNG.integers(0, 256, (5, 6, 3), np.uint8)
+    path = str(tmp_path / "a.png")
+    assert own.ImageBuf(pixels).write(path, own.UINT8)
+    read = own.ImageInput.open(path).read_image
+    for out in (read(own.UINT8), read(format=own.UINT8), read(0, 0, 0, 3, own.UINT8)):
+        assert out.dtype == np.uint8 and (out == pixels).all()
+    assert read().dtype == np.float32 and (read(0, 0, 0, 1, own.UINT8) == pixels[..., :1]).all()
+
+
+@pytest.mark.parametrize("channels", [1, 3, 4])
+def test_sixteen_bits_stay_sixteen_bits(tmp_path, channels):
+    ramp = np.linspace(0, 1, 40 * 50 * channels, dtype=np.float32).reshape(40, 50, channels)
+    path = tmp_path / "a.png"
+    buffer = own.ImageBuf(own.ImageSpec(50, 40, channels, own.FLOAT))
+    buffer.set_pixels(own.ROI(), ramp)
+    assert buffer.write(str(path), own.UINT16)
+    data = path.read_bytes()
+    assert data[24] == 16  # the depth PNG says it has
+    size, start = int.from_bytes(data[33:37], "big"), 41
+    assert data[37:41] == b"IDAT"
+    rows = np.frombuffer(zlib.decompress(data[start : start + size]), np.uint8).reshape(40, -1)
+    assert (rows[:, 0] == 0).all()
+    found = rows[:, 1:].copy().view(">u2").reshape(40, 50, channels)
+    assert abs(found / 65535 - ramp).max() < 1e-5
+    assert own.ImageBuf(str(path)).initialized  # and Blender reads it
+    buffer.write(str(tmp_path / "no" / "a.png"), own.UINT16)
+    assert buffer.has_error and buffer.geterror()
 
 
 def test_resizing_keeps_the_mean_and_the_direction():
