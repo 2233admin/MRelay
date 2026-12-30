@@ -52,8 +52,12 @@ SLABS = {
     "靛蓝线": {"Base Color": (0.04, 0.066, 0.145, 1), "粗糙": 0.8, "绒毛": 0.15},
     "白线": {"Base Color": (0.62, 0.6, 0.55, 1), "粗糙": 0.85, "绒毛": 0.2},
     "麻线": {"Base Color": (0.5, 0.41, 0.28, 1), "粗糙": 0.7, "拉长": 0.4, "绒毛": 0.2},
+    "毛线": {"Base Color": (0.02, 0.023, 0.036, 1), "反光": _grey(0.02), "粗糙": 0.9, "绒毛": 0.45}
+    | {"绒毛色": (0.4, 0.43, 0.52, 1), "绒毛粗糙": 0.45},
     "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
     | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
+    "尼龙纱": {"Base Color": (0.014, 0.012, 0.016, 1), "反光": _grey(0.05), "粗糙": 0.32, "拉长": 0.6}
+    | {"盖住": 0.9},
     "黑丝线": {"Base Color": (0.012, 0.01, 0.015, 1), "反光": _grey(0.05), "粗糙": 0.35, "绒毛": 0.12}
     | {"盖住": 0.5, "斜着变浓": 1.3},
     "皮革": {"Base Color": (0.16, 0.06, 0.025, 1), "反光": _grey(0.045), "粗糙": 0.42},
@@ -73,14 +77,17 @@ SLABS = {
     "灰尘": {"Base Color": (0.42, 0.38, 0.32, 1), "反光": _grey(0.0), "粗糙": 1.0, "绒毛": 0.4},
 }
 WEAVES = {"平纹": (2, 1, 1), "斜纹": (3, 2, 1), "缎纹": (5, 4, 2)}  # round, of them on top, step
-THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15}  # mm from one to the next
+KNIT, YARN = "针织", 0.13  # its thread, as a share of a stitch, from the middle to the edge
+THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15, KNIT: 0.35}  # mm from one to the next
 FLAT = {"缎纹": (0.3, 0.3)}  # untwisted silk lies flat: how round, how much its fibres stand out
 LOOSE = {"亚麻布": 0.18, "纱布": 0.5}  # how much of that is gap
 SPREADS = ("斑驳", "落灰")
+SHARES = (*WEAVES, KNIT, *SPREADS)
 PILES = {  # from the top down; a mask in front of a bracket sets what is in it side by side
     "棉布": "平纹(棉线|棉线)",
     "牛仔布": "斜纹(靛蓝线|白线)",
     "绸缎": "缎纹(丝线|丝线)",
+    "呢子": "斜纹(毛线|毛线)",
     "亚麻布": "平纹(麻线|麻线)",
     "纱布": "平纹(白线|白线)",
     "天鹅绒": "丝绒",
@@ -88,8 +95,8 @@ PILES = {  # from the top down; a mask in front of a bracket sets what is in it 
     "旧皮革": "落灰(灰尘|) > 皮革",
     "糖果漆": "清漆 > 有色漆 > 铁",
     "掉漆": "斑驳(油漆|锈) > 铁",
-    "黑丝袜": "黑丝线",
-    "黑丝和皮肤": "黑丝线 > 皮肤",
+    "黑丝袜": "针织(尼龙纱|)",
+    "黑丝和皮肤": "针织(尼龙纱|) > 皮肤",
 }
 
 
@@ -164,8 +171,8 @@ def parse(text):
         names = [alone] if alone else [a, b]
         if wrong := [n for n in names if n and n not in SLABS]:
             raise ValueError(f"没有这种板：{'、'.join(wrong)}；现有：{'、'.join(SLABS)}")
-        if mask and mask not in (*WEAVES, *SPREADS):
-            raise ValueError(f"没有这种分布：{mask}；现有：{'、'.join((*WEAVES, *SPREADS))}")
+        if mask and mask not in SHARES:
+            raise ValueError(f"没有这种分布：{mask}；现有：{'、'.join(SHARES)}")
         out.append((mask, names))
     return out
 
@@ -241,6 +248,13 @@ def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light
                 how |= {"朝灯": weave.towards(t, light), "影子": 0.75}
             cloth = t.node("ShaderNodeGroup", how, node_tree=weave.group()).outputs
             share, normal = cloth["是经线"], cloth["Normal"]
+        elif mask == KNIT:
+            wide = (thread or THREAD[KNIT]) * unit
+            how = {"线多密": max(real_size.per_uv(o) for o in objects) / wide, "不匀": fibre}
+            how["线粗"] = YARN * (1 - loose)
+            knit = t.node("ShaderNodeGroup", how, node_tree=weave.knit_group()).outputs
+            cloth = {key: knit[key] for key in ("深浅", "缝", "横着线")} | {"影子": 0.0}
+            share, normal = 1.0, knit["Normal"]
         else:
             share = _spread(t, mask, unit)
         rest = None
@@ -281,6 +295,10 @@ def _run(ctx, v):
         raise ValueError("没有顶点的物体撕不了")
     pile = parse(v["layers"].strip() or PILES[v["preset"]])
     color = eye_tears._linear(v["color"]) if v["color"].strip() else None
+    if any(k in THREAD for k, _ in pile):
+        for obj in objects:
+            if not obj.data.uv_layers:
+                weave.wrap(obj)
     holes = tear.places(ctx, objects, v["torn"], v["hole"], v["at"], v["seed"])
     loose = v["gap"] or (0.0 if v["layers"].strip() else LOOSE.get(v["preset"], 0.0))
     light = weave.key_light(ctx, v["light"].strip())
@@ -322,7 +340,7 @@ REGISTRY.add(
                 "layers",
                 "str",
                 "自己叠，从上到下用 > 隔开，如 清漆 > 斑驳(油漆|锈) > 铁。"
-                f"板：{'、'.join(SLABS)}；拼法：{'、'.join((*WEAVES, *SPREADS))}",
+                f"板：{'、'.join(SLABS)}；拼法：{'、'.join(SHARES)}",
                 default="",
             ),
             Param("color", "str", "最上面那种板的颜色 #RRGGBB", default=""),

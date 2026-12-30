@@ -217,3 +217,45 @@ def test_cloth_never_gives_back_more_than_it_gets(tmp_path, _white):
 
 def test_a_light_that_is_not_there_is_named():
     assert "没有这盏灯" in _run(preset="棉布", light="月亮").message
+
+
+def _tube():
+    """A standing tube without a UV, wider at the top, seen from the front."""
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=64, radius1=0.03, radius2=0.05, depth=0.2, end_fill_type="NOTHING"
+    )
+    tube = bpy.context.object
+    tube.name = "Sock"
+    tube.data.shade_smooth()
+    while tube.data.uv_layers:
+        tube.data.uv_layers.remove(tube.data.uv_layers[0])
+    bpy.data.objects["Ball"].hide_render = True
+    return tube
+
+
+def test_a_stocking_is_wrapped_with_its_seam_behind_and_as_many_stitches_above_as_below():
+    tube = _tube()
+    assert _run(objects="Sock", preset="黑丝袜").ok
+    mesh, layer = tube.data, tube.data.uv_layers.active.data
+    ends = {True: [], False: []}
+    for face in mesh.polygons:
+        across = [layer[k].uv.x for k in face.loop_indices]
+        assert max(across) - min(across) < 0.02  # no face runs back over the whole picture
+        for k in face.loop_indices:
+            point = mesh.vertices[mesh.loops[k].vertex_index].co
+            ends[point.z > 0].append(layer[k].uv.x)
+            if point.y < -0.02 and abs(point.x) < 0.005:
+                assert abs(layer[k].uv.x) < 0.05  # the middle of the picture is in front
+    round_ = [max(e) - min(e) for e in ends.values()]
+    assert round_[0] == pytest.approx(round_[1], rel=0.01)
+    assert round_[0] == pytest.approx(math.tau * 0.05, rel=0.05)
+
+
+@pytest.mark.parametrize("engine", ["BLENDER_EEVEE", "CYCLES"])
+def test_a_stocking_is_denser_towards_the_edge_of_the_leg(tmp_path, engine):
+    """Nothing but the loops does it: the gaps close up when they are seen at a slant."""
+    _tube()
+    assert _run(objects="Sock", preset="黑丝袜").ok
+    row = _shot(tmp_path, engine)[25:35, :, 1].mean(axis=0)
+    middle, edge = row[28:32].mean(), row[2:4].mean()
+    assert 0.15 < middle < 0.9 and edge < 0.75 * middle

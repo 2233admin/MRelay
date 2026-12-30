@@ -9,11 +9,14 @@ along the view and along the key light.
 Everything is counted in threads: one unit is from one thread to the next.
 """
 
+import itertools
 import math
+
+import numpy as np
 
 from . import toon_nodes
 
-RELIEF, GROUP, VERSION = "MRelay 线高", "MRelay 织法", 2
+RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 2
 STEPS = (0.2, 0.45, 0.8, 1.3)  # how far towards the light one looks for a thread in the way
 HOW = (("一轮", 2.0), ("经在上", 1.0), ("错开", 1.0), ("线宽", 1.0))
 
@@ -146,6 +149,123 @@ def group():
     out = {0: warp, 1: vec("NORMALIZE", bent), 2: shade, 3: dark, 4: here["缝"], 5: cross}
     t.node("NodeGroupOutput", out)
     return tree
+
+
+def _loop(turns=6):
+    """Half a stitch from the top of its loop to the foot, as points: x in stitches, y in rows."""
+    out = []
+    for k in range(turns + 1):
+        s = 0.5 * k / turns
+        out.append((s + 0.17 * math.sin(4 * math.pi * s), 0.78 * math.cos(2 * math.pi * s)))
+    return out
+
+
+def knit_group():
+    """Plain knitting, as tights are made: one thread in loops, each row hung in the one below.
+
+    The nearest point of the thread is looked for along the drawn loop, in the three rows that can reach here.
+    """
+    tree, new = toon_nodes._group(KNIT, "ShaderNodeTree", VERSION)
+    if not new:
+        return tree
+    socket = toon_nodes._socket
+    for name, value in (("线多密", 100.0), ("线粗", 0.12), ("不匀", 1.0)):
+        socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
+    for name, kind in (("Normal", "Vector"), ("深浅", "Float"), ("缝", "Float"), ("横着线", "Vector")):
+        socket(tree, name, f"NodeSocket{kind}", "OUTPUT")
+    t = toon_nodes._Tree(tree)
+    i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
+    geo = t.node("ShaderNodeNewGeometry").outputs
+    side, up = (
+        t.node("ShaderNodeNormalMap", {"Color": c}).outputs[0] for c in ((1, 0.5, 0.5, 1), (0.5, 1, 0.5, 1))
+    )
+    place = vec("SCALE", t.node("ShaderNodeTexCoord").outputs["UV"], i["线多密"])
+    drift = t.node("ShaderNodeTexNoise", {"Vector": place, "Scale": 0.09, "Detail": 2.0}).outputs
+    sway = vec("SCALE", vec("SUBTRACT", drift["Color"], (0.5, 0.5, 0.5)), m("MULTIPLY", i["不匀"], 0.5))
+    u, v, _ = t.node("ShaderNodeSeparateXYZ", {0: vec("ADD", place, sway)}).outputs
+    # A stitch is the same to both sides of its middle.
+    x = m("SUBTRACT", m("FRACT", u), 0.5)
+    left, x = m("SIGN", x), m("ABSOLUTE", x)
+    y = m("FRACT", v)
+    points = _loop()
+    near, off_x, off_y = 9.0, 0.0, 0.0
+    for row in (-1, 0, 1):
+        for (ax, ay), (bx, by) in itertools.pairwise(points):
+            ay, by = ay + row + 0.5, by + row + 0.5
+            if max(ay, by) < -0.3 or min(ay, by) > 1.3:
+                continue
+            dx, dy = bx - ax, by - ay
+            px, py = m("SUBTRACT", x, ax), m("SUBTRACT", y, ay)
+            k = m("MULTIPLY_ADD", px, dx / (dx * dx + dy * dy), m("MULTIPLY", py, dy / (dx * dx + dy * dy)))
+            k = m("MINIMUM", m("MAXIMUM", k, 0.0), 1.0)
+            ex, ey = m("MULTIPLY_ADD", k, -dx, px), m("MULTIPLY_ADD", k, -dy, py)
+            far = m("SQRT", m("MULTIPLY_ADD", ex, ex, m("MULTIPLY", ey, ey)))
+            closer = m("LESS_THAN", far, near)
+            near = m("MINIMUM", far, near)
+            off_x = t.node("ShaderNodeMix", {0: closer, 2: off_x, 3: ex}).outputs[0]
+            off_y = t.node("ShaderNodeMix", {0: closer, 2: off_y, 3: ey}).outputs[0]
+    # Seen at a slant the gaps close up, but a thread stays as thick as it is.
+    face = m("MAXIMUM", m("ABSOLUTE", vec("DOT_PRODUCT", geo["Normal"], geo["Incoming"])), 0.12)
+    thick = m("MULTIPLY", i["线粗"], m("POWER", face, -0.75))
+    slim = m("DIVIDE", near, m("MAXIMUM", thick, 1e-4))
+    gap = m("GREATER_THAN", slim, 1.0)
+    long = m("MAXIMUM", near, 1e-5)
+    way = vec("SCALE", side, m("DIVIDE", m("MULTIPLY", off_x, left), long))
+    way = vec("ADD", way, vec("SCALE", up, m("DIVIDE", off_y, long)))
+    bent = vec("ADD", geo["Normal"], vec("SCALE", way, m("MULTIPLY", m("MINIMUM", slim, 1.0), 0.9)))
+    shade = m("MULTIPLY_ADD", m("SUBTRACT", drift["Factor"], 0.5), m("MULTIPLY", i["不匀"], 0.3), 1.0)
+    t.node("NodeGroupOutput", {0: vec("NORMALIZE", bent), 1: shade, 2: gap, 3: way})
+    return tree
+
+
+def wrap(obj):
+    """A UV for cloth that has none, taken for tubes that stand: round each part, and up it.
+
+    Each part gets as many stitches round it at the top as at the bottom, as a stocking is knitted: they are
+    narrower at the ankle. One side of the picture is one unit of the scene at the widest place.
+    """
+    mesh, world = obj.data, obj.matrix_world
+    points = np.array([world @ v.co for v in mesh.vertices])
+    part = np.arange(len(points))
+    edges = np.array([e.vertices[:] for e in mesh.edges], dtype=int).reshape(-1, 2)
+    while True:  # every point takes the lowest number among its neighbours until nothing changes
+        low = part.copy()
+        np.minimum.at(low, edges[:, 0], part[edges[:, 1]])
+        np.minimum.at(low, edges[:, 1], part[edges[:, 0]])
+        low = low[low]
+        if (low == part).all():
+            break
+        part = low
+    around, reach, tall = np.zeros(len(points)), np.zeros(len(points)), points[:, 2].copy()
+    for one in np.unique(part):
+        its = np.flatnonzero(part == one)
+        z = points[its, 2]
+        rungs = np.linspace(z.min(), z.max() + 1e-9, 24)
+        slot = np.clip(np.digitize(z, rungs) - 1, 0, 22)
+        full = [k for k in range(23) if (slot == k).any()]
+        boxes = [points[its[slot == k], :2] for k in full]
+        middle = np.array([(b.min(axis=0) + b.max(axis=0)) / 2 for b in boxes])
+        at = [(rungs[k] + rungs[k + 1]) / 2 for k in full]
+        # A foot sticks out below the ankle: it is measured from there, and the rows go on along it.
+        wide = np.array([np.ptp(b, axis=0).max() / 2 for b in boxes])
+        ankle = int(wide[: max(len(full) // 3, 1)].argmin())
+        foot = ankle > 0 and wide[:ankle].max() > 1.5 * wide[ankle]
+        if foot:
+            middle[:ankle] = middle[ankle]
+        off = points[its, :2] - np.stack([np.interp(z, at, middle[:, axis]) for axis in (0, 1)], axis=1)
+        around[its] = np.arctan2(off[:, 0], -off[:, 1]) / math.tau  # the seam is at the back
+        far = np.linalg.norm(off, axis=1)
+        reach[its] = math.tau * np.percentile(far[z >= at[ankle]] if foot else far, 90)
+        if foot:
+            below = np.clip((at[ankle] - z) / wide[ankle], 0, 1)  # bit by bit, or a row tears open
+            tall[its] -= below * np.maximum(far - wide[ankle], 0)
+    layer = mesh.uv_layers.new(name="mrelay_线")
+    for face in mesh.polygons:
+        ids = [mesh.loops[k].vertex_index for k in face.loop_indices]
+        turn = around[ids]
+        turn = np.where(turn - turn.max() < -0.5, turn + 1, turn)  # over the seam
+        for k, v, a in zip(face.loop_indices, ids, turn, strict=True):
+            layer.data[k].uv = a * reach[v], tall[v]
 
 
 def key_light(ctx, name=""):
