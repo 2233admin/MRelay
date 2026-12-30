@@ -6,7 +6,7 @@ import shutil
 import time
 from uuid import uuid4
 import numpy as np
-import OpenImageIO as oiio
+from ....image_io import oiio
 from collections import OrderedDict
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor

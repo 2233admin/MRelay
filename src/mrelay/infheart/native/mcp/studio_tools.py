@@ -11,6 +11,7 @@ from ...src.studio.agent.creation_strategy import background_route
 from ...src.studio.agent.mcp.client import MCPImage, MCPToolResult
 from ...src.studio.agent.tools.main_thread import DeferredJob, MainThreadRunner, STATUS_DONE
 from .. import automation, mcp, project
+from ..automation.geometry_gate import LIMIT, MAX_LIMIT
 from ..production import crew, studio
 
 NAME = mcp.rust.NAME
@@ -31,7 +32,7 @@ def schema(name, description, properties, required):
 GATE_PARAMS = dict(
     names=dict(type="array", items=dict(type="string", minLength=1),
                minItems=1, uniqueItems=True, description="Explicit mesh names in the current view layer."),
-    limit_exclusive=dict(type="integer", minimum=1, maximum=12000, default=12000),
+    limit_exclusive=dict(type="integer", minimum=1, maximum=MAX_LIMIT, default=LIMIT),
     closed=dict(type="boolean", default=True),
     require_connected=dict(type="boolean", default=False, description="One surface island per mesh."),
     require_rig=dict(type="boolean", default=False),

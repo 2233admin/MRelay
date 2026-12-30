@@ -34,7 +34,9 @@ def _depth(tris, side, region, shape, elevation=0):
     valid = (abs(det) > 1e-12) & (hi > lo).all(axis=1)
     if (hi[valid]-lo[valid]).prod(axis=1).sum() > 30000000:
         raise ValueError('Excessive depth overlap. Isolate fewer layers')
-    for i in np.flatnonzero(valid):
+    wide = hi[:, 0]-lo[:, 0]
+    many = wide*(hi[:, 1]-lo[:, 1])
+    for i in np.flatnonzero(valid & (many > 600)):
         x, y = lo[i]
         end, stop = hi[i]
         dx = np.arange(x, end)-a[i, 0]
@@ -45,6 +47,21 @@ def _depth(tris, side, region, shape, elevation=0):
         z = a[i, 2]+t*u[i, 2]+s*v[i, 2]
         tile = depth[y:stop, x:end]
         np.maximum(tile, z, out=tile, where=inside)
+    # Dense meshes are mostly tiny triangles. Take every pixel of their boxes at once, a million at a time.
+    ids = np.flatnonzero(valid & (many <= 600))
+    wide, many = wide[ids], many[ids]
+    for part in np.split(np.arange(len(ids)), np.flatnonzero(np.diff(np.cumsum(many)//1000000))+1):
+        n = many[part]
+        step = np.arange(n.sum())-np.repeat(np.cumsum(n)-n, n)
+        row, column = np.divmod(step, np.repeat(wide[part], n))
+        i = np.repeat(ids[part], n)
+        x, y = lo[i, 0]+column, lo[i, 1]+row
+        dx, dy = x-a[i, 0], y-a[i, 1]
+        t = (dx*v[i, 1]-dy*v[i, 0])/det[i]
+        s = (dy*u[i, 0]-dx*u[i, 1])/det[i]
+        inside = (t >= -1e-9) & (s >= -1e-9) & (s+t <= 1+1e-9)
+        z = a[i, 2]+t*u[i, 2]+s*v[i, 2]
+        np.maximum.at(depth, (y[inside], x[inside]), z[inside])
     return depth
 
 
@@ -76,7 +93,7 @@ def _target(view, contour, frame, region, shape):
 
 
 def review_layers(ctx, layers, preview):
-    from .reference_review import _frame, _triptych, _shape, LEGEND
+    from .reference_review import _frame, _triptych, _shape, check_size, LEGEND
     if not isinstance(layers, dict) or not 1 <= len(layers) <= 16:
         raise ValueError('Provide 1 to 16 named layers')
     results, images = {}, {}
@@ -98,8 +115,7 @@ def review_layers(ctx, layers, preview):
             if 'mask' in view and view['outline']:
                 raise ValueError('Choose either a mask or an outline per layer view')
             im, box, region = _frame(view)
-            if im.size[0]*im.size[1] > 16777216:
-                raise ValueError('Image exceeds 16 megapixels')
+            check_size(box)
             shape = _shape(box)
             want = _target(view, contours[side], (im, box), region, shape)
             area = int(want.sum())

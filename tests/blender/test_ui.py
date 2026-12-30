@@ -264,9 +264,9 @@ def test_draw_with_all_operations(enabled, all_ops, open_panels):
 
 
 def test_referenced_ids_are_expected(enabled, all_ops, plan_state):
-    from mrelay.ui import catalog, common
+    from mrelay.ui import catalog, common, groom
 
-    allowed = {common.idname(i) for i in catalog.EXPECTED} | catalog.UI_LOCAL | catalog.NATIVE
+    allowed = {common.idname(i) for i in catalog.EXPECTED | groom.OWN} | catalog.UI_LOCAL | catalog.NATIVE
     by_idname = {common.idname(i): i for i in catalog.EXPECTED}
     seen = []
     write_runs(enabled, [preview_record(True)])

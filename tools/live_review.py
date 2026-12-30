@@ -5,6 +5,7 @@ import argparse
 import base64
 import importlib
 import json
+import platform
 import sys
 import types
 from pathlib import Path
@@ -13,13 +14,17 @@ from pathlib import Path
 def attach(pid):
     if type(pid) is not int or pid <= 0:
         raise ValueError("Expected a running Blender PID")
-    root = Path(__file__).resolve().parents[1] / "src/mrelay/infheart/native/mcp"
+    package = Path(__file__).resolve().parents[1] / "src/mrelay"
+    root = package / "infheart/native/mcp"
     # Load the stdio transport without importing the Blender add-on entry point.
     pkg = types.ModuleType("_mrelay_live")
     pkg.__path__ = [str(root)]
     sys.modules[pkg.__name__] = pkg
     client = importlib.import_module(pkg.__name__ + ".client")
-    exe = root / "native" / "rust-blender-mcp.exe"
+    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    suffix = ".exe" if system == "windows" else ""
+    exe = package / "bin" / f"{system}-{arch}" / f"rust-blender-mcp{suffix}"
     return client.MCPServerProcess(
         "Live review", str(exe), ("--pid", str(pid), "--exec", "off", "--read-only")
     )

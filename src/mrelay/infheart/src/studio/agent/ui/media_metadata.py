@@ -85,7 +85,7 @@ def read_metadata(path, kind, preview_path, binary, cancelled):
                 pass
         if result.preview_path:
             try:
-                import OpenImageIO as oiio
+                from .....image_io import oiio
                 reader = oiio.ImageInput.open(result.preview_path)
                 if reader is not None:
                     try:

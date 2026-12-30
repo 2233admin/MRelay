@@ -100,6 +100,32 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("geometry.add_whiteboard#3_4", "3:4", "MESH_PLANE", preset="3_4"),
         _e("geometry.add_whiteboard#1_1", "1:1", "MESH_PLANE", preset="1_1"),
     ),
+    "groom": (
+        _e("groom.adopt", "识别发束", "OUTLINER_OB_CURVES"),
+        *(
+            _e(f"groom.add#{tool.lower()}", label, icon, tool=tool)
+            for tool, label, icon in (
+                ("LENGTH", "长度", "FIXED_SIZE"),
+                ("GRAVITY", "重力", "FORCE_FORCE"),
+                ("CURL", "卷曲", "FORCE_VORTEX"),
+                ("CLUMP", "成束", "PARTICLEMODE"),
+                ("WIDTH", "粗细", "MOD_THICKNESS"),
+                ("TWIST", "旋转", "MOD_SCREW"),
+                ("NOISE", "变化", "MOD_NOISE"),
+                ("ALIGN", "捋顺", "CURVES"),
+                ("SMOOTH", "平顺", "MOD_SMOOTH"),
+                ("SYMMETRY", "对称", "MOD_MIRROR"),
+            )
+        ),
+        _e("groom.remove", "移除一步", "REMOVE"),
+        _e("groom.move#up", "上移", "TRIA_UP", direction="UP"),
+        _e("groom.move#down", "下移", "TRIA_DOWN", direction="DOWN"),
+        _e("groom.pick", "取所选面的发束", "EYEDROPPER"),
+        _e("groom.shape", "重新变形", "FILE_REFRESH"),
+        _e("groom.solve", "解穿插并检查", "MOD_PHYSICS"),
+        _e("groom.apply", "定型", "CHECKMARK"),
+        _e("groom.show", "看问题位置", "VIEWZOOM"),
+    ),
     "shots": (
         _e("shots.create_shot#static", "定机", "CAMERA_DATA", mode="static"),
         _e("shots.create_shot#orbit", "环绕", "CON_FOLLOWPATH", mode="orbit"),
@@ -363,6 +389,7 @@ PASSED: dict[str, tuple[str, ...]] = {
     "generation.cloud_send": ("kind", "region", "prompt", "source", "host", "path", "sha256"),
     "interaction.cue_object": ("object",),
     "geometry.lock": ("names",),
+    "groom.show": ("index",),
     "cards.send": ("card",),
     "cards.remove": ("card",),
     "memory.edit": ("entry",),
@@ -398,6 +425,7 @@ MODULE_OF_PREFIX = {
     "scene": "scene",
     "sheet": "scene",
     "geometry": "geometry",
+    "groom": "geometry",
     "model": "geometry",
     "builtin": "geometry",
     "character": "geometry",
@@ -423,6 +451,7 @@ MODULE_OF_PREFIX = {
     "checkpoint": "agent",
     "acp": "agent",
     "notify": "notify",
+    "vision": "vision",
 }
 
 # Operators the UI draws that are not registry operations: view refresh, placeholder, Blender's own.
@@ -453,6 +482,7 @@ NOT_DRAWN = frozenset(
         "scene.set_camera",
         "scene.capture_view",
         "geometry.layout",
+        "groom.set",
         "geometry.scatter",
         "geometry.move",
         "geometry.rotate",

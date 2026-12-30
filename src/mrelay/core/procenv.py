@@ -154,12 +154,14 @@ def resolve(policy: Policy, program: str | os.PathLike) -> Path:
     path = Path(program)
     if not path.is_absolute():
         raise ProcessDenied(f"program must be an absolute path: {program}")
-    path = path.resolve()
+    given, path = Path(os.path.abspath(path)), path.resolve()
     if path not in {p.resolve() for p in policy.programs}:
         raise ProcessDenied(f"program is not registered: {path}")
     if not path.is_file():
         raise ProcessDenied(f"program does not exist: {path}")
-    return path
+    # The python of an environment is a link on Linux: started as what it points to, it knows none of its
+    # packages. Only a link that was registered itself is started as it is.
+    return given if given in policy.programs else path
 
 
 def spawn(

@@ -15,9 +15,12 @@ def _blur(a, sigma):
     k = np.exp(-(np.arange(-r, r + 1) ** 2) / (2 * sigma * sigma))
     k /= k.sum()
     for axis in (0, 1):
-        pad = [(r, r) if i == axis else (0, 0) for i in range(2)]
-        p = np.pad(a, pad, mode="edge")
-        a = sum(w * np.take(p, range(i, i + a.shape[axis]), axis=axis) for i, w in enumerate(k))
+        n = a.shape[axis]
+        p = np.pad(a, [(r, r) if i == axis else (0, 0) for i in range(2)], mode="edge")
+        rows = [p[i : i + n] if axis == 0 else p[:, i : i + n] for i in range(2 * r + 1)]
+        a = k[r] * rows[r]
+        for i in range(r):  # both sides weigh the same
+            a += k[i] * (rows[i] + rows[-1 - i])
     return a
 
 
@@ -33,25 +36,31 @@ def enlarge(a, times):
     return out
 
 
-def ink(grey, sigma=1.6):
-    """0..1: how much a pixel sits on the middle of a dark stroke (largest second derivative across it)."""
+def ink(grey, sigma=1.6, full=None):
+    """0..1: how much a pixel sits on the middle of a dark stroke (largest second derivative across it). 1 is a stroke
+    `full` darker than what lies round it and as wide as `sigma` looks for. Left out it is what the thin lines of an
+    enlarged drawing come to, a fifth of the way from its darkest to its lightest place. It never goes by how much of the
+    picture is ink: then a line would be strong in a small picture and gone in a large one."""
     g = _blur(grey.astype(float), sigma)
     gy, gx = np.gradient(g)
     gyy, gyx = np.gradient(gy)
     _, gxx = np.gradient(gx)
     curve = (gxx + gyy) / 2 + np.sqrt(((gxx - gyy) / 2) ** 2 + gyx**2)
-    top = np.quantile(curve, 0.995) or 1.0
-    return np.clip(curve / top, 0, 1)
+    full = np.ptp(grey) / 5 if full is None else full
+    # Across a stroke of twice that width, the one that answers most, the curve is 0.484 / sigma^2 of its darkness.
+    return np.clip(curve * sigma * sigma / (0.484 * max(full, 0.01)), 0, 1)
 
 
 def edge(rgb, sigma=1.2):
-    """0..1: how strongly the color changes, for borders drawn without a line."""
+    """0..1: how strongly the color changes, for borders drawn without a line. 1 is two thirds of the way from the
+    darkest to the lightest place of the picture, as the rim of an ink line has it."""
     total = 0
     for c in range(3):
         gy, gx = np.gradient(_blur(rgb[..., c].astype(float), sigma))
         total = total + gx * gx + gy * gy
-    total = np.sqrt(total)
-    return np.clip(total / (np.quantile(total, 0.995) or 1.0), 0, 1)
+    full = 0.67 * max(np.ptp(rgb, axis=(0, 1)).max(), 0.05)
+    # The slope of a blurred step is its height / (sigma * sqrt(2 pi)).
+    return np.clip(np.sqrt(total) * sigma * 2.5066 / full, 0, 1)
 
 
 def path(strength, start, goal, corridor, guide=None, leash=8.0):

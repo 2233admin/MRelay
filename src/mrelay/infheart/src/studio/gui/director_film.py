@@ -45,7 +45,7 @@ from ...logger import logger
 from ...utils import get_pref
 
 try:
-    import OpenImageIO as oiio
+    from ....image_io import oiio
 except ImportError:  # Blender builds without the binding: PNG frames instead of JPEG
     oiio = None
 

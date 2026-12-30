@@ -7,7 +7,7 @@ from statistics import median
 
 import bpy
 import numpy as np
-import OpenImageIO as oiio
+from ...image_io import oiio
 from mathutils import Vector
 
 from ..i18n.translations.zh_HANS import OPS_TCTX

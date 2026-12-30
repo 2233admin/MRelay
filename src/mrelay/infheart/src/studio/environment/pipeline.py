@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 from . import panorama
 from ...logger import logger

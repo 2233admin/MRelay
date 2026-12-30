@@ -15,6 +15,7 @@ src = ["src", "tests/unit"]
 extend-exclude = [
   "src/mrelay/infheart",
   "src/mrelay/lookdev/afsb",
+  "src/mrelay/character/groom/qinglong",
   "tests/native",
   "evals",
   "rust",

@@ -5,6 +5,10 @@ import bpy
 import bmesh
 from . import surface_scan
 
+# Strictly below LIMIT unless a caller names another bound, which may not exceed MAX_LIMIT.
+LIMIT = 12000
+MAX_LIMIT = 2_000_000
+
 FIX = {
     'coincident': '检查完全重合的三角形，移除重复几何',
     'z_fighting_risk': '同向表面相距约 1 毫米以内且局部重叠，导出后可能闪烁。检查接缝或将饰面合并到基底',
@@ -22,24 +26,26 @@ FIX = {
     'winding': '统一相邻面绕序，重算法线',
     'pinch': '拆分仅以一个顶点连接的面扇',
     'duplicate': '移除使用同一组顶点的重复三角形',
-    'budget': '降低细分级别或简化高面数部件，合计必须低于 12000',
+    'budget': '降低细分级别或简化高面数部件，合计必须低于 {limit}',
 }
 
 
-def inspect(ctx, objects, closed=False):
+def inspect(ctx, objects, closed=False, limit=LIMIT):
     rows = []
     graph = ctx.evaluated_depsgraph_get()
-    report = dict(schema='mrelay.mesh.v1', closed=closed, limit_exclusive=12000,
+    report = dict(schema='mrelay.mesh.v1', closed=closed, limit_exclusive=limit,
                   frame=ctx.scene.frame_current, triangles=0, meshes=[], issues=[])
 
     def issue(name, code, unit, ids, blocking=True):
         if ids:
             report['issues'].append(dict(object=name, code=code, unit=unit, count=len(ids),
-                                         samples=ids[:8], blocking=blocking, fix=FIX[code]))
+                                         samples=ids[:8], blocking=blocking, fix=FIX[code].format(limit=limit)))
 
     for source in objects:
         name = source.name
         obj = source.evaluated_get(graph)
+        if obj.type == 'MESH' and not obj.is_evaluated:
+            raise ValueError(f'{name} 在视口中已停用，读不到当前位置和修改器结果。请先在视口中启用再检查')
         if obj.is_instancer or obj.type not in {'MESH', 'ARMATURE'}:
             issue(name, 'unsupported', 'object', [name])
             continue
@@ -64,7 +70,9 @@ def inspect(ctx, objects, closed=False):
             if len(sizes)>1:
                 issue(name, 'islands', 'component_faces', sizes, False)
             if report['triangles'] < report['limit_exclusive']:
-                rows.extend((name, t.polygon_index, tuple(t.vertices), tuple(points[v] for v in t.vertices))
+                # A mirroring transform turns the corners round. Turn them back so normals point outward.
+                step = -1 if obj.matrix_world.determinant() < 0 else 1
+                rows.extend((name, t.polygon_index, tuple(t.vertices), tuple(points[v] for v in t.vertices)[::step])
                             for t in mesh.loop_triangles)
             seen, repeats, flat = set(), [], []
             for tri in mesh.loop_triangles:

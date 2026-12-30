@@ -1,0 +1,165 @@
+{
+ "version": 1,
+ "groups": [
+  {
+   "id": "g1",
+   "name": "底发",
+   "part": "底发",
+   "kind": "base",
+   "show": true,
+   "guide": {},
+   "hair": {},
+   "base": {}
+  },
+  {
+   "id": "g2",
+   "name": "里层",
+   "part": "里层",
+   "kind": "fill",
+   "show": true,
+   "guide": {
+    "height": 0.62,
+    "offset": 0.04,
+    "fit_y": 0.45,
+    "fit_x": 0.4
+   },
+   "hair": {
+    "thickness": 0.12,
+    "join": 0.6,
+    "groove": 0.2,
+    "tips": 2,
+    "fork": 0.8,
+    "smoothness": 9,
+    "root_long": 0.3,
+    "swell": 0.1,
+    "hook": -25
+   },
+   "fill": {
+    "count": 5,
+    "position": 105,
+    "interval": 150,
+    "hairline": 0.02,
+    "uneven": 0.4,
+    "uneven_length": 0.1,
+    "stack": 0,
+    "seed": 4,
+    "uneven_width": 5
+   },
+   "each": {}
+  },
+  {
+   "id": "g3",
+   "name": "罩子",
+   "part": "一体",
+   "kind": "fill",
+   "show": true,
+   "guide": {
+    "height": 0.95,
+    "offset": 0.16,
+    "fit_y": 0.75,
+    "fit_x": 0.95,
+    "flare": 0.02
+   },
+   "hair": {
+    "thickness": 0.17,
+    "join": 0.5,
+    "groove": 0.3,
+    "tips": 2,
+    "fork": 0.76,
+    "smoothness": 9,
+    "root_long": 0.22,
+    "layer": 0.03,
+    "swell": 0.15,
+    "taper": 2.6,
+    "hook": -30
+   },
+   "fill": {
+    "count": 12,
+    "position": 0,
+    "interval": 360,
+    "hairline": 0.02,
+    "uneven": 0.45,
+    "uneven_place": 0.3,
+    "uneven_cut": 0.25,
+    "uneven_length": 0.12,
+    "seed": 8
+   },
+   "each": {
+    "0": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 2,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "1": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 1,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "2": {
+     "length": 0.95,
+     "join": 0.56,
+     "hook": -10,
+     "tips": 2,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "3": {
+     "length": 0.98,
+     "join": 0.55,
+     "hook": -16,
+     "tips": 2,
+     "fork": 0.74
+    },
+    "4": {
+     "length": 0.88
+    },
+    "5": {
+     "length": 0.84
+    },
+    "6": {
+     "length": 0.82
+    },
+    "7": {
+     "length": 0.84
+    },
+    "8": {
+     "length": 0.88
+    },
+    "9": {
+     "length": 0.98,
+     "join": 0.55,
+     "hook": -16,
+     "tips": 2,
+     "fork": 0.74
+    },
+    "10": {
+     "length": 0.95,
+     "join": 0.56,
+     "hook": -10,
+     "tips": 2,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "11": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 1,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    }
+   }
+  }
+ ]
+}
