@@ -18,6 +18,7 @@ EXPECTED = {
     "blender-scripting-guidelines",
     "character-modeling",
     "hair-modeling",
+    "hair-four-view",
     "computer-use",
     "create-agent-content",
     "create-command-set",

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 from ...i18n import _T
 

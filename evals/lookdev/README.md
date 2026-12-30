@@ -84,3 +84,13 @@ GPT 的更接近参考图：远处石板的冷灰白、铸铁从紫到黑的渐�
 它提的问题，已改：`across` 写错时报的是 `points`；说明把最远误差写成平均误差；`picture_flatten` 不能直接换算描点；`ignore` 只能写矩形；并排图看不出哪里没比；轮廓不对时不说是哪一块。
 
 还没改：`toon_film` 的 `wet`、`sink` 不能只给某几个物体；光线追踪没有开关；没有 OpenImageIO 时启动会打印一大段报错。
+
+## 材质球总览
+
+```
+python evals/lookdev/balls.py --out D:/tmp/look
+```
+
+现有的三渲二材质每种一个球，同一盏主光、同一台相机，球下标中文名和调用写法：`toon_apply` 两种风格的七个
+部位、`toon_metal_kind` 的九种金属、`cel_paint`、`pencil_material`。丝袜、雪、酸奶等特效材质不在这张图里。
+球和部位底色沿用 `lookdev.toon_balls`。

@@ -10,6 +10,9 @@ from mathutils import Matrix
 sys.path.insert(0, str(Path(__file__).parents[2] / "research" / "q-face"))
 import hair as guides
 
+# The drawings some tests measure against are somebody's work and stay on the machine they were made on.
+PRIVATE = "research/q-face/{} 不在公开的仓库里，有这个文件才能跑"
+
 
 @pytest.fixture
 def run(tmp_path):
@@ -106,6 +109,41 @@ def test_hair_check_lays_the_hair_over_the_sheet(run):
     assert found["Hair.Back"]["bare"] > 0.1  # without the back pieces the scalp shows
 
 
+def test_side_by_side_and_the_fringe_that_stands_off(run):
+    import shutil
+
+    from mrelay.blender import prefs
+
+    source = Path(guides.__file__).parent
+    for name in ("Q.png", "lines.json"):
+        shutil.copy(source / name, prefs.project_root() / name)
+    assert run("character.base", height=6.84).ok
+    front = guides.pieces()["Hair.Front"]
+    for panel in front["panels"]:  # the same fringe, a hand's breadth off the forehead
+        panel["guides"] = [[[x, y - 0.4, z] for x, y, z in g] for g in panel["guides"]]
+    common = {"name": "Hair.Front", "center": json.dumps(guides.CENTER), "stage": "cut"}
+    check = {"sheet": "Q.png", "view": "right", "box": "[640,100,700,160]", "zoom": 1}
+    off = []
+    for hug in (None, [0.04, 0.1]):
+        for panel in front["panels"]:
+            panel |= {"hug": hug} if hug else {}
+        result = run("character.hair", piece=json.dumps(front), **common)
+        assert result.ok, result.message
+        result = run("character.hair_check", **check)
+        off.append(any("悬空" in x for x in result.outputs["wrong"]))
+    assert off == [True, False]
+    missing = run("character.hair", piece=json.dumps(front), head="Nobody", **common)
+    assert not missing.ok and "Nobody" in missing.message
+    views = {"sheet": "Q.png", "frame": "[-60,5,60,105]", "middle": '{"back":1262}'}
+    result = run("character.side_by_side", **views)
+    assert result.ok, result.message
+    assert result.outputs["drawn"] == ["front", "right", "back"]
+    assert (prefs.project_root() / result.outputs["picture"]).is_file()
+    for look in ("normal", "toon"):
+        assert run("character.side_by_side", **views, views="front,oblique", look=look).ok
+    assert not run("character.side_by_side", **views, views="front,nowhere").ok
+
+
 def test_builtin_find_and_run(run):
     assert run("builtin.find", query="bevel").ok
     steps = [
@@ -142,6 +180,286 @@ def test_dressed_character_rigs_and_moves(run):
     names = [o.name for o in bpy.data.objects if o.name.startswith("doll_dress.Skirt")]
     checked = run("model.subdiv_check", names=json.dumps(names))
     assert all(r["passed"] for r in checked.outputs["reports"]), checked.outputs
+
+
+def test_a_head_of_hair_cut_from_sheets_and_seen_by_color(run):
+    import shutil
+
+    import whole
+
+    from mrelay.blender import prefs
+
+    source = Path(guides.__file__).parent
+    for name in ("Q.png", "lines.json"):
+        shutil.copy(source / name, prefs.project_root() / name)
+    assert run("character.base", height=6.84).ok
+    made = whole.pieces()
+    common = {"center": json.dumps(whole.CENTER)}
+    for name, piece in made.items():
+        result = run("character.hair", name=name, piece=json.dumps(piece), **common)
+        assert result.ok, result.message
+    report = run("model.subdiv_check", names='["Hair.Whole", "Hair.Front", "Hair.Inner"]').outputs["reports"]
+    assert all(r["passed"] for r in report), report
+    check = run("character.hair_check", sheet="Q.png", view="right", box="[640,100,700,160]", zoom=1)
+    assert check.outputs["wrong"] == []
+    look = {"sheet": "Q.png", "frame": "[-60,5,60,105]", "middle": '{"back":1262}'}
+    result = run("character.hair_groups", **look)
+    assert result.ok, result.message
+    assert {s["name"] for s in made["Hair.Whole"]["shell"]["sections"]} < set(result.outputs["groups"])
+    assert (prefs.project_root() / result.outputs["picture"]).is_file()
+    assert not run("character.hair_groups", **look, views="top").ok
+    assert run(
+        "character.hair", name="Hair.Whole", piece=json.dumps(made["Hair.Whole"]), stage="form", **common
+    ).ok
+    broken = {"shell": {"guides": made["Hair.Whole"]["shell"]["guides"]}}
+    refused = run("character.hair", name="Hair.Whole", piece=json.dumps(broken), **common)
+    assert not refused.ok and "shell" in refused.message
+
+
+def test_a_fringe_out_of_low_cages(run):
+    import bangs
+    import whole
+
+    assert run("character.base", height=6.84).ok
+    common, made = {"center": json.dumps(whole.CENTER)}, bangs.pieces()
+    for name, piece in made.items():
+        result = run("character.hair", name=name, piece=json.dumps(piece), **common)
+        assert result.ok, result.message
+        assert "没散开" not in result.message
+        (measured,) = result.outputs["pieces"]
+        assert measured["wiring"]["jump"] < 1.3 and measured["wiring"]["long"] < 2.2
+        assert not measured["edges"]["smeared"]
+        for fold in (f for f in measured["folds"].values() if f["wanted"] is not None):
+            assert abs(fold["angle"] - fold["wanted"]) < 1
+        # More loops, not a modifier, and a modifier on top would change next to nothing.
+        assert not bpy.data.objects[name].modifiers and result.outputs["hold"]["share"] <= 0.15
+        assert result.outputs["normals"]["after"] < 1 and bpy.data.objects[name].data.has_custom_normals
+    groups = [*bpy.data.objects["Hair.Front"]["groups"]]
+    assert groups[0] == "右侧.3" and groups[5:9] == ["刘海.2", "刘海.3", "刘海.4", "刘海.5"]
+    # All roots in one point leave a fan of triangles there; nothing else may be wrong.
+    for told in run("model.subdiv_check", names=json.dumps([*made])).outputs["reports"]:
+        assert {i["code"] for i in told["issues"]} <= {"triangle", "pole"}, told
+        mesh = bpy.data.objects[told["object"]].data
+        fans = [set(p.vertices) for p in mesh.polygons if len(p.vertices) == 3]
+        tops = {
+            max(
+                set.union(*fans),
+                key=lambda i: sum(i in f for f in fans if (max(f) < len(mesh.vertices) // 2) == side),
+            )
+            for side in (True, False)
+        }
+        assert all(f & tops for f in fans)
+
+    middle = bangs.piece(bangs.MID)  # one piece alone, without a whorl
+    assert run("character.hair", name="Hair.Bangs.M", piece=json.dumps(middle), stage="form", **common).ok
+    for wrong, said in (
+        ({"view": "top"}, "view"),
+        ({"pixels": [9999, 731, 0.01]}, "太远了"),
+        ({"locks": [{}] * 4}, "cage"),
+    ):
+        refused = run(
+            "character.hair", name="X", piece=json.dumps({"cage": middle["cage"] | wrong}), **common
+        )
+        assert not refused.ok and said in refused.message
+
+
+def test_one_step_changes_measures_and_holds_back_what_is_not_ready(run):
+    import shutil
+
+    import bangs
+    import whole
+
+    from mrelay.blender import prefs
+
+    assert run("character.base", height=6.84).ok
+    root, source = prefs.project_root(), Path(bangs.__file__).parent
+    for name in ("Q.png", "lines.json"):
+        shutil.copy(source / name, root / name)
+    pieces = json.loads(json.dumps(bangs.pieces()))
+    both = pieces["Hair.Front"]["cage"]["parts"][0]
+    pieces["Hair.Front"]["cage"]["parts"][0] = {"mirror": 5, "rename": ["左侧", "右侧"]}
+    file = root / "front.json"
+    file.write_text(json.dumps({"center": whole.CENTER, "pieces": pieces}), encoding="utf-8")
+    step = {"recipe": "front.json", "sheet": "Q.png", "zoom": 1}
+
+    first = run("character.hair_step", **step)
+    assert first.ok and not first.outputs["passed"], first.message
+    assert (root / first.outputs["picture"]).is_file()
+    locks = {w["lock"] for f in first.outputs["faces"].values() for w in f["wrong"]}
+    assert any(n.startswith("左侧") for n in locks) and any(n.startswith("右侧") for n in locks)
+    # The other side by itself is the side that was written out by hand.
+    from mrelay.character import ops
+
+    turned = ops._unfolded(pieces["Hair.Front"])["cage"]["parts"][0]
+    assert [x["name"] for x in turned["locks"]] == [x["name"] for x in both["locks"]]
+    assert [x["to"] for x in turned["locks"]] == [x["to"] for x in both["locks"]]
+    assert turned["top"] == both["top"] and turned["view"] == both["view"] == "left"
+
+    # Of several the best stays, in the file and in the scene; one that cannot be built is only told.
+    tries = [{}, {"tip": {"hook": 0}}, {"locks": {"左侧.1": {"to": [5000, 252]}}}]
+    done = run("character.hair_step", change=json.dumps(tries), **step)
+    assert done.ok and "都不如原来，保持原样" in done.message and len(done.outputs["tries"]) == 3
+    assert "error" in done.outputs["tries"][2] and done.outputs["tries"][1]["faults"] > 0
+    assert done.outputs["faces"] == first.outputs["faces"]
+    assert json.loads(file.read_text(encoding="utf-8"))["pieces"] == pieces
+
+    before = file.read_bytes()
+    for wrong in ({"locks": {"没有": {}}}, {"lock": {}}, {"parts": {"9": {}}}):
+        assert not run("character.hair_step", change=json.dumps(wrong), **step).ok
+    assert file.read_bytes() == before
+
+    # The last step waits for the one before it, unless the user says so.
+    held = run("character.hair_step", stage="mesh", **step)
+    assert held.outputs["stage"] == "cut" and "还不能加线" in held.message
+    faces = len(bpy.data.objects["Hair.Front"].data.polygons)
+    assert run("character.hair_step", stage="mesh", anyway=True, **step).outputs["stage"] == "mesh"
+    mesh = bpy.data.objects["Hair.Front"].data
+    assert len(mesh.polygons) > faces
+
+    # Every lock has its own strip, with the roots of all at the same height.
+    uv = [tuple(x.uv) for x in mesh.uv_layers["UVMap"].data]
+    assert all(0 <= q <= 1 for p in uv for q in p)
+    number, spans, tops = mesh.attributes["lock"].data, {}, {}
+    for p in mesh.polygons[: len(mesh.polygons) * 2 // 5]:  # outer skins only
+        for i in p.loop_indices:
+            k = number[p.index].value
+            low, high = spans.get(k, (1, 0))
+            spans[k] = min(low, uv[i][0]), max(high, uv[i][0])
+            tops[k] = max(tops.get(k, 0), uv[i][1])
+    strips = sorted(spans.values())
+    assert len(strips) == 14 and all(a[1] < b[0] for a, b in pairwise(strips))
+    assert max(tops.values()) - min(tops.values()) < 0.05
+
+
+def test_the_hair_improves_by_itself_and_what_paid_is_kept(run):
+    import shutil
+
+    import bangs
+    import whole
+
+    from mrelay.blender import prefs
+
+    assert run("character.base", height=6.84).ok
+    root, source = prefs.project_root(), Path(bangs.__file__).parent
+    for name in ("Q.png", "lines.json"):
+        shutil.copy(source / name, root / name)
+    file = root / "front.json"
+    file.write_text(json.dumps({"center": whole.CENTER, "pieces": bangs.pieces()}), encoding="utf-8")
+    same = {"recipe": "front.json", "sheet": "Q.png", "zoom": 1}
+    before = run("character.hair_step", **same).outputs
+    done = run("character.hair_fit", seconds=20, memory="notes/hair.json", **same)
+    assert done.ok and done.outputs["state"] == "more" and done.outputs["kept"], done.message
+    assert done.outputs["score"] > before["score"]
+    assert not any(done.outputs["reports"].values())
+    # The side view of this sheet is turned toward the face. That is found once and kept; what still
+    # contradicts the front after that gives way there.
+    assert 12 <= done.outputs["turn"]["right"] <= 24
+    assert json.loads(file.read_text(encoding="utf-8"))["turn"] == done.outputs["turn"]
+    contested = {n: f["contested"] for n, f in done.outputs["faces"].items()}
+    assert 0 < contested["right"] < 0.08 and contested["front"] == 0
+    # The file holds what the scene shows, and the next run goes on from there with what was learned.
+    again = run("character.hair_step", **same).outputs
+    held = [{n: (f["same"], f["contested"]) for n, f in x["faces"].items()} for x in (done.outputs, again)]
+    assert held[0] == held[1]
+    # One yardstick for all runs: the colours were read once.
+    assert len(json.loads(file.read_text(encoding="utf-8"))["colours"]) == 2
+    assert again["score"] == pytest.approx(done.outputs["score"], abs=1e-4)
+    memory = json.loads((root / "notes" / "hair.json").read_text(encoding="utf-8"))
+    assert (
+        any(k["kept"] for k in memory["kinds"].values())
+        and memory["runs"][0]["to"] > memory["runs"][0]["from"]
+    )
+    assert not run("character.hair_fit", focus='{"back": 1}', **same).ok
+
+
+def test_one_command_ends_all_hair_and_the_review_names_what_is_wrong(run):
+    import bangs
+    import whole
+
+    assert run("character.base", height=6.84).ok
+    assert not run("character.hair_review").ok  # nothing to review yet
+    common, made = {"center": json.dumps(whole.CENTER)}, bangs.pieces()
+    for name, piece in made.items():
+        assert run("character.hair", name=name, piece=json.dumps(piece), stage="cut", **common).ok
+    straight = run("character.hair_tips", tip='{"hook": 0}')
+    assert straight.ok and not straight.outputs["passed"] and len(straight.outputs["low"]) == len(made)
+    assert any(w["step"] == "发尖" for x in straight.outputs["reports"].values() for w in x)
+
+    done = run("character.hair_tips", tip='{"hook": 14}', stage="mesh")
+    assert done.ok and done.outputs["passed"], done.message
+    assert run("character.hair_review").outputs == done.outputs
+
+    # One mesh from side to side, one point where all of it starts.
+    front = bpy.data.objects["Hair.Front"]
+    told = json.loads(front["report"])
+    assert told["roots"] == 0 and not told["sunk"] and len(told["groups"]) == 14
+    seen, todo = set(), [0]
+    beside = {}
+    for edge in front.data.edges:
+        a, b = edge.vertices
+        beside.setdefault(a, []).append(b)
+        beside.setdefault(b, []).append(a)
+    while todo:
+        if (at := todo.pop()) not in seen:
+            seen.add(at)
+            todo += beside[at]
+    assert len(seen) == len(front.data.vertices)
+
+    # One lock alone, by name: the other piece stays, and the number of points shows it.
+    before = len(bpy.data.objects["Hair.Bangs.Over"].data.polygons)
+    alone = run(
+        "character.hair_tips",
+        names='["Hair.Front"]',
+        locks='{"右侧.3": {"split": 1, "hook": 20}, "刘海.3": {"split": 1}}',
+    )
+    assert alone.ok, alone.message
+    front = bpy.data.objects["Hair.Front"]  # made anew
+    assert len(json.loads(front["report"])["ends"]) == len(told["ends"]) - 2
+    assert len(bpy.data.objects["Hair.Bangs.Over"].data.polygons) == before
+
+    recipe = front["recipe"]
+    for wrong in ({"tip": '{"hok": 1}'}, {"locks": '{"nobody": {}}'}, {"names": '["Nobody"]'}, {"tip": "[]"}):
+        assert not run("character.hair_tips", **wrong).ok
+    assert front["recipe"] == recipe
+
+
+def test_hair_layers_swing_together(run):
+    assert run("character.base", height=6.84).ok
+    for name, piece in guides.pieces().items():
+        common = {"name": name, "piece": json.dumps(piece), "center": json.dumps(guides.CENTER)}
+        assert run("character.hair", **common).ok
+    assert not run("character.hair_rig").ok  # the chains hang on the head bone
+    assert run("character.rig").ok
+    back = bpy.data.objects["Hair.Back"]
+    locks = {x.value for x in back.data.attributes["lock"].data}
+    assert len(locks) == sum(len(p["tips"]) for p in guides.pieces()["Hair.Back"]["panels"])
+
+    def world(obj):
+        evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        return [evaluated.matrix_world @ x.co for x in evaluated.data.vertices]
+
+    before = world(back)
+    together = run("character.hair_rig")
+    assert together.ok, together.message
+    assert together.outputs["wrong"] == [] and together.outputs["still"] == ["Hair.Scalp"]
+    assert (
+        max((a - b).length for a, b in zip(before, world(back), strict=True)) < 1e-4
+    )  # nothing moved at rest
+    rig = bpy.data.objects["Doll.Rig"]
+    bones = [b.name for b in rig.data.bones if b.name.startswith("hair_")]
+    assert len(bones) == together.outputs["bones"]
+    ends = [b for b in bones if b.startswith("hair_hang_") and "_1" in b]
+    assert run("character.pose", turns=json.dumps({b: [0, 15, 0] for b in ends})).ok
+    assert max((a - b).length for a, b in zip(before, world(back), strict=True)) > 0.2
+    apart = [
+        {"name": "back", "pieces": ["Hair.Back"]},
+        {"name": "under", "pieces": ["Hair.Under"], "chains": 3, "bones": 2, "from": 0.1},
+    ]
+    apart = run("character.hair_rig", groups=json.dumps(apart))
+    assert apart.ok and any("穿进" in x for x in apart.outputs["wrong"])
+    assert len([b for b in rig.data.bones if b.name.startswith("hair_")]) == apart.outputs["bones"]
+    for bad in ('[{"name": "x", "pieces": ["Hair.Nobody"]}]', "{", '[{"pieces": ["Hair.Back"], "bone": 2}]'):
+        assert not run("character.hair_rig", groups=bad).ok
 
 
 def test_trace_a_drawing_and_match_it(run, tmp_path, monkeypatch):
@@ -335,3 +653,64 @@ def test_lids_shut_and_the_light_sits_over_a_small_pupil(run):
     for p in shut:
         spots[round(p.x, 2)].append(p.z)
     assert all(max(z) - min(z) < 0.03 for z in spots.values())
+
+
+def test_a_drawing_is_taken_apart_into_its_locks(run):
+    import shutil
+
+    import numpy as np
+
+    marks_truth = pytest.importorskip("marks_truth", reason=PRIVATE.format("marks_truth.py"))
+    import sheet_parts
+
+    from mrelay.blender import prefs
+
+    root = prefs.project_root()
+    shutil.copy(Path(sheet_parts.__file__).parent / "Q.png", root / "Q.png")
+    how = sheet_parts.VIEWS["right"]
+    same = {k: json.dumps(x) for k, x in how.items()} | {"sheet": "Q.png", "view": "right"}
+    done = run("character.sheet_parts", **same)
+    assert done.ok, done.message
+    # The lock a person traced by hand is one part, with its spine from the whorl to its point.
+    low, high = np.min(marks_truth.A3, 0), np.max(marks_truth.A3, 0)
+    name, part = min(
+        done.outputs["parts"].items(), key=lambda kv: np.abs(np.array(kv[1]["box"]) - [*low, *high]).max()
+    )
+    assert np.abs(np.array(part["box"]) - [*low, *high]).max() < 8, part
+    assert part["spine"][0]["middle"][1] < 90 and part["spine"][-1]["middle"][1] > 190
+    assert max(q["wide"] for q in part["spine"]) > 25
+    assert (root / part["file"]).is_file() and (root / done.outputs["data"]).is_file()
+    named = run("character.sheet_parts", names=json.dumps({name: "A3"}), **same)
+    assert named.outputs["parts"]["A3"]["area"] == part["area"]
+    # Eye and ear are parts of their own; no lock lies inside the eye, however orange the iris.
+    parts, eye = done.outputs["parts"], how["features"]["左眼"]
+    assert {"左眼", "左耳", "skin"} <= set(parts) and "spine" not in parts["左眼"]
+    boxes = [p["box"] for p in parts.values() if "spine" in p]
+    assert not any(b[0] >= eye[0] and b[1] >= eye[1] and b[2] <= eye[2] and b[3] <= eye[3] for b in boxes)
+    assert not run("character.sheet_parts", names='{"999": "x"}', **same).ok
+
+
+def test_a_piece_on_top_must_not_be_pierced(run):
+    import shutil
+
+    import compare
+
+    from mrelay.blender import prefs
+
+    if not (compare.HERE / "front.json").is_file():
+        pytest.skip(PRIVATE.format("front.json"))
+    assert run("character.base", height=6.84).ok
+    root = prefs.project_root()
+    for name in ("Q.png", "lines.json", "front.json"):
+        shutil.copy(compare.HERE / name, root / name)
+    file = root / "front.json"
+    style = json.loads(file.read_text(encoding="utf-8"))
+    same = {"recipe": "front.json", "sheet": "Q.png", "zoom": 1}
+    steps = lambda told: {w["step"] for wrong in told.outputs["reports"].values() for w in wrong}  # noqa: E731
+    fine = run("character.hair_step", **same)
+    assert fine.ok and "压住" not in steps(fine), fine.message
+    assert fine.outputs["strands"]["front"]["share"] > 0.85
+    for row in style["pieces"]["Hair.Side.L"]["cage"]["parts"][0]["top"]:
+        row["off"] = [0.02] * len(row["off"])
+    file.write_text(json.dumps(style), encoding="utf-8")
+    assert "压住" in steps(run("character.hair_step", **same))

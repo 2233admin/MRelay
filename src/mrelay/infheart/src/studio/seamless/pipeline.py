@@ -14,7 +14,7 @@ from typing import Callable
 
 import numpy as np
 from numpy.typing import NDArray
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 from . import tiling
 from ...logger import logger

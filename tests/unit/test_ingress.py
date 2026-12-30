@@ -50,6 +50,16 @@ def _registry():
     )
     reg.add(
         Operation(
+            id="test.look",
+            label="p",
+            description="look at a picture",
+            params=(Param("path", "str", "p", required=True),),
+            run=lambda ctx, v: Result(True, "look", {"picture": v["path"]}),
+            effect="readonly",
+        )
+    )
+    reg.add(
+        Operation(
             id="test.hidden",
             label="h",
             description="not for agents",
@@ -269,7 +279,7 @@ def test_initialize_negotiates_known_versions(server):
 
 def test_tools_list_comes_from_registry_with_effect_notes(server):
     tools = {t["name"]: t for t in rpc(server, "tools/list")["result"]["tools"]}
-    assert set(tools) == {"test.echo", "observe.render"}
+    assert set(tools) == {"test.echo", "test.look", "observe.render"}
     assert tools["test.echo"]["description"].endswith("（副作用：只读）")
     assert tools["observe.render"]["description"].endswith("（副作用：写文件）")
     assert tools["observe.render"]["inputSchema"]["properties"]["size"]["maximum"] == 1024
@@ -295,6 +305,16 @@ def test_render_returns_image_content(server):
     assert image["type"] == "image" and image["mimeType"] == "image/png"
     assert base64.b64decode(image["data"]) == PNG
     assert out["content"][1]["type"] == "text"
+
+
+def test_every_picture_reaches_the_agent_as_an_image(server, tmp_path):
+    (server.gateway.root / "seen.png").write_bytes(PNG)
+    call = {"name": "test.look", "arguments": {"path": "seen.png"}}
+    content = rpc(server, "tools/call", call)["result"]["content"]
+    assert content[0]["type"] == "image" and base64.b64decode(content[0]["data"]) == PNG
+    call["arguments"]["path"] = "gone.png"  # a lost picture must not lose the answer
+    content = rpc(server, "tools/call", call)["result"]["content"]
+    assert [c["type"] for c in content] == ["text"]
 
 
 def test_executor_timeout_is_reported_not_crashed(tmp_path):

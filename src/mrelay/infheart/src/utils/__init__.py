@@ -1,7 +1,7 @@
 import bpy
 import functools
 import hashlib
-import OpenImageIO as oiio
+from ...image_io import oiio
 import os
 import sys
 import time

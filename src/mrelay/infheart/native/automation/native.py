@@ -167,6 +167,39 @@ def overlap_groups(names):
         yield first+second
 
 
+MESH_ERRORS={'no faces':'没有面','non-manifold':'三个以上的面共用一条边',
+             'opposite ways':'相邻的面朝向相反','inside-out':'里外翻了'}
+_MESH_ROW=re.compile(r'\s*(.*): \d+v \d+e \d+f \d+t \| ')
+_MESH_TOTAL=re.compile(r'\s*\d+ object\(s\), ([0-9,]+) triangles in total: (\d+) error\(s\), (\d+) warning')
+
+
+def mesh_report(text):
+    """What `measure check` found: its last line, triangles, errors, warnings and [(object, error)]. None without one."""
+    name,found='',[]
+    for line in text.splitlines():
+        if row:=_MESH_ROW.match(line):
+            name=row[1]
+        elif name and line.lstrip().startswith('ERROR '):
+            found.append((name,line.strip()[6:]))
+        elif total:=_MESH_TOTAL.match(line):
+            return line.strip(),total[1],int(total[2]),int(total[3]),found
+    return None
+
+
+def stop_on_errors(j,text):
+    """Keep what the mesh check found with the job. A mesh with errors ends the run before anything is handed over."""
+    report=mesh_report(text)
+    if not report:
+        raise ValueError('网格检查没有给出结果 · 详见 rust.json')
+    j['mesh_summary'],tri,errors,warnings,found=report
+    j['mesh_label']=f'{tri} 三角面 · {errors} 错误 · {warnings} 警告'
+    j['mesh_errors']=errors
+    if errors:
+        name,first=found[0] if found else ('','')
+        first=next((said for key,said in MESH_ERRORS.items() if key in first),first)
+        raise ValueError(f'网格有 {errors} 处错误 · {first} · {name} · 详见 rust.json')
+
+
 def review(ctx,j):
     names=[o.name for o in j['objects']]
     meshes=[o.name for o in j['objects'] if o.type=='MESH']
@@ -187,11 +220,8 @@ def review(ctx,j):
         if mat and mat.use_nodes:
             steps.append(dict(op='nodes',args=dict(action='get',target='material:'+mat.name)))
     report=yield from call(j,'batch',steps=steps)
-    j['mesh_summary']=next((line.strip() for line in report.text.splitlines() if 'triangles in total:' in line),'')
-    numbers=re.search(r'([0-9,]+) triangles in total: (\d+) error.*? (\d+) warning',j['mesh_summary'])
-    if numbers:
-        tri,errors,warnings=numbers.groups()
-        j['mesh_label']=f'{tri} 三角面 · {errors} 错误 · {warnings} 警告'
+    if meshes:
+        stop_on_errors(j,report.text)
     r=yield from call(j,'look',view='angles',targets=names,isolate=True)
     path=image_file(j,r)
     yield from inspect_pixels(j,path)

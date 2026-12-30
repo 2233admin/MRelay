@@ -112,7 +112,8 @@ class MRStudio(bpy.types.PropertyGroup):
     busy: IntProperty(options={'SKIP_SAVE'})
 
 def lights(scene,center,radius,style):
-    if style=='keep':return
+    if style=='keep':return []
+    made=[]
     palettes={'soft':[(1,.88,.77),(.74,.86,1),(1,1,1)],'rim':[(1,.59,.32),(.29,.55,1),(.3,.94,1)],'day':[(1,.96,.88),(.81,.9,1),(1,.96,.9)]}
     for i,(pos,energy) in enumerate([((-2,-3,3),280),((3,-1,1),135),((.5,2,2.2),365)]):
         data=bpy.data.lights.new(('主光','补光','轮廓光')[i],'AREA')
@@ -124,6 +125,8 @@ def lights(scene,center,radius,style):
         ob.location=center+Vector(pos)*radius
         ob.rotation_euler=(center-ob.location).to_track_quat('-Z','Y').to_euler()
         scene.collection.objects.link(ob)
+        made.append(ob)
+    return made
 
 
 # Adapted from Tripo InfHeartOS studio/agent/visibility/run_progress.py

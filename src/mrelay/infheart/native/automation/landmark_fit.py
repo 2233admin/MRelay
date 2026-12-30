@@ -62,8 +62,9 @@ def reference_landmarks(ctx, views, candidates=None, tolerance_px=3):
             coords[axis].append(u)
             coords[2].append(z)
         world = [sum(v)/len(v) if v else None for v in coords]
-        errors = {cam:math.hypot(world[axis]-u, world[2]-z)*views[cam]['pixels_per_unit']
-                  for cam, axis, u, z in obs}
+        # How far each view is from the one that disagrees with it most, in its own pixels.
+        errors = {cam:max(math.hypot(u-q if axis == other else 0, z-h) for _, other, q, h in obs)
+                  * views[cam]['pixels_per_unit'] for cam, axis, u, z in obs}
         if max(errors.values()) > tolerance_px:
             conflicts.append(name)
         solved[name] = dict(xyz=world, error_px=errors)
@@ -71,7 +72,7 @@ def reference_landmarks(ctx, views, candidates=None, tolerance_px=3):
         candidates = {}
     if not isinstance(candidates, dict) or len(candidates) > 128:
         raise ValueError('At most 128 named landmark sets')
-    ranks = []
+    ranks, rejected = [], []
     for asset, points in candidates.items():
         if not isinstance(points, dict) or set(points) != set(solved) or not all(
                 _point(p, 3) for p in points.values()):
@@ -86,10 +87,12 @@ def reference_landmarks(ctx, views, candidates=None, tolerance_px=3):
         mat = np.asarray(rows, dtype=float)
         fit, _, rank, _ = np.linalg.lstsq(mat, dst, rcond=None)
         if rank < 4 or fit[0] <= 0:
-            raise ValueError('Need nondegenerate front and side correspondences')
+            rejected.append(dict(name=asset, reason='mirrored or upside down' if rank == 4 else
+                                 'needs several points seen from the front and from the side'))
+            continue
         errors = mat @ fit - dst
         ranks.append(dict(name=asset, scale=float(fit[0]), offset=fit[1:].tolist(),
                           rms_world=float(np.sqrt(np.mean(errors**2)))))
     return dict(operation='reference_landmarks', points=solved, conflicts=conflicts,
                 origins={k:v['origin'] for k,v in views.items()},
-                candidates=sorted(ranks, key=lambda r:r['rms_world']))
+                candidates=sorted(ranks, key=lambda r:r['rms_world']), rejected=rejected)

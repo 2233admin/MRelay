@@ -18,7 +18,8 @@ for option in ('rig','weights','materials','uv','connected'):
     parser.add_argument('--require-'+option, action='store_true')
 opts = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
 ctx = bpy.context
-targets = [o for o in ctx.view_layer.objects if o.type not in {'CAMERA','LIGHT'}]
+targets = [o for o in ctx.view_layer.objects if o.type not in {'CAMERA','LIGHT'}
+           and not (o.type == 'EMPTY' and o.instance_type == 'NONE')]
 requirements = {k:v for k,v in vars(opts).items() if k.startswith('require_')}
 if opts.object:
     result = pipeline_gate(ctx, opts.object, limit_exclusive=opts.limit_exclusive,

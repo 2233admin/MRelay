@@ -18,7 +18,7 @@ from uuid import uuid4
 import bpy
 import gpu
 import numpy as np
-import OpenImageIO as oiio
+from ....image_io import oiio
 from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
 from mathutils import Matrix, Vector
 

@@ -2,7 +2,7 @@
 
 Studio 的 mrelay_model_step 仅开放 reference_character、quad_sphere、cleanup、boolean、fuse、rebuild、profile_band、center_mesh、curve_batch、decal_match、ink_compose 和 punch_contours。用 describe=true 查看签名，把对象名与参数放入 params，不传 ctx。后台建模策略生效时，只有真实符合布局、回退或用户明确要求的情形才能分别指定 scene_route 为 layout、fallback 或 user_asked。拒绝授权时停止该操作。禁止用脚本绕过限制。
 
-下列完整工具集用于已获授权的本地 mp.step。先查 mp.catalog() 获取本机签名。每段末尾列出要读取的实际结果。只在用户指定的可信本地资源上操作。
+下列为完整工具集，在本仓库里写脚本时可用 mp.step 全部调用。外部 Agent 用 MRelay 操作 model.list_steps 查看能用的工具与签名，用 model.step 执行，没列出的不要调用。每段末尾列出要读取的实际结果。只在用户指定的可信本地资源上操作。
 
 ## 网格与硬表面
 
@@ -29,7 +29,7 @@ curve_start 创建路径，curve_batch 处理多条样条。round 调圆角，re
 
 ## 冲孔
 
-punch_faces 用面选区，punch_contours 用世界坐标下的共面轮廓，punch_sweep 可按向量扫掠。设 preview=True 后读取 operation.object。确认时调用 mp.step(ctx, "finish_preview", source=工具体名称, action="confirm")，放弃时用 cancel。目标已改变就取消并重新预览。核对孔深、贯穿、体积和封闭性。
+punch_faces 用面选区，punch_contours 用世界坐标下的共面轮廓，punch_sweep 可按向量扫掠。设 preview=True 后读取 operation.object。确认时用 finish_preview，source 填工具体名称，action 填 confirm，放弃时填 cancel。目标已改变就取消并重新预览。核对孔深、贯穿、体积和封闭性。
 
 ## 图层与绘制
 
@@ -48,10 +48,10 @@ ink_layer 创建底图，ink_paint 按左下原点坐标写入，ink_compose 按
 {"tool":"reference_review","params":{"objects":["Head"],"views":{"left":{"image":"Side.png","origin":"observed","anchor":[256,500],"pixels_per_unit":100,"outline":[[170,50],[320,50],[340,200],[215,225]],"crop":[150,40,360,250]}}}}
 ```
 
-- objects 只填当前视图层里要比较的网格名。按修改器求值后总量最多 48000 三角面。用分件选择隔离遮挡物，检查可见面时须保持遮挡口径一致。
+- objects 只填当前视图层里要比较的网格名。按修改器求值后总量最多 50 万三角面。视口中已停用的网格会被拒绝，先启用。用分件选择隔离遮挡物，检查可见面时须保持遮挡口径一致。
 - front / left / right / back 分别投影到 X / -Y / Y / -X，竖轴均为 Z。正面相机位于 -Y，right 相机位于 +X。先核对侧向和非对称细节。每个角度独立标定，不能用镜像伪造缺失侧。
 - image 为已载入的 Blender 图像名。以左上为像素原点，anchor 为世界原点的像素位置，pixels_per_unit 为每 Blender 单位的像素数。outline 是一个无自交闭合区域的轮廓点序列。原画用 observed，推断图用 inferred。
-- 可选 crop 为左上右下四条像素边界，仅统计框内误差。不填时比较整个几何投影，超出画幅的部分仍计入误差。preview=false 只返回数据。图像预览限制 16 百万像素输入。
+- 可选 crop 为左上右下四条像素边界，仅统计框内误差。不填时比较整个几何投影，超出画幅的部分仍计入误差。preview=false 只返回数据。图像预览限制裁切框内 1600 万像素，整张图可以更大。
 - 按 image_order 查收三联图。左栏绿色标出目标，中栏为网格投影，右栏灰色重合、红色缺失、青色多出。worst_row 给出偏差最大行的像素高度和总错位宽度。parts 是该高度的候选网格，不能据此自动认定责任。
 - 修形后原样重放参数，逐视图比较 iou、underfill、overfill。轮廓重合无法判断内部五官、拓扑或材质。另用 look 观察斜角，并按交付要求运行生产检查。
 
@@ -92,9 +92,9 @@ ink_layer 创建底图，ink_paint 按左下原点坐标写入，ink_compose 按
 {"tool":"reference_landmarks","params":{"views":{"front":{"anchor":[50,100],"pixels_per_unit":10,"origin":"observed","points":{"chin":[50,80],"eye":[70,60],"ear":[90,60]}},"right":{"anchor":[90,200],"pixels_per_unit":20,"origin":"inferred","points":{"chin":[70,160],"eye":[90,120],"ear":[110,120]}}},"candidates":{"headA":{"chin":[1,0,0],"eye":[2,0.5,1],"ear":[3,1,1]}}}}
 ```
 
-只适用无俯仰正交视图，right 表示相机在 +X。points 使用同名点，来自不同视角的同一轴等权平均。没有依据的轴保留 null。conflicts 表示重投影误差超过 tolerance_px，默认 3 像素。重复使用同一张推断图不会提供独立证据。
+只适用无俯仰正交视图，right 表示相机在 +X。points 使用同名点，来自不同视角的同一轴等权平均。没有依据的轴保留 null。error_px 是该视角与分歧最大的另一视角之间的像素距离，超过 tolerance_px（默认 3 像素）的点列入 conflicts。重复使用同一张推断图不会提供独立证据。
 
-可选 candidates 提供每个候选的同名三维点，坐标轴应已对齐。只求全局正等比缩放和位移，按已知坐标的均方根残差排序。候选仍需检查拓扑、变形和授权。布料模拟需先确定真实尺寸、姿势与碰撞素体，再定纸样和缝合关系。只有外观参考时不推定真实尺寸。
+可选 candidates 提供每个候选的同名三维点，坐标轴应已对齐。只求全局正等比缩放和位移，按已知坐标的均方根残差排序。镜像、颠倒或对应点不足的候选列入 rejected 并写明原因，不影响其他候选。候选仍需检查拓扑、变形和授权。布料模拟需先确定真实尺寸、姿势与碰撞素体，再定纸样和缝合关系。只有外观参考时不推定真实尺寸。
 
 ### 沿用同一套拓扑换角色
 

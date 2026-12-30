@@ -2,7 +2,7 @@
 import math
 import bpy
 import bmesh
-from .geometry_gate import inspect, summary
+from .geometry_gate import LIMIT, MAX_LIMIT, inspect, summary
 
 STASH = '_mrelay_mesh_backup_v1'
 
@@ -83,7 +83,10 @@ def edit_copy(ctx,obj,edit,closed=True,scope=None,*,scaled=False):
         operation = edit(candidate)
         obj.data = candidate
         ctx.view_layer.update()
-        report = inspect(ctx, scope, closed)
+        # The budget stops an edit that goes over it, not work on an object that already was.
+        own = next((m['triangles'] for m in before['meshes'] if m['name'] == obj.name), 0)
+        limit = LIMIT if own < LIMIT else MAX_LIMIT
+        report = inspect(ctx, scope, closed, limit)
         report['operation'] = dict(operation, object=obj.name, before_triangles=before['triangles'])
         if report['passed']:
             obj[STASH] = base.copy() if base.users else base

@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 _ROWS = 256
-_MAX_TRIANGLES = 48000
+_MAX_TRIANGLES = 500_000  # four views of that many take 3 to 6 seconds
 _MAX_POINTS = 512
 _AXES = {'front': (0, 1), 'left': (1, -1), 'right': (1, 1), 'back': (0, -1)}
 
@@ -62,13 +62,16 @@ def _geometry(ctx, objects, *, scan_rows=None):
                 or ctx.view_layer.objects.get(source.name) != source or source.name in names):
             raise ValueError('Expected unique object-mode meshes in the current view layer')
         obj = source.evaluated_get(graph)
+        if not obj.is_evaluated:
+            raise ValueError(source.name + ' is disabled in the viewport, so its current position and '
+                             'modifiers cannot be read. Enable it first')
         if obj.is_instancer:
             raise ValueError('Realize instances before contour checks')
         mesh = obj.to_mesh()
         try:
             total += len(mesh.loops) - 2*len(mesh.polygons)
             if total > _MAX_TRIANGLES or not mesh.polygons:
-                raise ValueError('Expected nonempty meshes totaling at most 48000 triangles')
+                raise ValueError('Expected nonempty meshes totaling at most %d triangles' % _MAX_TRIANGLES)
             mesh.calc_loop_triangles()
             matrix = obj.matrix_world
             coords = np.asarray([[tuple(matrix @ mesh.vertices[v].co) for v in t.vertices]
@@ -77,8 +80,9 @@ def _geometry(ctx, objects, *, scan_rows=None):
                 raise ValueError('Non-finite world geometry')
             if scan_rows is not None:
                 from mathutils import Vector
+                step = -1 if matrix.determinant() < 0 else 1  # a mirroring transform turns the corners round
                 scan_rows.extend((source.name, t.polygon_index, tuple(t.vertices),
-                                  tuple(Vector(v) for v in points))
+                                  tuple(Vector(v) for v in points[::step]))
                                  for t, points in zip(mesh.loop_triangles, coords))
             triangles.append(coords)
             owners.append(np.full(len(coords), len(names), dtype=np.int32))

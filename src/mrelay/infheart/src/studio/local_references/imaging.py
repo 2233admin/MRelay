@@ -18,7 +18,7 @@ from uuid import uuid4
 import numpy as np
 
 try:
-    import OpenImageIO as oiio
+    from ....image_io import oiio
 except ImportError:
     oiio = None
 try:

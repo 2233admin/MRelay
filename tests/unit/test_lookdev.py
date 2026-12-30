@@ -2,7 +2,8 @@ import zlib
 
 import numpy as np
 import pytest
-from lookdev import logic, panorama, tiling
+
+from mrelay.lookdev import logic, panorama, tiling
 
 
 def _scene(width, height, seed=0):

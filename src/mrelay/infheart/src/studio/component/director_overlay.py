@@ -27,7 +27,7 @@ import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
 import numpy
-import OpenImageIO as oiio
+from ....image_io import oiio
 from slimgui import imgui
 
 from ..agent.visibility.director import COMPLETED, DIRECTOR

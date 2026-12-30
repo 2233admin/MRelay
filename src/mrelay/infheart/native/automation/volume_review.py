@@ -40,7 +40,7 @@ def inspect_volume(ctx, objects, angles, preview=True):
         findings[kind] = dict(count=len(items), unit=unit, examples=items[:8],
                               pairs=[dict(objects=k, count=v) for k, v in pairs.most_common(32)])
 
-    surface_scan.analyze(rows, record)
+    surface_scan.analyze(rows, record, gap=.001 / ctx.scene.unit_settings.scale_length)
     points = triangles.reshape(-1, 3)
     center = (points.max(axis=0)+points.min(axis=0))*.5
     radius = float(np.linalg.norm(points-center, axis=1).max())*1.04

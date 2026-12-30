@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""The general eyes and ruler as an agent calls them, on two things that have nothing in common: a mug and a
+chair, both made here and painted by the shared rasteriser."""
+
+import json
+
+import numpy as np
+import pytest
+
+bpy = pytest.importorskip("bpy")
+
+from test_vision_touch import ball, tube  # noqa: E402
+
+from mrelay.vision import eye, kit, photo, view  # noqa: E402
+
+
+def call(ident, **params):
+    from mrelay.blender import prefs
+    from mrelay.core.ops import REGISTRY
+
+    return REGISTRY.invoke(ident, params, bpy.context, actor="test", project_root=prefs.project_root())
+
+
+def ok(ident, **params):
+    result = call(ident, **params)
+    assert result.ok, result.message
+    json.dumps(result.outputs, allow_nan=False)  # it goes out as JSON
+    return result
+
+
+def block(low, high):
+    p = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1)], float)
+    q = ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5))
+    return p * (np.array(high) - low) + low, np.array([f for a, b, c, d in q for f in ((a, b, c), (a, c, d))])
+
+
+def mug():
+    """A cup with a band round it and a handle to the right."""
+    ring = [block((0.42, -0.05, z), (0.85, 0.05, z + 0.12)) for z in (0.25, 0.68)]
+    return {
+        "Cup": (tube(0.5, 0, 1), (0.85, 0.3, 0.25)),
+        "Band": (tube(0.52, 0.4, 0.55), (0.95, 0.85, 0.3)),
+        "Handle": (joined(*ring, block((0.75, -0.05, 0.25), (0.87, 0.05, 0.8))), (0.25, 0.45, 0.8)),
+    }
+
+
+def chair():
+    legs = [block((x, y, 0), (x + 0.1, y + 0.1, 0.9)) for x in (-0.5, 0.4) for y in (-0.5, 0.4)]
+    return {
+        "Legs": (joined(*legs), (0.35, 0.2, 0.12)),
+        "Seat": (block((-0.55, -0.55, 0.9), (0.55, 0.55, 1.02)), (0.3, 0.65, 0.4)),
+        "Back": (block((-0.5, 0.42, 1.02), (0.5, 0.52, 2.1)), (0.8, 0.6, 0.25)),
+    }
+
+
+THINGS = {"mug": mug, "chair": chair}
+
+
+def joined(*many):
+    points, triangles, n = [], [], 0
+    for p, t in many:
+        points.append(p)
+        triangles.append(t + n)
+        n += len(p)
+    return np.concatenate(points), np.concatenate(triangles)
+
+
+def put(name, points, triangles):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(np.asarray(points).tolist(), [], np.asarray(triangles).tolist())
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def painted(thing, turn, path, size=420, paper=(1, 1, 1), light=None):
+    """The thing as a drawing: flat colours on paper, or with light from one side. (mask, view)."""
+    every = np.concatenate([p[t] for (p, t), _ in thing.values()])
+    colour = np.concatenate([[c] * len(t) for (_, t), c in thing.values()])
+    if light is not None:
+        out = np.cross(every[:, 1] - every[:, 0], every[:, 2] - every[:, 0])
+        out /= np.linalg.norm(out, axis=1, keepdims=True)
+        colour = colour * (0.35 + 0.65 * np.abs(out @ light))[:, None]
+    at, (tall, wide) = view.framed(every, turn, size=size)
+    front, _ = view.shown(at, every, tall, wide)
+    picture = np.where((front >= 0)[..., None], colour[front], np.array(paper, float))
+    path.write_bytes(photo.encode_png(picture, color=True))
+    return front >= 0, at
+
+
+@pytest.fixture
+def folder():
+    from mrelay.blender import prefs
+
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    return prefs.project_root()
+
+
+@pytest.fixture(params=list(THINGS))
+def thing(request, folder):
+    return request.param, THINGS[request.param](), folder / f"{request.param}.png"
+
+
+def test_a_picture_comes_apart_into_what_it_was_painted_with(thing):
+    name, made, path = thing
+    mask, _ = painted(made, 0, path, paper=(0.93, 0.9, 0.84))
+    out = ok("vision.parts", picture=str(path)).outputs
+    want = {"#" + "".join(f"{round(v * 255):02x}" for v in c) for _, c in made.values()}
+    assert {p["colour"] for p in out["parts"]} == want
+    assert sum(p["share"] for p in out["parts"]) == pytest.approx(1, abs=0.01)
+    y, x = np.nonzero(mask)
+    assert out["box"] == [x.min(), y.min(), x.max() + 1, y.max() + 1]
+    assert len(out["holes"]) == (name == "mug")  # through the handle; between the legs it is open below
+    whole = ok("vision.parts", picture=str(path), holes=False)
+    assert sum(p["share"] for p in whole.outputs["parts"]) == pytest.approx(1, abs=0.01)
+    assert photo.load(out["picture"]).shape[1] > mask.shape[1]
+
+
+def test_a_measured_outline_goes_straight_into_a_model(thing):
+    name, made, path = thing
+    mask, at = painted(made, 0, path, size=900)
+    tall = np.ptp(np.concatenate([p for (p, _), _ in made.values()])[:, 2])
+    out = ok("vision.measure", picture=str(path), height=float(tall)).outputs
+    assert out["view"]["pixels_per_unit"] == pytest.approx(at.scale, rel=0.01)
+    assert len(out["view"]["outline"]) <= 512
+    assert (out["even"]["share"] > 0.99) == (name == "chair")
+    for row in out["widths"]:
+        assert row["width"] == mask[row["y"]].sum() and row["units"] == pytest.approx(
+            row["width"] / at.scale, rel=0.01
+        )
+    bpy.data.images.load(str(path))
+    from mrelay.infheart.native.automation import reference_blockout
+
+    contours, _ = reference_blockout.calibrate({"front": out["view"]})
+    p = np.array(contours["front"]["outline"])
+    assert np.ptp(p[:, 1]) == pytest.approx(tall, rel=0.01) and p[:, 1].min() == pytest.approx(0, abs=0.01)
+    one = ok("vision.parts", picture=str(path)).outputs["parts"][1]
+    part = ok("vision.measure", picture=str(path), part=one["part"]).outputs
+    assert part["box"] == one["box"]
+    assert not call("vision.measure", picture=str(path), part=60).ok
+
+
+def test_a_model_is_laid_over_a_picture_whatever_the_angle(thing):
+    name, made, path = thing
+    painted(made, 35, path)
+    for n, ((p, t), _) in made.items():
+        put(n, p * 1.7 + [4, -2, 9], t)  # neither where it was painted nor as large
+    names = json.dumps(list(made))
+    out = ok("vision.match", picture=str(path), objects=names).outputs
+    found = [out["turn"], *(t for t, s in out["other_turns"] if s > out["overlap"] - 0.02)]
+    # what cannot be told from an outline: from behind for both, and every quarter turn mirrored for the chair
+    assert any(abs((t - 35 + 180) % 360 - 180) < 3 for t in found), out
+    known = ok("vision.match", picture=str(path), objects=names, turn="35").outputs
+    assert known["overlap"] > 0.985 and known["pixels"]["mean"] < 1
+    # a part that is missing is found where it is missing
+    gone = {"mug": "Handle", "chair": "Back"}[name]
+    left = json.dumps([n for n in made if n != gone])
+    lacking = ok("vision.match", picture=str(path), objects=left, turn="35")
+    assert lacking.outputs["overlap"] < 0.95 and lacking.outputs["pixels"]["most"] > 10
+    # with the camera of the whole thing what is there fits, and all that is wrong is what is not there
+    same = ok("vision.match", picture=str(path), objects=left, view=json.dumps(known["view"])).outputs
+    assert same["view"] == known["view"] and all(d < 0 for *_, d in same["spots"] if abs(d) > 2)
+    assert not call("vision.match", picture=str(path), objects=left, view="{}x").ok
+
+
+def test_a_round_thing_has_no_angle_and_that_is_said(folder):
+    path = folder / "vase.png"
+    painted({"Vase": (tube(0.5, 0, 1), (0.2, 0.5, 0.7))}, 0, path)
+    put("Vase", *tube(0.5, 0, 1))
+    assert "只当参考" in ok("vision.match", picture=str(path), objects="Vase").message
+
+
+def test_what_goes_through_is_found_pushed_out_and_gone(folder):
+    put("Body", *ball(1.0, squash=(1.2, 0.9, 1.5)))
+    put("Sleeve", *tube(1.1, -1, 1))
+    put("Far", *ball(0.3, (5, 0, 0)))
+    every = json.dumps(["Body", "Sleeve", "Far"])
+    out = ok("vision.cross", objects=every).outputs
+    assert not out["passed"] and out["checked"] == 3 and len(out["wrong"]) == 1
+    assert {out["wrong"][0]["a"], out["wrong"][0]["b"]} == {"Body", "Sleeve"}
+    assert out["wrong"][0]["deep"] == pytest.approx(0.1, abs=0.02)
+    before = [tuple(v.co) for v in bpy.data.objects["Body"].data.vertices]
+    done = ok("vision.push", name="Sleeve", out_of="Body", gap=0.01)
+    assert done.outputs["passed"] and 0.05 < done.outputs["farthest"] < 0.3
+    assert ok("vision.cross", objects=every).outputs["passed"]
+    assert before == [tuple(v.co) for v in bpy.data.objects["Body"].data.vertices]
+
+
+def test_scaled_mirrored_and_shared_meshes(folder):
+    body = put("Body", *ball())
+    body.scale = (-2, 2, 2)  # mirrored: its inside must stay its inside
+    put("Small", *ball(0.2, (0.5, 0, 0)))
+    bpy.context.view_layer.update()
+    wrong = ok("vision.cross", objects="Small", others="Body").outputs["wrong"]
+    assert wrong[0]["whole"] == 1 and wrong[0]["faces"] == 0
+    result = call("vision.push", name="Small", out_of="Body")
+    assert not result.ok and "移开" in result.message
+    lid = put("Lid", *tube(0.99, -0.6, 0.6))
+    lid.scale = (2, 2, -2)
+    bpy.context.view_layer.update()
+    assert not ok("vision.cross", objects='["Lid", "Body"]').outputs["passed"]
+    assert ok("vision.push", name="Lid", out_of="Body").outputs["passed"]
+    assert ok("vision.cross", objects='["Lid", "Body"]').outputs["passed"]
+    twin = bpy.data.objects.new("Twin", lid.data)
+    bpy.context.scene.collection.objects.link(twin)
+    result = call("vision.push", name="Lid", out_of="Body")
+    assert not result.ok and "共用" in result.message
+
+
+def test_what_cannot_be_done_is_said_in_words(folder):
+    path = folder / "empty.png"
+    path.write_bytes(photo.encode_png(np.ones((40, 50, 3))))
+    result = call("vision.parts", picture=str(path))
+    assert not result.ok and "底色" in result.message
+    assert "没有这个网格" in call("vision.cross", objects="Nobody").message
+    assert "两个以上" in (put("One", *ball()) and call("vision.cross", objects="One").message)
+    assert "#rrggbb" in call("vision.parts", picture=str(path), paper="white").message
+
+
+def wild(tall, wide):
+    """A background without one quiet place. Nothing in it has the outline of a thing: that would count."""
+    y, x = np.mgrid[:tall, :wide]
+    out = np.stack([0.5 + 0.3 * np.sin(x / 90 + y / 130 + k) for k in range(3)], 2)
+    out += 0.12 * np.sin((x + 2 * y) / 9)[..., None] + 0.1 * np.sin((3 * x - y) / 31)[..., None]
+    return np.clip(out + np.random.default_rng(2).normal(0, 0.06, out.shape), 0, 1)
+
+
+def before(thing, path, light=None):
+    """The thing in front of all that: where it is."""
+    there, _ = painted(thing, 25, path, size=500, light=light)
+    there = np.pad(there, 90)
+    full = np.pad(photo.load(path)[..., :3], ((90, 90), (90, 90), (0, 0)))
+    path.write_bytes(photo.encode_png(np.where(there[..., None], full, wild(*there.shape)), color=True))
+    return there
+
+
+def test_what_is_cut_out_goes_on_to_the_other_commands(folder, monkeypatch):
+    path = folder / "busy.png"
+    there = before(mug(), path)
+    monkeypatch.setattr(eye, "cut", lambda picture: there * 1.0)
+    result = ok("vision.cut", picture=str(path))
+    got = photo.load(result.outputs["cut"])
+    assert ((got[..., 3] > 0.5) == there).all() and result.outputs["share"] == pytest.approx(
+        there.mean(), abs=1e-3
+    )
+    y, x = np.nonzero(there)
+    assert result.outputs["box"] == [x.min(), y.min(), x.max() + 1, y.max() + 1]
+    parts = ok("vision.parts", picture=result.outputs["cut"]).outputs["parts"]
+    found = np.array([[int(p["colour"][k : k + 2], 16) for k in (1, 3, 5)] for p in parts])
+    want = np.array([colour for _, colour in mug().values()]) * 255
+    off = np.abs(found[:, None] - want).max(2)
+    assert (off.min(0) <= 1).all() and (off.min(1) <= 1).all()  # what is behind has not come along
+    asked = []
+    monkeypatch.setattr(eye, "cut", lambda picture: asked.append(picture.shape) or np.ones(picture.shape[:2]))
+    result = ok("vision.cut", picture=str(path), box="[20, 30, 120, 90]")
+    assert asked == [(60, 100, 3)] and result.outputs["box"] == [20, 30, 120, 90]
+    for box in ("[20, 30, 120]", "20", "[0, 0, 5, 5]", "[-3, 0, 100, 100]", "[0, 0, 99999, 100]"):
+        result = call("vision.cut", picture=str(path), box=box)
+        assert not result.ok and "box" in result.message
+    monkeypatch.setattr(eye, "cut", lambda picture: there * 0.0)
+    result = call("vision.cut", picture=str(path))
+    assert not result.ok and "没认出" in result.message
+
+
+def test_the_real_model_cuts_a_mug_out(folder):
+    if kit.folder_of("抠图") is None:
+        pytest.skip("the model is not on this computer")
+    path = folder / "real.png"
+    there = before(mug(), path, light=np.array([0.4, -0.7, 0.6]) / 1.005)
+    got = photo.load(ok("vision.cut", picture=str(path)).outputs["cut"])[..., 3] > 0.5
+    assert (got & there).sum() / (got | there).sum() > 0.95

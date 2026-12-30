@@ -23,6 +23,6 @@ metadata:
 
 ## 执行与复查
 
-从当前 mp.catalog() 选择操作，参考 mesh-workflow 的 references/modeling-tools.md。静态网格操作通常要求物体模式，edit_align 要求编辑模式。切换模式前保留选区与活动对象。只按授权改动，避免合并仍需独立活动的对象。
+从 mrelay_model_step 或 MRelay 的 model.list_steps 列出的工具中选择操作，参考 mesh-workflow 的 references/modeling-tools.md。静态网格操作通常要求物体模式，edit_align 要求编辑模式。切换模式前保留选区与活动对象。只按授权改动，避免合并仍需独立活动的对象。
 
 每次只改一个可逆单元。核对工具返回和改动前后的对象范围、三角形、边界及受影响通道。若失败，恢复到上次可用状态再更换办法。不要假定整批操作能一次撤销。变更拓扑后废弃旧编号，重查 UV、材质和蒙皮，最后以原条件重跑 pipeline_gate。

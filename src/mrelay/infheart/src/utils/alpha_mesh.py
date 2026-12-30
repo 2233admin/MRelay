@@ -11,7 +11,7 @@ try:
     import vtracer
 except ImportError:  # no official vtracer wheel for Linux; image-to-outline is unavailable there
     vtracer = None
-from OpenImageIO import ImageBuf, ImageBufAlgo
+from ...image_io import oiio
 from mathutils import Matrix, Vector
 
 from ..logger import logger
@@ -86,7 +86,7 @@ def _extract_alpha_as_rgba(
     image_path: str,
     contrast_remap: tuple[float, float] = (0.1, 0.9),
 ) -> tuple[np.ndarray, tuple[int, int]] | None:
-    src = ImageBuf(image_path)
+    src = oiio.ImageBuf(image_path)
     if not src.initialized:
         logger.error(f"Failed to initialize image: {image_path}")
         return None
@@ -97,11 +97,11 @@ def _extract_alpha_as_rgba(
         return None
 
     alpha_index = spec.alpha_channel
-    alpha_buf = ImageBufAlgo.channels(src, (alpha_index,), ("A",))
+    alpha_buf = oiio.ImageBufAlgo.channels(src, (alpha_index,), ("A",))
     if contrast_remap[0] > 0.0001 or contrast_remap[1] < 0.9999:
-        alpha_buf = ImageBufAlgo.contrast_remap(alpha_buf, *contrast_remap)
-        alpha_buf = ImageBufAlgo.clamp(alpha_buf, 0, 1)
-    rgba_buf = ImageBufAlgo.channels(alpha_buf, (0, 0, 0, 0), ("R", "G", "B", "A"))
+        alpha_buf = oiio.ImageBufAlgo.contrast_remap(alpha_buf, *contrast_remap)
+        alpha_buf = oiio.ImageBufAlgo.clamp(alpha_buf, 0, 1)
+    rgba_buf = oiio.ImageBufAlgo.channels(alpha_buf, (0, 0, 0, 0), ("R", "G", "B", "A"))
     pixels = rgba_buf.get_pixels()
     return pixels, (spec.width, spec.height)
 

@@ -19,29 +19,23 @@ metadata:
 
 ## 2. 每次执行一个有界动作
 
-Studio 先用 mrelay_model_step 查询 {"tool":"boolean","describe":true}，再提交 {"tool":"boolean","params":{"target":"Body","source":"Cutter","mode":"DIFFERENCE"}}。每次写操作走既有授权。失败先读结果，不盲目重试。仅在已授权的 Python 环境中使用下方 mp 示例。参阅 references/modeling-tools.md。
+Studio 先用 mrelay_model_step 查询 {"tool":"boolean","describe":true}，再提交 {"tool":"boolean","params":{"target":"Body","source":"Cutter","mode":"DIFFERENCE"}}。每次写操作走既有授权。失败先读结果，不盲目重试。没有 mrelay_ 工具的外部 Agent 用 MRelay 操作 model.list_steps 查签名，用 model.step 执行，params 写成 JSON 文本，示例如下。在本仓库里写脚本时，把 tools 加入 sys.path，再从 MRelay.automation 导入 modeling_plan as mp，用 mp.step 调用。参阅 references/modeling-tools.md。
 
-~~~python
-import bpy
-from MRelay.automation import modeling_plan as mp
-ctx = bpy.context
-tools = mp.catalog()
+~~~json
+{"tool": "boolean", "params": "{\"target\": \"Body\", \"source\": \"Cutter\", \"mode\": \"DIFFERENCE\"}"}
 ~~~
 
 在副本操作，保留刀具。读取 passed、issues、operation，再核对实际切除体积与轮廓。预览后要确认或取消。geometry_checked 为假时仍需几何检查。拓扑变动后重读点、边、面编号。
 
 ## 3. 检查、修复、复检
 
-Studio 优先调用只读工具 mrelay_pipeline_gate，传入下方 contract 的字段。工具不可用且获授权时才用 mp.step。按项目替换示例参数。角色需要蒙皮时开启 require_rig、require_weights。单个网格必须连通时才开启 require_connected。
+Studio 优先调用只读工具 mrelay_pipeline_gate，传入下方字段。外部 Agent 用 model.gate，字段相同，names 写成 JSON 文本，不接收 max_influences。按项目替换示例参数。角色需要蒙皮时开启 require_rig、require_weights。单个网格必须连通时才开启 require_connected。
 
-~~~python
-contract = dict(names=["Body"], limit_exclusive=12000, closed=True,
-                require_uv=True, require_materials=True,
-                require_rig=False, require_weights=False,
-                max_influences=4, require_connected=False)
-report = mp.step(ctx, "pipeline_gate", **contract)
-print(report["passed"], report["triangles"], report["routing"])
+~~~json
+{"names": ["Body"], "limit_exclusive": 12000, "closed": true, "require_uv": true, "require_materials": true, "require_rig": false, "require_weights": false, "max_influences": 4, "require_connected": false}
 ~~~
+
+读取返回的 passed、triangles 和 routing。
 
 - 失败或异常时暂停依赖步骤。清单失效先修正调用。若 routing.next 为 repair，按 routing.tasks 的 stage、object、code、samples、fix 做最小修复，参考 mesh-editing。
 - 修复后局部检查，再以原条件重查全部交付对象。连续两次无改善就换方法。无安全修复路径则保留可用副本并报告阻塞。禁止放宽预算、漏算对象或关闭必要检查。
