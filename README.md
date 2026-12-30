@@ -2,7 +2,7 @@
 
 <img src="docs/media/hero.webp" width="100%" alt="MRelay：泡泡、女仆装、校服、酸奶、针织，全部在 Blender 里算出来">
 
-<h1>你的编程 Agent，现在是一间特效工作室</h1>
+<h1>你的编程 Agent，现在是一间CG工作室</h1>
 
 **给它一张图、一句话。它在 Blender 里打版、缝衣服、吹泡泡、织丝袜。**<br>
 工具负责量尺寸、查错误、存版本。泡泡和酸奶的解算器由 Claude Opus 5.6 编写，全部开源。
