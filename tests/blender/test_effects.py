@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import front, real_size, soak, stocking, strands, stuff, thick, toon_nodes, weave
+from mrelay.lookdev import front, real_size, soak, stocking, strands, stuff, tear, thick, toon_nodes, weave
 
 
 @pytest.fixture(autouse=True)
@@ -368,6 +368,78 @@ def test_what_a_hand_pulls_hangs_like_a_taut_skin():
     ribs = sock.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.attributes[weave.RIBS]
     lifted = np.array([v.vector[2] for v in ribs.data])
     assert lifted.max() == pytest.approx(1, abs=0.01) and (lifted < 0.01).any()
+
+
+def _pulled(**how):
+    """The stocking on the leg with a hand at its front, 60 mm off it unless it is moved."""
+    leg = bpy.data.objects.get("Leg") or _leg()
+    hand = bpy.data.objects.get("Hand")
+    if hand is None:
+        hand = bpy.data.objects.new("Hand", None)
+        hand.location = (0.5, -0.1, 0.12)
+        bpy.context.scene.collection.objects.link(hand)
+    given = {"objects": leg.name, "hand": "Hand", "top": 200.0, "fine": 4.0, "folds": 0.0, "reach": 50.0}
+    out = _run("lookdev.stocking", **(given | how))
+    assert out.ok, out.message
+    return next(o for o in bpy.data.objects if stocking.MARK in o), hand
+
+
+def test_pulled_cloth_slides_over_the_leg_unless_it_sticks():
+    rest = _shown(_pulled(amount=0.0)[0])
+    beside = (rest[:, 1] > -0.02) & (rest[:, 1] < 0.02) & (np.abs(rest[:, 2] - 0.12) < 0.02)
+    moved = {}
+    for slip in (0.0, 1.0):
+        now = _shown(_pulled(slip=slip)[0])
+        moved[slip] = np.linalg.norm(now - rest, axis=1)[beside].mean()
+        side = (rest[:, 2] > 0.04) & (rest[:, 2] < 0.18)
+        assert np.hypot(now[side][:, 0] - 0.5, now[side][:, 1]).min() > 0.0385  # round it, not through it
+    assert moved[1.0] > 0.002 > 5 * moved[0.0]
+
+
+def _torn(sock):
+    """How often it has torn by now, and how far it stands off the leg."""
+    there = sock.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    return there.attributes[tear.RIP].data[0].value, -min(v.co.y for v in there.vertices) - 0.04
+
+
+def test_drawn_too_far_it_tears_and_springs_back():
+    sock, hand = _pulled(rip=80.0)
+    assert _torn(sock) == pytest.approx((0, 0.06), abs=0.004)
+    hand.location.y = -0.14  # 100 mm
+    bpy.context.view_layer.update()
+    assert _torn(sock) == pytest.approx((1, 0), abs=0.004)
+
+
+def test_a_moving_hand_tears_it_again_and_again_and_it_does_not_heal():
+    scene = bpy.context.scene
+    old = scene.frame_start, scene.frame_end
+    scene.frame_start, scene.frame_end = 1, 50
+    try:
+        _, hand = _pulled()
+        for frame, off in ((1, 0.0), (11, 0.1), (21, 0.0), (31, 0.1), (41, 0.0), (50, 0.03)):
+            hand.location.y = -0.04 - off
+            hand.keyframe_insert("location", frame=frame)
+        scene.frame_set(7)
+        sock, _ = _pulled(rip=80.0)
+        assert scene.frame_current == 7
+        seen = {}
+        for frame in (40, 1, 7, 13, 20, 28, 34, 50):  # in any order: it is keyed, not remembered
+            scene.frame_set(frame)
+            seen[frame] = _torn(sock)
+        assert [seen[f][0] for f in (1, 7, 13, 20, 28, 34, 40, 50)] == [0, 0, 1, 1, 1, 2, 2, 2]
+        assert seen[7][1] > 0.04 and seen[28][1] > 0.04 and seen[50][1] > 0.02  # in the hand
+        assert seen[13][1] < 0.004 and seen[34][1] < 0.004  # sprung out of it
+    finally:
+        scene.frame_start, scene.frame_end = old
+        scene.frame_set(1)
+
+
+def test_a_hole_is_measured_round_the_leg():
+    leg = _leg()
+    assert tear.girth(tear.limb([leg]), (0.5, -0.04, 0.12), (0, -1, 0)) == pytest.approx(0.04, abs=0.002)
+    bpy.ops.mesh.primitive_plane_add(size=0.2, rotation=(np.pi / 2, 0, 0))
+    bpy.context.view_layer.update()
+    assert tear.girth(tear.limb([bpy.context.object]), (0, 0, 0), (0, -1, 0)) == 1e3  # a flat cloth
 
 
 def _stain():

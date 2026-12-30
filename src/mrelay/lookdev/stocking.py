@@ -15,14 +15,28 @@ import numpy as np
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, slab, thick, toon_nodes, toon_ops, weave
+from . import real_size, slab, tear, thick, toon_nodes, toon_ops, weave
 
-GROUP, VERSION, MARK = "MRelay 袜子", 3, "mrelay_stocking"
+GROUP, VERSION, MARK = "MRelay 袜子", 4, "mrelay_stocking"
 GRIP = 0.045  # what the fingers hold, as a share of how far the cloth comes along
 
 
-def _taut(tree, t, body, loose, rounds):
-    """Draws the skin tight: the points marked loose settle between their neighbours, but not into the leg."""
+def _seated(t, body, skin, keep, loose):
+    """Notes for every loose point where it would lie now, after sliding: the nearest place on the skin."""
+    here = t.node("GeometryNodeInputPosition").outputs[0]
+    for name, what in (("bed", here), ("up", t.node("GeometryNodeInputNormal").outputs[0])):
+        near = t.node("GeometryNodeSampleNearestSurface", data_type="FLOAT_VECTOR")
+        for key, value in {"Mesh": skin, "Value": what, "Sample Position": here}.items():
+            t.put(next(k for k in near.inputs if k.name == key and k.enabled), value)
+        body = keep(body, name, next(k for k in near.outputs if k.name == "Value" and k.enabled), only=loose)
+    return body
+
+
+def _taut(tree, t, body, loose, rounds, grip):
+    """Draws the skin tight: the points marked loose settle between their neighbours, but not into the leg.
+
+    Where it touches the leg it slides, and only if it is drawn harder than the grip.
+    """
     m, vec = t.math, t.vec
     first = tree.nodes.new("GeometryNodeRepeatInput")
     last = tree.nodes.new("GeometryNodeRepeatOutput")
@@ -34,15 +48,27 @@ def _taut(tree, t, body, loose, rounds):
         return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type=kind).outputs[0]
 
     here = t.node("GeometryNodeInputPosition").outputs[0]
-    mean = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
-    t.put(next(k for k in mean.inputs if k.enabled), here)
-    mean.inputs["Iterations"].default_value = 4
-    t.put(mean.inputs["Weight"], own(loose, "FLOAT"))
-    mean = next(k for k in mean.outputs if k.enabled)
-    up = own("up", "FLOAT_VECTOR")
-    sunk = m("MINIMUM", vec("DOT_PRODUCT", vec("SUBTRACT", mean, own("bed", "FLOAT_VECTOR")), up), 0.0)
-    place = vec("SUBTRACT", mean, vec("SCALE", up, sunk))
+
+    def step(what):
+        mean = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+        t.put(next(k for k in mean.inputs if k.enabled), what)
+        mean.inputs["Iterations"].default_value = 4
+        t.put(mean.inputs["Weight"], own(loose, "FLOAT"))
+        return vec("SUBTRACT", next(k for k in mean.outputs if k.enabled), what)
+
+    up, bed = own("up", "FLOAT_VECTOR"), own("bed", "FLOAT_VECTOR")
+    free = step(here)
+    lands = vec("DOT_PRODUCT", vec("SUBTRACT", vec("ADD", here, free), bed), up)
+    # On the leg what draws it is how far its neighbours have slid, not how the net happens to be cut.
+    slide = step(vec("SUBTRACT", here, own("home", "FLOAT_VECTOR")))
+    slide = vec("SUBTRACT", slide, vec("SCALE", up, vec("DOT_PRODUCT", slide, up)))
+    pull = vec("LENGTH", slide)
+    slips = m("MAXIMUM", m("SUBTRACT", 1.0, m("DIVIDE", grip, m("MAXIMUM", pull, 1e-12))), 0.0)
+    lies = vec("SUBTRACT", here, vec("SCALE", up, vec("DOT_PRODUCT", vec("SUBTRACT", here, bed), up)))
+    lies = vec("ADD", lies, vec("SCALE", slide, slips))
+    place = t.either(m("GREATER_THAN", lands, 0.0), lies, vec("ADD", here, free))
     given = {"Geometry": first.outputs["Geometry"], "Position": place}
+    given["Selection"] = m("GREATER_THAN", own(loose, "FLOAT"), 0.0)
     moved = t.node("GeometryNodeSetPosition", given).outputs[0]
     tree.links.new(moved, last.inputs["Geometry"])
     return last.outputs["Geometry"]
@@ -56,8 +82,10 @@ def group():
     socket(tree, "Geometry", "NodeSocketGeometry")
     socket(tree, "底下", "NodeSocketObject")
     socket(tree, "手", "NodeSocketObject")
-    for name, value in (("拉起", 0.0), ("毫米", 0.001), ("褶", 1.0)):
+    for name, value in (("拉起", 0.0), ("毫米", 0.001), ("褶", 1.0), ("滑", 0.5), ("能拉多远", 0.0)):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
+    for name in ("裂", "松手"):
+        socket(tree, name, "NodeSocketFloat", default=0.0, low=0.0, high=100.0)
     socket(tree, "捏住", "NodeSocketInt")
     socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
     t = toon_nodes._Tree(tree)
@@ -71,36 +99,60 @@ def group():
     lies = vec("ADD", where, vec("SCALE", out, own("lift")))
     body = t.node("GeometryNodeSetPosition", {"Geometry": i["Geometry"], "Position": lies}).outputs[0]
 
-    def keep(body, name, value, kind="FLOAT_VECTOR"):
+    def keep(body, name, value, kind="FLOAT_VECTOR", only=None):
         given = {"Geometry": body, "Name": name}
+        if only:
+            given["Selection"] = m("GREATER_THAN", own(only), 0.0)
         node = t.node("GeometryNodeStoreNamedAttribute", given, data_type=kind, domain="POINT")
         t.put(next(k for k in node.inputs if k.name == "Value" and k.enabled), value)
         return node.outputs[0]
 
-    body = keep(keep(body, "bed", lies), "up", out)
+    body = keep(keep(keep(body, "bed", lies), "up", out), "home", lies)
+    skin = body
     held = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
     given = {"Geometry": body, "Value": t.node("GeometryNodeInputPosition").outputs[0], "Index": i["捏住"]}
     for key, value in given.items():
         t.put(next(s for s in held.inputs if s.name == key and s.enabled), value)
     held = next(s for s in held.outputs if s.enabled)
     hand = t.node("GeometryNodeObjectInfo", {0: i["手"]}, transform_space="RELATIVE").outputs["Location"]
-    way = vec("SCALE", vec("SUBTRACT", hand, held), i["拉起"])
+    way = vec("SUBTRACT", hand, held)
+    # Drawn too far it tears and springs out of the fingers. With a limit of 0 only the keys can do that.
+    limit = i["能拉多远"]
+    over = m(
+        "MULTIPLY",
+        t.step(vec("LENGTH", way), limit, m("MULTIPLY", limit, 1.05)),
+        m("GREATER_THAN", limit, 0.0),
+    )
+    torn, lost = m("MAXIMUM", i["裂"], over), m("MAXIMUM", i["松手"], over)
+    much_ = m("MULTIPLY", i["拉起"], m("SUBTRACT", 1.0, m("MINIMUM", lost, 1.0)))
+    way = vec("SCALE", way, much_)
     # A guess to start from: high at the fingers, falling fast. What they hold goes with them.
     r = m("MAXIMUM", own("tug"), GRIP)
     rise = m("DIVIDE", m("LOGARITHM", m("MINIMUM", r, 1.0), math.e), math.log(GRIP))
-    way = vec("SCALE", way, rise)
+    # Along the leg it gives much farther out than it is lifted off it: it slides.
+    reach = m("MULTIPLY_ADD", i["滑"], 1.6, 1.0)
+    wide = m("DIVIDE", m("LOGARITHM", m("MINIMUM", m("DIVIDE", r, reach), 1.0), math.e), math.log(GRIP))
+    wide = m("MULTIPLY", m("MINIMUM", wide, 1.0), i["滑"])
     normal = t.node("GeometryNodeInputNormal").outputs[0]
+    off = vec("SCALE", normal, vec("DOT_PRODUCT", way, normal))
+    along = vec("SCALE", vec("SUBTRACT", way, off), m("MAXIMUM", rise, wide))
+    way = vec("ADD", vec("SCALE", off, rise), along)
     # It never goes into the leg: it slides over it instead.
     sunk = m("MINIMUM", vec("DOT_PRODUCT", way, normal), 0.0)
     way = vec("SUBTRACT", way, vec("SCALE", normal, sunk))
     body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": way}).outputs[0]
     # Nothing is loose while the hand has not begun, nor in the fingers, nor out of its reach.
-    free = m("MULTIPLY", m("GREATER_THAN", own("tug"), GRIP), t.step(own("tug"), 1.0, 0.85))
-    body = keep(body, "loose", m("MULTIPLY", free, m("MINIMUM", m("MULTIPLY", i["拉起"], 6.0), 1.0)), "FLOAT")
-    body = _taut(tree, t, body, "loose", m("MULTIPLY", 40.0, m("GREATER_THAN", i["拉起"], 0.0)))
+    free = m(
+        "MULTIPLY", m("GREATER_THAN", own("tug"), GRIP), t.step(own("tug"), reach, m("MULTIPLY", reach, 0.85))
+    )
+    body = keep(body, "loose", m("MULTIPLY", free, m("MINIMUM", m("MULTIPLY", much_, 6.0), 1.0)), "FLOAT")
+    grip = m("MULTIPLY", m("SUBTRACT", 1.0, m("MINIMUM", i["滑"], 1.0)), m("MULTIPLY", i["毫米"], 0.05))
+    for _ in range(4):
+        body = _seated(t, body, skin, keep, "loose")
+        body = _taut(tree, t, body, "loose", m("MULTIPLY", 12.0, m("GREATER_THAN", much_, 0.0)), grip)
     # Folds run to the fingers like spokes; close to them there are too few points to carry any.
     normal = t.node("GeometryNodeInputNormal").outputs[0]
-    gone = vec("SUBTRACT", t.node("GeometryNodeInputPosition").outputs[0], own("bed", "FLOAT_VECTOR"))
+    gone = vec("SUBTRACT", t.node("GeometryNodeInputPosition").outputs[0], own("home", "FLOAT_VECTOR"))
     spoke = m(
         "SINE",
         m("MULTIPLY_ADD", own("turn"), 11.0, m("MULTIPLY", m("SINE", m("MULTIPLY", own("turn"), 5.0)), 1.4)),
@@ -113,9 +165,10 @@ def group():
         "GeometryNodeSetPosition", {"Geometry": body, "Offset": vec("SCALE", normal, fold)}
     ).outputs[0]
     # The threads crowd together towards the hand: the material draws them from this.
-    round_ = {0: m("COSINE", own("turn")), 1: m("SINE", own("turn")), 2: m("MULTIPLY", rise, i["拉起"])}
+    round_ = {0: m("COSINE", own("turn")), 1: m("SINE", own("turn")), 2: m("MULTIPLY", rise, much_)}
     body = keep(body, weave.RIBS, t.node("ShaderNodeCombineXYZ", round_).outputs[0])
-    for name in ("bed", "up", "loose"):
+    body = keep(body, tear.RIP, torn, "FLOAT")
+    for name in ("bed", "up", "home", "loose"):
         body = t.node("GeometryNodeRemoveAttribute", {"Geometry": body, "Name": name}).outputs[0]
     body = t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]
     # Tight cloth bridges the flats of a coarse leg: it takes the light as one round thing.
@@ -194,6 +247,53 @@ def _named(name):
     return obj
 
 
+def _tears(ctx, obj, hand, seat, limit, amount):
+    """[(frame, {how often it has torn, whether it is out of the hand})] as the hand moves; [] if it is still.
+
+    Drawn too far it tears within two frames and springs back. Near again, the hand takes hold again.
+    """
+    scene, now = ctx.scene, ctx.scene.frame_current
+    far, been = [], set()
+    corners, weights = [int(k) for k in seat[:3]], seat[3:6]
+    for frame in range(scene.frame_start, scene.frame_end + 1):
+        scene.frame_set(frame)
+        deps = ctx.evaluated_depsgraph_get()
+        shown = obj.evaluated_get(deps)
+        there = shown.data.vertices
+        spot = sum((there[c].co * w for c, w in zip(corners, weights, strict=True)), Vector())
+        place = hand.evaluated_get(deps).matrix_world.translation
+        been.add(tuple(round(x / limit, 4) for x in place))
+        far.append((frame, (place - shown.matrix_world @ spot).length))
+    scene.frame_set(now)
+    if len(been) < 2:
+        return []
+    times, lost = 0, far[0][1] > limit
+    keys = [(far[0][0], {"裂": 0.0, "松手": float(lost)})]
+    for frame, off in far[1:]:
+        if frame <= keys[-1][0]:
+            continue  # it is still springing back
+        if not lost and off * min(amount, 1.0) > limit:
+            keys.append((frame, {"裂": float(times), "松手": 0.0}))
+            times, lost = times + 1, True
+            keys.append((frame + 2, {"裂": float(times), "松手": 1.0}))
+        elif lost and off < 0.3 * limit:
+            keys.append((frame, {"裂": float(times), "松手": 1.0}))
+            lost = False
+            keys.append((frame + 2, {"裂": float(times), "松手": 0.0}))
+    return keys
+
+
+def _key(mod, name, keys):
+    """Keys on an input of the nodes, straight from one to the next."""
+    if not keys:
+        return
+    item = next(k for k in mod.node_group.interface.items_tree if k.name == name and k.in_out == "INPUT")
+    for frame, value in keys:
+        socket = getattr(mod.properties.inputs, item.identifier)
+        socket.value = value
+        socket.keyframe_insert("value", frame=frame)
+
+
 def _run(ctx, v):
     ctx.view_layer.update()
     objects = toon_ops._targets(ctx, v["objects"], ("MESH",))
@@ -223,24 +323,32 @@ def _run(ctx, v):
         for k, key in enumerate(("v0", "v1", "v2", "w0", "w1", "w2", "lift")):
             layer = mesh.attributes.new(key, "INT" if k < 3 else "FLOAT", "POINT").data
             layer.foreach_set("value", data[:, k].astype(np.int32) if k < 3 else data[:, k])
-        held, tug, turn = 0, np.ones(len(points)), np.zeros(len(points))
+        held, tug, turn, rip, keys = 0, np.full(len(points), 1e3), np.zeros(len(points)), None, []
         if hand:
             pinch = _named(v["pinch"]) or hand
             held = int(np.linalg.norm(points - np.array(pinch.matrix_world.translation), axis=1).argmin())
             off = points - points[held]
-            tug = np.clip(np.linalg.norm(off, axis=1) / (v["reach"] * mm), 0, 1)
+            tug = np.linalg.norm(off, axis=1) / (v["reach"] * mm)
             out = ground.at(Vector(points[held]))[1]
             side = out.orthogonal().normalized()
+            if v["rip"]:
+                flat = Vector((out.x, out.y, 0)).normalized()
+                rip = (tuple(points[held]), tuple(flat), v["hole"] * mm, 3.5)
+                rip = (*rip, tear.girth(ground.tree, rip[0], rip[1]))
+                keys = _tears(ctx, obj, hand, rows[held], v["rip"] * mm, v["amount"])
             turn = np.arctan2(off @ np.array(out.cross(side)), off @ np.array(side))
         for key, value in (("tug", tug), ("turn", turn)):
             mesh.attributes.new(key, "FLOAT", "POINT").data.foreach_set("value", value)
         sock = bpy.data.objects.new(mesh.name, mesh)
         ctx.scene.collection.objects.link(sock)
         given = {"底下": obj, "手": hand, "拉起": v["amount"] if hand else 0.0, "毫米": mm, "褶": v["folds"]}
-        thick.finish(ctx, obj, sock, group(), given | {"捏住": held}, [], MARK)
+        given |= {"捏住": held, "滑": v["slip"], "能拉多远": 0.0 if keys else v["rip"] * mm}
+        thick.finish(ctx, obj, sock, group(), given, [], MARK)
+        for name in ("裂", "松手"):
+            _key(sock.modifiers[-1], name, [(frame, now[name]) for frame, now in keys])
         how = {p.name: p.default for p in REGISTRY.get("lookdev.layers").params} | {"objects": sock.name}
         how |= {k: v[k] for k in ("torn", "hole", "at", "seed", "pills", "folds", "pull", "color", "thread")}
-        slab._run(ctx, how | {"preset": "黑丝袜", "gap": v["sheer"] or 1e-4})
+        slab._run(ctx, how | {"preset": "黑丝袜", "gap": v["sheer"] or 1e-4, "ripped": rip})
         made.append(sock.name)
     return Result(True, f"{'、'.join(made)}{real_size.note(ctx, objects)}", {"objects": made})
 
@@ -265,6 +373,15 @@ REGISTRY.add(
             Param("reach", "float", "拉的时候带起多大一片，毫米", default=110.0, min=1.0, max=10000.0),
             Param(
                 "amount", "float", "拉起几分，0 贴着腿，1 到手里，能打关键帧", default=1.0, min=0.0, max=1.0
+            ),
+            Param("slip", "float", "布在腿上多滑：0 粘住，1 一点不粘", default=0.5, min=0.0, max=1.0),
+            Param(
+                "rip",
+                "float",
+                "拉到多远会自己裂开、弹回去，毫米；0 不会裂。手有动画时：先裂一条缝，手回来再拉就撑大",
+                default=0.0,
+                min=0.0,
+                max=10000.0,
             ),
             Param("folds", "float", "起褶，几分", default=1.0, min=0.0, max=5.0),
             Param("pull", "float", "拉开变透、挤紧变厚，几分", default=1.0, min=0.0, max=3.0),

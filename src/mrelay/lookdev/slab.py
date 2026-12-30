@@ -212,6 +212,7 @@ def build(
     light=None,
     fibre=1.0,
     worn=(1.0, 1.0, 0.0),
+    rip=None,
 ):
     """A material out of the pile; sizes are those of the scene."""
     unit = real_size.mm(ctx, 1.0)
@@ -258,7 +259,7 @@ def build(
 
     bare = outer  # what lies under a hole swells out of it
     for level, (mask, names) in enumerate(pile):
-        torn = tear.nodes(t, holes, unit) if holes and level == 0 else None
+        torn = tear.nodes(t, holes, unit, rip) if (holes or rip) and level == 0 else None
         if mask is None:
             left = lay(names[0], left, torn["Normal"] if torn else bare, torn=torn)
             continue
@@ -304,6 +305,7 @@ def build(
     last = [SLABS[n] for n in pile[-1][1] if n]
     if (
         holes
+        or rip
         or loose
         or any(s.get("盖住", 1) < 1 or s.get("透过色", (0,))[0] > 0 for s in last)
         or "" in pile[-1][1]
@@ -338,7 +340,9 @@ def _run(ctx, v):
     loose = v["gap"] or (0.0 if v["layers"].strip() else LOOSE.get(v["preset"], 0.0))
     light = weave.key_light(ctx, v["light"].strip())
     worn = (v["pull"], v["folds"], v["pills"])
-    mat = build(ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"], worn)
+    mat = build(
+        ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"], worn, v.get("ripped")
+    )
     only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
     mat[MARK], old_ones = True, set()
     for obj in objects:

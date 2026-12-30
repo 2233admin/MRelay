@@ -9,10 +9,12 @@ import random
 
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from . import toon_nodes, wet
 
-GROUP, VERSION = "MRelay 撕破", 4
+GROUP, VERSION = "MRelay 撕破", 5
+RIP = "mrelay_rip"  # how often a hand has torn the cloth so far, on the cloth itself; between, it is tearing
 
 
 def group():
@@ -27,6 +29,8 @@ def group():
         ("洞", 0.035, 1000.0),
         ("脱丝", 5.0, 50.0),
         ("毫米", 0.001, 1000.0),
+        ("细缝", 0.0, 1.0),
+        ("半径", 1e3, 1e6),
     ):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=high)
     for name in ("剩多少", "卷边", "高", "鼓起", "压着", "横线"):
@@ -38,14 +42,21 @@ def group():
     side = vec("NORMALIZE", vec("CROSS_PRODUCT", (0.0, 0.0, 1.0), i["朝外"]))
     across, out = vec("DOT_PRODUCT", off, side), vec("DOT_PRODUCT", off, i["朝外"])
     up = t.node("ShaderNodeSeparateXYZ", {0: off}).outputs[2]
+    # A leg is round: measured along its skin, or a hole would smear out where it turns away.
+    deep = m("ADD", out, i["半径"])
+    away = m("SQRT", m("ADD", m("MULTIPLY", across, across), m("MULTIPLY", deep, deep)))
+    across = m("MULTIPLY", m("ARCTAN2", across, deep), i["半径"])
     size = m("MAXIMUM", m("MULTIPLY", m("MULTIPLY", i["洞"], 0.5), i["撕开"]), 1e-9)
     here = m(
-        "GREATER_THAN", m("MULTIPLY", i["撕开"], m("GREATER_THAN", out, m("MULTIPLY", i["洞"], -1.5))), 0.0
+        "GREATER_THAN", m("MULTIPLY", i["撕开"], m("LESS_THAN", away, m("MULTIPLY", i["半径"], 1.7))), 0.0
     )
     grain = vec("SCALE", place, m("DIVIDE", 1.0, m("MAXIMUM", i["洞"], 1e-9)))
     rag = t.node("ShaderNodeTexNoise", {"Vector": grain, "Scale": 2.2, "Detail": 1.5}).outputs["Factor"]
     # The hole runs along the leg, for that way the stitches let go of each other. Smaller ones lie in line.
-    a, b = m("DIVIDE", across, size), m("DIVIDE", up, size)
+    # A fresh rip is only a slit: narrow, alone, without ladders.
+    slit = i["细缝"]
+    a = m("DIVIDE", m("DIVIDE", across, size), m("MULTIPLY_ADD", slit, -0.6, 1.0))
+    b = m("DIVIDE", up, size)
 
     def oval(x, y, wide, tall):
         x, y = m("DIVIDE", m("SUBTRACT", a, x), wide), m("DIVIDE", m("SUBTRACT", b, y), tall)
@@ -53,7 +64,7 @@ def group():
 
     far = oval(0.0, 0.0, 0.72, 1.15)
     for x, y, wide, tall in ((-0.18, 1.75, 0.3, 0.5), (0.1, -1.9, 0.36, 0.62), (0.22, 2.75, 0.17, 0.3)):
-        far = m("SMOOTH_MIN", far, oval(x, y, wide, tall), 0.12)
+        far = m("SMOOTH_MIN", far, m("MULTIPLY_ADD", slit, 3.0, oval(x, y, wide, tall)), 0.12)
     far = m("MULTIPLY_ADD", m("SUBTRACT", rag, 0.5), 0.7, far)
     gone = t.step(far, 1.0, 0.96)
     # Threads left across it: they were pushed aside when it opened, so they bow round it from side to side.
@@ -154,6 +165,23 @@ def group():
         ),
         here,
     )
+    # What sprang back lies in small creases round the leg, above the hole and below it.
+    crease = t.node(
+        "ShaderNodeTexNoise",
+        {
+            "Vector": t.node(
+                "ShaderNodeCombineXYZ", {0: m("MULTIPLY", a, 0.35), 1: m("MULTIPLY", b, 5.0)}
+            ).outputs[0],
+            "Scale": 1.6,
+            "Detail": 2.0,
+        },
+    ).outputs["Factor"]
+    crease = m("SUBTRACT", 1.0, m("ABSOLUTE", m("MULTIPLY_ADD", crease, 6.0, -3.0)), clamp=True)
+    past = m("SUBTRACT", m("ABSOLUTE", b), 1.1)
+    past = m("MULTIPLY", t.step(past, -0.1, 0.1), t.step(past, 1.5, 0.3))
+    crease = m(
+        "MULTIPLY", m("MULTIPLY", crease, past), m("MULTIPLY", t.step(m("ABSOLUTE", a), 2.2, 0.8), here)
+    )
     # The cloth pinches: what is bare swells out of the hole, steep at the rim, and lies in the shade of it.
     inner = m("MAXIMUM", m("SUBTRACT", 1.0, m("MULTIPLY", far, far)), 0.0)
     swell = m("MULTIPLY", m("POWER", inner, 0.4), here)
@@ -167,7 +195,7 @@ def group():
     out_ = {
         0: m("SUBTRACT", 1.0, gone),
         1: m("MULTIPLY", roll, 0.24),
-        2: roll,
+        2: m("MAXIMUM", roll, m("MULTIPLY", crease, 0.7)),
         3: swell,
         4: hem,
         5: m("MULTIPLY", threads, 0.8),
@@ -176,11 +204,31 @@ def group():
     return tree
 
 
-def nodes(t, holes, unit):
+def nodes(t, holes, unit, rip=None):
     """What is left of the cloth, how thick its edge is, its normal; the normal and shade of the skin."""
     m, left, edge, tall, swell, hem, lone = t.math, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    for where, outward, size, ladder in holes:
-        given = {"中心": where, "朝外": outward, "洞": size, "脱丝": ladder, "毫米": unit}
+    holes = [(*hole, None) for hole in holes]
+    if rip:
+        times = t.node("ShaderNodeAttribute", attribute_name=RIP).outputs["Factor"]
+        more = m("MAXIMUM", m("SUBTRACT", times, 1.0), 0.0)
+        # The first time it is a slit. Each time after that it gets larger and longer.
+        slit = m("MAXIMUM", m("SUBTRACT", 1.0, more), 0.0)
+        own = {"撕开": m("MULTIPLY_ADD", more, 0.5, m("MINIMUM", times, 1.0)), "细缝": slit}
+        own["脱丝"] = m("MULTIPLY", rip[3], m("SUBTRACT", 1.0, m("MULTIPLY", slit, 0.9)))
+        # So does a hole that was there before, if it is the edge of that one the hand has hold of.
+        held = [
+            math.exp(-(((Vector(hole[0]) - Vector(rip[0])).length / (1.2 * hole[2])) ** 2)) for hole in holes
+        ]
+        holes = [
+            (*hole[:5], {"撕开": m("MULTIPLY_ADD", times, 0.5 * near, 1.0)} if near > 0.05 else None)
+            for hole, near in zip(holes, held, strict=True)
+        ]
+        if max(held, default=0) < 0.3:
+            holes.append((*rip, own))
+    for where, outward, size, ladder, round_, extra in holes:
+        given = {"中心": where, "朝外": outward, "洞": size, "脱丝": ladder, "毫米": unit, "半径": round_} | (
+            extra or {}
+        )
         node = t.node("ShaderNodeGroup", given, node_tree=group())
         node.label = "撕破"
         left = m("MULTIPLY", left, node.outputs[0])
@@ -202,6 +250,23 @@ def nodes(t, holes, unit):
         "皮肤": skin,
         "压影": shade,
     }
+
+
+def girth(tree, where, out):
+    """How round the limb is there: half the way through it to the other side; flat if there is none."""
+    where, out = Vector(where), Vector(out)
+    through = tree.ray_cast(where - out * 1e-4, -out)[3]
+    return max(through / 2, 1e-4) if through else 1e3
+
+
+def limb(objects):
+    """The meshes as they are at rest in the world, to look through."""
+    points, faces = [], []
+    for obj in objects:
+        first = len(points)
+        points += [obj.matrix_world @ v.co for v in obj.data.vertices]
+        faces += [[v + first for v in f.vertices] for f in obj.data.polygons]
+    return BVHTree.FromPolygons(points, faces)
 
 
 def places(ctx, objects, count, size, names, seed):
@@ -234,9 +299,10 @@ def places(ctx, objects, count, size, names, seed):
         one = dice.choice(points)
         if all((one[0] - other[0]).length > 2.5 * size for other in chosen):
             chosen.append(one)
-    out = []
+    out, body = [], limb(objects)
     for k, (where, way) in enumerate(chosen):
         flat = Vector((way.x, way.y, 0)).normalized()
         big = size * (1.0 if k == 0 else dice.uniform(0.35, 0.9))
-        out.append((tuple(where), tuple(flat), big, dice.uniform(3.0, 7.0) if math.isfinite(big) else 0.0))
+        ladder = dice.uniform(3.0, 7.0) if math.isfinite(big) else 0.0
+        out.append((tuple(where), tuple(flat), big, ladder, girth(body, where, flat)))
     return out
