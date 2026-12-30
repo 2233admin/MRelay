@@ -14,6 +14,10 @@ _spec = importlib.util.spec_from_file_location("restore_assets", ROOT / "tools" 
 restore_assets = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(restore_assets)
 
+_spec = importlib.util.spec_from_file_location("build_rust", ROOT / "tools" / "build_rust.py")
+build_rust = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build_rust)
+
 # Left out on purpose: dependencies now ship as wheels, `forma` and the original README are not used.
 SKIPPED = ("External/", "README.md", "READMECN.md")
 
@@ -76,6 +80,29 @@ def test_shipped_wheels_match_manifest_and_checksums():
     sums = {name: digest for digest, name in (line.split() for line in lines)}
     actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (package / "wheels").glob("*.whl")}
     assert listed == set(actual)
+    assert sums == actual
+
+
+def test_shipped_rust_programs_are_built_from_this_source():
+    """The extension ships the committed programs: a change to rust/ alone reaches nobody."""
+    stamp = build_rust.source_stamp()
+    records = {name: build_rust.BIN / name / "SOURCE" for name in build_rust.PLATFORMS}
+    stale = [name for name, p in records.items() if not p.is_file() or p.read_text().strip() != stamp]
+    assert not stale, (
+        f"rust/ 改过了，但 src/mrelay/bin/ 里 {', '.join(stale)} 的程序还是旧的。更新办法：\n"
+        "  1. 推送分支并开 PR，等 rust 工作流在三个平台编完\n"
+        "  2. gh run download <运行号> -D <空目录>\n"
+        "  3. python tools/build_rust.py --from <该目录>，提交 src/mrelay/bin/"
+    )
+
+
+def test_shipped_rust_programs_match_checksums():
+    lines = (build_rust.BIN / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    sums = {name: digest for digest, name in (line.split() for line in lines)}
+    actual = {
+        p.relative_to(build_rust.BIN).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in build_rust.BIN.glob("*/*")
+    }
     assert sums == actual
 
 
