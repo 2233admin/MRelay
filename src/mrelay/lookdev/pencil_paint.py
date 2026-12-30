@@ -13,9 +13,9 @@ import math
 
 import bpy
 
-from . import toon_nodes
+from . import overlay, toon_nodes
 
-NAME = "MRelay · 画纸"
+NAME = overlay.PAPER
 HIGH = 480.0  # sizes are pixels of a picture this high, as line widths are
 STYLES = {
     "水彩": {
@@ -172,81 +172,19 @@ def group(v, high):
     toon_nodes._socket(tree, "Image", "NodeSocketColor", "OUTPUT")
     image = tree.nodes.new("NodeGroupInput").outputs[0]
     t = _Frame(tree, image, high)
-    paint = _paint(t, image, v)
+    # Paint is no brighter than its paper: the formula for pigment turns lamps into odd colours.
+    dry = t.vec("MINIMUM", image, (1.0, 1.0, 1.0))
+    paint = _paint(t, dry, v)
     t.node("NodeGroupOutput", {0: t.mix(v["amount"], image, paint)})
     return tree
 
 
-def _node(tree):
-    return next((n for n in tree.nodes if n.type == "GROUP" and n.get(NAME)), None) if tree else None
-
-
-WAS = NAME + "_was"  # on the paper: whether the scene was composited before
-
-
-def _untouched(scene, tree, paper):
-    """The compositing `lay` made: the picture goes through the paper to the output, and that is all."""
-    others = {n.type: n for n in tree.nodes if n != paper}
-    if not tree.get(NAME) or len(tree.nodes) != 3 or set(others) != {"R_LAYERS", "GROUP_OUTPUT"}:
-        return False
-    layers = others["R_LAYERS"]
-    if layers.scene != scene or layers.layer != scene.view_layers[0].name:
-        return False
-    if any(n.mute for n in tree.nodes) or any(link.is_muted for link in tree.links):
-        return False
-    made = {(layers.outputs["Image"], paper.inputs[0]), (paper.outputs[0], others["GROUP_OUTPUT"].inputs[0])}
-    return {(link.from_socket, link.to_socket) for link in tree.links} == made
-
-
 def remove(scene):
     """Takes the paper out and leaves the rest of the compositing as it was."""
-    tree = scene.compositing_node_group
-    node = _node(tree)
-    if node is None:
-        return False
-    inner = node.node_tree
-    if WAS in node:
-        scene.render.use_compositing = bool(node[WAS])
-    if _untouched(scene, tree, node):  # there was no compositing before
-        scene.compositing_node_group = None
-        if not tree.users:
-            bpy.data.node_groups.remove(tree)
-    else:
-        sources = [link.from_socket for link in node.inputs[0].links]  # none if it was taken out of use
-        targets = [link.to_socket for link in node.outputs[0].links]
-        for source in sources:
-            for target in targets:
-                tree.links.new(source, target)
-        tree.nodes.remove(node)
-        if NAME in tree:  # somebody has built on it: theirs from now on
-            del tree[NAME]
-    if not inner.users:
-        bpy.data.node_groups.remove(inner)
-    return True
+    return overlay.remove(scene, NAME)
 
 
 def lay(scene, v):
-    """Puts the paper last, after whatever the scene composites already."""
-    remove(scene)
+    """Puts the paper over the picture, under the photography."""
     render = scene.render
-    tree = scene.compositing_node_group
-    if tree is None:
-        tree = scene.compositing_node_group = bpy.data.node_groups.new(
-            f"{NAME} · {scene.name}", "CompositorNodeTree"
-        )
-        tree[NAME] = True
-        toon_nodes._socket(tree, "Image", "NodeSocketColor", "OUTPUT")
-        t = toon_nodes._Tree(tree)
-        layers = t.node("CompositorNodeRLayers")
-        layers.scene = scene
-        t.node("NodeGroupOutput", {0: layers.outputs["Image"]})
-    out = next((n for n in tree.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output), None)
-    if out is None or not out.inputs or not out.inputs[0].is_linked:
-        raise ValueError("合成器节点没有接到输出，接好以后再上画纸")
-    source = out.inputs[0].links[0].from_socket
-    node = tree.nodes.new("CompositorNodeGroup")
-    node.node_tree = group(v, render.resolution_y * render.resolution_percentage / 100)
-    node[NAME], node[WAS] = True, render.use_compositing
-    render.use_compositing = True
-    tree.links.new(source, node.inputs[0])
-    tree.links.new(node.outputs[0], out.inputs[0])
+    overlay.lay(scene, NAME, group(v, render.resolution_y * render.resolution_percentage / 100))

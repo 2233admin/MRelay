@@ -312,7 +312,10 @@ def remove(scene):
     if node is None:
         return False
     tree, inner = scene.compositing_node_group, node.node_tree
-    pencil_paint.remove(scene)  # paper laid over the stand has nothing to lie on without it
+    from . import photo  # it takes its film from here
+
+    photo.remove(scene)  # what is laid over the stand has nothing to lie on without it
+    pencil_paint.remove(scene)
     scene.compositing_node_group = None
     for group in (tree, inner):
         if not group.users:
