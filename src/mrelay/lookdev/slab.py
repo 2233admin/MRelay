@@ -16,9 +16,9 @@ import re
 import bpy
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import behind, eye_tears, real_size, tear, toon_nodes, toon_ops, wet
+from . import behind, eye_tears, real_size, tear, toon_nodes, toon_ops, weave, wet
 
-SLAB, WEAVE, VERSION = "MRelay 板", "MRelay 织法", 1
+SLAB, VERSION = "MRelay 板", 2
 MARK, OLD = "mrelay_layers", "mrelay_layers_old"
 SOCKETS = (  # name, kind, value, highest
     ("上面透过", "Color", (1, 1, 1, 1), None),
@@ -36,6 +36,7 @@ SOCKETS = (  # name, kind, value, highest
     ("绒毛粗糙", "Float", 0.4, 1.0),
     ("散射", "Float", 0.0, 1.0),
     ("散射深", "Float", 0.004, 1000.0),
+    ("横着线", "Vector", (0, 0, 0), None),
 )
 
 
@@ -47,9 +48,10 @@ def _grey(x):
 SLABS = {
     "皮肤": {"Base Color": (0.76, 0.43, 0.31, 1), "反光": _grey(0.028), "粗糙": 0.45, "散射": 1.0},
     "棉线": {"Base Color": (0.72, 0.68, 0.6, 1), "粗糙": 0.85, "绒毛": 0.35, "绒毛粗糙": 0.5},
-    "丝线": {"Base Color": (0.55, 0.03, 0.05, 1), "反光": _grey(0.12), "粗糙": 0.28, "拉长": 0.8},
-    "靛蓝线": {"Base Color": (0.035, 0.07, 0.19, 1), "粗糙": 0.8, "绒毛": 0.15},
+    "丝线": {"Base Color": (0.42, 0.02, 0.035, 1), "反光": _grey(0.12), "粗糙": 0.32, "拉长": 0.8},
+    "靛蓝线": {"Base Color": (0.04, 0.066, 0.145, 1), "粗糙": 0.8, "绒毛": 0.15},
     "白线": {"Base Color": (0.62, 0.6, 0.55, 1), "粗糙": 0.85, "绒毛": 0.2},
+    "麻线": {"Base Color": (0.5, 0.41, 0.28, 1), "粗糙": 0.7, "拉长": 0.4, "绒毛": 0.2},
     "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
     | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
     "黑丝线": {"Base Color": (0.012, 0.01, 0.015, 1), "反光": _grey(0.05), "粗糙": 0.35, "绒毛": 0.12}
@@ -71,11 +73,16 @@ SLABS = {
     "灰尘": {"Base Color": (0.42, 0.38, 0.32, 1), "反光": _grey(0.0), "粗糙": 1.0, "绒毛": 0.4},
 }
 WEAVES = {"平纹": (2, 1, 1), "斜纹": (3, 2, 1), "缎纹": (5, 4, 2)}  # round, of them on top, step
+THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15}  # mm from one to the next
+FLAT = {"缎纹": (0.3, 0.3)}  # untwisted silk lies flat: how round, how much its fibres stand out
+LOOSE = {"亚麻布": 0.18, "纱布": 0.5}  # how much of that is gap
 SPREADS = ("斑驳", "落灰")
 PILES = {  # from the top down; a mask in front of a bracket sets what is in it side by side
     "棉布": "平纹(棉线|棉线)",
     "牛仔布": "斜纹(靛蓝线|白线)",
     "绸缎": "缎纹(丝线|丝线)",
+    "亚麻布": "平纹(麻线|麻线)",
+    "纱布": "平纹(白线|白线)",
     "天鹅绒": "丝绒",
     "湿棉布": "水膜 > 平纹(棉线|棉线)",
     "旧皮革": "落灰(灰尘|) > 皮革",
@@ -127,6 +134,10 @@ def slab_group():
     flat = vec("SUBTRACT", paint, deep)
     given = {"Normal": normal}
     shine = {"Color": vec("MULTIPLY", cover, back), "Roughness": i["粗糙"], "Anisotropy": i["拉长"]}
+    # Light spreads across a thread, not along it. Without threads, whatever the surface has.
+    plain = t.node("ShaderNodeTangent").outputs[0]
+    threads = m("GREATER_THAN", vec("LENGTH", i["横着线"]), 0.0)
+    shine["Tangent"] = t.either(threads, plain, i["横着线"])
     inside = {"Color": deep, "Scale": i["散射深"], "Radius": (1.0, 0.37, 0.19)}
     parts = (
         t.node("ShaderNodeBsdfDiffuse", {"Color": flat} | given),
@@ -138,41 +149,6 @@ def slab_group():
     for part in parts[1:]:
         out = t.node("ShaderNodeAddShader", {0: out, 1: part.outputs[0]}).outputs[0]
     t.node("NodeGroupOutput", {0: out, 1: vec("ADD", past, through)})
-    return group
-
-
-def weave_group():
-    """Warp and weft: which of the two lies on top here, and how high its thread stands."""
-    group, new = toon_nodes._group(WEAVE, "ShaderNodeTree", VERSION)
-    if not new:
-        return group
-    for name, value in (("线多密", 100.0), ("一轮", 2.0), ("经在上", 1.0), ("错开", 1.0), ("线宽", 0.001)):
-        toon_nodes._socket(group, name, "NodeSocketFloat", default=value, low=0.0, high=100000.0)
-    toon_nodes._socket(group, "是经线", "NodeSocketFloat", "OUTPUT")
-    toon_nodes._socket(group, "Normal", "NodeSocketVector", "OUTPUT")
-    toon_nodes._socket(group, "线间暗", "NodeSocketFloat", "OUTPUT")
-    t = toon_nodes._Tree(group)
-    i, m = t.node("NodeGroupInput").outputs, t.math
-    place = t.vec("SCALE", t.node("ShaderNodeTexCoord").outputs["UV"], i["线多密"])
-    # No thread is quite straight.
-    sway = t.node("ShaderNodeTexNoise", {"Vector": place, "Scale": 0.12, "Detail": 2.0}).outputs["Color"]
-    place = t.vec("ADD", place, t.vec("SCALE", t.vec("SUBTRACT", sway, (0.5, 0.5, 0.5)), 0.7))
-    u, v, _ = t.node("ShaderNodeSeparateXYZ", {0: place}).outputs
-    turn = m("MULTIPLY_ADD", m("FLOOR", v), i["错开"], m("FLOOR", u))
-    warp = m("LESS_THAN", m("FLOORED_MODULO", m("ADD", turn, 0.01), i["一轮"]), i["经在上"])
-    a, b = (m("MULTIPLY", m("SUBTRACT", m("FRACT", x), 0.5), 2.0) for x in (u, v))
-
-    def of(x, y):
-        return t.node("ShaderNodeMix", {0: warp, 2: y, 3: x}).outputs[0]
-
-    across, along = of(a, b), of(b, a)
-    round_ = m("SQRT", m("MAXIMUM", m("SUBTRACT", 1.0, m("MULTIPLY", across, across)), 0.0))
-    over = m("SUBTRACT", 1.0, m("MULTIPLY", m("MULTIPLY", along, along), m("DIVIDE", 0.7, i["一轮"])))
-    tall = m("MULTIPLY", round_, over)
-    bump = {"Height": m("MULTIPLY", tall, i["线宽"]), "Distance": 0.5, "Strength": 1.0}
-    shade = m("MULTIPLY_ADD", t.step(tall, 0.0, 0.7), 0.6, 0.4)
-    out = {0: warp, 1: t.node("ShaderNodeBump", bump).outputs[0], 2: shade}
-    t.node("NodeGroupOutput", out)
     return group
 
 
@@ -208,7 +184,7 @@ def _spread(t, kind, unit):
     return t.step(m("MULTIPLY_ADD", noise, 0.6, m("MULTIPLY", up, 0.7)), 0.35, 1.0)
 
 
-def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
+def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light=None, fibre=1.0):
     """A material out of the pile; sizes are those of the scene."""
     unit = real_size.mm(ctx, 1.0)
     mat = bpy.data.materials.new("复合·" + " ".join(n for _, names in pile for n in names if n))
@@ -218,7 +194,7 @@ def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
     m, outer = t.math, t.node("ShaderNodeNewGeometry").outputs["Normal"]
     left, total, at = (1.0, 1.0, 1.0, 1.0), None, 0
 
-    def lay(name, above, normal, shade=None, torn=None):
+    def lay(name, above, normal, cloth=None, torn=None):
         nonlocal total, at
         given = dict(SLABS[name]) | {"散射深": 3.7 * unit}
         if color and at == 0 and name not in ("清漆", "水膜"):
@@ -227,11 +203,17 @@ def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
             "ShaderNodeGroup", {"上面透过": above, "Normal": normal} | given, node_tree=slab_group()
         )
         node.label, node.location = name, (at * 260, -at * 60)
-        if shade is not None:
-            paint = tuple(node.inputs["Base Color"].default_value)
-            t.put(node.inputs["Base Color"], t.vec("SCALE", paint[:3], shade))
+        if cloth:
+            sun = m("SUBTRACT", 1.0, cloth["影子"])
+            for key, much in (("Base Color", m("MULTIPLY", cloth["深浅"], sun)), ("反光", sun)):
+                value = tuple(node.inputs[key].default_value)
+                t.put(node.inputs[key], t.vec("SCALE", value[:3], much))
+            t.put(node.inputs["横着线"], cloth["横着线"])
+            whole = m("SUBTRACT", 1.0, cloth["缝"])
+            t.put(node.inputs["盖住"], m("MULTIPLY", whole, node.inputs["盖住"].default_value))
         if torn:
-            cover = node.inputs["盖住"].default_value
+            cover = node.inputs["盖住"]
+            cover = cover.links[0].from_socket if cover.is_linked else cover.default_value
             t.put(
                 node.inputs["盖住"], m("MULTIPLY", m("ADD", cover, torn["卷边"]), torn["剩多少"], clamp=True)
             )
@@ -247,19 +229,24 @@ def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
         if mask is None:
             left = lay(names[0], left, torn["Normal"] if torn else outer, torn=torn)
             continue
-        shade, normal = None, outer
+        cloth, normal = None, outer
         if mask in WEAVES:
             turn, top, step = WEAVES[mask]
-            how = {"一轮": turn, "经在上": top, "错开": step, "线宽": thread * unit}
-            how["线多密"] = max(real_size.per_uv(o) for o in objects) / (thread * unit)
-            cloth = t.node("ShaderNodeGroup", how, node_tree=weave_group())
-            share, normal, shade = cloth.outputs["是经线"], cloth.outputs["Normal"], cloth.outputs["线间暗"]
+            wide = (thread or THREAD[mask]) * unit
+            how = {"一轮": turn, "经在上": top, "错开": step, "线宽": 1.0 - loose, "不匀": fibre}
+            how["圆"], fine = FLAT.get(mask, (1.0, 1.0))
+            how["纤维"] = fibre * fine
+            how["线多密"] = max(real_size.per_uv(o) for o in objects) / wide
+            if light:
+                how |= {"朝灯": weave.towards(t, light), "影子": 0.75}
+            cloth = t.node("ShaderNodeGroup", how, node_tree=weave.group()).outputs
+            share, normal = cloth["是经线"], cloth["Normal"]
         else:
             share = _spread(t, mask, unit)
         rest = None
         for name, part in zip(names, (share, m("SUBTRACT", 1.0, share)), strict=True):
             some = t.vec("SCALE", left if not isinstance(left, tuple) else left[:3], part)
-            some = lay(name, some, normal, shade, torn) if name else some
+            some = lay(name, some, normal, cloth, torn) if name else some
             rest = some if rest is None else t.vec("ADD", rest, some)
         left = rest
     hole = t.node("ShaderNodeBsdfTransparent", {0: left}).outputs[0]
@@ -267,7 +254,12 @@ def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
     end = t.node("ShaderNodeOutputMaterial", {0: total})
     end.location = at * 260 + 300, 0
     last = [SLABS[n] for n in pile[-1][1] if n]
-    if holes or any(s.get("盖住", 1) < 1 or s.get("透过色", (0,))[0] > 0 for s in last) or "" in pile[-1][1]:
+    if (
+        holes
+        or loose
+        or any(s.get("盖住", 1) < 1 or s.get("透过色", (0,))[0] > 0 for s in last)
+        or "" in pile[-1][1]
+    ):
         mat.surface_render_method, mat.use_transparency_overlap = "BLENDED", False
         mat.use_transparent_shadow = True
     return mat
@@ -290,7 +282,9 @@ def _run(ctx, v):
     pile = parse(v["layers"].strip() or PILES[v["preset"]])
     color = eye_tears._linear(v["color"]) if v["color"].strip() else None
     holes = tear.places(ctx, objects, v["torn"], v["hole"], v["at"], v["seed"])
-    mat = build(ctx, pile, objects, color, v["thread"], holes)
+    loose = v["gap"] or (0.0 if v["layers"].strip() else LOOSE.get(v["preset"], 0.0))
+    light = weave.key_light(ctx, v["light"].strip())
+    mat = build(ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"])
     only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
     mat[MARK], worn = True, set()
     for obj in objects:
@@ -332,7 +326,24 @@ REGISTRY.add(
                 default="",
             ),
             Param("color", "str", "最上面那种板的颜色 #RRGGBB", default=""),
-            Param("thread", "float", "一根线多粗，毫米", default=0.4, min=0.001, max=1000.0),
+            Param(
+                "thread",
+                "float",
+                "一根线到下一根多宽，毫米；0 按布料自己的",
+                default=0.0,
+                min=0.0,
+                max=1000.0,
+            ),
+            Param(
+                "gap",
+                "float",
+                "线和线之间留多大的缝，占一根线的几成；0 按布料自己的",
+                default=0.0,
+                min=0.0,
+                max=0.9,
+            ),
+            Param("fibre", "float", "线里的细纤维和粗细不匀", default=1.0, min=0.0, max=3.0),
+            Param("light", "str", "线的影子跟着哪盏灯；留空为太阳灯或最亮的灯", default=""),
             Param("torn", "int", "撕几个洞，只撕最上面一层", default=0, min=0, max=12),
             Param("hole", "float", "洞有多大，毫米", default=35.0, min=0.1, max=10000.0),
             Param("at", "str", "洞撕在哪：空物体的名字，逗号分隔；留空为随便挑", default=""),

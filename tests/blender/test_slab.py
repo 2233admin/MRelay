@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import real_size, slab, tear
+from mrelay.lookdev import real_size, slab, tear, weave
 
 
 @pytest.fixture(autouse=True)
@@ -152,3 +152,68 @@ def test_it_says_what_it_cannot_read():
     assert "没有这种板" in _run(layers="清漆 > 豆腐").message
     assert "没有这种分布" in _run(layers="条纹(铁|金)").message
     assert "看不懂" in _run(layers="清漆 > ").message
+
+
+def _sheet():
+    """A flat sheet facing the camera, ten threads across the view, lit by a sun alone."""
+    bpy.ops.mesh.primitive_plane_add(size=0.1, rotation=(math.pi / 2, 0, 0))
+    bpy.context.object.name = "Sheet"
+    bpy.data.objects["Ball"].hide_render = True
+    bpy.context.scene.world.node_tree.nodes["Background"].inputs[0].default_value = (0, 0, 0, 1)
+    sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+    sun.data.energy = math.pi
+    bpy.context.scene.collection.objects.link(sun)
+    return sun
+
+
+def _dark_share(tmp_path, sun, slant):
+    """How much light the threads' shadows take away with the sun so far from square."""
+    sun.rotation_euler = (math.pi / 2, 0, slant)
+    bpy.context.view_layer.update()
+    sums = []
+    tree = bpy.data.objects["Sheet"].data.materials[0].node_tree
+    cloth = next(n for n in tree.nodes if n.type == "GROUP" and n.node_tree.name == weave.GROUP)
+    for much in (0.0, 1.0):
+        cloth.inputs["影子"].default_value = much
+        sums.append(_shot(tmp_path).mean())
+    return 1 - sums[1] / sums[0]
+
+
+@pytest.mark.parametrize("kind", ["SUN", "POINT"])
+def test_threads_throw_longer_shadows_the_lower_the_light(tmp_path, _white, kind):
+    sun = _sheet()
+    if kind == "POINT":
+        sun.data = bpy.data.lights.new("Lamp", "POINT")
+        sun.data.energy = 10
+        assert _run(objects="Sheet", layers="平纹(白|白)", thread=8.0).ok
+        far = []
+        for x in (0.0, 0.9):
+            sun.location = (x, -math.sqrt(1 - x * x), 0)
+            far.append(_dark_share(tmp_path, sun, 0))
+    else:
+        assert _run(objects="Sheet", layers="平纹(白|白)", thread=8.0).ok
+        far = [_dark_share(tmp_path, sun, slant) for slant in (0.0, 1.2)]
+    # Most of a shadow falls on the side of a thread that is turned away from the light as it is.
+    assert far[0] < 0.005 and far[1] > 0.02
+
+
+def test_gaps_show_what_lies_behind(tmp_path, _white):
+    """Threads half as wide as their spacing leave about a quarter of the cloth open."""
+    _sheet()
+    glow = bpy.context.scene.world.node_tree.nodes["Background"].inputs[0]
+    glow.default_value = (0, 0, 1, 1)
+    open_ = []
+    for gap in (0.0, 0.5):
+        assert _run(objects="Sheet", layers="平纹(红|红)", thread=20.0, gap=gap, fibre=0.0).ok
+        open_.append((_shot(tmp_path)[..., 2] > 0.5).mean())
+    assert open_[0] == 0 and open_[1] == pytest.approx(0.25, abs=0.06)
+
+
+def test_cloth_never_gives_back_more_than_it_gets(tmp_path, _white):
+    for kind in slab.WEAVES:
+        assert _run(layers=f"{kind}(白|白绒)", thread=2.0).ok
+        assert _middle(_shot(tmp_path)).max() < 1.03
+
+
+def test_a_light_that_is_not_there_is_named():
+    assert "没有这盏灯" in _run(preset="棉布", light="月亮").message
