@@ -17,7 +17,7 @@ from mathutils import Matrix, Vector, noise
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
+from . import coat, melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
 from . import stuff as goo
 
 MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
@@ -576,7 +576,7 @@ def _run(ctx, v):
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
     drop = _verge(field, v["seed"]) if v["patch"] else 0.0
     if v["patch"] and v["stuff"] != SNOW:
-        drop = _blur(drop, 5 * mm / cell)  # a spilt pool has a round edge
+        drop = _blur(drop, 8 * mm / cell)  # a spilt pool has a round edge
     # Shown lower by that much, the snow there is thin to begin with, and a foot must come down farther.
     field.after = np.minimum(field.after + drop, deep)
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
@@ -650,7 +650,14 @@ def _run(ctx, v):
         made.append(_new(ctx, "飘雪", spots, [], given, fall_group(), [], mark))
         _put(made[-1].data, "luck", [[dice.random() for _ in range(3)] for _ in spots], "FLOAT_VECTOR")
     wetted = 0
-    if v["stick"]:
+    if v["stick"] and v["stuff"] != SNOW:
+        for obj in things:
+            if obj.name in touched:
+                coats = coat.put_on(ctx, obj, *touched[obj.name], v["stuff"], deep, v["at"] or "all", mm)
+                for one in coats:
+                    one[MARK] = mark
+                made += coats
+    elif v["stick"]:
         for obj in things:
             if obj.name in touched:
                 one = _stick_on(ctx, obj, touched[obj.name], deep, field, v["stick"], fine, mm, dice, still)
@@ -826,7 +833,14 @@ REGISTRY.add(
             Param("fine", "float", "一格多少毫米，越小越细越慢", default=4.0, min=0.2, max=1000.0),
             Param("rim", "float", "边上堆起来几分", default=1.0, min=0.0, max=4.0),
             Param("crumbs", "float", "溅出来的雪块几分；0 没有，酸奶不溅", default=1.0, min=0.0, max=10.0),
-            Param("stick", "float", "碰过雪的东西沾多少雪；0 不沾", default=1.0, min=0.0, max=5.0),
+            Param(
+                "stick",
+                "float",
+                "碰过的东西沾多少；0 不沾。踩酸奶时穿着袜子就沾在袜子上，脱掉时一起走",
+                default=1.0,
+                min=0.0,
+                max=5.0,
+            ),
             Param(
                 "melt",
                 "float",

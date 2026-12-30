@@ -280,7 +280,7 @@ def _evened(points, faces, top, rounds=30):
 
 
 def _cleared(ground, points, faces, lift, gap):
-    """How far off the skin each point has to lie, so that the flat meshes between them do not cut into it."""
+    """How far off the skin each point has to lie for flat meshes not to cut into it, and where."""
     seat = [ground.at(Vector(p)) for p in points]
     place, out = (np.array([s[k] for s in seat]) for k in range(2))
     lift = lift.copy()
@@ -300,7 +300,7 @@ def _cleared(ground, points, faces, lift, gap):
         for k in range(4):
             np.maximum.at(more, faces[:, k], worst)
         lift += np.minimum(more, 3 * gap)
-    return lift
+    return lift, place + out * lift[:, None]
 
 
 def _named(name):
@@ -388,7 +388,9 @@ def _run(ctx, v):
                 (*ground.tris[tri], *ground.weights(place, tri), max((Vector(p) - place).dot(out), 0.0) + gap)
             )
         data = np.array(rows)
-        data[:, 6] = _cleared(ground, points, np.array(faces), data[:, 6], 0.35 * mm)
+        data[:, 6], points = _cleared(ground, points, np.array(faces), data[:, 6], 0.35 * mm)
+        # What it is measured against later is how it lies on the leg, not the surface it was cut from.
+        mesh.vertices.foreach_set("co", points.ravel())
         for k, key in enumerate(("v0", "v1", "v2", "w0", "w1", "w2", "lift")):
             layer = mesh.attributes.new(key, "INT" if k < 3 else "FLOAT", "POINT").data
             layer.foreach_set("value", data[:, k].astype(np.int32) if k < 3 else data[:, k])

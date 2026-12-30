@@ -169,3 +169,25 @@ def test_yogurt_is_stepped_in_and_carried_on():
     # A second pool leaves the first one alone.
     _run("lookdev.snow_field", at="那里", stick=0.0, **how)
     assert len([o for o in bpy.data.objects if snow_field.MARK in o]) == 2
+
+
+def test_the_coat_is_on_the_sock_and_goes_with_it():
+    sock = _sock()
+    leg, spot = bpy.data.objects["腿"], bpy.data.objects.new("这里", None)
+    bpy.context.scene.collection.objects.link(spot)
+    for frame, z in ((1, 0.05), (6, 0.0), (10, 0.0), (14, 0.05)):
+        leg.location.z = z
+        leg.keyframe_insert("location", frame=frame)
+    off = _run("lookdev.stocking_off", objects="腿", start=16, seconds=1.5, fall=0.2, ground=-300.0)
+    how = {"stuff": "酸奶", "patch": True, "wide": 140.0, "long": 140.0, "high": 12.0, "fine": 3.0}
+    made = _run("lookdev.snow_field", objects="腿", at="这里", **how).outputs["objects"]
+    coats = [bpy.data.objects[n] for n in made if n.startswith("沾上的")]
+    assert len(coats) == 1, "all of it is on the sock"
+    assert not len(_shape(coats[0], 2)), "clean before it steps in"
+    wet = _shape(coats[0], 14)
+    assert len(wet) and np.ptp(wet[:, 2]) < 0.02, "only as high as the pool was deep"
+    last = off.outputs["last"]
+    gone = _shape(coats[0], last)
+    cloth = _shape(sock, last)
+    assert np.abs(gone.mean(axis=0) - cloth[_shape(sock, 14)[:, 2] < 0.06].mean(axis=0)).max() < 0.03
+    assert gone[:, 2].max() < 0.04, "it did not stay on the leg"
