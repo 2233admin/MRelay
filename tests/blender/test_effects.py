@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import front, real_size, stocking, strands, stuff, thick, toon_nodes, weave
+from mrelay.lookdev import front, real_size, soak, stocking, strands, stuff, thick, toon_nodes, weave
 
 
 @pytest.fixture(autouse=True)
@@ -345,3 +345,86 @@ def test_a_stocking_lies_on_the_leg_and_a_hand_pulls_it_off():
     assert np.abs(_shown(sock)[:, 0].mean() - 0.7) < 0.03
     assert _run("lookdev.stocking", objects="Leg", remove=True).ok
     assert not any(stocking.MARK in o for o in bpy.data.objects)
+
+
+def _stain():
+    layer = bpy.data.objects["Ball"].data.attributes.get(soak.WET)
+    return None if layer is None else np.array([v.value for v in layer.data])
+
+
+def _at_front():
+    spot = bpy.data.objects.new("Spot", None)
+    spot.location = (0, -0.1, 0.02)
+    bpy.context.scene.collection.objects.link(spot)
+
+
+def test_cloth_gets_wet_round_what_is_poured_on_it_and_dries_when_it_is_cleared():
+    _at_front()
+    ball = bpy.data.objects["Ball"]
+    assert _run("lookdev.pour", at="Spot", wide=12.0, far=30.0, soak=15.0).ok
+    wet, points = _stain(), np.array([v.co for v in ball.data.vertices])
+    assert wet[np.linalg.norm(points - (0, -0.1, 0.02), axis=1).argmin()] > 0.7
+    assert (wet[points[:, 1] > 0] == 0).all()  # not on the far side
+    stained = [n for n in ball.active_material.node_tree.nodes if n.type == "GROUP"]
+    assert len(stained) == 1
+    assert _run("lookdev.pour", at="Spot", wide=12.0, far=30.0, soak=15.0).ok
+    assert len([n for n in ball.active_material.node_tree.nodes if n.type == "GROUP"]) == 1
+    assert _run("lookdev.pour", remove=True).ok
+    assert _stain() is None and not ball.active_material.get(soak.MARK)
+    assert not [n for n in ball.active_material.node_tree.nodes if n.type == "GROUP"]
+
+
+def test_a_stain_reaches_farther_down_than_up_and_shows_darker(tmp_path):
+    _at_front()
+    assert _run("lookdev.pour", at="Spot", wide=6.0, far=1.0, runs=0, whey=0.0, soak=25.0).ok
+    wet = _stain()
+    points = np.array([v.co for v in bpy.data.objects["Ball"].data.vertices])
+    line = (np.abs(points[:, 0]) < 0.004) & (points[:, 1] < 0) & (wet > 0.1)
+    high = points[line][:, 2]
+    assert 0.02 - high.min() > high.max() - 0.02 + 0.006
+    for thing in [o for o in bpy.data.objects if thick.MARK in o]:
+        thing.hide_render = True
+    seen = _picture(tmp_path)[..., 1]
+    assert seen[30:42, 30:34].min() < 0.93 and seen[32, 8:11].min() > 0.95
+
+
+def test_a_shared_material_stays_wet_for_the_other_cloth():
+    _at_front()
+    other = bpy.data.objects["Ball"].copy()
+    other.data, other.name = other.data.copy(), "Other"
+    other.location.x = 1.0
+    bpy.context.scene.collection.objects.link(other)
+    assert _run("lookdev.pour", at="Spot", soak=10.0).ok
+    assert REGISTRY.invoke(
+        "lookdev.pour", {"objects": "Other", "count": 1, "soak": 10.0}, bpy.context, actor="human"
+    ).ok
+    assert _run("lookdev.pour", remove=True).ok
+    assert bpy.data.objects["Ball"].active_material.get(soak.MARK)
+
+
+def test_a_second_pour_leaves_the_first_stain():
+    _at_front()
+    assert _run("lookdev.pour", at="Spot", wide=6.0, far=10.0, soak=10.0).ok
+    first = _stain() > 0.3
+    bpy.data.objects["Spot"].location = (0.03, 0.1, 0.02)
+    assert _run("lookdev.pour", at="Spot", wide=6.0, far=10.0, soak=10.0).ok
+    assert (_stain()[first] > 0.25).all() and (_stain() > 0.3).sum() > first.sum() + 5
+
+
+def test_a_pool_that_does_not_run_is_still_there():
+    _at_front()
+    assert _run("lookdev.pour", at="Spot", wide=8.0, far=1.0, runs=0).ok
+    thing = next(o for o in bpy.data.objects if thick.MARK in o)
+    assert len(thing.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) > 100
+
+
+def test_drops_splash_beside_the_pool():
+    def width(drops):
+        _run("lookdev.pour", remove=True)
+        assert _run("lookdev.pour", at="Spot", wide=10.0, far=5.0, runs=0, whey=0.0, drops=drops).ok
+        thing = next(o for o in bpy.data.objects if thick.MARK in o)
+        mesh = thing.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        return np.ptp([v.co.x for v in mesh.vertices])
+
+    _at_front()
+    assert width(12) > width(0) + 0.01

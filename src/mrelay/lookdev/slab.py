@@ -66,7 +66,7 @@ SLABS = {
     | {"厚": 2.0, "透过色": (0.8, 0.96, 0.55, 1), "散射比": (0.5, 1.0, 0.4)},
     "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
     | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
-    "尼龙纱": {"Base Color": (0.02, 0.019, 0.024, 1), "反光": _grey(0.06), "粗糙": 0.36, "拉长": 0.6}
+    "尼龙纱": {"Base Color": (0.085, 0.078, 0.1, 1), "反光": _grey(0.06), "粗糙": 0.32, "拉长": 0.6}
     | {"盖住": 0.94, "绒毛": 0.5, "绒毛色": (0.32, 0.33, 0.4, 1), "绒毛粗糙": 0.4},
     "黑丝线": {"Base Color": (0.012, 0.01, 0.015, 1), "反光": _grey(0.05), "粗糙": 0.35, "绒毛": 0.12}
     | {"盖住": 0.5, "斜着变浓": 1.3},
@@ -88,7 +88,7 @@ SLABS = {
 }
 WEAVES = {"平纹": (2, 1, 1), "斜纹": (3, 2, 1), "缎纹": (5, 4, 2)}  # round, of them on top, step
 KNIT, YARN = "针织", 0.15  # its thread, as a share of a stitch, from the middle to the edge
-THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15, KNIT: 0.24}  # mm from one to the next
+THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15, KNIT: 0.3}  # mm from one to the next
 FLAT = {"缎纹": (0.3, 0.3)}  # untwisted silk lies flat: how round, how much its fibres stand out
 LOOSE = {"亚麻布": 0.18, "纱布": 0.5}  # how much of that is gap
 SPREADS = ("斑驳", "落灰")
@@ -233,7 +233,10 @@ def build(
         node.label, node.location = name, (at * 260, -at * 60)
         if cloth:
             sun = m("SUBTRACT", 1.0, cloth["影子"])
-            for key, much in (("Base Color", m("MULTIPLY", cloth["深浅"], sun)), ("反光", sun)):
+            for key, much in (
+                ("Base Color", m("MULTIPLY", cloth["深浅"], sun)),
+                ("反光", m("MULTIPLY", sun, cloth.get("闪", 1.0))),
+            ):
                 value = tuple(node.inputs[key].default_value)
                 t.put(node.inputs[key], t.vec("SCALE", value[:3], much))
             t.put(node.inputs["横着线"], cloth["横着线"])
@@ -242,9 +245,10 @@ def build(
         if torn:
             cover = node.inputs["盖住"]
             cover = cover.links[0].from_socket if cover.is_linked else cover.default_value
+            cover = m("MULTIPLY", m("ADD", cover, torn["卷边"]), torn["剩多少"], clamp=True)
             t.put(
-                node.inputs["盖住"], m("MULTIPLY", m("ADD", cover, torn["卷边"]), torn["剩多少"], clamp=True)
-            )
+                node.inputs["盖住"], m("MAXIMUM", cover, torn["横线"])
+            )  # single threads, not knitting any more
         if total is None:
             total = node.outputs[0]
         else:
@@ -278,7 +282,7 @@ def build(
             used = t.node("ShaderNodeGroup", given, node_tree=weave.worn_group()).outputs
             how |= {"线粗": used["线粗"], "Normal": used["Normal"]}
             knit = t.node("ShaderNodeGroup", how, node_tree=weave.knit_group()).outputs
-            cloth = {key: knit[key] for key in ("深浅", "缝", "横着线")} | {"影子": 0.0}
+            cloth = {key: knit[key] for key in ("深浅", "缝", "横着线", "闪")} | {"影子": 0.0}
             # A pill covers the holes under it and is paler than the thread: it is all loose ends.
             cloth["缝"] = m("MULTIPLY", cloth["缝"], m("SUBTRACT", 1.0, used["球"]))
             cloth["深浅"] = m("MULTIPLY", cloth["深浅"], m("MULTIPLY_ADD", used["球"], 9.0, 1.0))

@@ -16,7 +16,7 @@ from mathutils import Vector, noise
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, slab, stuff, toon_nodes, toon_ops
+from . import real_size, slab, soak, stuff, toon_nodes, toon_ops
 
 GROUP, SKIN, VERSION = "MRelay 堆料", "MRelay 泡纹", 3
 MARK, HOW_MUCH = "mrelay_thick", "多少"
@@ -295,7 +295,7 @@ def pour(ground, grains, centre, how, runs, mm, dice):
         lump = 0.3 * noise.noise(Vector((math.cos(turn), math.sin(turn), 0)) * 1.4 + shift)
         if hit and r < wide * (0.8 + lump):
             # It is there from the start: behind every head.
-            grains.add(hit, body * dice.uniform(0.85, 1.1), 0.25 * body, s=0.0, long=far)
+            grains.add(hit, body * dice.uniform(0.85, 1.1), 0.25 * body, s=0.0, long=max(far, 1.5 * head))
     # Where the runs leave the pool. They are not alike: a few are heavy and go far, most stop soon.
     leave = sorted(dice.uniform(-0.85, 0.85) * wide for _ in range(runs))
     kept = [(x, dice.random()) for k, x in enumerate(leave) if not k or x - leave[k - 1] > 1.5 * body]
@@ -347,6 +347,23 @@ def coil(ground, grains, spot, body, wide, turns, dice):
         flow = other * math.cos(turn) - side * math.sin(turn)
         grains.add(hit, body * (1.0 - 0.55 * x**6), lift, 0.0, flow=flow, run=gone)
         gone += math.tau * turns / steps * far
+
+
+def drip(ground, grains, spot, body, wide, dice):
+    """One drop that splashed off to the side: most fall near and are small; the larger have run a bit."""
+    middle, out, _ = ground.at(spot)
+    side = out.orthogonal().normalized()
+    turn, far = dice.uniform(0, math.tau), wide * (1.15 + 2.2 * dice.random() ** 1.8)
+    hit = ground.at(middle + (side * math.cos(turn) + out.cross(side) * math.sin(turn)) * far, wide)
+    if hit is None:
+        return
+    size = body * (0.38 + 0.5 * dice.random() ** 2.5)
+    path = run_down(
+        ground, hit[0], 0.5 * size, size * dice.uniform(0.5, 9) if size > 0.55 * body else 0.6 * size
+    )
+    for k, (place, hang) in enumerate(path):
+        share = (k + 1) / len(path)
+        grains.add(place, size * (0.55 + 0.45 * share), 0.45 * size, fall=(0, 0, -hang))
 
 
 def _down(other):
@@ -455,6 +472,8 @@ def _start(ctx, v):
     objects = toon_ops._targets(ctx, v["objects"], ("MESH",))
     if v["remove"]:
         done = sum(_clear(o) for o in objects)
+        for obj in objects:
+            soak.dry(obj)
         return objects, Result(True, f"清掉了 {done} 处", {"removed": done})
     return objects, None
 
@@ -525,15 +544,18 @@ def _pour(ctx, v):
             pour(ground, grains, spot, how, v["runs"], mm, dice)
             if v["coil"]:
                 coil(ground, grains, spot, body * mm, how[4] * mm, v["coil"], dice)
+            for _ in range(v["drops"]):
+                drip(ground, grains, spot, body * mm, how[4] * mm, dice)
             if whey:  # it runs ahead of the rest, thin
                 thin = (name, 0.42 * body, 0.6 * head, how[3] * (1 + 0.5 * whey), how[4] * (1 + 0.35 * whey))
                 pour(ground, grains, spot, thin, v["runs"], mm, dice)
         fine = (0.17 if whey else 0.25) * body * mm
-        made.append(
-            _finish(
-                ctx, obj, grains, f"{v['preset']}·{obj.name}", fine, head * mm, mat, None, v["amount"]
-            ).name
-        )
+        name = f"{v['preset']}·{obj.name}"
+        done = _finish(ctx, obj, grains, name, fine, head * mm, mat, None, v["amount"])
+        if v["soak"]:
+            lies = [o for o in bpy.data.objects if o.get(MARK) == obj.name]  # what was poured before too
+            soak.soak(ctx, obj, lies, v["soak"], 0.75 * body, mm)
+        made.append(done.name)
     return Result(True, f"{'、'.join(made)}{real_size.note(ctx, objects)}", {"objects": made})
 
 
@@ -574,6 +596,8 @@ REGISTRY.add(
             Param("runs", "int", "淌几道", default=6, min=0, max=60),
             Param("far", "float", "最远淌多远，毫米；0 按它自己的", default=0.0, min=0.0, max=100000.0),
             Param("wide", "float", "那一摊的半径，毫米；0 按它自己的", default=0.0, min=0.0, max=10000.0),
+            Param("drops", "int", "旁边溅开几滴", default=0, min=0, max=200),
+            Param("soak", "float", "底下是布时湿痕洇开多宽，毫米；0 不洇", default=0.0, min=0.0, max=1000.0),
             Param("coil", "float", "上面盘着堆几圈，像刚挤上去", default=0.0, min=0.0, max=8.0),
             *stuff.params(Param),
             Param("amount", "float", "淌到哪了，0 刚浇上，1 淌到头", default=1.0, min=0.0, max=1.0),

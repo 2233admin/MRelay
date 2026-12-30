@@ -20,9 +20,28 @@ def _named(tree, names):
     return sorted(found, key=lambda k: (k.is_linked, k.node.type == "GROUP"), reverse=True)
 
 
+def _shown(tree):
+    """The nodes that an output is fed by. One left lying about unconnected shows nothing."""
+    feeds = {}
+    for link in tree.links:
+        feeds.setdefault(link.to_node.name, []).append(link.from_node)
+    seen, todo = set(), [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"]
+    while todo:
+        node = todo.pop()
+        if node.name not in seen:
+            seen.add(node.name)
+            todo += feeds.get(node.name, [])
+    return seen
+
+
 def colors(tree):
     """The inputs that take the paint: the likeliest, and its fellows on nodes of the same kind."""
-    found = _named(tree, COLOR)
+    found, shown = _named(tree, COLOR), _shown(tree)
+    seen = [k for k in found if k.node.name in shown]
+    if not seen:  # nothing by such a name: then a plain shader's own colour, as of an emission
+        plain = [n for n in tree.nodes if n.name in shown and any(o.type == "SHADER" for o in n.outputs)]
+        seen = [k for n in plain for k in n.inputs if k.name == "Color" and k.type == "RGBA"]
+    found = seen or found
     return [k for k in found if k.node.type == found[0].node.type and k.name == found[0].name]
 
 

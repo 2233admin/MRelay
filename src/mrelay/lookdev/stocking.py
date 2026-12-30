@@ -16,7 +16,7 @@ from mathutils import Vector
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import real_size, slab, thick, toon_nodes, toon_ops
 
-GROUP, VERSION, MARK = "MRelay 袜子", 1, "mrelay_stocking"
+GROUP, VERSION, MARK = "MRelay 袜子", 2, "mrelay_stocking"
 
 
 def group():
@@ -67,7 +67,15 @@ def group():
     fold = m("MULTIPLY", m("MULTIPLY", m("MULTIPLY_ADD", spoke, 0.5, 0.5), much), i["褶"])
     way = vec("ADD", way, vec("SCALE", normal, fold))
     body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": way}).outputs[0]
-    t.node("NodeGroupOutput", {0: t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]})
+    body = t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]
+    # Tight cloth bridges the flats of a coarse leg: it takes the light as one round thing.
+    soft = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+    t.put(next(s for s in soft.inputs if s.enabled), t.node("GeometryNodeInputNormal").outputs[0])
+    soft.inputs["Iterations"].default_value = 10
+    soft = vec("NORMALIZE", next(s for s in soft.outputs if s.enabled))
+    given = {"Mesh": body, "Custom Normal": soft}
+    body = t.node("GeometryNodeSetMeshNormal", given, mode="FREE", domain="POINT").outputs[0]
+    t.node("NodeGroupOutput", {0: body})
     return tree
 
 
@@ -200,7 +208,7 @@ REGISTRY.add(
             Param("on", "str", "只穿离这个物体最近的那条腿；留空为都穿", default=""),
             Param("color", "str", "线的颜色 #RRGGBB；留空为黑", default=""),
             Param(
-                "sheer", "float", "多透：0 是厚的，0.3 是薄的，0.6 几乎看不见", default=0.3, min=0.0, max=0.9
+                "sheer", "float", "多透：0 是厚的，0.6 是薄的，0.8 几乎看不见", default=0.6, min=0.0, max=0.9
             ),
             Param("hand", "str", "拿这个物体当手拉布，它走到哪布拉到哪", default=""),
             Param("pinch", "str", "手捏住哪里：空物体；留空为离手最近的地方", default=""),

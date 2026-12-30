@@ -178,7 +178,13 @@ def knit_group():
     socket(tree, "Normal", "NodeSocketVector")
     for name, value in (("线多密", 100.0), ("线粗", 0.12), ("不匀", 1.0)):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
-    for name, kind in (("Normal", "Vector"), ("深浅", "Float"), ("缝", "Float"), ("横着线", "Vector")):
+    for name, kind in (
+        ("Normal", "Vector"),
+        ("深浅", "Float"),
+        ("缝", "Float"),
+        ("横着线", "Vector"),
+        ("闪", "Float"),
+    ):
         socket(tree, name, f"NodeSocket{kind}", "OUTPUT")
     t = toon_nodes._Tree(tree)
     i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
@@ -217,8 +223,8 @@ def knit_group():
     luck = t.node("ShaderNodeTexWhiteNoise", {"W": m("FLOOR", v)}, noise_dimensions="1D").outputs["Value"]
     band = t.node("ShaderNodeTexNoise", {"W": m("MULTIPLY", v, 0.21), "Detail": 2.0}, noise_dimensions="1D")
     uneven = m("ADD", m("MULTIPLY", luck, 0.5), m("SUBTRACT", band.outputs["Factor"], 0.75))
-    own = m("MULTIPLY", i["线粗"], m("MULTIPLY_ADD", uneven, m("MULTIPLY", i["不匀"], 0.55), 1.0))
-    thick = m("MULTIPLY", own, m("POWER", face, -0.75))
+    own = m("MULTIPLY", i["线粗"], m("MULTIPLY_ADD", uneven, m("MULTIPLY", i["不匀"], 0.3), 1.0))
+    thick = m("MULTIPLY", own, m("POWER", face, -1.15))
     slim = m("DIVIDE", near, m("MAXIMUM", thick, 1e-4))
     gap = m("GREATER_THAN", slim, 1.0)
     long = m("MAXIMUM", near, 1e-5)
@@ -226,7 +232,11 @@ def knit_group():
     way = vec("ADD", way, vec("SCALE", up, m("DIVIDE", off_y, long)))
     bent = vec("ADD", i["Normal"], vec("SCALE", way, m("MULTIPLY", m("MINIMUM", slim, 1.0), 0.9)))
     shade = m("MULTIPLY_ADD", m("SUBTRACT", drift["Factor"], 0.5), m("MULTIPLY", i["不匀"], 0.3), 1.0)
-    t.node("NodeGroupOutput", {0: vec("NORMALIZE", bent), 1: shade, 2: gap, 3: way})
+    # Here and there a stitch lies just so that it glints.
+    cell = t.node("ShaderNodeCombineXYZ", {0: m("FLOOR", u), 1: m("FLOOR", v)}).outputs[0]
+    glint = t.node("ShaderNodeTexWhiteNoise", {"Vector": cell}, noise_dimensions="2D").outputs["Value"]
+    glint = m("MULTIPLY_ADD", t.step(glint, 0.985, 1.0), m("MULTIPLY", i["不匀"], 5.0), 1.0)
+    t.node("NodeGroupOutput", {0: vec("NORMALIZE", bent), 1: shade, 2: gap, 3: way, 4: glint})
     return tree
 
 
