@@ -214,6 +214,27 @@ def _hand(g, v, ways, seed, dice):
     return g.move(ways, g.vec("ADD", place, g.vec("SCALE", across, swing)))
 
 
+def _grown(g, v, ways, index):
+    """As much of every stroke as has been drawn by this frame."""
+    frame = g.node("GeometryNodeInputSceneTime", out="Frame")
+    now = g.between(frame, float(v["grow_start"]), float(v["grow_end"]))
+    count = g.node("GeometryNodeAttributeDomainSize", {0: ways}, "Spline Count", component="CURVE")
+    # A stroke takes 1 of the time when all go at once, and its share when they go one by one.
+    long = g.either(v["grow_apart"], 1.0, g.math("DIVIDE", 1.0, count))
+    late = g.times(
+        g.math("DIVIDE", index, g.math("MAXIMUM", g.math("SUBTRACT", count, 1.0), 1.0)), g.no(long)
+    )
+    done = g.math("DIVIDE", g.math("SUBTRACT", now, late), long)
+    done = g.either(
+        g.more(now, 0.9999), g.add(done, -1e-6), 2.0
+    )  # rounding must not leave the last point out
+    ways = g.store(ways, "done", done)
+    done = g.named("done")
+    # A loop is open until its end is there.
+    ways = g.store(ways, "smooth", g.times(g.named("smooth"), g.more(done, 0.9999)))
+    return pencil_find.cut(g, ways, g.more(g.named("along"), done))
+
+
 def _far_off(g, v, eye, here):
     """How much of the width and of the opacity is left at this distance."""
 
@@ -303,6 +324,8 @@ def draw(g, v, camera, ways, mesh, ink, mats, tints, hidden, height):
     ways = g.store(ways, "wide", g.times(wide, v["hidden"]) if hidden else wide)
     ways = g.store(ways, "alpha", alpha)
     ways = _hand(g, v, ways, seed, dice)
+    if v["grow_end"] > v["grow_start"]:
+        ways = _grown(g, v, ways, index)
     dash, blank = (v["hidden_dash"], v["hidden_dash"] * 0.7) if hidden else (v["dash"], v["dash_gap"])
     if dash > 0 and blank > 0:
         run = g.add(g.node("GeometryNodeSplineParameter", None, 1), 0.0 if hidden else v["dash_start"])

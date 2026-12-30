@@ -51,7 +51,12 @@ def _group(scene, camera, v, sources, mats, inks, tints):
         socket = face.new_socket(name, in_out="INPUT", socket_type="NodeSocketFloat")
         socket.default_value, socket.min_value, socket.max_value = value, 0.0, top
 
-    wanted = [(key, label) for key, label in KINDS if v[key] > 0]
+    seen = {key: v[key] for key, _ in KINDS}
+    own_widths = widths_of(v["hidden_lines"])  # hidden lines may be of other kinds than those that are seen
+    wanted = [(key, label) for key, label in KINDS if v[key] > 0 or own_widths.get(key, 0) > 0]
+    v = v | {key: v[key] or own_widths[key] for key, _ in wanted}
+    if own_widths:
+        v["hidden"] = 1.0  # the widths are given as they are to be
     for name in ("粗细", SEEN, UNSEEN):
         dial(name, 1.0, 100.0)
     for key, label in wanted:
@@ -67,11 +72,16 @@ def _group(scene, camera, v, sources, mats, inks, tints):
         behind, before = g.part(ways, g.each(g.named("hidden")), "CURVE")
         parts = [(behind, True), (before, False)]
     for some, hidden in parts:
-        for name, ink in inks.items():
-            own = v["pens"].get(BEHIND) if hidden else None  # hidden lines may have a pen of their own
-            keys = [key for key, _ in wanted if (own or v["pens"].get(key, {})).get("name", "") == name]
-            if not keys:
+        by_pen = {}
+        for key, _ in wanted:
+            if not (own_widths.get(key, 0) if hidden and own_widths else seen[key]):
                 continue
+            own = hidden and (v["pens"].get(f"{BEHIND}:{key}") or v["pens"].get(BEHIND))
+            pen = own or v["pens"].get(key) or {"name": ""}
+            by_pen.setdefault((pen["name"], bool(own)), []).append(key)
+        for (name, own), keys in by_pen.items():
+            ink = inks[name]
+            pen = v | next((p for p in v["pens"].values() if p["name"] == name), {})
             test = g.math("MAXIMUM", *(g.same(g.named("kind"), float(NUMBER[k])) for k in keys[:2]), 0.0)
             for key in keys[2:]:
                 test = g.math("MAXIMUM", test, g.same(g.named("kind"), float(NUMBER[key])))
@@ -80,10 +90,11 @@ def _group(scene, camera, v, sources, mats, inks, tints):
             wide = 0.0
             for key in keys:
                 here = g.same(g.named("kind"), float(NUMBER[key]))
-                full = (own and own.get("width")) or into[dict(KINDS)[key]]
+                full = turned = into[dict(KINDS)[key]]
+                if hidden and (width := (own and pen.get("width")) or own_widths.get(key)):
+                    full = g.times(width, g.more(turned, 0.0))  # a kind turned off is off here as well
                 wide = g.either(here, wide, g.times(show, full))
             mine = g.store(mine, "px", wide)
-            pen = v | next((p for p in v["pens"].values() if p["name"] == name), {})
             mine = g.nest(f"{title} · 断笔", lambda g, ways, pen=pen: pencil_pen.shape(g, pen, ways), mine)
 
             def draw(g, ways, mesh, pen=pen, ink=ink, hidden=hidden and not own):
@@ -92,6 +103,23 @@ def _group(scene, camera, v, sources, mats, inks, tints):
             drawn.append(g.nest(f"{title} · 上笔", draw, mine, mesh))
     g.node("NodeGroupOutput", {0: g.join(drawn)}, None)
     return g.tree
+
+
+def widths_of(text):
+    """{kind: width} out of "外轮廓=2,硬边=1"."""
+    labels, out = {label: key for key, label in KINDS}, {}
+    for part in filter(None, (p.strip() for p in text.replace("，", ",").split(","))):
+        kind, _, width = (x.strip() for x in part.partition("="))
+        key = labels.get(kind, kind)
+        try:
+            out[key] = float(width)
+        except ValueError:
+            out[key] = -1.0
+        if key not in NUMBER or not 0 <= out[key] <= 200:
+            raise ValueError(
+                f"hidden_lines 要写成 外轮廓=2,硬边=1；看不懂：{part}。可用：{'、'.join(labels)}"
+            )
+    return {key: width for key, width in out.items() if width > 0}
 
 
 def dials(obj):
@@ -179,6 +207,7 @@ def _draw(scene, camera, v, own, walls, masks, mats, tints):
     # What is hidden has been worked out already, so nothing may cut into a stroke again.
     obj.show_in_front = True
     obj.pass_index = v["number"]
+    obj.hide_render = v["apart"]
     groups = dict(zip(SOURCES, (own, walls, masks), strict=True))
     made = {key: pencil_find.collection(f"{name} · {key}", g) if g else None for key, g in groups.items()}
     if own:
@@ -258,7 +287,8 @@ def _draw_all(scene, sets, targets, chosen, tints):
         mine[name] = [o for o in here if o not in claimed]
         if v["priority"] > 0:
             claimed |= set(here)
-    for name, v in sets.items():
+    # Of objects that are as far away as each other the last one made is drawn on top.
+    for name, v in sorted(sets.items(), key=lambda item: (item[1]["layer"], item[1]["order"])):
         only = chosen[name]["only"]
         without = [] if only else sorted(taken, key=lambda m: m.name)
         over = [o for other, s in sets.items() if other != name and s["mask_hidden"] for o in mine[other]]

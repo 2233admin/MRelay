@@ -92,7 +92,7 @@ def _lines(ctx, v):
     v = v | {"name": v["name"].strip(), "rgb": toon.linear(v["color"])}
     if not v["name"]:
         raise ValueError("线集要有名字")
-    if not any(v[key] > 0 for key, *_ in pencil.KINDS):
+    if not pencil.widths_of(v["hidden_lines"]) and not any(v[key] > 0 for key, *_ in pencil.KINDS):
         raise ValueError("每种线的粗细都是 0，没有要画的线")
     if v["fold_min"] > v["fold_max"]:
         raise ValueError("fold_min 不能大于 fold_max")
@@ -148,12 +148,13 @@ def _check_pen(v):
 def _pens(scene, text):
     """{kind: pen} out of "外轮廓=粗笔, 硬边=细笔"."""
     known, labels = json.loads(scene.get(pencil.PENS, "{}")), {label: key for key, label in pencil.KINDS}
+    labels |= {"隐藏" + label: f"{pencil.BEHIND}:{key}" for key, label in pencil.KINDS}
     labels["隐藏线"] = pencil.BEHIND
     known = {name: _filled(pen, _PEN) for name, pen in known.items()}
     out = {}
     for part in _names(text):
         kind, _, name = (x.strip() for x in part.partition("="))
-        if labels.get(kind, kind) not in {*pencil.NUMBER, pencil.BEHIND}:
+        if labels.get(kind, kind) not in {*pencil.NUMBER, *labels.values()}:
             raise ValueError(f"没有这种线：{kind}；可用：{'、'.join(labels)}")
         if name not in known:
             raise ValueError(
@@ -547,6 +548,14 @@ _LINES = (
     Param("see_through", "str", "材质名，逗号分隔；被它们挡住的线照样当看得见的画，用于玻璃", default=""),
     Param("no_intersection", "str", "材质名，逗号分隔；它们上面不画相交线", default=""),
     Param("hidden", "float", "被挡住的线，粗细是看得见的几倍；0 为不画", default=0.0, min=0.0, max=10.0),
+    Param(
+        "hidden_lines",
+        "str",
+        "被挡住的线画哪几种、各多粗，如 外轮廓=2,硬边=1；留空就和看得见的一样，粗细乘 hidden",
+        default="",
+    ),
+    Param("layer", "int", "叠放次序，大的线集画在上面；一样大时后做的在上面", default=0, min=-1000, max=1000),
+    Param("apart", "bool", "正常渲染里不出现，只有 lookdev.pencil_render 才画", default=False),
     Param("hidden_dash", "float", "被挡住的线每段虚线的像素；0 为实线", default=8.0, min=0.0, max=1000.0),
     Param("mask_hidden", "bool", "这个线集的物体挡住别的线集的隐藏线", default=False),
     Param("on", "bool", "画不画这个线集；关掉时设置还留着", default=True),

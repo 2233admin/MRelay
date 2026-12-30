@@ -129,6 +129,7 @@ def alone(scene, picks, kinds, which):
         change(image, "color_mode", "RGBA")
         for obj in scene.objects:
             if obj in shown:
+                change(obj, "hide_render", False)
                 for name, (get, put) in pencil.dials(obj).items():
                     if name in mute:
                         turned.append((put, get()))
