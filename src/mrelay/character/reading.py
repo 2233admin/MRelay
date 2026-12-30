@@ -692,25 +692,6 @@ def _center(head):
     ]
 
 
-# Shares of the height of the head.
-FOLD = 0.02  # a seam that sinks in between two locks deeper than this at the root is a pleat
-BACK = 10  # degrees: a side that turns back by more is seen as an S
-HOVER = (
-    0.03  # a point over the face with more daylight behind it than this, seen from the side, hangs in the air
-)
-
-
-def faults(folds, off, back, tall):
-    """What is wrong with the hair although every line of the drawing is met; all in pixels but `back`, which is in
-    degrees. `tall` is the height of the head."""
-    told = (
-        (folds, FOLD * tall, "{} 之间在根部折进去 {:.0f} 像素，侧面会露出一团黑碎片"),
-        (off, HOVER * tall, "{} 的尖离脸 {:.0f} 像素，侧面露白"),
-        (back, BACK, "{} 的边先弯过去又弯回来 {:.0f}°，看上去是 S 形"),
-    )
-    return [said.format(n, x) for rows, most, said in told for n, x in rows.items() if x > most]
-
-
 def _hair_read(ctx, v):
     root = prefs.project_root()
     told, rgb, face = _told(v)
@@ -768,7 +749,7 @@ def _hair_read(ctx, v):
         drawing.hanging(sheets, seen, views, center, ops._triangles([head.head]).reshape(-1, 3)),
     )
     folds, off = ({n: round(x / unit, 1) for n, x in told.items()} for told in (folds, off))
-    if wrong := faults(folds, off, back, tall / unit):
+    if wrong := drawing.faults(folds, off, back, tall / unit):
         message = f"配方写好了，但头发没做对：{'；'.join(wrong)}。{message}"
     return Result(
         not wrong,
