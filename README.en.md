@@ -125,7 +125,7 @@ Models will keep getting better at drawing and scripting. Some things still will
 - **Rulers**: a program decides whether the work is good, not the model's own word. Holes, clipping and render differences come with numbers and places.
 - **Hands**: every operation has fixed parameters and results. It can be undone and replayed, and the same input gives the same picture.
 - **Standard parts**: bodies, recipes, materials and benchmark scenes are reusable. Start a character today, finish it with another model tomorrow.
-- **Safety**: offline by default. It asks before anything leaves your computer, and keeps a record.
+- **Safety**: offline by default, and online only to hosts you allow. It asks before every send that carries content, unless you gave that host standing permission, and keeps a record.
 
 Whether the tools help is tested, not claimed: the same job with them and without them, in [ablation](evals/ablation/README.md) (Chinese).
 
