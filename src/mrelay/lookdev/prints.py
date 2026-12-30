@@ -5,8 +5,14 @@ The feet are followed through the frames once. Where cloth or skin comes down on
 goes over: the wetter it is and the longer it stands, the more, and the foot has that much less for the next
 step. So the prints get paler from step to step by themselves. A film of water dries at the same speed
 everywhere, which is why a print goes from its thin rim inwards. Kept is only when each place gets wet and how
-wet, so the frames can be shown in any order. The prints lie on the ground as a thin sheet of their own; the
-ground and its material stay as they are.
+wet, so the frames can be shown in any order.
+
+What the water does then depends on the ground. On varnish or glaze a thin film is not stable: it draws
+together into pools and beads (dewetting, here by the Cahn-Hilliard equation, whose blobs grow out of small
+differences by themselves). Stone and concrete drink it: it creeps on through pores that are wide in one place
+and narrow in another (the porous medium equation), and what one sees is mostly the darkening that Jensen,
+Legakis and Dorsey describe in "Rendering of Wet Materials" (1999). The prints lie on the ground as a thin
+sheet of their own; the ground and its material stay as they are.
 """
 
 import bpy
@@ -18,6 +24,7 @@ from ..core.ops import REGISTRY, Operation, Param, Result
 from . import real_size, snow_field, stocking, thick, toon_nodes, toon_ops
 
 MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 1
+FLOORS = ("光滑", "吸水")
 FILM = "mrelay_print"  # how much water stands there now; 1 is a full print
 TAKES = 0.15  # seconds until the ground has most of what it can get
 LONG_AGO = -1e5  # frames
@@ -50,7 +57,7 @@ class Sole:
             self.when = np.empty((3, len(mesh.vertices)), dtype=np.float32)
             for k, name in enumerate(("damp_from", "damp_till", "damp_most")):
                 mesh.attributes[name].data.foreach_get("value", self.when[k])
-        self.wet, self.lost, self.size = wet, None, None
+        self.wet, self.lost, self.size, self.foot = wet, None, None, None
 
     def shape(self, deps):
         points, tris = snow_field._shape(self.obj, deps)
@@ -66,6 +73,22 @@ class Sole:
         elif len(self.lost) != len(points):
             raise ValueError(f"{self.obj.name} 的点数会变，算不了脚印")
         return points, tris
+
+    def feet(self, points, tris):
+        """Which foot each point is on: a number for each piece that hangs together."""
+        if self.foot is None:
+            mark = np.arange(len(points))
+            while True:
+                least = mark[tris].min(axis=1)
+                new = mark.copy()
+                for k in range(3):
+                    np.minimum.at(new, tris[:, k], least)
+                new = new[new]
+                if np.array_equal(new, mark):
+                    break
+                mark = new
+            self.foot = mark
+        return self.foot
 
     def water(self, frame):
         if self.when is None:
@@ -139,6 +162,110 @@ class Ground:
         return gone
 
 
+def _noise(dice, shape, wide):
+    """Smooth noise between -1 and 1 with features about so many cells wide, and finer ones on top."""
+    out, share, whole = np.zeros(shape), 1.0, 0.0
+    while wide >= 1.5:
+        few = tuple(int(np.ceil(n / wide)) + 3 for n in shape)
+        grid = dice.uniform(-1, 1, few)
+        for axis, n in enumerate(shape):
+            at = np.arange(n) / wide
+            k = at.astype(int)
+            t = at - k
+            t = (t * t * (3 - 2 * t)).reshape([-1 if a == axis else 1 for a in (0, 1)])
+            grid = np.take(grid, k, axis) * (1 - t) + np.take(grid, k + 1, axis) * t
+        out += share * grid
+        whole += share
+        share, wide = share * 0.55, wide / 2.1
+    return out / max(whole, 1e-9) * 1.6
+
+
+def gather(film, cell, blob=8.0, long=80.0):
+    """A film on smooth ground, cell in mm: draws together into pools and beads about blob mm apart.
+
+    No water is lost. A film that is thick enough stays whole, a thin one breaks up.
+    """
+    room = max(int(12 / cell), 4)
+    c = np.pad(film, room)
+    size = c.shape
+    ky = 2 * np.pi * np.fft.fftfreq(size[0], cell)[:, None]
+    kx = 2 * np.pi * np.fft.rfftfreq(size[1], cell)[None]
+    k2 = kx**2 + ky**2
+    edge = blob / 17.8  # so that this distance grows fastest
+    steps, stiff = 40, 0.5
+    dt = long / steps
+    under = 1 + dt * k2 * (stiff + edge**2 * k2)
+    for _ in range(steps):
+        pull = c * (c - 0.5) * (c - 1) - stiff * c
+        c = np.fft.irfft2((np.fft.rfft2(c) - dt * k2 * np.fft.rfft2(pull)) / under, size)
+    c = np.maximum(c[room:-room, room:-room], 0)
+    return c * film.sum() / max(c.sum(), 1e-9)
+
+
+def drink(film, cell, pores, long=9.0):
+    """A film on ground that drinks: creeps on, faster where the pores (0 to 1) are wide."""
+    c, steps = film.copy(), max(int(np.ceil(long / (0.2 * cell**2))), 1)
+    dt = long / steps / cell**2
+    for _ in range(steps):
+        for axis in (0, 1):
+            a, b = (np.take(c, range(k, c.shape[axis] - 1 + k), axis) for k in (0, 1))
+            p, q = (np.take(pores, range(k, c.shape[axis] - 1 + k), axis) for k in (0, 1))
+            flow = dt * np.minimum(p, q) * (a**2 - b**2) / 2
+            room = [(0, 1) if n == axis else (0, 0) for n in (0, 1)]
+            back = [(1, 0) if n == axis else (0, 0) for n in (0, 1)]
+            c += np.pad(flow, back) - np.pad(flow, room)
+    return c
+
+
+class Drops:
+    """What drips from a foot in the air, what splashes when it lands: (frame, x, y, radius in mm)."""
+
+    def __init__(self, dice, much, mm, fps):
+        self.dice, self.much, self.mm, self.fps = dice, much, mm, fps
+        self.rows, self.high = [], {}
+
+    def watch(self, key, points, has, soft, level, frame):
+        z = points[:, 2] - level
+        k = int(np.argmin(z))
+        low, was = z[k], self.high.get(key, 0.0)
+        wet = float(has[z < low + 4 * self.mm].mean())
+        self.high[key] = low
+        if low > soft:
+            many = self.dice.poisson(self.much * 7.0 * wet / self.fps)
+            fall = np.sqrt(2 * low / (9810 * self.mm)) * self.fps
+            for _ in range(many):
+                x, y = points[k, :2] + self.dice.normal(0, 14 * self.mm, 2)
+                self.rows.append((frame + fall, x, y, min(1.3 * np.exp(self.dice.normal(0.25, 0.45)), 5.0)))
+        elif was > soft:
+            near = points[z < low + soft]
+            for _ in range(self.dice.poisson(self.much * 9.0 * wet)):
+                out = self.dice.normal(0, 1, 2)
+                out *= self.mm * self.dice.uniform(4, 45) / max(np.linalg.norm(out), 1e-9)
+                x, y = near[self.dice.integers(len(near)), :2] + out
+                self.rows.append((frame + 1, x, y, min(0.7 * np.exp(self.dice.normal(0, 0.4)), 2.5)))
+
+    def stamp(self, film, first, last, free, low, cell):
+        """Puts them into the film; cell is in the units of the scene."""
+        ny, nx = film.shape
+        for frame, x, y, size in self.rows:
+            size = max(size * self.mm / cell, 0.8)
+            u, v = (x - low[0]) / cell, (y - low[1]) / cell
+            wide = int(np.ceil(1.4 * size)) + 1
+            a, b = int(u) - wide, int(v) - wide
+            if a < 0 or b < 0 or a + 2 * wide >= nx or b + 2 * wide >= ny or not free[int(v), int(u)]:
+                continue
+            here = np.s_[b : b + 2 * wide + 1, a : a + 2 * wide + 1]
+            yy, xx = np.mgrid[here]
+            turn = np.arctan2(yy - v, xx - u)
+            bow = self.dice.uniform(-0.12, 0.12, 2)
+            r = np.hypot(xx - u, yy - v) / size / (1 + bow[0] * np.sin(2 * turn) + bow[1] * np.cos(3 * turn))
+            new = np.sqrt(np.clip(1.25 - r**2, 0, 1)) * (r < 1.12)
+            fresh = (new > 0.01) & (film[here] < 0.02)
+            first[here] = np.where(fresh, frame, first[here])
+            last[here] = np.where(fresh, frame + 1, last[here])
+            film[here] = np.maximum(film[here], new)
+
+
 def group():
     """How much of each print is there at the frame of the scene."""
     tree, new = toon_nodes._group(GROUP, "GeometryNodeTree", VERSION)
@@ -164,7 +291,7 @@ def group():
     return tree
 
 
-def material(mm, dark):
+def material(mm, dark, floor):
     """Water over whatever lies below: lets it through darker, and shines."""
     mat = bpy.data.materials.new("湿脚印")
     mat.node_tree.nodes.clear()
@@ -172,17 +299,27 @@ def material(mm, dark):
     m = t.math
     much = t.node("ShaderNodeAttribute", attribute_name=FILM).outputs["Factor"]
     at = t.vec("SCALE", t.node("ShaderNodeTexCoord").outputs["Object"], 1 / mm)
-    rag = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.16, "Detail": 4.0}).outputs["Factor"]
-    # A thin film draws together in patches; a thick one closes.
-    there = m("MULTIPLY_ADD", m("SUBTRACT", rag, 0.5), 0.5, much)
-    there = m("MULTIPLY", t.step(there, 0.1, 0.24), t.step(much, 0.01, 0.06))
-    soaked = m("MULTIPLY", there, m("MULTIPLY_ADD", t.step(much, 0.0, 0.7), 0.6, 0.4))
+    smooth = floor == FLOORS[0]
+    if smooth:  # water has an edge there
+        there = t.step(much, 0.1, 0.2)
+        soaked = m("MULTIPLY", there, m("MULTIPLY_ADD", t.step(much, 0.1, 0.8), 0.45, 0.55))
+        damp = m("MULTIPLY", t.step(much, 0.01, 0.12), 0.22)  # between the beads the ground is not quite dry
+        soaked = m("MAXIMUM", soaked, damp)
+    else:  # every grain drinks for itself
+        grain = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.7, "Detail": 5.0}).outputs["Factor"]
+        soaked = m(
+            "MULTIPLY_ADD", m("SUBTRACT", grain, 0.5), m("MULTIPLY", t.step(much, 0.0, 0.2), 0.55), much
+        )
+        soaked = t.step(soaked, 0.03, 0.62)
+        there = m("MULTIPLY", t.step(m("MULTIPLY_ADD", grain, 0.5, much), 0.72, 1.1), 0.55)
     through = t.mix(soaked, (1, 1, 1, 1), (*(1 - dark * k for k in (0.92, 0.97, 1.0)), 1))
     wave = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.09, "Detail": 2.0}).outputs["Factor"]
-    high = m("MULTIPLY_ADD", there, 0.5, m("MULTIPLY", wave, 0.6))
-    bump = t.node("ShaderNodeBump", {"Height": high, "Distance": 0.25 * mm}).outputs[0]
+    high = m("MULTIPLY_ADD", m("SQRT", much), 1.0 if smooth else 0.3, m("MULTIPLY", wave, 0.35))
+    bump = t.node("ShaderNodeBump", {"Height": high, "Distance": 0.45 * mm}).outputs[0]
     film = m("MULTIPLY", t.node("ShaderNodeFresnel", {"IOR": 1.33, "Normal": bump}).outputs[0], there)
-    shine = t.node("ShaderNodeBsdfAnisotropic", {"Roughness": 0.09, "Normal": bump}).outputs[0]
+    shine = t.node(
+        "ShaderNodeBsdfAnisotropic", {"Roughness": 0.05 if smooth else 0.3, "Normal": bump}
+    ).outputs[0]
     clear = t.node("ShaderNodeBsdfTransparent", {0: through}).outputs[0]
     t.node(
         "ShaderNodeOutputMaterial",
@@ -213,6 +350,38 @@ def _soles(things, mm, wet):
     return out
 
 
+def _spill(ground, drops, dice, floor, uneven, mm):
+    """What becomes of the water: (how much, when it comes, when all of it is there), twice as fine."""
+    # A rim that the water creeps into gets wet with its nearest neighbour.
+    first, last = ground.first, np.where(ground.last > 1e8, -1e9, ground.last)
+    for _ in range(int(np.ceil(8 * mm / ground.cell))):
+        for axis in (0, 1):
+            for step in (-1, 1):
+                first = np.where(ground.film > 1e-5, first, np.minimum(first, np.roll(first, step, axis)))
+                last = np.where(ground.film > 1e-5, last, np.maximum(last, np.roll(last, step, axis)))
+    first, last, free = (np.repeat(np.repeat(a, 2, 0), 2, 1) for a in (first, last, ground.free))
+    cell = ground.cell / 2 / mm
+    film = snow_field._blur(np.repeat(np.repeat(ground.film, 2, 0), 2, 1), 1.2 / cell)
+    if uneven:
+        # Skin and boards are not flat: here more stays, there less.
+        rough = 0.6 * _noise(dice, film.shape, 22 / cell) + 0.6 * _noise(dice, film.shape, 5 / cell)
+        film = film * np.clip(1 + uneven * rough, 0.05, 2.0)
+        if floor == FLOORS[0]:
+            whole = film
+            film = np.minimum(film, 1.2)
+            # Pools here, small beads there: one size everywhere looks like a pattern.
+            big = np.clip(0.5 + 2.5 * _noise(dice, film.shape, 30 / cell), 0, 1)
+            film = gather(film, cell, 15.0, 70.0) * big + gather(film, cell, 5.0, 25.0) * (1 - big)
+            film = film if uneven >= 1 else whole + (film - whole) * uneven
+        else:
+            pores = np.clip(0.5 + 0.9 * uneven * _noise(dice, film.shape, 6 / cell), 0.02, 1.4)
+            film = drink(np.minimum(film, 1.2), cell, pores)
+    film = np.where(free, np.minimum(film, 1.0), 0.0)
+    film = np.where(first < 1e8, film, 0.0)
+    drops.stamp(film, first, last, free, ground.low, ground.cell / 2)
+    return film, first, last
+
+
 def _run(ctx, v):
     ctx.view_layer.update()
     things = toon_ops._targets(ctx, v["objects"], ("MESH",))
@@ -235,9 +404,12 @@ def _run(ctx, v):
         for o in bpy.data.objects
         if snow_field.MARK in o and "from0" in o.data.attributes
     ]
+    dice = np.random.default_rng(v["seed"])
+    drops = Drops(dice, 0.0 if still else v["drips"], mm, fps)
     with snow_field._only(ctx, things):
         low, high = snow_field._reach(ctx, things, level + soft + 2 * mm, still)
-        ground = Ground(low - 6 * cell, high + 6 * cell, cell, level)
+        around = 60 * mm if drops.much else 12 * mm
+        ground = Ground(low - around, high + around, cell, level)
         if ground.film.size > 3e6:
             raise ValueError(f"地面要 {ground.film.size / 1e4:.0f} 万格，太多：把 fine 调大")
         for points, tris in snowy:
@@ -246,24 +418,22 @@ def _run(ctx, v):
             if not still:
                 scene.frame_set(frame)
             deps = ctx.evaluated_depsgraph_get()
-            for sole in soles:
+            for n, sole in enumerate(soles):
                 points, tris = sole.shape(deps)
-                gone = ground.tread(points, tris, sole.water(frame), soft, share, frame)
+                has = sole.water(frame)
+                gone = ground.tread(points, tris, has, soft, share, frame)
                 sole.lost += gone / sole.size / HOLDS
-    film = snow_field._blur(ground.film, 1.2 * mm / cell)
-    wet = film > 0.01
-    if not wet.any():
+                if drops.much:
+                    for side in np.unique(sole.feet(points, tris)):
+                        its = sole.foot == side
+                        drops.watch((n, side), points[its], has[its], soft, level, frame)
+    if ground.film.max() < 0.01:
         raise ValueError("没有湿的地方踩到干地面：检查 ground，或者看看走上干地面的时候袜子湿了没有")
-    # A rim that the water crept into got wet with its nearest neighbour.
-    first, last = ground.first, np.where(ground.last > 1e8, -1e9, ground.last)
-    for _ in range(int(np.ceil(4 * mm / cell))):
-        for axis in (0, 1):
-            for step in (-1, 1):
-                first = np.minimum(first, np.roll(first, step, axis))
-                near = np.roll(last, step, axis)
-                last = np.where(ground.film > 1e-5, last, np.maximum(last, near))
+    film, first, last = _spill(ground, drops, dice, v["floor"], v["uneven"], mm)
+    cell /= 2
+    wet = film > 0.01
     y, x = np.nonzero(wet[:-1, :-1] | wet[1:, :-1] | wet[:-1, 1:] | wet[1:, 1:])
-    nx = ground.count[0]
+    nx = film.shape[1]
     faces = np.stack([y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x], axis=1)
     used, faces = np.unique(faces, return_inverse=True)
     rows, cols = np.divmod(used, nx)
@@ -284,7 +454,7 @@ def _run(ctx, v):
     for name, value in (("most", film[rows, cols]), ("from", begins), ("till", till)):
         data = mesh.attributes.new(name, "FLOAT", "POINT").data
         data.foreach_set("value", np.broadcast_to(value, len(used)).astype(np.float32))
-    mesh.materials.append(material(mm, v["dark"]))
+    mesh.materials.append(material(mm, v["dark"], v["floor"]))
     made = bpy.data.objects.new("湿脚印", mesh)
     made[MARK] = "\n".join(names)
     made.visible_shadow = False
@@ -295,7 +465,7 @@ def _run(ctx, v):
     item = next(k for k in thick_mod.node_group.interface.items_tree if k.name == "几帧干")
     getattr(thick_mod.properties.inputs, item.identifier).value = dries
     ctx.view_layer.update()
-    area = float(film.sum()) * v["fine"] ** 2 / 100
+    area = float((film > 0.1).sum()) * (v["fine"] / 2) ** 2 / 100
     said = f"湿脚印一共 {area:.0f} 平方厘米，最湿 {film.max():.2f}{real_size.note(ctx, things)}"
     return Result(True, said, {"object": made.name, "wettest": float(film.max())})
 
@@ -320,11 +490,27 @@ REGISTRY.add(
             Param("dry", "float", "一个湿透的脚印多少秒干掉；0 不会干", default=60.0, min=0.0, max=1e6),
             Param("dark", "float", "湿的地方变深几分：木头、水泥深，瓷砖浅", default=0.5, min=0.0, max=1.0),
             Param("soft", "float", "脚底踩下去压平多少，毫米", default=6.0, min=0.1, max=100.0),
-            Param("fine", "float", "一格多少毫米，越小越细越慢", default=2.0, min=0.2, max=100.0),
+            Param(
+                "floor",
+                "enum",
+                "什么地面：光滑的（木地板、瓷砖）水会收成一片片水洼和水珠；吸水的（石头、水泥）渗开，边是毛的",
+                default=FLOORS[0],
+                choices=FLOORS,
+            ),
+            Param("uneven", "float", "水有多不均匀，几分；0 是一整片平的", default=1.0, min=0.0, max=2.0),
+            Param("drips", "float", "抬脚滴水、落脚溅水，几分；0 没有", default=1.0, min=0.0, max=10.0),
+            Param(
+                "fine",
+                "float",
+                "一格多少毫米，越小越细越慢；水的细节再细一倍",
+                default=2.0,
+                min=0.2,
+                max=100.0,
+            ),
             Param(
                 "lift", "float", "水膜离地面多高，毫米；和地面闪在一起时调大", default=0.3, min=0.0, max=10.0
             ),
-            *thick._REST[-1:],
+            *thick._REST,
         ),
         run=_run,
     )

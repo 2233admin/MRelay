@@ -61,12 +61,13 @@ def _film(frame):
     return co.reshape(-1, 3), out
 
 
+EVEN = {"uneven": 0.0, "drips": 0.0}  # the shape alone, without what the water does afterwards
 STEPS = ((5, 0.0), (22, 0.2), (39, 0.4))
 
 
 def test_each_print_is_paler_than_the_one_before():
     _block(STEPS)
-    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0, **EVEN)
     co, film = _film(60)
     wet = [film[np.abs(co[:, 0] - x) < 0.02].mean() for _, x in STEPS]
     assert wet[0] > 0.6
@@ -75,7 +76,7 @@ def test_each_print_is_paler_than_the_one_before():
 
 def test_print_is_as_large_as_the_sole_and_not_there_before_the_step():
     _block(STEPS)
-    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0, **EVEN)
     co, film = _film(60)
     one = co[(np.abs(co[:, 0]) < 0.1) & (film > 0.2)]
     assert np.ptp(one[:, 0]) == pytest.approx(0.06, abs=0.006)
@@ -120,7 +121,7 @@ def test_dry_feet_leave_nothing_and_remove_cleans_up():
 def test_a_sole_of_two_triangles_prints_as_a_whole():
     bpy.ops.mesh.primitive_cube_add(size=0.06, location=(0, 0, 0.03))
     bpy.context.object.name = "脚"
-    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0, **EVEN)
     for frame in (1, 5000):  # nothing moves: it is there from the start and does not dry
         co, film = _film(frame)
         inside = (np.abs(co[:, :2]) < 0.025).all(axis=1)
@@ -215,3 +216,58 @@ def test_stocking_is_as_dark_in_eevee_as_in_cycles():
         bpy.data.objects.remove(obj)
     b = _light("BLENDER_EEVEE")
     assert b == pytest.approx(a, rel=0.2)  # was 1.6 times as bright
+
+
+def _even_film(much):
+    dice = np.random.default_rng(3)
+    film = np.zeros((120, 120))
+    film[20:100, 20:100] = much
+    return film * (1 + 0.1 * prints._noise(dice, film.shape, 5))
+
+
+def test_a_thin_film_on_smooth_ground_breaks_up_and_loses_nothing():
+    film = _even_film(0.45)
+    out = prints.gather(film, 1.0)
+    assert out.sum() == pytest.approx(film.sum(), rel=1e-6)
+    before, after = film[30:90, 30:90], out[30:90, 30:90]
+    assert after.std() > 4 * before.std()
+    assert after.min() < 0.1 and after.max() > 0.85  # the material shows water from 0.1 on
+
+
+def test_a_thick_film_stays_whole():
+    assert prints.gather(_even_film(1.0), 1.0)[30:90, 30:90].min() > 0.6
+
+
+def test_ground_that_drinks_draws_the_water_outwards():
+    film = _even_film(0.9)
+    out = prints.drink(film, 1.0, np.full(film.shape, 0.8))
+    assert out.sum() == pytest.approx(film.sum(), rel=1e-6)
+    assert (out > 0.05).sum() > (film > 0.05).sum()
+    assert out.min() >= 0 and out.max() <= film.max() + 1e-9
+
+
+@pytest.mark.parametrize("floor", prints.FLOORS)
+def test_water_is_uneven_and_the_same_every_time(floor):
+    _block(STEPS[:1])
+
+    def inside(**how):
+        _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0, drips=0.0, floor=floor, **how)
+        co, film = _film(60)
+        return film[np.abs(co[:, :2]).max(axis=1) < 0.02]
+
+    flat, rough, again = inside(uneven=0.0), inside(), inside()
+    assert flat.std() < 0.02 < 0.05 < rough.std()
+    assert np.array_equal(rough, again)
+
+
+def test_drops_fall_beside_the_prints():
+    _block(STEPS)
+
+    def beside(drips):
+        _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0, drips=drips)
+        co, film = _film(60)
+        away = np.min([np.abs(co[:, 0] - x) for _, x in STEPS], axis=0) > 0.04
+        return (film[away] > 0.3).sum()
+
+    assert beside(0.0) == 0
+    assert beside(6.0) > 10
