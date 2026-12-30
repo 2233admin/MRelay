@@ -716,6 +716,32 @@ def test_a_piece_on_top_must_not_be_pierced(run):
     assert "压住" in steps(run("character.hair_step", **same))
 
 
+def _shape_of(run, *steps):
+    """What shows after these proportion calls: the visible parts and the body's points."""
+    bpy.data.batch_remove([*bpy.data.objects, *bpy.data.meshes])  # or new meshes get .001 names
+    assert run("character.base", height=1.0).ok
+    for step in steps:
+        result = run("character.proportion", **step)
+        assert result.ok, result.message
+    shown = sorted(o.name for o in bpy.data.objects if not o.hide_render)
+    return shown, [c for v in bpy.data.objects["Doll.Body"].data.vertices for c in v.co]
+
+
+@pytest.mark.parametrize("last", [{"preset": "girl"}, {"preset": "anime_adult_woman"}])
+def test_a_preset_gives_the_same_figure_whatever_came_before(run, last):
+    shown, points = _shape_of(run, last)
+    again, after = _shape_of(run, {"preset": "anime_adult_woman"}, last)
+    assert again == shown
+    assert after == pytest.approx(points, abs=1e-5)
+
+
+def test_ratios_on_an_adult_keep_the_adult_head(run):
+    shown, _ = _shape_of(run, {"preset": "anime_adult_woman"})
+    again, _ = _shape_of(run, {"preset": "anime_adult_woman"}, {"ratios": '{"waist": 0.65}'})
+    assert again == shown and "Doll.New.Head" in again
+    assert run("character.measure", ratios='{"waist": 0.65}').message == "都在 4% 以内"
+
+
 def test_the_model_matches_a_sheet_drawn_from_itself(run, tmp_path):
     """Silhouettes of the base itself, front, side and back, must come out nearly the same."""
     import numpy as np
@@ -736,5 +762,9 @@ def test_the_model_matches_a_sheet_drawn_from_itself(run, tmp_path):
         sheet[raster.covered(flat - 0.5, 660, 1500)] = 0.2
     ops._picture(sheet, ops.prefs.project_root() / "self.png")
     assert run("character.reference", path="self.png", views="front,left,back", height=float(high - low)).ok
-    views = run("character.compare").outputs["views"]
+    doll = json.dumps([o.name for o in bpy.context.view_layer.objects if o.type == "MESH"])
+    bpy.ops.mesh.primitive_cube_add(
+        size=0.2, location=(0.0, 0.5, 0.1)
+    )  # something else standing on the floor
+    views = run("character.compare", names=doll).outputs["views"]
     assert {name: view["iou"] > 0.97 for name, view in views.items()} == dict.fromkeys(views, True), views
