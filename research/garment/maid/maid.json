@@ -2,7 +2,8 @@
  "source": "TreapGoGo/deepseek-whale-girl, dafeiyu-mature-character-sheet.png (MIT)",
  "mesh": 0.014,
  "seconds": 25,
- "tacks": [],
+ "tacks": [["Waistband back", [-0.07, 0.015], "Back middle"], ["Waistband back", [0.0, 0.015], "Back middle"],
+  ["Waistband back", [0.07, 0.015], "Back middle"]],
  "trims": [
   {
    "kind": "button",
@@ -790,8 +791,8 @@
    "piece": "Cup *",
    "from": "under bust",
    "to": "neckline",
-   "top": 0.06,
-   "bottom": 0.06
+   "top": 0.045,
+   "bottom": 0.045
   },
   {
    "do": "unfold",

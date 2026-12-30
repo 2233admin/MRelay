@@ -13,7 +13,7 @@ from . import dress, finish, motion
 
 HOW = {
     "substeps": 20,
-    "iterations": 10,
+    "iterations": 25,
     "settle": 0.5,  # seconds the body holds still first: this solver's cloth is not quite the other's
     "air": 1.0,
     "damp": 1e-3,

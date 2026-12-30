@@ -282,7 +282,7 @@ def _move(ctx, v):
     if body is None or body.type != "MESH":
         raise ValueError(f"没有网格 {v['body'] or '身体'}")
     folder.mkdir(parents=True, exist_ok=True)
-    for old in ("report.json", "moved.npz"):
+    for old in ("report.json", "moved.npz", "worker.log"):
         (folder / old).unlink(missing_ok=True)
     how = {"substeps": v["substeps"], "iterations": v["iterations"]}
     got = move.pack(ctx, plan, body, v["start"], v["end"], v["keep"], folder, how)
@@ -331,6 +331,12 @@ def _status(ctx, v):
     result = str(folder / made) if now == "done" and made else ""
     moved = told.get("rest") or {}
     said = told.get("error", "")
+    if now == "failed" and not said:
+        proc, log = _JOBS.get(folder), folder / "worker.log"
+        code = proc.poll() if proc else None
+        said = f"解算程序在 {told.get('step', '启动')} 这一步自己退了" + (f"，代码 {code}" if code else "")
+        if log.is_file():
+            told["trace"] = log.read_text(encoding="utf-8", errors="replace")[-1800:]
     if now == "done":
         said = "布停稳了" if moved.get("settled") else "时间用完布还没停，把版图的 seconds 加大再算"
         if made == "moved.npz":
@@ -593,7 +599,7 @@ REGISTRY.add(
             Param("end", "int", "到第几帧", required=True),
             Param("keep", "float", "垂下来的褶记住多少", default=0.8, min=0.0, max=1.0),
             Param("substeps", "int", "一帧分几步，0 是按身体的快慢自己定", default=0, min=0, max=80),
-            Param("iterations", "int", "每步迭代几次", default=10, min=2, max=60),
+            Param("iterations", "int", "每步迭代几次", default=25, min=2, max=60),
             Param("device", "enum", "用什么算", default="cuda:0", choices=("cuda:0", "cpu")),
         ),
         run=_move,

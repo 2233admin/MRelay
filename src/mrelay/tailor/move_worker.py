@@ -6,7 +6,9 @@ The solver is VBD of Newton (https://github.com/newton-physics/newton, Apache-2.
 Truncate contact. The body is cloth to it as well, driven point by point, so there is one kind of contact.
 """
 
+import faulthandler
 import json
+import os
 import sys
 import time
 import traceback
@@ -251,6 +253,9 @@ def main():
 
 
 tell()
+LOG = open(FOLDER / "worker.log", "w", encoding="utf-8")  # noqa: SIM115 - open until the process ends
+os.dup2(LOG.fileno(), 2)  # nobody reads the pipe, and a crash inside the driver is told nowhere else
+faulthandler.enable(LOG)
 try:
     main()
 except Exception as error:

@@ -424,3 +424,22 @@ def json_belt():
     import json
 
     return json.dumps({"pieces": {"A": {"shape": STRIP}}})
+
+
+def test_a_solver_that_died_says_where_and_why(tmp_path, monkeypatch):
+    import json
+
+    from mrelay.tailor import ops
+
+    class Dead:
+        def poll(self):
+            return 3221225477
+
+    monkeypatch.setattr(ops, "_folder", lambda name: tmp_path)
+    monkeypatch.setattr(ops.procenv, "stop", lambda proc: None)
+    monkeypatch.setitem(ops._JOBS, tmp_path, Dead())
+    (tmp_path / "report.json").write_text(json.dumps({"step": "open", "done": False, "error": ""}))
+    (tmp_path / "worker.log").write_text("Windows fatal exception: access violation")
+    told = op("tailor.status", name="sway")
+    assert not told.ok and "open" in told.message and "3221225477" in told.message
+    assert "access violation" in told.outputs["trace"]
