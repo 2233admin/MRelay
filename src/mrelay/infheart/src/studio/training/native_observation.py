@@ -17,7 +17,7 @@ import bmesh
 import bpy
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 from .capabilities import JsonValue
 from .journey_scene import ATTEMPT_PROP, OBJECT_ID_PROP, OWNER_PROP, SCENE_ID_PROP, JourneyScene, JourneySceneError

@@ -161,7 +161,7 @@ def _publish_photo(path: Path, region: Region) -> None:
     taken from; a picture that cannot be read only leaves the photo to its own capture."""
     try:
         # Delayed like the capture itself: OpenImageIO ships with Blender, not with the plain Python tests.
-        import OpenImageIO as oiio
+        from ......image_io import oiio
 
         image = oiio.ImageBuf(str(path))
         pixels = image.get_pixels(oiio.UINT8)

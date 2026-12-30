@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 import time
 
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 from .tagging import file_stamp
 from ..core.media_colors import color_names

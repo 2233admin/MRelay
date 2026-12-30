@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-import OpenImageIO as oiio
+from ....image_io import oiio
 
 PREVIEW_EDGE = 256
 _SIGNATURES = ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"RIFF", ".webp"), (b"BM", ".bmp"),

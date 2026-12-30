@@ -183,7 +183,7 @@ def _managed_avatar_valid(path: Path) -> bool:
 def _avatar_png_oiio(path: Path) -> bytes:
     """Blender ships OIIO; this path does not require installing Pillow."""
     import numpy as np
-    import OpenImageIO as oiio
+    from ....image_io import oiio
 
     source = oiio.ImageBuf(str(path))
     spec = source.spec()

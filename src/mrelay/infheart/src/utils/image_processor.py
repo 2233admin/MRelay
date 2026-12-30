@@ -12,7 +12,7 @@ import base64
 import os
 import shutil
 import tempfile
-import OpenImageIO as oiio
+from ...image_io import oiio
 import numpy as np
 
 from dataclasses import dataclass, field
