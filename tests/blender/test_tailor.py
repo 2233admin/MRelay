@@ -360,3 +360,67 @@ def test_the_finish_closes_the_last_millimetres_and_can_be_done_again():
 
 def p_run(piece):
     return [int(k) for k in piece.runs["bottom"]]
+
+
+def test_cloth_goes_to_the_moving_body_and_comes_back(tmp_path):
+    """What tailor.move writes and tailor.moved plays, with a solver between that only lifts the cloth."""
+    import json
+
+    from mrelay.tailor import dress, move, pattern
+
+    scene = bpy.context.scene
+    one = {"shape": {"kind": "strip", "long": 0.2, "high": 0.1}, "hold": ["bottom"]}
+    plan = pattern.Pattern({"mesh": 0.02, "pieces": {"Sway A": one, "Sway B": one}})
+    seam = []
+    for k, n in enumerate(plan.outline):
+        piece = dress.Piece(n, plan.outline[n], [], 0.02)
+        way = -1 if k else 1
+        piece.make(
+            bpy.context, np.c_[piece.uv[:, 0], np.zeros(len(piece.uv)), piece.uv[:, 1] * way], 0.0, bool(k)
+        )
+        run = [int(p) for p in piece.runs["bottom"]]
+        seam += [n, run]
+    scene[dress.SEAMS] = json.dumps([[*seam, "the seam"]])
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=12, y_subdivisions=12, size=0.4)
+    body = bpy.context.object
+    body.rotation_euler[0] = 1.5707963
+    body.location[1] = 0.02
+    for frame, x in ((1, 0.0), (9, 0.4)):
+        body.location[0] = x
+        body.keyframe_insert("location", frame=frame)
+    got = move.pack(bpy.context, plan, body, 1, 9, 0.8, tmp_path, {})
+    job = np.load(tmp_path / "job.npz")
+    assert got["points"] == sum(len(bpy.data.objects[n].data.vertices) for n in plan.outline) - len(seam[1])
+    assert len(job["pins"]) == 3 * len(seam[1]) and not len(job["ties"])
+    np.testing.assert_allclose(job["places"][-1], (0.4, 0, 0), atol=1e-6)
+    np.testing.assert_allclose(job["skin"][-1], job["skin"][0], atol=1e-6)  # seen from itself it is still
+
+    lifted = job["points"] + np.linspace(0, 0.05, 9)[:, None, None] * (0, -1, 0)
+    np.savez(tmp_path / "moved.npz", points=lifted.astype("f4"))
+    told = move.show(bpy.context, plan, tmp_path, 1)
+    assert told["frames"] == 9 and told["stretch"] < 1.01 and scene.frame_end == 9
+    before = dress.world(bpy.data.objects["Sway A"])
+    scene.frame_set(9)
+    shown = bpy.data.objects["Sway A"].evaluated_get(bpy.context.evaluated_depsgraph_get())
+    after = dress.points_of(shown.data, shown.matrix_world)
+    np.testing.assert_allclose(after - before, [(0.4, -0.05, 0)] * len(after), atol=1e-4)
+
+    bpy.data.objects["Sway B"].location[0] = 0.2
+    with pytest.raises(ValueError, match="停稳"):
+        scene[dress.SEAMS] = json.dumps([[*seam[:3], seam[3][::-1], "the seam"]])
+        move.pack(bpy.context, plan, body, 1, 9, 0.8, tmp_path, {})
+
+
+def test_moving_cloth_needs_a_python_that_was_registered(tmp_path):
+    with pytest.raises(Exception, match="完整路径"):
+        op("tailor.move", name="sway", pattern=json_belt(), python="python", end=9)
+    other = tmp_path / "python.exe"
+    other.write_bytes(b"")
+    with pytest.raises(Exception, match="登记"):
+        op("tailor.move", name="sway", pattern=json_belt(), python=str(other), end=9)
+
+
+def json_belt():
+    import json
+
+    return json.dumps({"pieces": {"A": {"shape": STRIP}}})
