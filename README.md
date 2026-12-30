@@ -34,6 +34,7 @@
 | 建模 | 分步建模，每步检查；布尔、阵列、散布、对齐 | `model.step` `model.gate` `geometry.*` |
 | 角色 | 素体、头、头发、衣服、绑定；对照原画检查 | `character.*` |
 | 程序化 | 带参数的配方，一次出一批 | `recipe.build` `recipe.variants` |
+| 衣服 | 看图写二维板片（JSON），出版图、缝合上身、用 ZOZO 解算器显卡解算、查穿插和没合拢的缝 | `tailor.sheet` `dress` `solve` `status` `check`，[做法](research/garment/README.md) |
 | 渲染 | 三渲二两套风格（带真实光照的、赛璐璐的）、描边、动画电影画面 | `lookdev.toon_apply` `toon_film` |
 | 贴图 | 无缝贴图、环境全景、浮雕网格 | `lookdev.make_texture` `make_environment` `relief_mesh` |
 | 镜头 | 相机、景深、切镜、出视频 | `shots.*` |
