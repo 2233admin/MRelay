@@ -16,7 +16,7 @@ import bpy
 import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import eye_tears, material_post, toon_nodes, toon_ops
+from . import behind, eye_tears, material_post, toon_nodes, toon_ops
 
 GROUP, TRACED, LAMP, VERSION = "MRelay 透光", "MRelay 透光 Cycles", "MRelay 透光的灯", 1
 CLEAR = "mrelay_lets_light"  # on faces: 1 where light comes through
@@ -224,19 +224,30 @@ def strip(mat):
     return True
 
 
+def _named(tree, names):
+    """Inputs with such a name, the likeliest first."""
+    found = [k for n in tree.nodes for k in n.inputs if names.fullmatch(k.name) and k.type != "SHADER"]
+    # What a picture feeds counts for more than a plain colour, and a whole look for more than one BSDF.
+    return sorted(found, key=lambda k: (k.is_linked, k.node.type == "GROUP"), reverse=True)
+
+
+def colors(tree):
+    """The inputs that take the paint: the likeliest, and its fellows on nodes of the same kind."""
+    found = _named(tree, COLOR)
+    return [k for k in found if k.node.type == found[0].node.type and k.name == found[0].name]
+
+
 def _paint(tree):
-    """[what the colour is fed, what the alpha is fed]; for the colour None if no input looks like one."""
+    """[what the colour is fed, what the alpha is fed]; None if no input looks like one."""
     given = []
     for names in (COLOR, ALPHA):
-        found = [k for n in tree.nodes for k in n.inputs if names.fullmatch(k.name) and k.type != "SHADER"]
-        # What a picture feeds counts for more than a plain colour, and a whole look for more than one BSDF.
-        found.sort(key=lambda k: (k.is_linked, k.node.type == "GROUP"), reverse=True)
-        if not found:
+        socket = next(iter(_named(tree, names)), None)
+        if socket is None:
             given.append(None)
-        elif found[0].is_linked:
-            given.append(found[0].links[0].from_socket)
+        elif socket.is_linked:
+            given.append(socket.links[0].from_socket)
         else:
-            value = found[0].default_value
+            value = socket.default_value
             given.append(tuple(value) if hasattr(value, "__len__") else value)
     return given
 
@@ -293,12 +304,7 @@ def _lamp(ctx, name):
 
 def _run(ctx, v):
     objects = toon_ops._targets(ctx, v["objects"], ("MESH",))
-    only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
-    mats = {m for o in objects for m in toon_ops._materials(o) if m and m.node_tree}
-    if missing := only - {m.name for m in mats}:
-        there = "、".join(sorted(m.name for m in mats)) or "无"
-        raise ValueError(f"这些物体上没有材质 {'、'.join(sorted(missing))}；现有：{there}")
-    mats = sorted((m for m in mats if not only or m.name in only), key=lambda m: m.name)
+    mats = behind.chosen(objects, v["materials"], toon_ops._materials)
     if v["remove"]:
         done = 0
         for mat in mats:

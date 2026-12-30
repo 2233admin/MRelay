@@ -6,12 +6,10 @@ slantwise it is looked at says which colours are left. That is the textbook sum 
 out for red, green and blue, each with the width of its band, so that thick films fade to white by themselves.
 """
 
-import json
-
 import bpy
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import eye_tears, material_post, toon_nodes, toon_ops
+from . import behind, eye_tears, material_post, toon_nodes, toon_ops
 
 GROUP, VERSION = "MRelay 薄膜干涉", 1
 MARK = material_post.FILM
@@ -143,44 +141,6 @@ def film_group():
     return group
 
 
-def strip(mat):
-    """The material as it was; whether there was a film on it."""
-    tree = mat.node_tree
-    nodes = [n for n in tree.nodes if n.get(MARK)] if tree else []
-    for node in nodes:
-        source = next((k.from_socket for k in node.inputs["Shader"].links), None)
-        for link in list(node.outputs[0].links):
-            target = link.to_socket
-            tree.links.remove(link)
-            if source:
-                tree.links.new(source, target)
-        tree.nodes.remove(node)
-    if MARK in mat:
-        del mat[MARK]
-    return bool(nodes)
-
-
-def lay(mat, how):
-    with material_post.lifted(mat):
-        strip(mat)
-        tree = mat.node_tree
-        ends = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.inputs["Surface"].is_linked]
-        if not ends:
-            raise ValueError(f"材质 {mat.name} 的输出上没有接东西")
-        t = toon_nodes._Tree(tree)
-        made = {}
-        for end in ends:
-            source = end.inputs["Surface"].links[0].from_socket
-            key = source.node.name, source.name
-            if key not in made:
-                node = t.node("ShaderNodeGroup", {"Shader": source} | how, node_tree=film_group())
-                node.label, node[MARK] = "薄膜干涉", True
-                node.location = end.location.x - 200, end.location.y + 60
-                made[key] = node
-            tree.links.new(made[key].outputs[0], end.inputs["Surface"])
-        mat[MARK] = json.dumps({k: v for k, v in how.items() if k != "染色"}, ensure_ascii=False)
-
-
 def bubble():
     """A material that is nothing but the film: for bubbles."""
     mat = bpy.data.materials.new("泡泡")
@@ -193,20 +153,15 @@ def bubble():
 
 def _run(ctx, v):
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
-    only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
-    mats = {m for o in objects for m in toon_ops._materials(o) if m and m.node_tree}
-    if missing := only - {m.name for m in mats}:
-        there = "、".join(sorted(m.name for m in mats)) or "无"
-        raise ValueError(f"这些物体上没有材质 {'、'.join(sorted(missing))}；现有：{there}")
-    mats = sorted((m for m in mats if not only or m.name in only), key=lambda m: m.name)
+    mats = behind.chosen(objects, v["materials"], toon_ops._materials)
     if v["remove"]:
         done = 0
         for mat in mats:
             with material_post.lifted(mat):
-                done += strip(mat)
+                done += behind.strip(mat, MARK)
         return Result(True, f"{done} 个材质去掉了薄膜", {"removed": done})
     bare = [o for o in objects if not any(toon_ops._materials(o))]
-    if bare and not only:
+    if bare and not v["materials"].strip():
         mats.append(bubble())
         for obj in bare:
             obj.data.materials.clear()
@@ -220,7 +175,7 @@ def _run(ctx, v):
     how["多亮"] *= v["amount"]
     how["染色"] = eye_tears._linear(v["color"])
     for mat in mats:
-        lay(mat, how)
+        behind.lay(mat, MARK, film_group(), "薄膜干涉", how)
     return Result(True, f"{len(mats)} 个材质有了薄膜", {"materials": [m.name for m in mats]})
 
 

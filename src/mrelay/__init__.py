@@ -45,6 +45,7 @@ from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operatio
 from .lookdev import photo_ops as _photo_ops  # noqa: F401  registers operations
 from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
+from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import thin_film as _thin_film  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
