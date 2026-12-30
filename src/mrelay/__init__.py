@@ -53,6 +53,7 @@ from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import skin as _skin  # noqa: F401  registers operations
 from .lookdev import slab as _slab  # noqa: F401  registers operations
 from .lookdev import snow as _snow  # noqa: F401  registers operations
+from .lookdev import snow_field as _snow_field  # noqa: F401  registers operations
 from .lookdev import stocking as _stocking  # noqa: F401  registers operations
 from .lookdev import strands as _strands  # noqa: F401  registers operations
 from .lookdev import thick as _thick  # noqa: F401  registers operations

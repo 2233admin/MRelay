@@ -15,9 +15,9 @@ import numpy as np
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, slab, tear, thick, toon_nodes, toon_ops, weave
+from . import joint, real_size, slab, tear, thick, toon_nodes, toon_ops, weave
 
-GROUP, VERSION, MARK = "MRelay 袜子", 4, "mrelay_stocking"
+GROUP, VERSION, MARK = "MRelay 袜子", 5, "mrelay_stocking"
 GRIP = 0.045  # what the fingers hold, as a share of how far the cloth comes along
 
 
@@ -82,7 +82,15 @@ def group():
     socket(tree, "Geometry", "NodeSocketGeometry")
     socket(tree, "底下", "NodeSocketObject")
     socket(tree, "手", "NodeSocketObject")
-    for name, value in (("拉起", 0.0), ("毫米", 0.001), ("褶", 1.0), ("滑", 0.5), ("能拉多远", 0.0)):
+    for name, value in (
+        ("拉起", 0.0),
+        ("毫米", 0.001),
+        ("褶", 1.0),
+        ("滑", 0.5),
+        ("能拉多远", 0.0),
+        ("关节薄", 1.0),
+        ("关节褶", 1.0),
+    ):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
     for name in ("裂", "松手"):
         socket(tree, name, "NodeSocketFloat", default=0.0, low=0.0, high=100.0)
@@ -98,6 +106,9 @@ def group():
     out = vec("NORMALIZE", out)
     lies = vec("ADD", where, vec("SCALE", out, own("lift")))
     body = t.node("GeometryNodeSetPosition", {"Geometry": i["Geometry"], "Position": lies}).outputs[0]
+
+    body = joint.strain(t, body, i["关节薄"], i["关节褶"])
+    lies = t.node("GeometryNodeInputPosition").outputs[0]
 
     def keep(body, name, value, kind="FLOAT_VECTOR", only=None):
         given = {"Geometry": body, "Name": name}
@@ -168,6 +179,7 @@ def group():
     round_ = {0: m("COSINE", own("turn")), 1: m("SINE", own("turn")), 2: m("MULTIPLY", rise, much_)}
     body = keep(body, weave.RIBS, t.node("ShaderNodeCombineXYZ", round_).outputs[0])
     body = keep(body, tear.RIP, torn, "FLOAT")
+    body = joint.rise(t, body, i["毫米"])
     for name in ("bed", "up", "home", "loose"):
         body = t.node("GeometryNodeRemoveAttribute", {"Geometry": body, "Name": name}).outputs[0]
     body = t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]
@@ -305,6 +317,10 @@ def _run(ctx, v):
     for obj in objects:
         thick._clear(obj, MARK)
         ground = thick._Ground(ctx, obj)
+        corners = np.array(ground.points)[np.array(ground.tris)]
+        corners -= corners.reshape(-1, 3).mean(axis=0)
+        if np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() < 0:
+            raise ValueError(f"{obj.name} 的面朝里，丝袜会穿到腿里面：编辑模式全选，按 Shift+N 翻过来再穿")
         low = min(p.z for p in ground.points)
         near = on.matrix_world.translation if on else None
         cell = v["fine"] * mm
@@ -342,6 +358,8 @@ def _run(ctx, v):
         sock = bpy.data.objects.new(mesh.name, mesh)
         ctx.scene.collection.objects.link(sock)
         given = {"底下": obj, "手": hand, "拉起": v["amount"] if hand else 0.0, "毫米": mm, "褶": v["folds"]}
+        joint.mark(mesh, points, mm)
+        given |= {"关节薄": v["thin"], "关节褶": v["crease"]}
         given |= {"捏住": held, "滑": v["slip"], "能拉多远": 0.0 if keys else v["rip"] * mm}
         thick.finish(ctx, obj, sock, group(), given, [], MARK)
         for name in ("裂", "松手"):
@@ -383,6 +401,8 @@ REGISTRY.add(
                 min=0.0,
                 max=10000.0,
             ),
+            Param("thin", "float", "关节弯起来，外侧绷薄几分；0 不变薄", default=1.0, min=0.0, max=4.0),
+            Param("crease", "float", "关节弯起来，内侧挤出褶子几分；0 不起褶", default=1.0, min=0.0, max=3.0),
             Param("folds", "float", "起褶，几分", default=1.0, min=0.0, max=5.0),
             Param("pull", "float", "拉开变透、挤紧变厚，几分", default=1.0, min=0.0, max=3.0),
             Param("thread", "float", "一针多宽，毫米；0 按丝袜自己的", default=0.0, min=0.0, max=1000.0),

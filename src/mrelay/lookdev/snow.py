@@ -14,8 +14,11 @@ KINDS = {"薄雪": 5.0, "积雪": 16.0, "厚雪": 40.0}  # mm, where it lies dee
 UP = Vector((0, 0, 1))
 
 
-def material(mm, drawn):
-    """White with blue in its depth, a rough top, and here and there a crystal that catches the light."""
+def material(mm, drawn, packed=""):
+    """White with blue in its depth, a rough top, and here and there a crystal that catches the light.
+
+    packed names an attribute: where snow is pressed together it is smoother, bluer and has fewer crystals.
+    """
     mat = bpy.data.materials.new("雪")
     tree = mat.node_tree
     tree.nodes.clear()
@@ -37,6 +40,33 @@ def material(mm, drawn):
     facet = t.vec("NORMALIZE", t.vec("SUBTRACT", cells["Color"], (0.5, 0.5, 0.5)))
     glint = t.node("ShaderNodeBsdfAnisotropic", {"Roughness": 0.12, "Normal": facet}).outputs[0]
     look = t.node("ShaderNodeMixShader", {0: m("MULTIPLY", dot, 0.5), 1: body, 2: glint}).outputs[0]
+    if packed:
+        hard = t.node("ShaderNodeAttribute", attribute_name=packed).outputs["Factor"]
+        principled = body.node
+        t.put(principled.inputs["Base Color"], t.mix(hard, (0.9, 0.94, 0.98, 1), (0.74, 0.84, 0.95, 1)))
+        t.put(principled.inputs["Roughness"], m("MULTIPLY_ADD", hard, -0.2, 0.65))
+        mixed = next(n for n in tree.nodes if n.type == "MIX_SHADER")
+        t.put(mixed.inputs[0], m("MULTIPLY", dot, m("MULTIPLY_ADD", hard, -0.35, 0.5)))
+    t.node("ShaderNodeOutputMaterial", {0: look})
+    return mat
+
+
+def loose(mm):
+    """For lumps and flakes smaller than light goes into snow: as white, and lit through from behind."""
+    mat = bpy.data.materials.new("碎雪")
+    tree = mat.node_tree
+    tree.nodes.clear()
+    t = toon_nodes._Tree(tree)
+    white = (0.93, 0.96, 1.0, 1)
+    at = t.vec("SCALE", t.node("ShaderNodeNewGeometry").outputs["Position"], 1 / mm)
+    grain = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 1.7, "Detail": 4.0}).outputs["Factor"]
+    bump = t.node("ShaderNodeBump", {"Height": grain, "Distance": 1.1 * mm}).outputs[0]
+    front = t.node("ShaderNodeBsdfDiffuse", {"Color": white, "Normal": bump}).outputs[0]
+    back = t.node("ShaderNodeBsdfTranslucent", {"Color": white}).outputs[0]
+    body = t.node("ShaderNodeMixShader", {0: 0.45, 1: front, 2: back}).outputs[0]
+    shine = t.node("ShaderNodeBsdfAnisotropic", {"Roughness": 0.3, "Normal": bump}).outputs[0]
+    facing = t.node("ShaderNodeFresnel", {"IOR": 1.31}).outputs[0]
+    look = t.node("ShaderNodeMixShader", {0: t.math("MULTIPLY", facing, 0.35), 1: body, 2: shine}).outputs[0]
     t.node("ShaderNodeOutputMaterial", {0: look})
     return mat
 

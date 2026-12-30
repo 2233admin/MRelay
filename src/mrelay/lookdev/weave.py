@@ -14,9 +14,9 @@ import math
 
 import numpy as np
 
-from . import toon_nodes
+from . import joint, toon_nodes
 
-RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 4
+RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 5
 PULL, WORN, PULLED = "MRelay 布拉多开", "MRelay 穿旧", "mrelay_wide"
 RIBS = "mrelay_ribs"  # round the hand that pulls (cosine, sine), and how far the cloth is lifted there
 BULGE, TOE, FIT = (
@@ -414,6 +414,8 @@ def pull_group():
     soft = t.node("GeometryNodeBlurAttribute", {"Value": soft, "Iterations": 4}).outputs[0]
     fit = t.node("GeometryNodeInputNamedAttribute", {0: FIT}, data_type="FLOAT").outputs[0]
     soft = m("DIVIDE", soft, m("ADD", fit, m("LESS_THAN", fit, 1e-6)))
+    fix = t.node("GeometryNodeInputNamedAttribute", {0: joint.FIX}, data_type="FLOAT").outputs[0]
+    soft = m("MULTIPLY", soft, m("ADD", fix, m("LESS_THAN", fix, 1e-6)))
     given = {"Geometry": kept, "Name": PULLED, "Value": soft}
     kept = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
     # Over a knee, a heel or a toe it is drawn thin: how far the skin stands out of what lies round it.
@@ -488,6 +490,12 @@ def worn_group():
     fold = t.node("ShaderNodeTexNoise", {"Vector": line, "Scale": 1.0, "Detail": 2.0, "Distortion": 0.6})
     fold = m("ABSOLUTE", m("MULTIPLY_ADD", fold.outputs["Factor"], 2.0, -1.0))
     fold = m("MULTIPLY", m("SUBTRACT", 1.0, m("SQRT", fold)), m("MULTIPLY", tight, i["起褶"]))
+    # A stocking knows where its joints are: there the folds lie as its shape has them.
+    bent, knows = joint.shaded(t, i["毫米"])
+    fold = m("MULTIPLY", fold, m("SUBTRACT", 1.0, knows))
+    # On a ridge one looks through the cloth aslant and twice.
+    twice = m("DIVIDE", bent, m("MAXIMUM", i["毫米"], 1e-9))
+    thick = m("MULTIPLY", thick, m("MULTIPLY_ADD", m("MINIMUM", twice, 2.0), 0.55, 1.0))
     # Pills: small balls of broken fibre, thick in some places and none in others.
     cells = t.node("ShaderNodeTexVoronoi", {"Vector": at, "Scale": 0.3}).outputs
     luck = t.node("ShaderNodeSeparateColor", {0: cells["Color"]}).outputs
@@ -498,7 +506,9 @@ def worn_group():
     ball = m("SQRT", m("MAXIMUM", ball, 0.0))
     fuzz = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 6.0, "Detail": 4.0}).outputs["Factor"]
     high = m("ADD", m("MULTIPLY", fold, 2.2), m("MULTIPLY", ball, m("MULTIPLY_ADD", fuzz, 0.7, 0.35)))
-    bump = t.node("ShaderNodeBump", {"Height": m("MULTIPLY", high, i["毫米"]), "Distance": 1.0}).outputs[0]
+    bump = t.node(
+        "ShaderNodeBump", {"Height": m("MULTIPLY_ADD", high, i["毫米"], bent), "Distance": 1.0}
+    ).outputs[0]
     t.node("NodeGroupOutput", {0: thick, 1: t.step(ball, 0.12, 0.3), 2: bump})
     return tree
 
