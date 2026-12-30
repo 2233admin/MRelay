@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -221,6 +222,17 @@ def _picture(tmp_path):
     image.filepath_raw, image.file_format = str(tmp_path / "still.png"), "PNG"
     image.save()
     return image.filepath_raw
+
+
+def test_the_picture_that_was_checked_is_the_one_loaded(enabled, monkeypatch, tmp_path):
+    # Blender would look for this one beside the .blend, and outside the project.
+    root = Path("//127.0.0.1/project")
+    monkeypatch.setattr(match_ops.prefs, "project_root", lambda: root)
+    assert match_ops._picture_file("//127.0.0.1/project/ref.png") == (root / "ref.png").resolve()
+    monkeypatch.setattr(match_ops.prefs, "project_root", lambda: tmp_path / "project")
+    bpy.ops.wm.save_as_mainfile(filepath=str(tmp_path / "shot.blend"))
+    assert match_ops._picture_file("ref.png") == (tmp_path / "project" / "ref.png").resolve()
+    assert match_ops._picture_file("//ref.png") == tmp_path / "ref.png"  # picked by a person
 
 
 def test_match_camera_sets_the_shot_up(enabled, tmp_path):

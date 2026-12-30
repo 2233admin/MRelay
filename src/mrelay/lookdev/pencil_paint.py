@@ -181,6 +181,9 @@ def _node(tree):
     return next((n for n in tree.nodes if n.type == "GROUP" and n.get(NAME)), None) if tree else None
 
 
+WAS = NAME + "_was"  # on the paper: whether the scene was composited before
+
+
 def _untouched(scene, tree, paper):
     """The compositing `lay` made: the picture goes through the paper to the output, and that is all."""
     others = {n.type: n for n in tree.nodes if n != paper}
@@ -202,6 +205,8 @@ def remove(scene):
     if node is None:
         return False
     inner = node.node_tree
+    if WAS in node:
+        scene.render.use_compositing = bool(node[WAS])
     if _untouched(scene, tree, node):  # there was no compositing before
         scene.compositing_node_group = None
         if not tree.users:
@@ -241,6 +246,7 @@ def lay(scene, v):
     source = out.inputs[0].links[0].from_socket
     node = tree.nodes.new("CompositorNodeGroup")
     node.node_tree = group(v, render.resolution_y * render.resolution_percentage / 100)
-    node[NAME] = True
+    node[NAME], node[WAS] = True, render.use_compositing
+    render.use_compositing = True
     tree.links.new(source, node.inputs[0])
     tree.links.new(node.outputs[0], out.inputs[0])

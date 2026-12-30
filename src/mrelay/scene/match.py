@@ -114,6 +114,8 @@ def solve(size, lines, measure, axis, length, origin=(0.0, 0.0, 0.0)):
     the front from the back.
     """
     lines = {k: [tuple(map(float, e)) for e in v] for k, v in lines.items() if len(v)}
+    if any(math.dist(e[:2], e[2:]) < 1.0 for v in (*lines.values(), [measure]) for e in v):
+        raise ValueError("有一条边的两头几乎重合，看不出方向")
     if sum(len(v) >= 2 for v in lines.values()) < 2:
         raise ValueError("至少要两个方向，每个方向两条以上的边")
     if length <= 0:

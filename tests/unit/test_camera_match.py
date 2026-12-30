@@ -82,3 +82,11 @@ def test_a_measured_edge_that_is_off_shows_in_the_misses():
     x1, y1, x2, y2 = _edge(true, (0, 0, 0), (0, 0, 2))
     _, left = match.solve(SIZE, _box(true), (x1, y1, x2 + 20, y2), "z", 2.0)
     assert abs(left[:-1]).max() < 1e-3 and 5 < left[-1] < 25
+
+
+def test_an_edge_without_a_length_points_nowhere():
+    dot = [(800, 450, 800, 450)] * 2
+    with pytest.raises(ValueError, match="重合"):
+        match.solve(SIZE, {"x": dot, "y": dot}, (800, 600, 800, 400), "z", 2.0)
+    with pytest.raises(ValueError, match="重合"):
+        match.solve(SIZE, _box(_view()), (5, 5, 5, 5), "z", 2.0)
