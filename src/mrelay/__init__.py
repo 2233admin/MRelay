@@ -52,6 +52,8 @@ from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operat
 from .lookdev import real_size as _real_size  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
+from .lookdev import shelf as _shelf
+from .lookdev import shelf_ops as _shelf_ops  # noqa: F401  registers operations
 from .lookdev import skin as _skin  # noqa: F401  registers operations
 from .lookdev import slab as _slab  # noqa: F401  registers operations
 from .lookdev import snow as _snow  # noqa: F401  registers operations
@@ -114,6 +116,7 @@ def register():
     _groom_props.register()
     operators.register()
     _drop.register()
+    _shelf.register()
     _library_ops.register_timers()
     ui.register()
     rust_host.register()
@@ -126,6 +129,7 @@ def unregister():
     rust_host.unregister()
     ui.unregister()
     _library_ops.unregister_timers()
+    _shelf.unregister()
     _drop.unregister()
     operators.unregister()
     _groom_props.unregister()

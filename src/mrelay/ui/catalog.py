@@ -238,6 +238,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_color", "设色彩管理", "COLOR"),
         _e("lookdev.toon_tool", "形状、纹理、曲率", "TEXTURE"),
         _e("lookdev.shader_nodes", "着色器代码转节点", "NODETREE"),
+        _e("lookdev.toon_store", "存进资产库", "ASSET_MANAGER"),
+        _e("lookdev.toon_take", "从资产库取用", "APPEND_BLEND"),
         _e("lookdev.toon_export", "导出 MaterialX", "EXPORT"),
         _e("lookdev.toon_import", "从 MaterialX 还原", "IMPORT"),
         _e("lookdev.toon_remove", "还原原材质", "LOOP_BACK"),

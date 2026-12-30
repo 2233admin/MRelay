@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -24,6 +25,7 @@ OUTLINE = toon_nodes.OUTLINE
 # Kept on ids so the original look comes back.
 SOURCE, PART, NODE = "mrelay_npr_source", "mrelay_npr_part", "MRelay NPR"
 SAVED = "mrelay_npr_saved"
+TAKEN_SUN = "mrelay_npr_taken_sun"  # the key light before a stored set of lights moved it; empty: none
 OWN = "mrelay_npr_own"
 COMPOSITED = "mrelay_npr_composited"  # was the compositor on before toon_post
 STYLE = "mrelay_npr_style"
@@ -914,26 +916,34 @@ def _toon_slot(obj, index, part, style, made, head, height, all_):
     _preset(mat, part, style)
     _hide_backs(mat, obj, index)
     core = npr_node(mat)
-    core.inputs["Rim Reach"].default_value = height * 0.003
-    core.inputs["Contact Distance"].default_value = height * 0.03
-    if part == "face":
-        npr_node(mat).inputs["Head Center"].default_value = _slot_center(obj, index)
-    elif part == "hair":
+    if part == "hair":
         _bare_color(mat)
-        npr_node(mat).inputs["Head Center"].default_value = _hair_center(obj, head)
-        if not core.inputs["Strand UV"].is_linked:
-            core.inputs["Strand UV"].default_value = _strand_uv(obj, index)
     elif part == "eye":
         for name, value in toon.eye_layer(source).items():
             core.inputs[name].default_value = value
+    _fit(mat, obj, index, head, height)
+    _show(obj, index, mat)
+    return unread
+
+
+def _fit(mat, obj, index, head, height):
+    """Sets what depends on the shape the material is on: its size, and where the head or the eye sits."""
+    core, part = npr_node(mat), mat[PART]
+    core.inputs["Rim Reach"].default_value = height * 0.003
+    core.inputs["Contact Distance"].default_value = height * 0.03
+    if part == "face":
+        core.inputs["Head Center"].default_value = _slot_center(obj, index)
+    elif part == "hair":
+        core.inputs["Head Center"].default_value = _hair_center(obj, head)
+        if not core.inputs["Strand UV"].is_linked:
+            core.inputs["Strand UV"].default_value = _strand_uv(obj, index)
+    elif part == "eye":
         if core.inputs["Alpha"].is_linked and not core.inputs["Clear"].default_value:
             # A shadow of the lashes painted half clear: dithered, it would leave grain on the white.
             mat.surface_render_method = "BLENDED"
         low, high = _slot_box(obj, index)
         core.inputs["Head Center"].default_value = (low + high) / 2
         core.inputs["Eye Height"].default_value = max(high.z - low.z, 0.0001)
-    _show(obj, index, mat)
-    return unread
 
 
 def _keep_rest(obj):
@@ -1549,6 +1559,15 @@ def _studio(ctx, objects, style):
 _SKIES = ("TEX_ENVIRONMENT", "TEX_SKY", "TEX_IMAGE", "TEX_COORD", "NEW_GEOMETRY")
 
 
+def _keep_sky(scene, sky):
+    """The key light brings a plain backdrop: a sky or HDRI stays, the shade takes its colours from it."""
+    painted = sky and not _own_world(sky) and any(n.type in _SKIES for n in sky.node_tree.nodes)
+    if painted and scene.world != sky:
+        plain, scene.world = scene.world, sky
+        if not plain.users:
+            bpy.data.worlds.remove(plain)
+
+
 def _character(ctx, v):
     """From an imported character to a toon one, in the order that works, and what is left to do by hand."""
     names = v["objects"]
@@ -1560,15 +1579,10 @@ def _character(ctx, v):
         raise ValueError("场景里没有可处理的模型")
     names = ",".join(o.name for o in objects)
     sky, lit = ctx.scene.world, SUN in ctx.scene.objects
-    painted = sky and not _own_world(sky) and any(n.type in _SKIES for n in sky.node_tree.nodes)
     applied = _apply(
         ctx, _with_defaults("lookdev.toon_apply", objects=names, style=v["style"], outline=v["outline"])
     )
-    if painted and ctx.scene.world != sky:
-        # The key light brought a plain backdrop: a sky or HDRI stays, the shade takes its colours from it.
-        plain, ctx.scene.world = ctx.scene.world, sky
-        if not plain.users:
-            bpy.data.worlds.remove(plain)
+    _keep_sky(ctx.scene, sky)
     done, todo = [applied.message], []
     parts = applied.outputs["parts"]
     if applied.outputs["guessed"]:
@@ -2569,6 +2583,63 @@ def _import(ctx, v):
     return Result(True, message, {"objects": [o.name for o in todo], "missing": missing})
 
 
+def _layers(top, trail=()):
+    """(the collections down to it, layer collection) for all below one."""
+    for child in top.children if top else ():  # a scene never shown has none yet
+        yield (*trail, child.collection), child
+        yield from _layers(child, (*trail, child.collection))
+
+
+def _leave_scene(scene, obj):
+    """Takes an object out of one scene. A collection another scene shows too is swapped for a copy here."""
+    elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
+    switches = ("exclude", "hide_viewport", "holdout", "indirect_only")
+    was = {
+        layer.name: {way: [getattr(c, k) for k in switches] for way, c in _layers(layer.layer_collection)}
+        for layer in scene.view_layers
+    }
+    origin = {}
+
+    def leave(group):
+        if obj.name in group.objects:
+            group.objects.unlink(obj)
+        for child in list(group.children):
+            if obj.name not in child.all_objects:
+                continue
+            if child in elsewhere:
+                own = child.copy()  # holds the same objects and collections
+                origin[own] = child
+                group.children.unlink(child)
+                group.children.link(own)
+                child = own
+            leave(child)
+
+    leave(scene.collection)
+    if origin:  # a new collection comes with everything switched on
+        for layer in scene.view_layers:
+            for way, c in list(_layers(layer.layer_collection)):
+                values = was[layer.name].get(tuple(origin.get(g, g) for g in way))
+                for key, value in zip(switches, values or (), strict=False):
+                    setattr(c, key, value)
+
+
+def _hide_sun(scene):
+    """Takes the key light out of a scene, not out of the file: other scenes' toon materials may follow it."""
+    sun = scene.objects.get(SUN)
+    if sun:
+        _leave_scene(scene, sun)
+
+
+def _drop_lamp(scene, lamp):
+    """Takes a lamp out of a scene, and out of the file once no collection holds it."""
+    _leave_scene(scene, lamp)
+    if not lamp.users_collection:
+        data = lamp.data
+        bpy.data.objects.remove(lamp)
+        if not data.users:
+            bpy.data.lights.remove(data)
+
+
 def _remove(ctx, v):
     scene = ctx.scene
     everything = not v["objects"].strip()
@@ -2607,22 +2678,48 @@ def _remove(ctx, v):
             scene.view_settings.look = saved["look"]
             scene.view_settings.exposure = saved.get("exposure", scene.view_settings.exposure)
             scene.eevee.use_raytracing = saved.get("mirrors", scene.eevee.use_raytracing)
-        for key in (SAVED, VIEW, "mrelay_npr_world"):
+        for key in (SAVED, VIEW, TAKEN_SUN, "mrelay_npr_world"):
             if key in scene:
                 del scene[key]
         for rim in [o for o in scene.objects if o.type == "LIGHT" and (o.get(RIM) or o.name == RIM)]:
-            lamp = rim.data
-            bpy.data.objects.remove(rim)
-            if not lamp.users:
-                bpy.data.lights.remove(lamp)
-        sun = scene.objects.get(SUN)
-        if sun is not None:
-            # Hidden, not deleted: other scenes' toon materials may still follow it.
-            elsewhere = {c for s in bpy.data.scenes if s != scene for c in s.collection.children_recursive}
-            for group in (scene.collection, *scene.collection.children_recursive):
-                if sun.name in group.objects and group not in elsewhere:
-                    group.objects.unlink(sun)
+            _drop_lamp(scene, rim)
+        _hide_sun(scene)
     return Result(True, f"已还原 {count} 个材质槽", {"restored": count})
+
+
+@contextmanager
+def scratch(ctx, name):
+    """A scene of its own to build and render in. What was made meanwhile and nothing uses goes with it."""
+    keep = ctx.window.scene if ctx.window else None
+    kinds = ("objects", "meshes", "lights", "cameras", "worlds")
+    known = {kind: set(getattr(bpy.data, kind)) for kind in (*kinds, "materials")}
+    scene = bpy.data.scenes.new(name)
+    try:
+        with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+            yield bpy.context
+    finally:
+        bpy.data.scenes.remove(scene)
+        for kind in (*known, "materials"):  # materials twice: toon ones hold their source
+            for item in set(getattr(bpy.data, kind)) - known[kind]:
+                if not item.users:
+                    getattr(bpy.data, kind).remove(item)
+        if keep:
+            ctx.window.scene = keep
+
+
+def _borrow_sun(here):
+    """Lights a scratch scene with the key light the materials are tuned under, or a plain one."""
+    sun = bpy.data.objects.get(SUN)
+    if sun and bpy.data.node_groups.get(toon_nodes.LIGHT):
+        here.scene.collection.objects.link(sun)
+    else:
+        _light(here, {p.name: p.default for p in LIGHT_PARAMS} | {"background": ""})
+
+
+def _dress_presets(here, style):
+    for part in toon.PARTS:
+        names = ",".join(o.name for o in here.scene.objects if o.name.startswith(f"{part}."))
+        _apply(here, {"objects": names, "part": part, "style": style, "outline": 0.0, "outline_color": ""})
 
 
 def _balls(ctx, v):
@@ -2632,52 +2729,19 @@ def _balls(ctx, v):
     chosen = {}
     for obj in _npr_objects(ctx, v["objects"], SHAPES) if v["objects"].strip() else ():
         chosen |= {m.name: m for m in _materials(obj) if npr_node(m)}
-    keep = ctx.window.scene if ctx.window else None
-    known = {
-        kind: set(getattr(bpy.data, kind)) for kind in ("objects", "meshes", "lights", "cameras", "worlds")
-    }
-    known["materials"] = set(bpy.data.materials)
     shown, chosen_view = ctx.scene.view_settings, VIEW in ctx.scene
-    scene = bpy.data.scenes.new("MRelay 材质球")
-    try:
-        with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-            here = bpy.context
-            toon_balls.build(scene, chosen or toon_balls.presets())
-            if chosen_view:  # shown the way the picture will be
-                for name in ("view_transform", "look", "exposure"):
-                    setattr(scene.view_settings, name, getattr(shown, name))
-            sun = bpy.data.objects.get(SUN)
-            if sun and bpy.data.node_groups.get(toon_nodes.LIGHT):
-                scene.collection.objects.link(sun)  # the light the materials are tuned under
-            else:
-                _light(here, {p.name: p.default for p in LIGHT_PARAMS} | {"background": ""})
-            if not chosen:
-                for part in toon.PARTS:
-                    names = ",".join(o.name for o in scene.objects if o.name.startswith(f"{part}."))
-                    _apply(
-                        here,
-                        {
-                            "objects": names,
-                            "part": part,
-                            "style": v["style"],
-                            "outline": 0.0,
-                            "outline_color": "",
-                        },
-                    )
-            scene.render.image_settings.file_format = "PNG"
-            scene.render.filepath = str(path)
-            bpy.ops.render.render(write_still=True, scene=scene.name)
-    finally:
-        bpy.data.scenes.remove(scene)
-        for kind, before in (
-            *known.items(),
-            ("materials", known["materials"]),
-        ):  # toon ones hold their source
-            for item in set(getattr(bpy.data, kind)) - before:
-                if not item.users:
-                    getattr(bpy.data, kind).remove(item)
-        if keep:
-            ctx.window.scene = keep
+    with scratch(ctx, "MRelay 材质球") as here:
+        scene = here.scene
+        toon_balls.build(scene, chosen or toon_balls.presets())
+        if chosen_view:  # shown the way the picture will be
+            for name in ("view_transform", "look", "exposure"):
+                setattr(scene.view_settings, name, getattr(shown, name))
+        _borrow_sun(here)
+        if not chosen:
+            _dress_presets(here, v["style"])
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.filepath = str(path)
+        bpy.ops.render.render(write_still=True, scene=scene.name)
     return Result(True, f"材质球已渲染：{path}", {"file": str(path)})
 
 

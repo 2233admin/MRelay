@@ -31,17 +31,23 @@ def _color(text):
     return list(toon_ops._hex(text))[:3]
 
 
+def plain(mat):
+    """Gives a material the values it had before the film look, which are for one camera and one mood."""
+    if KEPT not in mat:
+        return
+    core = toon_ops.npr_node(mat)
+    if core:
+        for name, value in json.loads(mat[KEPT]).items():
+            core.inputs[name].default_value = value
+    del mat[KEPT]
+
+
 def _put_back(ctx):
     """Undoes the last run: materials, camera, light, dust. The picture chain goes with toon_ops."""
     scene = ctx.scene
     film.clear_dust(scene)
     for mat in bpy.data.materials:
-        core = toon_ops.npr_node(mat) if KEPT in mat else None
-        if core:
-            for name, value in json.loads(mat[KEPT]).items():
-                core.inputs[name].default_value = value
-        if KEPT in mat:
-            del mat[KEPT]
+        plain(mat)
     for cam in bpy.data.cameras:
         if KEPT in cam:
             kept = json.loads(cam[KEPT])
