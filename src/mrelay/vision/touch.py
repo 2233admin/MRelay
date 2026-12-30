@@ -91,13 +91,22 @@ class Solid:
 
 
 def _through(a, b):
-    """How far one of the two triangles of every pair sticks out through the other, at most."""
-    out = []
-    for p, q in ((a, b), (b, a)):
-        normal = _unit(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]))
+    """How far one of the two triangles of every pair sticks out through the other, at most, and how long the
+    line is on which they cut each other: 0 where they only meet at a point, less where they do not meet."""
+    normals = [_unit(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])) for q in (a, b)]
+    line = _unit(np.cross(*normals))
+    out, low, high = [], [], []
+    for p, q, normal in ((a, b, normals[1]), (b, a, normals[0])):
         s = ((p - q[:, :1]) * normal[:, None]).sum(2)
         out.append(np.maximum(0, np.minimum(s.max(1), -s.min(1))))
-    return np.minimum(*out)
+        along, on = (p * line[:, None]).sum(2), np.roll(np.arange(3), -1)
+        apart = s - s[:, on]
+        cuts = (s * s[:, on] <= 0) & (np.abs(apart) > TINY)  # this side goes from one half to the other
+        share = np.where(cuts, s / np.where(cuts, apart, 1), 0)
+        where = along + (along[:, on] - along) * share
+        low.append(np.where(cuts, where, np.inf).min(1))
+        high.append(np.where(cuts, where, -np.inf).max(1))
+    return np.minimum(*out), np.minimum(*high) - np.maximum(*low)
 
 
 def _shares(fine):
@@ -114,41 +123,89 @@ def _crossing(a: Solid, b: Solid):
     return np.array(a.tree.overlap(b.tree), int).reshape(-1, 2)
 
 
+def _some(rows, most):
+    """No more than so many of them, taken evenly."""
+    return rows[np.unique(np.linspace(0, len(rows) - 1, most).astype(int))] if len(rows) > most else rows
+
+
+def _common(a: Solid, b: Solid, rows, slack):
+    """(how deep, where) `a` and `b` lie in each other under a face they share, or (0, None). Where two faces
+    lie in one plane and look the same way, what is right under them is in both, though nothing crosses."""
+    if a.open or b.open or not len(rows):
+        return 0.0, None
+    shares = SPOTS[(SPOTS > 0).all(1)]  # on its edge a face only meets its neighbour
+    spots = np.einsum("sk,fkx->fsx", shares, a.points[a.triangles[rows]]).reshape(-1, 3)
+    way = np.repeat(a.normal[rows], len(shares), 0)
+    on = np.flatnonzero(np.abs(b.away(spots, slack)[0]) <= slack)
+    if not len(on):
+        return 0.0, None
+    face = np.array([b.tree.find_nearest(q)[2] for q in spots[on].tolist()])
+    on = on[(b.normal[face] * way[on]).sum(1) > 0.999]
+    if not len(on):
+        return 0.0, None
+    on = _some(on, 200)
+    start, down = spots[on] - 2 * slack * way[on], -way[on]
+    long = np.minimum(
+        *(_through_along(solid, start, down, np.full(len(on), np.inf)) for solid in (a, b))
+    )  # until one of them ends
+    ends = np.isfinite(long)
+    if not ends.any():
+        return 0.0, None
+    middle = start[ends] + down[ends] * long[ends, None] / 2
+    deep = np.minimum(-a.away(middle)[0], -b.away(middle)[0])
+    return float(deep.max()), middle[deep.argmax()]
+
+
 def between(a: Solid, b: Solid, least=0.0):
     """What is wrong between two surfaces, or None: {"deep": how far at most, "at": where, "inside": how many
     points of either lie in the other, "faces": how many pairs of triangles cross, "whole": 0 or 1 or 2, which
     of them lies in the other altogether}. What is not deeper than `least` is a touch."""
     if (a.low > b.high).any() or (b.low > a.high).any():
         return None
-    pairs = _crossing(a, b)
+    # the trees and Blender's points are in single precision
+    noise = 1e-6 * max(np.abs([a.low, a.high, b.low, b.high]).max(), 1e-3)
+    slack = max(least, noise)
+    touching = _crossing(a, b)
     cut = np.zeros(0)
-    if len(pairs):
-        cut = _through(a.points[a.triangles[pairs[:, 0]]], b.points[b.triangles[pairs[:, 1]]])
-        pairs = pairs[cut > max(least, 1e-9)]
-        cut = cut[cut > max(least, 1e-9)]
+    pairs = touching
+    if len(touching):
+        cut, long = _through(a.points[a.triangles[touching[:, 0]]], b.points[b.triangles[touching[:, 1]]])
+        real = (cut > slack) & (long > noise)
+        pairs, cut = touching[real], cut[real]
     deep, at, inside, whole = 0.0, None, [0, 0], 0
     for k, (one, other) in enumerate(((a, b), (b, a))):
-        used = np.unique(one.triangles)
-        spots = one.points[used]
+        spots = one.points[np.unique(one.triangles)]
         far = other.away(spots, 0.0)[0]
-        under = far < -least
+        under = far < -slack
         inside[k] = int(under.sum())
-        if not len(pairs) and under.all() and not other.open:
+        if other.open:
+            continue
+        if not len(pairs) and under.all():
             whole = k + 1
-        if len(pairs):  # between its points a face can go deeper than they do
+        # between its points a face can go deeper than they do
+        if len(pairs):
             rows = np.unique(pairs[np.argsort(-cut)[:2000], k])[:500]
+        else:  # nothing crosses, but sides that lie in one plane do not either
+            corners = one.points[one.triangles]
+            near = np.flatnonzero(
+                (corners.max(1) >= other.low).all(1) & (corners.min(1) <= other.high).all(1)
+            )
+            middle = corners[near].mean(1)
+            off = other.away(middle, slack)[0]
+            spots, far = np.concatenate([spots, middle]), np.concatenate([far, off])
+            rows = _some(np.union1d(touching[:, k], near[np.abs(off) <= slack]), 500)
+        if len(rows):
             more = np.einsum("sk,fkx->fsx", SPOTS, one.points[one.triangles[rows]]).reshape(-1, 3)
             spots, far = np.concatenate([spots, more]), np.concatenate([far, other.away(more, 0.0)[0]])
-        if -far.min() > deep and not other.open:
+        if -far.min() > max(deep, slack):
             deep, at = float(-far.min()), spots[far.argmin()]
-    if not len(pairs) and not whole:
-        return None
-    if (
-        at is None
-    ):  # so thin that no place of either lies in the other: how far it would have to be pulled out
+        if at is None and not len(pairs):
+            deep, at = _common(one, other, rows, slack)
+    if at is None and len(pairs):
+        # so thin that no place of either lies in the other: how far it would have to be pulled out
         row = cut.argmax()
         deep, at = float(cut[row]), a.points[a.triangles[pairs[row, 0]]].mean(0)
-    if deep <= least:
+    if at is None or deep <= slack:
         return None
     return {"deep": deep, "at": at.tolist(), "inside": inside, "faces": len(pairs), "whole": whole}
 

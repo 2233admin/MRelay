@@ -88,6 +88,67 @@ def test_two_bodies_are_told_apart():
     assert touch.between(plate, resting, 1e-4) is None  # standing on it is no fault
 
 
+def turned(points, about=0.7):
+    c, s = np.cos(about), np.sin(about)
+    return (
+        points
+        @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]).T
+        @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]]).T
+    )
+
+
+@pytest.mark.parametrize("turn", [False, True], ids=["straight", "turned"])
+def test_boxes_whose_sides_lie_in_one_plane(turn):
+    def put(low, high):
+        p, t = box(low, high)
+        return touch.Solid(turned(p) if turn else p, t)
+
+    unit = put((0, 0, 0), (1, 1, 1))
+    for low, high in (
+        ((0.5, 0, 0), (1.5, 1, 1)),  # pushed along one side: every face lies in or ends on another one
+        ((0, 0, 0), (1, 1, 1)),  # the same thing twice
+        ((0, 0, 0), (0.5, 0.5, 1)),  # in a corner
+        ((0, 0, 0.9), (1, 1, 3)),
+    ):
+        for a, b in ((unit, put(low, high)), (put(low, high), unit)):
+            wrong = touch.between(a, b, 1e-4)
+            assert wrong and 0.03 < wrong["deep"] <= 0.5, (low, high)
+    for low, high in (
+        ((1, 0, 0), (2, 1, 1)),  # side by side
+        ((0, 0, 1), (1, 1, 2)),  # on top
+        ((0.25, 0.25, 1), (0.75, 0.75, 2)),
+        ((1, 1, 0), (2, 2, 1)),  # along an edge
+        ((1, 1, 1), (2, 2, 2)),  # at a corner
+    ):
+        for a, b in ((unit, put(low, high)), (put(low, high), unit)):
+            assert touch.between(a, b) is None, (low, high)
+
+
+def test_boxes_on_a_coarse_grid_are_all_told_right():
+    """Many of them share a side, an edge or a corner. Whether they overlap can be read off their numbers."""
+    rng = np.random.default_rng(1)
+    for n in range(600):
+        low = rng.integers(0, 4, (2, 3))
+        high = low + rng.integers(1, 4, (2, 3))
+        about = rng.uniform(0, 3) if n % 2 else 0
+        a, b = (
+            touch.Solid(turned(p, about).astype(np.float32), t)
+            for p, t in map(box, low.tolist(), high.tolist())
+        )
+        want = (np.minimum(*high) > np.maximum(*low)).all()
+        assert bool(touch.between(a, b, 1e-4 * (n % 4 < 2))) == want, (n, low, high)
+
+
+def test_of_two_loose_pieces_one_lies_inside():
+    (p, t), (q, u) = box((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)), box((4, 0, 0), (5, 1, 1))
+    pieces = touch.Solid(np.concatenate([p, q]), np.concatenate([t, u + len(p)]))
+    around = touch.Solid(*box((-2, -2, -2), (2, 2, 2)))
+    for a, b, k in ((pieces, around, 0), (around, pieces, 1)):
+        wrong = touch.between(a, b)
+        assert wrong["deep"] == pytest.approx(1.5) and wrong["inside"][k] == 8
+        assert wrong["whole"] == 0 and wrong["faces"] == 0
+
+
 @pytest.mark.parametrize(
     "body",
     [ball(1.0, squash=(1.25, 0.95, 1.6)), box((-1.02, -0.9, -0.7), (1.02, 0.9, 0.7))],

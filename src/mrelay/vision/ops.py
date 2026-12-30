@@ -286,6 +286,14 @@ def _depth(context, p):
 
 
 # ---------------------------------------------------------------- what goes through what
+def _how(wrong):
+    if wrong["whole"]:
+        return "，整个在里面"
+    if wrong["faces"]:
+        return ""
+    return "，有一块整个在里面" if max(wrong["inside"]) else "，有几面正好贴着，里面是叠着的"
+
+
 def _cross(context, p):
     one = _objects(context, p["objects"])
     two = _objects(context, p["others"]) if p["others"] else []
@@ -304,10 +312,7 @@ def _cross(context, p):
     out = {"passed": not found, "checked": len(pairs), "wrong": found}
     if not found:
         return Result(True, f"查了 {len(pairs)} 对，都没有穿", out)
-    said = "；".join(
-        f"{f['a']} 和 {f['b']} 穿了 {f['deep']:.4g}" + ("，整个在里面" if f["whole"] else "")
-        for f in found[:4]
-    )
+    said = "；".join(f"{f['a']} 和 {f['b']} 穿了 {f['deep']:.4g}{_how(f)}" for f in found[:4])
     return Result(True, f"查了 {len(pairs)} 对，{len(found)} 对穿了：{said}。vision.push 可以推开", out)
 
 
@@ -333,8 +338,9 @@ def _push(context, p):
     shape = touch.Solid(start, triangles)
     for other, solid in zip(others, solids, strict=True):
         wrong = touch.between(shape, solid)
-        if wrong and wrong["whole"]:
-            raise ValueError(f"{obj.name} 和 {other.name} 一个整个在另一个里面，先移开；推只管套在外面的")
+        if wrong and not wrong["faces"] and max(wrong["inside"]):
+            which = "一个" if wrong["whole"] else "有一块"
+            raise ValueError(f"{obj.name} 和 {other.name} {which}整个在另一个里面，先移开；推只管套在外面的")
     new, far, left = touch.pushed(start, triangles, solids, p["gap"], p["most"] or None)
     moved = int((far > 0).sum())
     if moved:
