@@ -415,7 +415,7 @@ def _knit(ctx, obj, v, mm):
     return made, rows, net.wales, hairs
 
 
-def _ball(ctx, mm):
+def _ball(ctx, mm, skin):
     """A ball to show the yarn on, lying where the cursor is."""
     data = bpy.data.meshes.new("材质球")
     net = bmesh.new()
@@ -423,6 +423,11 @@ def _ball(ctx, mm):
     net.to_mesh(data)
     net.free()
     data.shade_smooth()
+    if skin:  # silk is only a veil: its colour is the leg under it
+        mat = bpy.data.materials.new("材质球·肤色")
+        shader = next(k for k in mat.node_tree.nodes if k.type == "BSDF_PRINCIPLED")
+        shader.inputs["Base Color"].default_value = (0.80, 0.42, 0.34, 1)
+        data.materials.append(mat)
     ball = bpy.data.objects.new("材质球", data)
     ctx.scene.collection.objects.link(ball)
     ball.location = ctx.scene.cursor.location
@@ -434,7 +439,7 @@ def _run(ctx, v):
     if v["ball"]:
         if v["remove"]:
             raise ValueError("ball 是新做一颗材质球，不能和 remove 一起用")
-        objects = [_ball(ctx, real_size.mm(ctx, 1.0))]
+        objects = [_ball(ctx, real_size.mm(ctx, 1.0), v["preset"] in ("白丝", "黑丝"))]
     else:
         ctx.view_layer.update()
         objects = thick.toon_ops._targets(ctx, v["objects"], ("MESH",))
@@ -464,7 +469,8 @@ REGISTRY.add(
         id="lookdev.knit",
         label="针织",
         description="用真的线一针一针织出来：白丝、黑丝、棉袜、毛衣，近看能看到每一根纤维。绑在底下的网格上，"
-        "网格动它跟着动；粗细、捻度、几根纤维织完还能在修改器上调。ball 做一颗材质球",
+        "网格动它跟着动；粗细、捻度、几根纤维织完还能在修改器上调。ball 做一颗材质球。"
+        "出图前用 lookdev.showcase 打光",
         params=(
             Param("objects", "str", "筒状的网格：袜子、袖子；留空为选中的", default=""),
             Param("preset", "enum", "哪种", default="白丝", choices=tuple(LOOPS)),

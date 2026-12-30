@@ -101,6 +101,7 @@ Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/
 - **`lookdev.squirt`**：酸奶、蜂蜜往任何模型上喷或滴。144 帧用 CPU 算 6 到 20 秒，算完直接拖时间轴。
 - **肥皂泡**：两颗挤在一起会共用一片平的膜，和真的一样。彩虹色按薄膜干涉算，不是贴图。
 - **`lookdev.knit`**：白丝、黑丝、棉袜、毛衣，一针一针织在模型上，跟着模型动。
+- **`lookdev.showcase`**：灯光、背景、镜头按东西的大小一次配好，出图就能看；拆掉时场景原样还回来。
 - **还有**：踩雪留脚印、雪化了弄湿袜子、洗完澡走出一串湿脚印、把袜子脱下来。
 
 ## 🏙️ 照着图搭场景
@@ -136,7 +137,7 @@ Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/
 | 方面 | 能做什么 | 主要操作 |
 |---|---|---|
 | 衣服 | 看图打版、出纸样、缝合上身、查穿插、跟着动作飘 | `tailor.*` |
-| 特效 | 酸奶、泡泡、针织、雪、湿脚印、丝袜穿脱 | `lookdev.squirt` `knit` `snow_field` `wet_prints` `stocking` |
+| 特效 | 酸奶、泡泡、针织、雪、湿脚印、丝袜穿脱 | `lookdev.squirt` `knit` `showcase` `snow_field` `wet_prints` `stocking` |
 | 三渲二 | 赛璐璐和带真实光照的两套风格，粗细有变化的描边，铅笔、毛笔和排线 | `lookdev.toon_apply` `pencil_lines` `toon_film` |
 | 看图 | 从参考图反推相机，摊平描线，报出渲染差在哪 | `lookdev.picture_*` |
 | 建模 | 分步建模，每步检查；布尔、阵列、散布 | `model.*` `geometry.*` |

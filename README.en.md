@@ -101,6 +101,7 @@ It solves on the GPU: [ZOZO's contact solver](https://github.com/st-tech/ppf-con
 - **`lookdev.squirt`**: squirt or drip yogurt and honey onto any model. 144 frames take 6 to 20 seconds on a CPU, then you just scrub the timeline.
 - **Soap bubbles**: where two press together they share one flat wall, like real soap. The colors come from thin-film interference, not a texture.
 - **`lookdev.knit`**: white silk, black silk, cotton socks and sweaters, knitted stitch by stitch onto the model, and they move with it.
+- **`lookdev.showcase`**: lights, backdrop and camera set up in one call, sized to your model. Take it down and your scene is back as it was.
 - **Also**: footprints in snow, socks soaked by melting snow, wet footprints out of the bathroom, and stockings that come off.
 
 ## 🏙️ Scenes from a reference
@@ -136,7 +137,7 @@ More than 460 operations, and your agent can call every one.
 | Area | What it can do | Main operations |
 |---|---|---|
 | Clothes | Draft from a picture, paper patterns, sew and dress, find clipping, move with the body | `tailor.*` |
-| Effects | Yogurt, bubbles, knitting, snow, wet footprints, stockings on and off | `lookdev.squirt` `knit` `snow_field` `wet_prints` `stocking` |
+| Effects | Yogurt, bubbles, knitting, snow, wet footprints, stockings on and off | `lookdev.squirt` `knit` `showcase` `snow_field` `wet_prints` `stocking` |
 | Toon | Cel shading and a physically lit toon style, outlines with varying width, pencil, brush and hatching | `lookdev.toon_apply` `pencil_lines` `toon_film` |
 | Reading pictures | Recover the camera from a reference, trace it flat, report where the render differs | `lookdev.picture_*` |
 | Modeling | Step by step with a check at every step; booleans, arrays, scattering | `model.*` `geometry.*` |
