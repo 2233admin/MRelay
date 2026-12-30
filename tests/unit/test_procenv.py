@@ -59,3 +59,33 @@ def test_stop_kills_child_tree(tmp_path):
     assert procenv.stop(proc, timeout=0.2) is not None
     assert proc.poll() is not None
     assert procenv.stop(proc) == proc.returncode
+
+
+def test_a_link_is_started_as_it_is_only_where_it_was_registered(tmp_path):
+    """On Linux the python of an environment is a link; what it points to does not know its packages."""
+    exe, link = Path(sys.executable).resolve(), tmp_path / "python"
+    try:
+        link.symlink_to(exe)
+    except OSError:
+        pytest.skip("this account may not make links")
+    assert procenv.resolve(procenv.Policy(programs=frozenset({link})), link) == link
+    assert procenv.resolve(procenv.Policy(programs=frozenset({exe})), link) == exe
+    other = tmp_path / "other"
+    other.write_text("")
+    link.unlink()
+    link.symlink_to(other)
+    with pytest.raises(procenv.ProcessDenied):
+        procenv.resolve(procenv.Policy(programs=frozenset({exe})), link)
+
+
+def test_one_library_is_pinned_once():
+    """The Studio's local image tools and `vision` fetch the same onnxruntime, whoever asks first."""
+    import ast
+
+    from mrelay.vision import kit
+
+    home = Path(procenv.__file__).parents[1]
+    catalog = home / "infheart/src/studio/image_edit/local_ai/catalog.py"
+    theirs = {n.value for n in ast.walk(ast.parse(catalog.read_text("utf-8"))) if isinstance(n, ast.Constant)}
+    path, _, sha256 = kit._ORT["win32", "x86_64"]
+    assert path.rsplit("/", 1)[1] in theirs and sha256 in theirs
