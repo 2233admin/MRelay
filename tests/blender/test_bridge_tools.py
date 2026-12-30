@@ -75,7 +75,7 @@ def agent(enabled):
     if not rust_host.available():
         pytest.skip("no Rust build for this platform")
     server, _ = rust_host.components()
-    client = Agent(server, rust_host.start(headless=True, launched=True))
+    client = Agent(server, rust_host.start(headless=True))
     yield client
     client.close()
     rust_host.stop()
