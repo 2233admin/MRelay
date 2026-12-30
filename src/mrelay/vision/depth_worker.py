@@ -45,18 +45,50 @@ def guess(run, rgb):
     return np.mean(out, 0)
 
 
-def main(model, given, made):
+def sessions(model):
+    """The model on the graphics card, and then on the processor: a card that is missing, full or too old
+    says so only when it is asked."""
     import onnxruntime
 
-    told = onnxruntime.SessionOptions()
-    told.intra_op_num_threads = max(2, min(8, (os.cpu_count() or 4) // 2))  # Blender goes on beside it
-    have = onnxruntime.get_available_providers()
-    use = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider") if p in have]
-    run = onnxruntime.InferenceSession(model, told, providers=use)
-    with np.load(given) as pictures:
-        np.savez(made, **{k: guess(run, pictures[k]).astype(np.float32) for k in pictures.files})
+    have, cpu = onnxruntime.get_available_providers(), "CPUExecutionProvider"
+    for card in ("CUDAExecutionProvider", "DmlExecutionProvider", cpu):
+        if card not in have:
+            continue
+        told = onnxruntime.SessionOptions()
+        told.log_severity_level = 3  # errors only
+        told.intra_op_num_threads = max(2, min(8, (os.cpu_count() or 4) // 2))  # Blender goes on beside it
+        if card == "DmlExecutionProvider":  # it takes neither of the usual ones
+            told.enable_mem_pattern = False
+            told.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+        # the last step of tuning costs more time than it saves on a few pictures
+        told.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+        try:
+            yield onnxruntime.InferenceSession(model, told, providers=list(dict.fromkeys([card, cpu])))
+        except Exception as error:
+            if card == cpu:
+                raise
+            print(card, "failed:", repr(error)[:300])
+
+
+def work(look, model, given, made):
+    """`look(session, picture)` for every picture, on the first device that gets through all of them."""
+    with np.load(given) as told:
+        pictures = {k: told[k] for k in told.files}
+    last = None
+    for run in sessions(model):
+        try:
+            out = {k: look(run, p).astype(np.float32) for k, p in pictures.items()}
+        except Exception as error:
+            last = error
+            print(run.get_providers()[0], "failed:", repr(error)[:300])
+            continue
+        if all(np.isfinite(a).all() for a in out.values()):
+            np.savez(made, **out)
+            return
+        last = ValueError("the model gave numbers that are none")
+    raise last
 
 
 if __name__ == "__main__":
     sys.stderr = sys.stdout  # whoever started this reads one of them only
-    main(*sys.argv[1:4])
+    work(guess, *sys.argv[1:4])

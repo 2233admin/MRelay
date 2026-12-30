@@ -8,6 +8,7 @@ import threading
 import time
 import zipfile
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -143,6 +144,24 @@ def test_only_a_person_says_which_program_runs(tool, tmp_path):
     assert kit.folder_of("ONNX") == own and kit.runner() == (own / "Scripts/python.exe", {})
     result = use(name="深度", folder=str(own))
     assert not result.ok and "model.onnx" in result.message
+
+
+def test_the_pinned_one_takes_the_place_of_ones_own_only_when_asked(tool, tmp_path, monkeypatch):
+    from mrelay.vision import kit
+
+    own = tmp_path / "own"
+    (own / "onnxruntime").mkdir(parents=True)
+    (own / "onnxruntime/__init__.py").write_bytes(b"mine = True")
+    assert use(name="ONNX", folder=str(own)).ok
+    monkeypatch.setattr(kit, "download", lambda *a: tool)
+    monkeypatch.setattr(kit, "bpy", SimpleNamespace(app=SimpleNamespace(online_access=True)))
+    said = ok("vision.fetch", name="ONNX").message
+    assert "pinned" in said and kit.folder_of("ONNX") == own
+    ok("vision.fetch", name="ONNX", pinned=True)
+    assert kit.folder_of("ONNX") == kit.root() / "ONNX" / kit.TOOLS["ONNX"].version
+    assert (own / "onnxruntime/__init__.py").read_bytes() == b"mine = True"  # it is left alone
+    monkeypatch.setattr(kit, "download", None)
+    assert ok("vision.fetch", name="ONNX", pinned=True).message == "ONNX 已经有了"  # nothing twice
 
 
 def test_the_other_python_finds_what_an_extension_brought(tmp_path, monkeypatch):

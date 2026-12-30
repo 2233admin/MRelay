@@ -11,7 +11,7 @@ bpy = pytest.importorskip("bpy")
 
 from test_vision_touch import ball, tube  # noqa: E402
 
-from mrelay.vision import photo, view  # noqa: E402
+from mrelay.vision import eye, kit, photo, view  # noqa: E402
 
 
 def call(ident, **params):
@@ -73,10 +73,14 @@ def put(name, points, triangles):
     return obj
 
 
-def painted(thing, turn, path, size=420, paper=(1, 1, 1)):
-    """The thing as a drawing: flat colours on paper. (mask, view)."""
+def painted(thing, turn, path, size=420, paper=(1, 1, 1), light=None):
+    """The thing as a drawing: flat colours on paper, or with light from one side. (mask, view)."""
     every = np.concatenate([p[t] for (p, t), _ in thing.values()])
     colour = np.concatenate([[c] * len(t) for (_, t), c in thing.values()])
+    if light is not None:
+        out = np.cross(every[:, 1] - every[:, 0], every[:, 2] - every[:, 0])
+        out /= np.linalg.norm(out, axis=1, keepdims=True)
+        colour = colour * (0.35 + 0.65 * np.abs(out @ light))[:, None]
     at, (tall, wide) = view.framed(every, turn, size=size)
     front, _ = view.shown(at, every, tall, wide)
     picture = np.where((front >= 0)[..., None], colour[front], np.array(paper, float))
@@ -212,3 +216,57 @@ def test_what_cannot_be_done_is_said_in_words(folder):
     assert "没有这个网格" in call("vision.cross", objects="Nobody").message
     assert "两个以上" in (put("One", *ball()) and call("vision.cross", objects="One").message)
     assert "#rrggbb" in call("vision.parts", picture=str(path), paper="white").message
+
+
+def wild(tall, wide):
+    """A background without one quiet place. Nothing in it has the outline of a thing: that would count."""
+    y, x = np.mgrid[:tall, :wide]
+    out = np.stack([0.5 + 0.3 * np.sin(x / 90 + y / 130 + k) for k in range(3)], 2)
+    out += 0.12 * np.sin((x + 2 * y) / 9)[..., None] + 0.1 * np.sin((3 * x - y) / 31)[..., None]
+    return np.clip(out + np.random.default_rng(2).normal(0, 0.06, out.shape), 0, 1)
+
+
+def before(thing, path, light=None):
+    """The thing in front of all that: where it is."""
+    there, _ = painted(thing, 25, path, size=500, light=light)
+    there = np.pad(there, 90)
+    full = np.pad(photo.load(path)[..., :3], ((90, 90), (90, 90), (0, 0)))
+    path.write_bytes(photo.encode_png(np.where(there[..., None], full, wild(*there.shape)), color=True))
+    return there
+
+
+def test_what_is_cut_out_goes_on_to_the_other_commands(folder, monkeypatch):
+    path = folder / "busy.png"
+    there = before(mug(), path)
+    monkeypatch.setattr(eye, "cut", lambda picture: there * 1.0)
+    result = ok("vision.cut", picture=str(path))
+    got = photo.load(result.outputs["cut"])
+    assert ((got[..., 3] > 0.5) == there).all() and result.outputs["share"] == pytest.approx(
+        there.mean(), abs=1e-3
+    )
+    y, x = np.nonzero(there)
+    assert result.outputs["box"] == [x.min(), y.min(), x.max() + 1, y.max() + 1]
+    parts = ok("vision.parts", picture=result.outputs["cut"]).outputs["parts"]
+    found = np.array([[int(p["colour"][k : k + 2], 16) for k in (1, 3, 5)] for p in parts])
+    want = np.array([colour for _, colour in mug().values()]) * 255
+    off = np.abs(found[:, None] - want).max(2)
+    assert (off.min(0) <= 1).all() and (off.min(1) <= 1).all()  # what is behind has not come along
+    asked = []
+    monkeypatch.setattr(eye, "cut", lambda picture: asked.append(picture.shape) or np.ones(picture.shape[:2]))
+    result = ok("vision.cut", picture=str(path), box="[20, 30, 120, 90]")
+    assert asked == [(60, 100, 3)] and result.outputs["box"] == [20, 30, 120, 90]
+    for box in ("[20, 30, 120]", "20", "[0, 0, 5, 5]", "[-3, 0, 100, 100]", "[0, 0, 99999, 100]"):
+        result = call("vision.cut", picture=str(path), box=box)
+        assert not result.ok and "box" in result.message
+    monkeypatch.setattr(eye, "cut", lambda picture: there * 0.0)
+    result = call("vision.cut", picture=str(path))
+    assert not result.ok and "没认出" in result.message
+
+
+def test_the_real_model_cuts_a_mug_out(folder):
+    if kit.folder_of("抠图") is None:
+        pytest.skip("the model is not on this computer")
+    path = folder / "real.png"
+    there = before(mug(), path, light=np.array([0.4, -0.7, 0.6]) / 1.005)
+    got = photo.load(ok("vision.cut", picture=str(path)).outputs["cut"])[..., 3] > 0.5
+    assert (got & there).sum() / (got | there).sum() > 0.95

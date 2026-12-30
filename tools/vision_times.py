@@ -76,8 +76,9 @@ def main(argv):
             ("vision.push", {"name": "Sleeve", "out_of": "Pot", "gap": 0.01}),
         ]
         there = registry.invoke("vision.tools", {}, bpy.context, actor="human").outputs["tools"]
-        if all(t["ready"] for t in there.values()):
-            todo.append(("vision.depth", {"picture": picture}))
+        for ident, model in (("vision.depth", "深度"), ("vision.cut", "抠图")):
+            if there["ONNX"]["ready"] and there[model]["ready"]:
+                todo.append((ident, {"picture": picture}))
         print(json.dumps({"size": [int(wide), int(tall)], "triangles": len(corners)}), flush=True)
         for ident, values in todo:
             for again in (1, 2):

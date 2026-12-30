@@ -285,6 +285,43 @@ def _depth(context, p):
     return Result(True, f"越白越近。由近到远：第 {order} 块。这是看图猜的，只分前后，不当尺寸用", out)
 
 
+def _window(text, shape, least=16):
+    """[left, top, right, bottom] in pixels as somebody wrote it, or the whole picture."""
+    tall, wide = shape[:2]
+    if not text:
+        return 0, 0, wide, tall
+    try:
+        left, top, right, low = (int(v) for v in json.loads(text))
+    except (TypeError, ValueError):
+        raise ValueError(f"box 写成 [左, 上, 右, 下]，单位是像素：{text}") from None
+    if not (0 <= left <= right - least and right <= wide and 0 <= top <= low - least and low <= tall):
+        raise ValueError(f"box 要在图里面（{wide}×{tall}），每边至少 {least} 像素：{text}")
+    return left, top, right, low
+
+
+def _figure(context, p):
+    rgba = photo.load(p["picture"])
+    rgb = photo.on_paper(rgba)
+    left, top, right, low = _window(p["box"], rgb.shape)
+    share = np.zeros(rgb.shape[:2])
+    share[top:low, left:right] = eye.cut(rgb[top:low, left:right])
+    share *= rgba[..., 3]
+    share[share < 0.02] = 0
+    there = share >= 0.5
+    if there.mean() < 1e-4:
+        raise ValueError("没认出主体。东西太小就用 box 框近一点；底色干净的图不用抠，直接用 vision.parts")
+    out = {"share": round(float(there.mean()), 4), "box": _box(there)}
+    stem = Path(p["picture"]).stem
+    out["cut"] = _written(np.dstack([see.own_colour(rgb, share), share]), f"cut-{stem}.png")
+    small, _, _ = _small(np.dstack([rgb, share]))
+    y, x = np.indices(small.shape[:2]) // 12
+    squares = np.where((x + y) % 2, 0.8, 0.6)[..., None]
+    shown = small[..., :3] * small[..., 3:] + squares * (1 - small[..., 3:])
+    out["picture"] = _written(np.concatenate([small[..., :3], shown], 1), f"cut-{stem}-shown.png")
+    said = f"主体占画面 {there.mean():.0%}。outputs.cut 是透明底的图，可以直接交给别的 vision 命令"
+    return Result(True, said, out)
+
+
 # ---------------------------------------------------------------- what goes through what
 def _how(wrong):
     if wrong["whole"]:
@@ -373,6 +410,14 @@ def _add(ident, label, description, params, run, **more):
     REGISTRY.add(Operation(id=ident, label=label, description=description, params=params, run=run, **told))
 
 
+_add(
+    "vision.cut",
+    "抠出主体",
+    "从复杂背景里抠出图里的主体，存成透明底的图，给别的 vision 命令用。背景里轮廓分明的东西也会算进来，"
+    "这时用 box 框出要的那个。要先有模型：vision.fetch name=抠图",
+    (PICTURE, Param("box", "str", "只看这一块 [左, 上, 右, 下]，像素；空着看整张", default="")),
+    _figure,
+)
 _add(
     "vision.parts",
     "看图拆块",

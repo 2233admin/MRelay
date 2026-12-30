@@ -119,3 +119,14 @@ def test_callipers_and_the_middle_line():
     legs = np.zeros((50, 60), bool)
     legs[:, 10:20] = legs[:, 40:50] = True
     assert see.widths(legs, 3)[2]["spans"] == [[10, 20], [40, 50]]
+
+
+def test_the_soft_edge_loses_the_colour_of_what_is_behind():
+    y, x = _at((80, 90))
+    share = np.clip(30.5 - np.hypot(x - 45, y - 40), 0, 4) / 4  # four pixels soft
+    red, green = np.array([0.8, 0.1, 0.1]), np.array([0.0, 0.9, 0.2])
+    mixed = red * share[..., None] + green * (1 - share[..., None])
+    out = see.own_colour(mixed, share)
+    assert np.abs(out[share > 0] - red).max() < 0.05 < np.abs(mixed[share > 0] - red).max()
+    assert (out[share == 0] == mixed[share == 0]).all()
+    assert (see.own_colour(mixed, share * 0) == mixed).all()
