@@ -14,7 +14,7 @@ The tools measure the work, catch the mistakes and keep every version. Claude Op
 
 [中文](README.md) · **English**
 
-[Start with one paste](#-start-with-one-paste) · [Clothes from a picture](#-clothes-from-a-picture) · [Bubbles and yogurt](#-bubbles-yogurt-and-silk) · [Everything it does](#-everything-it-does)
+[Start with one paste](#-start-with-one-paste) · [Clothes from a picture](#-clothes-from-a-picture) · [Bubbles and yogurt](#-bubbles-yogurt-and-silk) · [Everything it does](#-everything-it-does) · [Download](https://github.com/2233admin/MRelay/releases/latest)
 
 | **460+** | **0 points** | **6 to 20 s** | **1:1** |
 |:---:|:---:|:---:|:---:|
@@ -28,7 +28,7 @@ Install [Blender 5.3](https://www.blender.org/download/), then paste this into C
 
 ```
 Install https://github.com/2233admin/MRelay for me.
-Follow "Install by hand" in README.en.md to build and install the Blender extension,
+Follow "Install by hand" in README.en.md to download and install the Blender extension,
 then connect its MCP server to yourself. Tell me what each step does before you run it.
 ```
 
@@ -43,12 +43,10 @@ No need to open Blender. The agent starts it in the background by itself. Clothe
 <details>
 <summary><b>Install by hand</b></summary>
 
-**1. Install the extension.** If `blender` is not found, use the full path to the program.
+**1. Install the extension.** Download [the package](https://github.com/2233admin/MRelay/releases/latest/download/mrelay-0.2.0.zip) (79 MB) and drag it into the Blender window without unzipping it. Or use the command line (if `blender` is not found, use the full path to the program):
 
 ```
-git clone https://github.com/2233admin/MRelay
-cd MRelay
-blender --command extension build --source-dir src/mrelay
+curl -L -o mrelay-0.2.0.zip https://github.com/2233admin/MRelay/releases/latest/download/mrelay-0.2.0.zip
 blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
 ```
 
@@ -167,7 +165,7 @@ Whether the tools help is tested, not claimed: the same job with them and withou
 - The effects were inspired by work [@Sakura_Rabbiter](https://x.com/Sakura_Rabbiter) has shown in public. The code is our own; none of their project files were used.
 - Cloth solving: [ZOZO ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver) and [Newton](https://github.com/newton-physics/newton).
 - [qinglong-CPP3Dmodeling-skills](https://github.com/sdbds/qinglong-CPP3Dmodeling-skills) by @sdbds, AGPL-3.0. The hair workflow learned its acceptance rules from this project, and its face check is included unchanged with its own license.
-- The full lists: [hair tools](docs/借物表.md) and [toon rendering and lines](docs/手册.md#卡通渲染) (Chinese).
+- [Toon rendering and lines](docs/手册.md#卡通渲染): the full list (Chinese).
 
 ## 📄 License
 

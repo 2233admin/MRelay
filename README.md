@@ -14,7 +14,7 @@
 
 **中文** · [English](README.en.md)
 
-[一句话上手](#-一句话上手) · [看图做衣服](#-看图做衣服) · [泡泡和酸奶](#-泡泡酸奶和丝袜) · [全部能力](#-全部能力) · [手册](docs/手册.md)
+[一句话上手](#-一句话上手) · [看图做衣服](#-看图做衣服) · [泡泡和酸奶](#-泡泡酸奶和丝袜) · [全部能力](#-全部能力) · [手册](docs/手册.md) · [下载](https://github.com/2233admin/MRelay/releases/latest)
 
 | **460+** | **0 个点** | **6～20 秒** | **1:1** |
 |:---:|:---:|:---:|:---:|
@@ -28,7 +28,7 @@
 
 ```
 帮我装 https://github.com/2233admin/MRelay
-照 README.md 里“自己动手装”的步骤，打包并安装 Blender 扩展，再把它的 MCP 服务接到你自己身上。
+照 README.md 里“自己动手装”的步骤，下载安装包装进 Blender，再把它的 MCP 服务接到你自己身上。
 每一步先告诉我要做什么。
 ```
 
@@ -43,12 +43,10 @@
 <details>
 <summary><b>自己动手装</b></summary>
 
-**1. 装扩展。** `blender` 找不到的话，换成 Blender 程序的完整路径。
+**1. 装扩展。** 下载 [安装包](https://github.com/2233admin/MRelay/releases/latest/download/mrelay-0.2.0.zip)（79 MB），不用解压，拖进 Blender 窗口。或者用命令（`blender` 找不到的话，换成 Blender 程序的完整路径）：
 
 ```
-git clone https://github.com/2233admin/MRelay
-cd MRelay
-blender --command extension build --source-dir src/mrelay
+curl -L -o mrelay-0.2.0.zip https://github.com/2233admin/MRelay/releases/latest/download/mrelay-0.2.0.zip
 blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
 ```
 
@@ -179,7 +177,6 @@ Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/
 - 特效的方向来自 [@Sakura_Rabbiter](https://x.com/Sakura_Rabbiter) 公开展示的作品。代码自己写，没有用其工程文件。
 - 衣服解算：[ZOZO ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver)、[Newton](https://github.com/newton-physics/newton)。
 - [qinglong-CPP3Dmodeling-skills](https://github.com/sdbds/qinglong-CPP3Dmodeling-skills)，青龙（@sdbds），AGPL-3.0。头发流程里的露脸重合标准、逐关验收、局部不许倒退和独立评审学自这个项目；它的脸部检查原样放在 `src/mrelay/character/groom/qinglong/`，带着自己的许可证，`groom.second` 用独立进程调用。
-- 头发工具用了谁的东西、学了谁的做法，见[借物表](docs/借物表.md)。
 - 三渲二和线条参考了谁、用了谁的源码，见 [手册的卡通渲染一节](docs/手册.md#卡通渲染)。
 
 ## 📄 许可
