@@ -152,6 +152,11 @@ def test_the_alpha_of_the_bangs_says_where_eyes_show(enabled, tmp_path):
     assert done.outputs["hair"] == "Hair"
     change = np.abs(_render(tmp_path / "b.exr") - covered)[..., :3].max(axis=2)
     assert change[48, left] > 0.1 and change[48, right] < 0.02
+    # Clear in the picture means that eyes may show there, not that the hair is gone.
+    assert (
+        toon_ops.npr_node(bpy.data.objects["Eye-0.4"].active_material).inputs["Through Alpha"].default_value
+        < 0.6
+    )
     _run("lookdev.toon_through", objects="Eye-0.4,Eye0.4", face="Head", distance=1.6, hair="none")
     change = np.abs(_render(tmp_path / "c.exr") - covered)[..., :3].max(axis=2)
     assert change[48, left] > 0.05 and change[48, right] > 0.05

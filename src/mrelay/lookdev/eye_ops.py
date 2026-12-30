@@ -39,15 +39,16 @@ def parse(text):
             for word in words[1:]:
                 if word in eye_layers.BLENDS:
                     layer.blend = word
-                elif word == "晃":
-                    layer.sways = True
+                elif word.startswith("晃") and 0 < float(word[1:] or 1) <= 10:
+                    layer.sways = float(word[1:] or 1)
                 elif word.startswith("大") and 0.01 <= float(word[1:]) <= 10:
                     layer.size = float(word[1:])
                 else:
                     raise ValueError
         except (ValueError, IndexError):
             raise ValueError(
-                f"看不懂这一层：{part}。写成 图=深度，后面可以加 {'、'.join(eye_layers.BLENDS)}、晃、大1.2；"
+                f"看不懂这一层：{part}。写成 图=深度，后面可以加 {'、'.join(eye_layers.BLENDS)}"
+                "、晃、晃0.5、大1.2；"
                 "深度在 -2 到 2 之间，正的在里面，负的浮在外面"
             ) from None
         layers.append(layer)
@@ -96,13 +97,16 @@ def take_out(mat):
 
 
 def _dials(v):
-    return {
+    dials = {
         "深度倍数": v["depth"],
         "折射": v["refraction"],
         "最多错开": v["limit"],
         "晃动": v["sway"],
         "晃动快慢": v["speed"],
     }
+    if v["glitter"]:
+        dials["水光"] = v["glitter"]
+    return dials
 
 
 def _shows(tree, picture):
@@ -180,7 +184,7 @@ def _run(ctx, v):
     if v["remove"]:
         done = [m.name for m in mats if take_out(m)]
         for obj in objects:
-            for name in eye_layers.AXES:
+            for name in (*eye_layers.AXES, eye_layers.FLIP):
                 if obj.type == "MESH" and name in obj.data.attributes:
                     obj.data.attributes.remove(obj.data.attributes[name])
         return Result(True, f"{len(done)} 个材质恢复原样", {"materials": sorted(done)})
@@ -201,7 +205,7 @@ def _run(ctx, v):
         shape = None if name == "无" else _image(name) if name else layers[0].image
     else:
         layers, shape = eye_layers.paint_eye(_screen(v["color"]))
-    group = eye_layers.group(layers, shape)  # one for all of them
+    group = eye_layers.group(layers, shape, v["glitter"] > 0)  # one for all of them
     for obj in objects:
         which = {k for k, m in enumerate(obj.data.materials) if m in mats}
         if obj.type == "MESH" and which:
@@ -295,6 +299,14 @@ REGISTRY.add(
             ),
             Param(
                 "sway", "float", "水润的晃动，占图宽的比例；只动标了 晃 的层", default=0.0, min=0.0, max=1.0
+            ),
+            Param(
+                "glitter",
+                "float",
+                "水光：光透过泪水在虹膜下半边游动；0 为没有。要连眼眶里的泪一起，用 lookdev.eye_tears",
+                default=0.0,
+                min=0.0,
+                max=10.0,
             ),
             Param("speed", "float", "晃得多快，每帧走多少弧度", default=0.25, min=0.0, max=10.0),
             Param("shade", "float", "落在影子里时压暗多少", default=0.6, min=0.0, max=1.0),

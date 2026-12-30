@@ -255,3 +255,28 @@ def test_what_a_split_needs():
     _run("lookdev.eye_parallax", objects="Eye", remove=True)
     for how in ({"iris": "0.5,0.5"}, {"pupil": "0.5,0.5,0,0.1"}, {"iris": "a,b,c"}, {"iris": "0.5,0.5,3"}):
         assert "要写" in _says("lookdev.eye_parallax", objects="Eye", picture="虹膜", into="自发光", **how)
+
+
+def test_a_light_of_the_room_is_on_the_same_side_of_a_mirrored_eye(tmp_path):
+    _iris()
+    how = {"picture": "虹膜", "iris": "0.5,0.5,0.4", "pupil": "0.5,0.5,0.08,0.16", "into": "自发光"}
+    sides = []
+    for _ in range(2):
+        _run("lookdev.eye_parallax", objects="Eye", highlight=1.0, sway=0.0, **how)
+        picture = _shot(tmp_path)
+        white = picture[20:180, 20:180, :3].min(-1)
+        x = np.nonzero(white > 0.9 * white.max())[1]
+        sides.append(x.mean() / 160 - 0.5)
+        for spot in bpy.data.objects["Eye"].data.uv_layers[0].data:
+            spot.uv.x = 1 - spot.uv.x
+    assert sides[0] < -0.05 and sides[1] == pytest.approx(sides[0], abs=0.02)
+
+
+def test_light_dances_in_the_lower_iris_only(tmp_path):
+    _dot("盘", (0.2, 0.2, 0.2), 0.45)
+    _run("lookdev.eye_parallax", objects="Eye", layers="盘=0", glitter=1.0, sway=0.02, shade=0.0)
+    a, b = _shot(tmp_path, 1), _shot(tmp_path, 20)
+    plain = a[150, 100, 0]
+    assert (a[10:80, 40:160, 0] > plain + 0.1).sum() > 100
+    assert np.abs(a - b)[10:80, 40:160].max() > 0.1
+    assert np.abs(a - b)[115:180, 40:160].max() < 0.02
