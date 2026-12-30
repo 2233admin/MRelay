@@ -560,12 +560,13 @@ def _run(ctx, v):
     names = [n.strip() for n in v["objects"].replace("，", ",").split(",") if n.strip()]
     if v["remove"]:
         return Result(True, "雪地清掉了", {"removed": _clear(names)})
-    things = toon_ops._targets(ctx, v["objects"], ("MESH",))
+    things = list(dict.fromkeys(toon_ops._targets(ctx, v["objects"], ("MESH",))))  # one named twice is one
     mark = "\n".join(o.name for o in things)
     if v["patch"] and not (v["wide"] and v["long"]):
         raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
     place = v["at"] if v["patch"] else None
-    if v["patch"] and v["melt"] and v["stick"] and melt.full(place, [o.name for o in things]):
+    wets = v["stuff"] == SNOW and v["melt"] and v["stick"]
+    if v["patch"] and wets and melt.full(place, [o.name for o in things]):
         raise ValueError(f"一只丝袜最多记 {melt.MOST} 摊雪化的水：先用 remove 清掉几摊")
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
@@ -674,9 +675,7 @@ def _run(ctx, v):
     if v["stick"] and v["stuff"] != SNOW:
         for obj in things:
             if obj.name in touched:
-                coats = coat.put_on(
-                    ctx, obj, *touched[obj.name], v["stuff"], v["stick"], deep, v["at"] or "all", mm
-                )
+                coats = coat.put_on(ctx, obj, *touched[obj.name], v["stuff"], v["stick"], deep, v["at"], mm)
                 for one in coats:
                     one[MARK] = mark
                 made += coats

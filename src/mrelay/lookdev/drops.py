@@ -379,7 +379,10 @@ class Flow:
         size, shift = d.lobes
         edge = np.clip(sum(size[i] * np.cos((i + 2) * angle + shift[i]) for i in range(5)) * fresh, -0.5, 1.1)
         tail = min(2.2, d.gone / 0.012) * min(1, 0.3 + d.u / 0.03)
-        ahead = unit(d.way - (d.way @ d.n) * d.n)
+        ahead = d.way - (d.way @ d.n) * d.n
+        if ahead @ ahead < 1e-12:  # it came straight down on the flat: any way along the surface will do
+            ahead = np.cross(d.n, (1.0, 0, 0) if abs(d.n[0]) < 0.9 else (0, 1.0, 0))
+        ahead = unit(ahead)
         side = np.cross(d.n, ahead)
         long, wide = far * np.cos(angle), far * np.sin(angle)
         back = np.maximum(-long, 0)

@@ -73,6 +73,44 @@ def test_nothing_goes_through_the_ball_however_hard_it_is_squirted(power):
     assert far[~lies].min() > 0.0445
 
 
+def test_a_renamed_thing_keeps_its_drops():
+    assert _run(frames=6).ok
+    bpy.data.objects["Ball"].name = "Globe"
+    _ball(1.0)
+    assert _run(remove=True).outputs["removed"] == 0
+    assert _run(objects="Globe", frames=6).ok and len(_made()) == 1
+    assert _run(objects="Globe", remove=True).outputs["removed"] == 1
+
+
+def test_a_wrong_colour_leaves_the_older_one_and_nothing_new():
+    assert _run(frames=6).ok
+    before = set(bpy.data.objects), set(bpy.data.meshes)
+    assert not _run(frames=6, color="#GGGGGG").ok
+    assert (set(bpy.data.objects), set(bpy.data.meshes)) == before
+
+
+@pytest.mark.parametrize("fps", [24, 25, 60, 100])
+def test_a_second_is_a_second_at_any_frame_rate(fps, monkeypatch):
+    flows = []
+    monkeypatch.setattr(
+        drops, "Flow", lambda *a, real=drops.Flow, **k: flows.append(real(*a, **k)) or flows[-1]
+    )
+    bpy.context.scene.render.fps = fps
+    assert _run(way="滴", frames=fps, count=3).ok
+    assert flows[0].now == pytest.approx(1.0, abs=drops.DT)
+
+
+def test_a_drop_on_the_flat_spreads():
+    given = {"jet": False, "seconds": 2.0, "speed": 0.05, "mu": 7.0, "size": 1, "power": 1.5, "count": 1}
+    points = np.array([(-1, -1, 0), (1, -1, 0), (0, 2, 0.0)])
+    flat = drops.Surface(points, np.tile((0, 0, 1.0), (3, 1)), np.array([(0, 1, 2)]))
+    flow = drops.Flow(flat, (0, 0, 0.1), (0, 0, 0), -1.0, seed=1, spread=0.0, **given)
+    while not any(d.mode == "slide" for d in flow.drops) and flow.now < 3:
+        flow.step()
+    spots = np.array([row[:3] for row in flow.draw()])
+    assert np.ptp(spots[:, 0]) > 0.002 and np.ptp(spots[:, 1]) > 0.002
+
+
 def test_no_two_squeezes_are_alike_and_a_seed_brings_the_same_again():
     assert _run().ok
     first = _kept(_made()[0], "position", 3)

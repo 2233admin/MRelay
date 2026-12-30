@@ -1,5 +1,7 @@
 """Out of the snow and over dry ground: a patch of snow, soaked soles, prints that get paler and dry."""
 
+import json
+
 import bpy
 import numpy as np
 import pytest
@@ -404,6 +406,39 @@ def test_a_patch_without_a_place_keeps_its_water_too():
     assert one.max() > 0.5
     _run("lookdev.snow_field", at="乙", **how)
     assert set(melt.held(sock)) == {"", "乙"} and np.allclose(_damp(sock, 17), one, atol=1e-4)
+
+
+def test_only_snow_needs_room_for_water_and_one_named_twice_is_one():
+    sock = _leg_in_two_patches()
+    how = {"patch": True, "wide": 200.0, "long": 200.0, "crumbs": 0.0, "fine": 8.0, "high": 30.0, "melt": 0.5}
+    _run("lookdev.snow_field", objects="脚", at="甲", **how)
+    held = melt.held(sock)
+    for k, end in enumerate(e for e in melt.ENDS if e not in held.values()):
+        if len(held) < melt.MOST - 1:
+            held[f"别处{k}"] = end
+    sock[melt.SLOTS] = json.dumps(held)
+    _run("lookdev.snow_field", objects="脚,脚", at="乙", **how)  # takes the last one, once
+    assert len(melt.held(sock)) == melt.MOST
+    third = bpy.data.objects.new("丙", None)
+    bpy.context.scene.collection.objects.link(third)
+    _run("lookdev.snow_field", ok=False, objects="脚", at="丙", **how)
+    _run("lookdev.snow_field", objects="脚", at="丙", stuff="酸奶", **how)
+
+
+def test_a_patch_without_a_place_and_one_at_a_thing_called_all_keep_apart():
+    _leg_in_two_patches()
+    bpy.data.objects["乙"].name = "all"
+    how = {"objects": "脚", "patch": True, "wide": 200.0, "long": 200.0, "fine": 8.0, "high": 30.0}
+    for at in ("", "all"):
+        _run("lookdev.snow_field", at=at, stuff="酸奶", **how)
+    keys = {
+        k.name
+        for o in bpy.data.objects
+        if o.type == "MESH"
+        for k in o.data.attributes
+        if k.name.endswith("_much")
+    }
+    assert keys == {"coat__much", "coat_all_much"}
 
 
 def test_a_part_of_the_noise_is_the_same_as_in_the_whole():

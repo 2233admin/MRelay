@@ -242,6 +242,10 @@ class Net:
         # Not the longest: a ring that goes slantwise over a heel would make the leg too close.
         around = np.quantile([np.linalg.norm(np.roll(p, -1, 0) - p, axis=1).sum() for p, _ in rings], 0.8)
         self.wales = max(8, round(around / wide))
+        if (
+            2 * self.wales * PER > MOST
+        ):  # said before the rings are laid out: they alone would fill the memory
+            raise ValueError(f"loop 太小：一圈要织 {self.wales} 针，太多了，把 loop 调大")
         self.fine = max(1, math.ceil(200 / self.wales))
         many = self.wales * self.fine
         lines, ways = [], []
@@ -305,7 +309,8 @@ def _tied(points, tris, spots):
 
 
 def _mine(obj):
-    return [o for o in bpy.data.objects if o.get(MARK) == obj.name]
+    # By what it hangs from, not by the name kept in it: a thing may be renamed.
+    return [o for o in bpy.data.objects if MARK in o and o.parent == obj]
 
 
 def _clear(gone):
@@ -325,6 +330,7 @@ MARK, HIGH, PER = "mrelay_knit", "mrelay_knit_high", 14
 
 def _knit(ctx, obj, v, mm):
     wide, high, fat, fibres, plies, fuzz, long, colour, rough = LOOPS[v["preset"]]
+    own_colour = eye_tears._linear(v["color"]) if v["color"] else (*colour, 1)  # a wrong one stops here
     scale = (v["loop"] or wide) / wide
     wide, high = wide * scale * mm, high * scale * mm
     fat = (v["thick"] or fat * scale) * mm
@@ -391,10 +397,7 @@ def _knit(ctx, obj, v, mm):
     # It moves by its thing, so it hangs from it and has no place of its own.
     made.parent = obj
     mat = material(f"{v['preset']}线", colour, rough)
-    if v["color"]:
-        mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = eye_tears._linear(
-            v["color"]
-        )
+    mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = own_colour
     given = {
         "底下": obj,
         "粗": fat * own,

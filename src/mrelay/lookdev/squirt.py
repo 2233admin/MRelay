@@ -10,9 +10,9 @@ import bpy
 import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import drops, knit, real_size, stuff, suds, thick, toon_nodes
+from . import drops, eye_tears, knit, real_size, stuff, suds, thick, toon_nodes
 
-GROUP, VERSION, MARK = "MRelay 喷滴", 2, "mrelay_squirt"
+GROUP, VERSION, MARK, ON = "MRelay 喷滴", 2, "mrelay_squirt", "mrelay_squirt_on"
 KINDS = {  # how fast it runs, m/s; how tough, Pa s
     "酸奶": (0.055, 7.0),
     "希腊酸奶": (0.022, 20.0),
@@ -115,7 +115,8 @@ def group():
 
 
 def _mine(obj):
-    return [o for o in bpy.data.objects if o.get(MARK) == obj.name]
+    # By the thing it keeps, not by the name of it: a thing may be renamed.
+    return [o for o in bpy.data.objects if MARK in o and o.get(ON) == obj]
 
 
 def _clear(gone):
@@ -177,6 +178,8 @@ def _run(ctx, v):
         return Result(True, f"清掉了 {done} 处", {"removed": done})
     if v["way"] == "只要泡泡" and not v["suds"].strip():
         raise ValueError("只要泡泡时，suds 要写一个空物体的名字，泡泡堆在那里")
+    if v["color"]:
+        eye_tears._linear(v["color"])  # a wrong one stops here, before anything is made
     metre, jet = real_size.metre(ctx), v["way"] == "喷"
     fps = ctx.scene.render.fps / ctx.scene.render.fps_base
     speed, tough = KINDS[v["preset"]]
@@ -218,15 +221,14 @@ def _run(ctx, v):
         if v["suds"].strip():
             spot = _place(ctx, v["suds"], "放泡泡的地方") / metre
             flow.suds = suds.Suds(flow.surface, spot, v["heap"] / 1000, v["bubbles"], flow.floor, v["seed"])
-        frames, steps = [], max(1, round(1 / fps / drops.DT))
-        for _ in range(v["frames"]):
-            for _ in range(steps):
+        frames, done = [], 0
+        for k in range(v["frames"]):
+            # Counted from the beginning, so that no part of a step is lost or won on the way.
+            due = round((k + 1) / fps / drops.DT)
+            for _ in range(due - done):
                 flow.step()
+            done = due
             frames.append(flow.draw())
-        made = bpy.data.objects.new(
-            f"{v['way']}{v['preset']}·{obj.name}", _mesh(frames, points, normals, over, metre)
-        )
-        ctx.scene.collection.objects.link(made)
         mat = stuff.of(ctx, v["preset"], v)
         for node in mat.node_tree.nodes:
             if node.type == "GROUP" and "散射深" in node.inputs:
@@ -238,9 +240,19 @@ def _run(ctx, v):
         if flow.suds:
             given |= {"泡": thick._bubble_material(), "沫": thick._foam_material(ctx, real_size.mm(ctx, 1.0))}
             mats += [given["泡"], given["沫"]]
+        old = _mine(obj)
+        made = bpy.data.objects.new(
+            f"{v['way']}{v['preset']}·{obj.name}", _mesh(frames, points, normals, over, metre)
+        )
+        made[ON] = obj
+        ctx.scene.collection.objects.link(made)
+        try:
+            thick.finish(ctx, obj, made, group(), given, mats, MARK)
+        except Exception:
+            _clear([made])
+            raise
         # Only now: what cannot be done leaves the older one as it was.
-        _clear(_mine(obj))
-        thick.finish(ctx, obj, made, group(), given, mats, MARK)
+        _clear(old)
         names.append(made.name)
         told.append(f"{made.name}：第 {begin} 到 {begin + v['frames'] - 1} 帧")
     return Result(True, "；".join(told) + real_size.note(ctx, objects), {"objects": names})

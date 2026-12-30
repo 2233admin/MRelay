@@ -106,6 +106,24 @@ def test_again_replaces_a_refusal_keeps_and_remove_takes_all():
     assert not _made() and not bpy.data.hair_curves and not bpy.data.materials
 
 
+def test_a_renamed_thing_keeps_its_knitting_and_a_new_one_of_that_name_has_none():
+    assert _run(preset="毛衣").ok
+    sock = bpy.data.objects["Sock"]
+    sock.name = "Sleeve"
+    other = bpy.data.objects.new("Sock", sock.data.copy())
+    bpy.context.scene.collection.objects.link(other)
+    assert _run(objects="Sock", remove=True).outputs["removed"] == 0
+    assert _run(objects="Sleeve", preset="毛衣").ok
+    assert len(_made()) == 1
+    assert _run(objects="Sleeve", remove=True).outputs["removed"] == 1
+
+
+def test_a_wrong_colour_or_an_endless_loop_count_leaves_nothing_behind():
+    for how in ({"color": "white"}, {"color": "#GGGGGG"}, {"loop": 0.001}):
+        assert not _run(preset="毛衣", **how).ok
+        assert not bpy.data.hair_curves and not bpy.data.materials
+
+
 def test_what_has_no_two_ends_is_refused():
     data = bpy.data.meshes.new("Flat")
     data.from_pydata([(0, 0, 0), (0.1, 0, 0), (0, 0, 0.1)], [], [(0, 1, 2)])
