@@ -219,10 +219,9 @@ def test_stocking_is_as_dark_in_eevee_as_in_cycles():
 
 
 def _even_film(much):
-    dice = np.random.default_rng(3)
     film = np.zeros((120, 120))
     film[20:100, 20:100] = much
-    return film * (1 + 0.1 * prints._noise(dice, film.shape, 5))
+    return film * (1 + 0.1 * prints._noise(3, film.shape, 5))
 
 
 def test_a_thin_film_on_smooth_ground_breaks_up_and_loses_nothing():
@@ -317,15 +316,15 @@ def test_each_patch_keeps_the_water_it_left_in_a_stocking():
 
 
 def test_a_later_step_does_not_change_how_a_print_looked_before():
-    seen = []
-    for steps in (((5, 0.0),), ((5, 0.0), (40, 0.0))):
-        for old in list(bpy.data.objects):
-            bpy.data.objects.remove(old)
-        _block(steps)
+    seen, foot = [], _block(((5, 0.0),))
+    for high in (0.1, 0.0):
+        for frame, z in ((37, 0.1), (40, high), (50, high), (53, 0.1)):
+            foot.location = (0, 0, z)
+            foot.keyframe_insert("location", frame=frame)
         _run("lookdev.wet_prints", objects="脚", wet=0.6, dry=0.0, **EVEN)
-        seen.append(([_film(f)[1].sum() for f in (8, 20, 34)], _film(60)[1].sum()))
-    assert np.allclose(seen[0][0], seen[1][0], rtol=1e-4)
-    assert seen[1][1] >= seen[0][1] * 0.999
+        seen.append([_film(f)[1].sum() for f in (8, 20, 34, 60)])
+    assert np.allclose(seen[0][:3], seen[1][:3], rtol=1e-6)
+    assert seen[1][3] >= seen[0][3] * 0.999
 
 
 def test_ground_keeps_each_time_by_itself():
@@ -374,10 +373,8 @@ def test_a_later_step_over_part_of_a_print_leaves_the_first_alone(shift):
             for frame in range(begin, begin + 10):
                 has = np.full(4, 0.5 if begin == 5 else 1.0)
                 ground.tread(corners + np.array([x, 0, 0]), tris, has, 0.002, 0.3, frame)
-        layers = ground.prints(10)
-        assert len(layers) == len(steps)
-        dice = [np.random.default_rng(3) for _ in layers]
-        out = [prints._spill(ground, a, d, "光滑", 1.0, 0.001) for a, d in zip(layers, dice, strict=True)]
+        out = prints.settle(ground, 3, "光滑", 1.0, 0.001)
+        assert len(out) == len(steps)
         shown = np.zeros_like(out[0][0])
         for film, first, last in out:
             x = np.clip((20 - first) / np.maximum(last - first, 1e-3), 0, 1)
@@ -393,8 +390,9 @@ def test_a_rolling_foot_is_one_print_and_a_far_one_shares_its_layer():
     ground.last[0, 10:30, 10:80] = 12 + np.arange(70) // 6
     ground.film[0, 10:30, 150:200], ground.first[0, 10:30, 150:200] = 0.6, 50
     ground.last[0, 10:30, 150:200] = 60
-    layers = ground.prints(10)
-    assert len(layers) == 1 and (layers[0][0] > 0).sum() == 20 * 120
+    one, far = ground.prints(10)
+    assert one[0] == far[0] == 0 and (one[2] > 0).sum() == 20 * 70 and (far[2] > 0).sum() == 20 * 50
+    assert one[1] == (0, 0) and far[1] == (0, 140)
 
 
 def test_a_patch_without_a_place_keeps_its_water_too():
@@ -406,3 +404,32 @@ def test_a_patch_without_a_place_keeps_its_water_too():
     assert one.max() > 0.5
     _run("lookdev.snow_field", at="乙", **how)
     assert set(melt.held(sock)) == {"", "乙"} and np.allclose(_damp(sock, 17), one, atol=1e-4)
+
+
+def test_a_part_of_the_noise_is_the_same_as_in_the_whole():
+    whole = prints._noise(3, (90, 120), 13, (-40, 7))
+    assert np.array_equal(whole[20:60, 30:100], prints._noise(3, (40, 70), 13, (-20, 37)))
+    assert whole.std() > 0.2 and abs(whole.mean()) < 0.25
+
+
+@pytest.mark.parametrize("floor", prints.FLOORS)
+@pytest.mark.parametrize("later", (0.03, 0.3))
+def test_drops_and_unevenness_stay_too_when_there_is_a_later_step(floor, later):
+    """The whole operation, as it comes: one step, then the same with another over it or far from it."""
+    seen, foot = [], _block(((8, 0.0),))
+    for high in (0.1, 0.0):  # it goes the same way, first above the ground
+        for frame, z in ((37, 0.1), (40, high), (50, high), (53, 0.1)):
+            foot.location = (later, 0, z)
+            foot.keyframe_insert("location", frame=frame)
+        _run("lookdev.wet_prints", objects="脚", wet=0.8, drips=3.0, uneven=1.0, floor=floor, seed=4)
+        shown = []
+        for frame in (6, 12, 20, 34):
+            co, film = _film(frame)
+            its = film > 0.01
+            shown.append(
+                {tuple(p): f for p, f in zip(np.rint(co[its, :2] * 1e5).tolist(), film[its], strict=True)}
+            )
+        seen.append(shown)
+    assert len(seen[0][2]) > 1000
+    for a, b in zip(*seen, strict=True):
+        assert a.keys() == b.keys() and all(abs(a[k] - b[k]) < 1e-6 for k in a)

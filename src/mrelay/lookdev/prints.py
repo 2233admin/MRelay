@@ -15,8 +15,6 @@ Legakis and Dorsey describe in "Rendering of Wet Materials" (1999). The prints l
 sheet of their own; the ground and its material stay as they are.
 """
 
-import copy
-
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -117,8 +115,10 @@ class Sole:
 
 class Ground:
     def __init__(self, low, high, cell, level):
-        self.low, self.cell, self.level = np.array(low), cell, level
-        self.count = np.maximum(np.ceil((np.array(high) - low) / cell).astype(int) + 1, 4)
+        # Its cells lie on one grid that has no end, so a larger ground has the same ones.
+        self.base = np.floor(np.array(low) / cell + 1e-6).astype(int)
+        self.low, self.cell, self.level = self.base * cell, cell, level
+        self.count = np.maximum(np.ceil(np.array(high) / cell).astype(int) - self.base + 1, 4)
         if (many := float(np.prod(self.count.astype(float)))) > 3e6:
             raise ValueError(f"地面要 {many / 1e4:.0f} 万格，太多：把 fine 调大")
         shape = tuple(self.count[::-1])
@@ -131,7 +131,7 @@ class Ground:
     def cover(self, tree):
         """No prints where something, such as snow, already lies on the ground."""
         for y, x in np.ndindex(self.free.shape):
-            at = self.low + np.array([x, y]) * self.cell
+            at = (self.base + np.array([x, y])) * self.cell
             hit = tree.ray_cast(Vector((*at, self.level + 1e4 * self.cell)), Vector((0, 0, -1)))[0]
             self.free[y, x] &= hit is None or hit.z <= self.level + 0.1 * self.cell
 
@@ -162,7 +162,7 @@ class Ground:
         up, below = Vector((0, 0, 1)), self.level - 1e3 * soft
         cells, corners, press = [], [], []
         for y, x in np.argwhere(seen & self.free).tolist():
-            spot = (self.low[0] + x * self.cell, self.low[1] + y * self.cell)
+            spot = ((self.base[0] + x) * self.cell, (self.base[1] + y) * self.cell)
             hit, _, tri, _ = tree.ray_cast(Vector((*spot, below)), up)
             if hit is not None and (gap := hit.z - self.level) < soft:
                 cells.append((y, x))
@@ -187,12 +187,12 @@ class Ground:
             gone += np.bincount(corners[:, k], flow * self.cell**2 / 3, len(points))
         return gone
 
-    def prints(self, near):
-        """[(film, first, last)]: the prints, those less than near cells apart each in a layer of its own.
+    def prints(self, margin):
+        """[(layer, (row, column), film, first, last)]: each print by itself, with so many cells round it.
 
-        What the water does afterwards goes on within a layer, so no print changes one that was there before.
+        The windows of one layer do not meet. They may reach beyond this ground.
         """
-        ny, nx = self.free.shape
+        near = 2 * margin
         k, y, x = np.nonzero(self.film > 1e-5)
         first, last, count = self.first[k, y, x], self.last[k, y, x], len(k)
         ids = np.full(self.film.shape, -1)
@@ -243,33 +243,51 @@ class Ground:
             taken = set(layer[close(n)].tolist())
             layer[n] = next((c for c in range(LAYERS - 1) if c not in taken), LAYERS - 2)
         out = []
-        for c in range(layer.max(initial=-1) + 1):
-            its = layer[mark] == c
-            film = np.zeros((ny, nx))
-            begin, till = np.full((ny, nx), 1e9), np.full((ny, nx), -1e9)
-            at = y[its], x[its]
+        for n in np.argsort(begins, kind="stable").tolist():
+            its = mark == n
+            row, col = int(top[n]) - margin, int(left[n]) - margin
+            shape = int(bottom[n]) + margin + 1 - row, int(right[n]) + margin + 1 - col
+            film, begin, till = np.zeros(shape), np.full(shape, 1e9), np.full(shape, -1e9)
+            at = y[its] - row, x[its] - col
             np.maximum.at(film, at, self.film[k, y, x][its])
             np.minimum.at(begin, at, first[its])
             np.maximum.at(till, at, last[its])
-            out.append((film, begin, till))
+            out.append((int(layer[n]), (row, col), film, begin, till))
         return out
 
 
-def _noise(dice, shape, wide):
-    """Smooth noise between -1 and 1 with features about so many cells wide, and finer ones on top."""
+def _chance(seed, rows, cols):
+    """A number between -1 and 1 for each place of a grid without end, always the same one there."""
+    out = np.full((len(rows), len(cols)), seed, dtype=np.uint64)
+    for ids in (rows[:, None], cols[None]):  # splitmix64
+        out = (out ^ ids.astype(np.int64).astype(np.uint64)) + np.uint64(0x9E3779B97F4A7C15)
+        out = (out ^ (out >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        out = (out ^ (out >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        out ^= out >> np.uint64(31)
+    return out / 2.0**63 - 1
+
+
+def _noise(seed, shape, wide, start=(0, 0)):
+    """Smooth noise between -1 and 1 with features about so many cells wide, and finer ones on top.
+
+    start: the row and column of its first cell on the whole ground, so that parts of it fit together.
+    """
     out, share, whole = np.zeros(shape), 1.0, 0.0
     while wide >= 1.5:
-        few = tuple(int(np.ceil(n / wide)) + 3 for n in shape)
-        grid = dice.uniform(-1, 1, few)
-        for axis, n in enumerate(shape):
-            at = np.arange(n) / wide
-            k = at.astype(int)
+        ats = [(np.arange(n) + begin) / wide for n, begin in zip(shape, start, strict=True)]
+        low = [int(np.floor(at[0])) for at in ats]
+        grid = _chance(
+            seed, *(np.arange(a, int(np.floor(at[-1])) + 2) for a, at in zip(low, ats, strict=True))
+        )
+        for axis, at in enumerate(ats):
+            k = np.floor(at).astype(int)
             t = at - k
             t = (t * t * (3 - 2 * t)).reshape([-1 if a == axis else 1 for a in (0, 1)])
+            k -= low[axis]
             grid = np.take(grid, k, axis) * (1 - t) + np.take(grid, k + 1, axis) * t
         out += share * grid
         whole += share
-        share, wide = share * 0.55, wide / 2.1
+        share, wide, seed = share * 0.55, wide / 2.1, seed + 101
     return out / max(whole, 1e-9) * 1.6
 
 
@@ -340,17 +358,18 @@ class Drops:
     def stamp(self, film, first, last, free, low, cell):
         """Puts them into the film, a later one round what is there; cell is in the units of the scene."""
         ny, nx = film.shape
+        dice = np.random.default_rng(0)  # not the one that later drops have drawn from
         for frame, x, y, size in sorted(self.rows):
             size = max(size * self.mm / cell, 0.8)
             u, v = (x - low[0]) / cell, (y - low[1]) / cell
             wide = int(np.ceil(1.4 * size)) + 1
+            bow = dice.uniform(-0.12, 0.12, 2)
             a, b = int(u) - wide, int(v) - wide
             if a < 0 or b < 0 or a + 2 * wide >= nx or b + 2 * wide >= ny or not free[int(v), int(u)]:
                 continue
             here = np.s_[b : b + 2 * wide + 1, a : a + 2 * wide + 1]
             yy, xx = np.mgrid[here]
             turn = np.arctan2(yy - v, xx - u)
-            bow = self.dice.uniform(-0.12, 0.12, 2)
             r = np.hypot(xx - u, yy - v) / size / (1 + bow[0] * np.sin(2 * turn) + bow[1] * np.cos(3 * turn))
             new = np.sqrt(np.clip(1.25 - r**2, 0, 1)) * (r < 1.12) * free[here]
             fresh = (new > 0.01) & (film[here] < 0.02)
@@ -472,34 +491,71 @@ def _soles(things, mm, wet):
     return out
 
 
-def _spill(ground, layer, dice, floor, uneven, mm):
-    """What becomes of the water: (how much, when it comes, when all of it is there), twice as fine."""
-    stands, first, last = layer
+def _spill(ground, print_, seed, floor, uneven, mm):
+    """What becomes of the water of one print: (how much, when it comes, when all is there), twice as fine."""
+    _, (row, col), stands, first, last = print_
     # A rim that the water creeps into gets wet with its nearest neighbour.
     for _ in range(int(np.ceil(8 * mm / ground.cell))):
         for axis in (0, 1):
             for step in (-1, 1):
                 first = np.where(stands > 1e-5, first, np.minimum(first, np.roll(first, step, axis)))
                 last = np.where(stands > 1e-5, last, np.maximum(last, np.roll(last, step, axis)))
-    first, last, free = (np.repeat(np.repeat(a, 2, 0), 2, 1) for a in (first, last, ground.free))
+    free = np.ones(stands.shape, dtype=bool)
+    here, there = _shared(free.shape, (row, col), ground.free.shape)
+    free[here] = ground.free[there]
+    first, last, free = (np.repeat(np.repeat(a, 2, 0), 2, 1) for a in (first, last, free))
     cell = ground.cell / 2 / mm
     film = snow_field._blur(np.repeat(np.repeat(stands, 2, 0), 2, 1), 1.2 / cell)
+    start = 2 * (int(ground.base[1]) + row), 2 * (int(ground.base[0]) + col)
+
+    def noise(k, wide):
+        return _noise(1000 * seed + k, film.shape, wide / cell, start)
+
     if uneven:
         # Skin and boards are not flat: here more stays, there less.
-        rough = 0.6 * _noise(dice, film.shape, 22 / cell) + 0.6 * _noise(dice, film.shape, 5 / cell)
+        rough = 0.6 * noise(1, 22) + 0.6 * noise(2, 5)
         film = film * np.clip(1 + uneven * rough, 0.05, 2.0)
         if floor == FLOORS[0]:
             whole = film
             film = np.minimum(film, 1.2)
             # Pools here, small beads there: one size everywhere looks like a pattern.
-            big = np.clip(0.5 + 2.5 * _noise(dice, film.shape, 30 / cell), 0, 1)
+            big = np.clip(0.5 + 2.5 * noise(3, 30), 0, 1)
             film = gather(film, cell, 15.0, 70.0) * big + gather(film, cell, 5.0, 25.0) * (1 - big)
             film = film if uneven >= 1 else whole + (film - whole) * uneven
         else:
-            pores = np.clip(0.5 + 0.9 * uneven * _noise(dice, film.shape, 6 / cell), 0.02, 1.4)
+            pores = np.clip(0.5 + 0.9 * uneven * noise(4, 6), 0.02, 1.4)
             film = drink(np.minimum(film, 1.2), cell, pores)
     film = np.where(free, np.minimum(film, 1.0), 0.0)
     return np.where(first < 1e8, film, 0.0), first, last
+
+
+def _shared(shape, at, whole):
+    """The part of a window at (row, column) that lies on the whole: (in the window, on the whole)."""
+    here, there = [], []
+    for n, a, most in zip(shape, at, whole, strict=True):
+        low, high = max(a, 0), max(min(a + n, most), max(a, 0))
+        here.append(slice(low - a, high - a))
+        there.append(slice(low, high))
+    return tuple(here), tuple(there)
+
+
+def settle(ground, seed, floor, uneven, mm):
+    """[(how much, when it comes, when all is there)] in layers, twice as fine as the ground.
+
+    Each print is worked out by itself, so none changes one that was there before.
+    """
+    shape, out = tuple(2 * n for n in ground.free.shape), []
+    for print_ in ground.prints(int(np.ceil(20 * mm / ground.cell))):
+        layer, (row, col) = print_[:2]
+        while len(out) <= layer:
+            out.append((np.zeros(shape), np.full(shape, 1e9), np.full(shape, -1e9)))
+        new = _spill(ground, print_, seed, floor, uneven, mm)
+        here, there = _shared(new[0].shape, (2 * row, 2 * col), shape)
+        # Too many in one another share the last layer: there the earlier ones stay as they are.
+        room = (out[layer][0][there] < 0.01) & (new[0][here] > 0)
+        for whole, part in zip(out[layer], new, strict=True):
+            whole[there] = np.where(room, part[here], whole[there])
+    return out
 
 
 def _run(ctx, v):
@@ -526,11 +582,10 @@ def _run(ctx, v):
     ]
     pools = [_box(o) for o in bpy.data.objects if snow_field.MARK in o and o.get("mrelay_stuff") == kind]
     dipped = {}
-    dice = np.random.default_rng(v["seed"])
-    drops = Drops(dice, 0.0 if still else v["drips"], mm, fps)
+    drops = Drops(np.random.default_rng(v["seed"]), 0.0 if still else v["drips"], mm, fps)
     with snow_field._only(ctx, things):
         low, high = snow_field._reach(ctx, things, level + soft + 2 * mm, still)
-        around = 60 * mm if drops.much else 12 * mm
+        around = 60 * mm if drops.much else 20 * mm
         ground = Ground(low - around, high + around, cell, level)
         for points, tris in snowy:
             ground.cover(BVHTree.FromPolygons(points.tolist(), tris.tolist()))
@@ -554,11 +609,7 @@ def _run(ctx, v):
                         drops.watch((n, side), points[its], has[its], soft, level, frame)
     if ground.film.max() < 0.01:
         raise ValueError("没有湿的地方踩到干地面：检查 ground，或者看看走上干地面的时候袜子湿了没有")
-    # The same unevenness each time: it is the floor's.
-    times = [
-        _spill(ground, layer, copy.deepcopy(dice), v["floor"], v["uneven"], mm)
-        for layer in ground.prints(int(np.ceil(20 * mm / cell)))
-    ]
+    times = settle(ground, v["seed"], v["floor"], v["uneven"], mm)
     cell /= 2
     if drops.rows:
         free = np.repeat(np.repeat(ground.free, 2, 0), 2, 1)
