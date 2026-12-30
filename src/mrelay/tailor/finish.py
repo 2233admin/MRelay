@@ -14,16 +14,17 @@ the Tailor of ZOZO's Contact Solver; the shapes of the trimmings are in shapes.p
 
 from __future__ import annotations
 
+import json
 import math
 
 import bpy
 import numpy as np
 
 from . import cut as cutting
-from . import dress, shapes
+from . import dress, seal, shapes
 from .pattern import outline
 
-MARK = "mrelay_trim"
+MARK, SEAL = "mrelay_trim", "mrelay_seal"
 _COMMON = {"kind", "on", "color", "metal", "color 2"}
 _FIELDS = {
     "stitch": {"offset", "thread", "gap", "length"},
@@ -139,6 +140,42 @@ def _toward(piece, height, way):
     return float(x[int(((near * looks).sum(1) / near.sum(1)).argmax())])
 
 
+def _seal(pieces):
+    """A modifier on every piece that closes what the solve left a few millimetres open. See seal.py."""
+    objects = {n: bpy.data.objects[n] for n in pieces}
+    for obj in objects.values():
+        if old := obj.modifiers.get(SEAL):
+            obj.modifiers.remove(old)
+    points = {n: _points(o)[0] for n, o in objects.items()}
+    uv = {n: dress.flat_of(o) for n, o in objects.items()}
+    points = {n: p for n, p in points.items() if len(p) == len(uv[n])}
+    seams = [
+        s[:4] for s in json.loads(bpy.context.scene.get(dress.SEAMS, "[]")) if {s[0], s[2]} <= set(points)
+    ]
+    group = bpy.data.node_groups.get(SEAL)
+    if group is None:
+        group = bpy.data.node_groups.new(SEAL, "GeometryNodeTree")
+        for way in ("INPUT", "OUTPUT"):
+            group.interface.new_socket("Geometry", in_out=way, socket_type="NodeSocketGeometry")
+        start, end = group.nodes.new("NodeGroupInput"), group.nodes.new("NodeGroupOutput")
+        move, by = (
+            group.nodes.new("GeometryNodeSetPosition"),
+            group.nodes.new("GeometryNodeInputNamedAttribute"),
+        )
+        by.data_type, by.inputs["Name"].default_value = "FLOAT_VECTOR", SEAL
+        group.links.new(start.outputs[0], move.inputs["Geometry"])
+        group.links.new(by.outputs["Attribute"], move.inputs["Offset"])
+        group.links.new(move.outputs[0], end.inputs[0])
+    for name, moved in seal.closed({n: points[n] for n in points}, uv, seams).items():
+        obj = objects[name]
+        if np.abs(moved).max() < 1e-5:
+            continue
+        own = np.linalg.solve(np.array(obj.matrix_world.to_3x3()), moved.T).T
+        layer = obj.data.attributes.get(SEAL) or obj.data.attributes.new(SEAL, "FLOAT_VECTOR", "POINT")
+        layer.data.foreach_set("vector", own.astype("f4").ravel())
+        obj.modifiers.new(SEAL, "NODES").node_group = group
+
+
 def clear():
     """Take off what an earlier call put on, so that a changed list can be tried again."""
     for obj in [o for o in bpy.data.objects if o.get(MARK)]:
@@ -212,6 +249,7 @@ def finish(pattern, thickness=0.0015, smoothness=1):
     missing = sorted(set(pattern.outline) - set(pieces))
     if missing:
         raise ValueError(f"场景里没有这些板片：{', '.join(missing[:6])}；先打开解算好的文件")
+    _seal(pieces)
     dress.api().add_finished_view(pieces, smoothness=smoothness, thickness=thickness, seam_lines=True)
     for name in pieces:
         cloth = pattern.cloths[pattern.info[name]["cloth"]]

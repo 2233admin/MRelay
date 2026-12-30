@@ -12,7 +12,7 @@ import bpy
 from ..blender import prefs
 from ..core import procenv
 from ..core.ops import REGISTRY, Operation, Param, Result, inside, project_path
-from . import bake, blocks, draft, dress, figure, finish, lay, logic, paper, pattern, rest, shapes, tape
+from . import bake, blocks, draft, dress, figure, finish, lay, logic, paper, pattern, rest, seal, shapes, tape
 
 _JOBS: dict[str, Any] = {}
 _WORKER = Path(__file__).with_name(logic.WORKER)
@@ -27,7 +27,10 @@ _FORMAT = (
     'shape: {"kind": "strip", "long", "high", "top"} has edges bottom, end 1, top, end 2; '
     '{"kind": "sector", "inner", "high", "sweep"} has hem, end 1, waist, end 2; '
     '{"edges": {name: line of 2 points, or 4 Bezier points, or a list of those}}. '
+    '{"kind": "leaf", "inner", "high", "point"} is the turned-down part of a collar: outer, inner, end 1, 2. '
     "lines are inner sewing lines, written like edges. "
+    '"fused": true on a piece irons a firm lining on (collar, cuff, placket); "press": {line: 170} '
+    'folds it there; a seam\'s third entry {"fold": 170} folds the first piece over the second. '
     f"place.kind: {', '.join(sorted(lay.WAYS))}. The longer edge of a seam is gathered. "
     '"frills": {name: {"on": ["Skirt.hem"], "ratio": 1.8, "high": 0.06, "cloth", "closed", "waves", "flare", '
     '"gap", "mesh"}} writes a gathered strip, its seams and its stage by itself. '
@@ -243,6 +246,10 @@ def _check(ctx, v):
     if not objects:
         raise ValueError("场景里没有板片，写明 objects")
     found = dress.check(objects)
+    # what is left of a seam is closed by tailor.finish, up to a width that is no fault of the pattern
+    small = {n: mm for n, mm in found["open_seams_mm"].items() if mm <= 1000 * seal.MOST}
+    found["closed_in_finish_mm"] = small
+    found["open_seams_mm"] = {n: mm for n, mm in found["open_seams_mm"].items() if n not in small}
     loose = len(found["open_seams_mm"])
     moving = found["speed_mm_s"] is not None and found["speed_mm_s"] > 2 * rest.SPEED
     off = found["away_from_seams"]
@@ -250,6 +257,10 @@ def _check(ctx, v):
     if loose:
         said += "".join(
             f"（{hint}）" for word, hint in OPEN.items() if any(word in s for s in found["open_seams_mm"])
+        )
+    if small:
+        said += (
+            f"，{len(small)} 条还差 {min(small.values())} 到 {max(small.values())} 毫米，tailor.finish 会合上"
         )
     if moving:
         said += f"，布还没停（每秒 {found['speed_mm_s']:.0f} 毫米）"

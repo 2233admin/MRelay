@@ -98,7 +98,7 @@ def steps():
     given = scene["parameters"]
     frames, fps = given["frame_count"], given["frame_rate"]
     # nothing falls before the seams are sewn, and it takes a moment to get going
-    watch = Watch(project, fps, given.get("sew_first_frames", 0) + round(fps / 2))
+    watch = Watch(project, fps, given.get("sew_first_frames", 0) + 4 * fps)
     call("set_current_frame", frame=scene["effective_start_frame"])
     tell(step="connect", frames=frames)
     how = {"device": "CPU"} if DEVICE == "CPU" else {"device": "GPU", "gpu_backend": DEVICE}

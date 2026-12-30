@@ -24,7 +24,7 @@ SHOULDER = (0.165, 1.37)
 MANNEQUIN = 1.69
 SEAMS = "mrelay_tailor_seams"
 BODY = "mrelay_tailor_body"  # the scene knows who wears it
-PULL = 4.0  # of the thread: at 1 a sleeve stayed a centimetre off its armhole; what has closed is welded
+PULL = 4.0  # of the thread: at 1 a sleeve stayed a centimetre off its armhole, at 10 the solver broke off
 GAP = 0.0012
 FPS = 6  # frames kept; the solver takes 10 ms steps between them whatever this is
 BRAKE = 8.0  # per second; a 30 cm skirt swings at 5.7 rad/s
@@ -764,7 +764,7 @@ def _along(points, n=33):
     return np.c_[[np.interp(np.linspace(0, d[-1], n), d, points[:, i]) for i in range(3)]].T
 
 
-def open_seams(scene, points, wide=0.01):
+def open_seams(scene, points, wide=0.004):
     """Seams the solve did not pull shut, widest first, in millimetres."""
     found = {}
     for a, ra, b, rb, name in json.loads(scene.get(SEAMS, "[]")):
@@ -805,7 +805,7 @@ def check(objects, near=0.013):
             skin = [n for n in (a, b) if "Pattern" not in bpy.data.objects[n].data.uv_layers]
             for f, g in found:
                 if a != b and len(skin) == 1:
-                    # a flat face over a round body cuts its corner; the garment is through where a point is in
+                    # a flat face over a round body cuts its corner; it is through where a point is in
                     cloth, face = (b, seen[b][1][g]) if skin[0] == a else (a, faces[f])
                     if not any(sunk(seen[skin[0]][0], p) for p in seen[cloth][2][list(face)]):
                         continue

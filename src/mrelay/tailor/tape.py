@@ -186,7 +186,7 @@ def sizes(points, triangles, guides, got):
         # across the shoulders where the arms begin, less the round of the arm on either side
         level = np.abs(points[np.abs(points[:, 2] - start[2]) < 0.006 * high, 0]).max(initial=0.0)
         if level < 0.17 * high:  # else the arms are held out level, and there is no telling
-            out["back width"] = 2 * (level - 0.025 * high)
+            out["back width"] = 2 * (level - 0.021 * high)
         run = [
             (s, girth(points, triangles, start + s * along, along))
             for s in np.arange(0.05, 0.36, 0.01) * high

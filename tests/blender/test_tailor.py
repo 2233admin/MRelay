@@ -324,3 +324,27 @@ def test_a_flat_face_over_the_body_is_no_hole_but_a_point_under_the_skin_is():
     )
     assert not dress.sunk(tree, (0.1005, 0, 0)) and not dress.sunk(tree, (0.0998, 0, 0))
     assert dress.sunk(tree, (0.095, 0, 0))
+
+
+def test_the_finish_closes_the_last_millimetres_and_can_be_done_again():
+    import json
+
+    from mrelay.tailor import dress, finish, pattern
+
+    strip = pattern.strip(0.2, 0.1)
+    pieces = [dress.Piece(n, strip, [], 0.02) for n in "AB"]
+    for k, p in enumerate(pieces):
+        flat = np.c_[p.uv[:, 0], np.zeros(len(p.uv)), p.uv[:, 1] * (1, -1)[k] - 0.006 * k]
+        p.make(bpy.context, flat, 0.0, bool(k))
+    bpy.context.scene[dress.SEAMS] = json.dumps(
+        [["A", p_run(pieces[0]), "B", p_run(pieces[1]), "A.bottom - B.bottom"]]
+    )
+    for _ in range(2):
+        finish._seal(["A", "B"])
+        bpy.context.view_layer.update()
+        a, b = (finish._points(bpy.data.objects[n])[0][p_run(p)] for n, p in zip("AB", pieces, strict=True))
+        np.testing.assert_allclose(a, b, atol=1e-5)
+
+
+def p_run(piece):
+    return [int(k) for k in piece.runs["bottom"]]
