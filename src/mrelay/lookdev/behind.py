@@ -30,7 +30,10 @@ def painted(tree):
     """[what the colour is fed, what the alpha is fed]; None if no input looks like one."""
     given = []
     for names in (COLOR, ALPHA):
-        socket = next(iter(_named(tree, names)), None)
+        # A ramp has an "Alpha" too: what makes a shader comes before what only makes a value.
+        found = _named(tree, names)
+        looks = [k for k in found if any(out.type == "SHADER" for out in k.node.outputs)]
+        socket = next(iter((names is ALPHA and looks) or found), None)
         if socket is None:
             given.append(None)
         elif socket.is_linked:
@@ -131,6 +134,8 @@ LAID = (
     material_post.WET,
     material_post.SWEAT,
     material_post.SKIN,
+    material_post.FRONT,
+    material_post.HOLO,
 )
 
 
@@ -159,3 +164,42 @@ def together(objects, mat):
         swap(objects, mat, shared)
         if not mat.users:
             bpy.data.materials.remove(mat)
+
+
+def _ink(obj):
+    """(where the shell of the outline keeps its material, that material), or None without an outline."""
+    mod = obj.modifiers.get(toon_nodes.OUTLINE)
+    if mod is None or mod.node_group is None:
+        return None
+    key = next(s.identifier for s in mod.node_group.interface.items_tree if s.name == "Material")
+    # The inputs are looked up anew at each use: Blender may drop what an older look pointed to.
+    return (lambda mat: setattr(getattr(mod.properties.inputs, key), "value", mat)), getattr(
+        mod.properties.inputs, key
+    ).value
+
+
+def own_ink(objects, mark):
+    """The outline is a shell with a material of its own: each object gets a copy, to change with it."""
+    made = []
+    for obj in objects:
+        found = _ink(obj)
+        if not found or not found[1]:
+            continue
+        put, ink = found
+        own = ink.copy()
+        own.name, own[OF], own[f"{mark}_ink"] = f"{ink.name}·单独", ink, True
+        put(own)
+        obj.update_tag()
+        made.append(own)
+    return made
+
+
+def shared_ink(objects, mark):
+    for obj in objects:
+        found = _ink(obj)
+        if found and found[1] and f"{mark}_ink" in found[1]:
+            put, own = found
+            put(own[OF])
+            obj.update_tag()
+            if not own.users:
+                bpy.data.materials.remove(own)

@@ -58,7 +58,8 @@ def test_it_runs_down_the_surface_and_farther_with_time(name):
         points = _points()
         low.append(points[:, 2].min())
         far = np.linalg.norm(points, axis=1)
-        assert far.min() > 0.044 and far.max() < 0.068  # on the ball, neither in it nor off it
+        beside = far[points[:, 2] > -0.04]  # below it may hang
+        assert far.min() > 0.044 and beside.max() < 0.068  # on the ball, neither in it nor off it
     assert low[0] > low[1] + 0.003 and low[1] > low[2] + 0.003
 
 

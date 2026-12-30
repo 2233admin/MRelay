@@ -16,7 +16,13 @@ import numpy as np
 
 from . import toon_nodes
 
-RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 2
+RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 3
+PULL, WORN, PULLED = "MRelay 布拉多开", "MRelay 穿旧", "mrelay_wide"
+BULGE, TOE, FIT = (
+    "mrelay_bulge",
+    "mrelay_toe",
+    "mrelay_fit",
+)  # how far the skin stands out here; the thicker toe of a stocking
 STEPS = (0.2, 0.45, 0.8, 1.3)  # how far towards the light one looks for a thread in the way
 HOW = (("一轮", 2.0), ("经在上", 1.0), ("错开", 1.0), ("线宽", 1.0))
 
@@ -169,6 +175,7 @@ def knit_group():
     if not new:
         return tree
     socket = toon_nodes._socket
+    socket(tree, "Normal", "NodeSocketVector")
     for name, value in (("线多密", 100.0), ("线粗", 0.12), ("不匀", 1.0)):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
     for name, kind in (("Normal", "Vector"), ("深浅", "Float"), ("缝", "Float"), ("横着线", "Vector")):
@@ -206,16 +213,97 @@ def knit_group():
             off_y = t.node("ShaderNodeMix", {0: closer, 2: off_y, 3: ey}).outputs[0]
     # Seen at a slant the gaps close up, but a thread stays as thick as it is.
     face = m("MAXIMUM", m("ABSOLUTE", vec("DOT_PRODUCT", geo["Normal"], geo["Incoming"])), 0.12)
-    thick = m("MULTIPLY", i["线粗"], m("POWER", face, -0.75))
+    # No two rows took quite the same thread: from afar these are the fine lines round the leg.
+    luck = t.node("ShaderNodeTexWhiteNoise", {"W": m("FLOOR", v)}, noise_dimensions="1D").outputs["Value"]
+    band = t.node("ShaderNodeTexNoise", {"W": m("MULTIPLY", v, 0.21), "Detail": 2.0}, noise_dimensions="1D")
+    uneven = m("ADD", m("MULTIPLY", luck, 0.5), m("SUBTRACT", band.outputs["Factor"], 0.75))
+    own = m("MULTIPLY", i["线粗"], m("MULTIPLY_ADD", uneven, m("MULTIPLY", i["不匀"], 0.55), 1.0))
+    thick = m("MULTIPLY", own, m("POWER", face, -0.75))
     slim = m("DIVIDE", near, m("MAXIMUM", thick, 1e-4))
     gap = m("GREATER_THAN", slim, 1.0)
     long = m("MAXIMUM", near, 1e-5)
     way = vec("SCALE", side, m("DIVIDE", m("MULTIPLY", off_x, left), long))
     way = vec("ADD", way, vec("SCALE", up, m("DIVIDE", off_y, long)))
-    bent = vec("ADD", geo["Normal"], vec("SCALE", way, m("MULTIPLY", m("MINIMUM", slim, 1.0), 0.9)))
+    bent = vec("ADD", i["Normal"], vec("SCALE", way, m("MULTIPLY", m("MINIMUM", slim, 1.0), 0.9)))
     shade = m("MULTIPLY_ADD", m("SUBTRACT", drift["Factor"], 0.5), m("MULTIPLY", i["不匀"], 0.3), 1.0)
     t.node("NodeGroupOutput", {0: vec("NORMALIZE", bent), 1: shade, 2: gap, 3: way})
     return tree
+
+
+def _tubes(points, faces, cuts=64):
+    """Which tube each point is on, and for each tube [(height, middle, half its width)].
+
+    The mesh is cut through at many heights. Between two cuts lie pieces of its skin; a piece that has one
+    ring above and one below carries a tube on, one with two about as large, as at the hip, ends it. Small
+    rings, of toes and thumbs, go with what they sprout from.
+    """
+    z = points[:, 2]
+    step = max(np.ptp(z), 1e-9) / cuts
+    foot = z.min() - 0.37 * step  # so that no cut goes just through a flat rim
+    band = np.floor((z - foot) / step).astype(int)
+    parent = {}
+
+    def find(a):
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = a = parent[parent[a]]
+        return a
+
+    def join(a, b):
+        parent[find(a)] = find(b)
+
+    crossing = {}  # (cut, edge): where
+    for face in faces:
+        at = [("point", v) for v in face]
+        inside = {}
+        for k, v in enumerate(face):
+            inside.setdefault(band[v], []).append(at[k])
+        rings = {}
+        for a, b in zip(face, (*face[1:], face[0]), strict=True):
+            low, high = (a, b) if band[a] <= band[b] else (b, a)
+            for cut in range(band[low] + 1, band[high] + 1):
+                key = cut, min(a, b), max(a, b)
+                if key not in crossing:
+                    share = (foot + cut * step - z[low]) / (z[high] - z[low])
+                    crossing[key] = points[low, :2] * (1 - share) + points[high, :2] * share
+                rings.setdefault(cut, []).append(key)
+                inside.setdefault(cut - 1, []).append(("under", *key))
+                inside.setdefault(cut, []).append(("over", *key))
+        for ring in rings.values():
+            for other in ring[1:]:
+                join(ring[0], other)
+        for piece in inside.values():
+            for other in piece[1:]:
+                join(piece[0], other)
+    rings, touching = {}, {}
+    for key, place in crossing.items():
+        ring = find(key)
+        rings.setdefault(ring, (key[0], []))[1].append(place)
+        for side in ("under", "over"):  # the piece that lies under this ring, and the one over it
+            touching.setdefault(find((side, *key)), {}).setdefault(side, set()).add(ring)
+    size = {k: float(np.ptp(np.array(p), axis=0).max()) / 2 for k, (_, p) in rings.items()}
+    links = []
+    for piece, sides in touching.items():
+        for its in sides.values():
+            most = max(size[k] for k in its)
+            large = [k for k in its if size[k] >= 0.4 * most]
+            links += [(piece, k) for k in its if k not in large or len(large) == 1]
+    for a, b in links:
+        join(a, b)
+    names, part, shape = {}, np.zeros(len(points), dtype=int), {}
+    for v in range(len(points)):
+        part[v] = names.setdefault(find(("point", v)), len(names))
+    for ring, (cut, places) in rings.items():
+        tube = names.get(find(ring))
+        if tube is not None:
+            box = np.array(places)
+            middle = (box.min(axis=0) + box.max(axis=0)) / 2
+            shape.setdefault(tube, {}).setdefault(cut, []).append((size[ring], tuple(middle)))
+    # Where a small ring lies beside a large one at the same height the large one says where the middle is.
+    return part, {
+        tube: [(foot + cut * step, np.array(max(its)[1]), max(its)[0]) for cut, its in sorted(by.items())]
+        for tube, by in shape.items()
+    }
 
 
 def wrap(obj):
@@ -226,29 +314,21 @@ def wrap(obj):
     """
     mesh, world = obj.data, obj.matrix_world
     points = np.array([world @ v.co for v in mesh.vertices])
-    part = np.arange(len(points))
-    edges = np.array([e.vertices[:] for e in mesh.edges], dtype=int).reshape(-1, 2)
-    while True:  # every point takes the lowest number among its neighbours until nothing changes
-        low = part.copy()
-        np.minimum.at(low, edges[:, 0], part[edges[:, 1]])
-        np.minimum.at(low, edges[:, 1], part[edges[:, 0]])
-        low = low[low]
-        if (low == part).all():
-            break
-        part = low
+    part, tubes = _tubes(points, [tuple(f.vertices) for f in mesh.polygons])
     around, reach, tall = np.zeros(len(points)), np.zeros(len(points)), points[:, 2].copy()
+    toe, on_foot = np.zeros(len(points)), np.zeros(len(points))
     for one in np.unique(part):
         its = np.flatnonzero(part == one)
         z = points[its, 2]
-        rungs = np.linspace(z.min(), z.max() + 1e-9, 24)
-        slot = np.clip(np.digitize(z, rungs) - 1, 0, 22)
-        full = [k for k in range(23) if (slot == k).any()]
-        boxes = [points[its[slot == k], :2] for k in full]
-        middle = np.array([(b.min(axis=0) + b.max(axis=0)) / 2 for b in boxes])
-        at = [(rungs[k] + rungs[k + 1]) / 2 for k in full]
+        its_box = points[its, :2]
+        plain = [
+            (z.mean(), (its_box.min(axis=0) + its_box.max(axis=0)) / 2, np.ptp(its_box, axis=0).max() / 2)
+        ]
+        rings = tubes.get(one, plain)
+        at, middle = [r[0] for r in rings], np.array([r[1] for r in rings])
+        wide = np.array([max(r[2], 1e-9) for r in rings])
         # A foot sticks out below the ankle: it is measured from there, and the rows go on along it.
-        wide = np.array([np.ptp(b, axis=0).max() / 2 for b in boxes])
-        ankle = int(wide[: max(len(full) // 3, 1)].argmin())
+        ankle = int(wide[: max(len(rings) // 3, 1)].argmin())
         foot = ankle > 0 and wide[:ankle].max() > 1.5 * wide[ankle]
         if foot:
             middle[:ankle] = middle[ankle]
@@ -259,6 +339,12 @@ def wrap(obj):
         if foot:
             below = np.clip((at[ankle] - z) / wide[ankle], 0, 1)  # bit by bit, or a row tears open
             tall[its] -= below * np.maximum(far - wide[ankle], 0)
+            on_foot[its] = below
+            low = tall[its].min()
+            toe[its] = np.clip((low + 0.62 * wide[ankle] - tall[its]) / (0.08 * wide[ankle]), 0, 1)
+    if (mark := mesh.attributes.get(TOE)) is None:
+        mark = mesh.attributes.new(TOE, "FLOAT", "POINT")
+    mark.data.foreach_set("value", toe)
     layer = mesh.uv_layers.new(name="mrelay_线")
     for face in mesh.polygons:
         ids = [mesh.loops[k].vertex_index for k in face.loop_indices]
@@ -266,6 +352,137 @@ def wrap(obj):
         turn = np.where(turn - turn.max() < -0.5, turn + 1, turn)  # over the seam
         for k, v, a in zip(face.loop_indices, ids, turn, strict=True):
             layer.data[k].uv = a * reach[v], tall[v]
+    # A foot is knitted to its shape: laid on it the picture is drawn out, but the cloth is not.
+    real, flat = np.zeros(len(points)), np.full(len(points), 1e-12)
+    for face in mesh.polygons:
+        at = np.array([layer.data[k].uv[:] for k in face.loop_indices])
+        ids, (x, y) = list(face.vertices), at.T
+        corner = points[ids]
+        size = np.linalg.norm(np.cross(corner[1:-1] - corner[0], corner[2:] - corner[0]).sum(axis=0)) / 2
+        real[ids] += size
+        flat[ids] += abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+    drawn = np.clip(np.sqrt(real / flat), 0.2, 20.0)
+    if (mark := mesh.attributes.get(FIT)) is None:
+        mark = mesh.attributes.new(FIT, "FLOAT", "POINT")
+    mark.data.foreach_set("value", 1.0 + on_foot * (drawn / 0.92 - 1.0))
+
+
+def pull_group():
+    """How much wider the cloth lies here than knitted: its size against that in the picture."""
+    tree, new = toon_nodes._group(PULL, "GeometryNodeTree", VERSION)
+    if not new:
+        return tree
+    toon_nodes._socket(tree, "Geometry", "NodeSocketGeometry")
+    toon_nodes._socket(tree, "图", "NodeSocketString")
+    toon_nodes._socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
+    t = toon_nodes._Tree(tree)
+    m, i = t.math, t.node("NodeGroupInput").outputs
+    own = t.node("GeometryNodeObjectInfo", {0: t.node("GeometryNodeSelfObject").outputs[0]}).outputs[
+        "Transform"
+    ]
+    place = t.node("GeometryNodeInputPosition").outputs[0]
+    real = t.node("FunctionNodeTransformPoint", {0: place, 1: own}).outputs[0]
+    real = t.node("GeometryNodeSetPosition", {"Geometry": i["Geometry"], "Position": real}).outputs[0]
+    # Every face for itself, laid flat where it is in the picture.
+    loose = t.node("GeometryNodeSplitEdges", {0: i["Geometry"]}).outputs[0]
+    uv = t.node("GeometryNodeInputNamedAttribute", {0: i["图"]}, data_type="FLOAT_VECTOR").outputs[0]
+    flat = t.node("GeometryNodeSetPosition", {"Geometry": loose, "Position": uv}).outputs[0]
+    area = t.node("GeometryNodeInputMeshFaceArea").outputs[0]
+    index = t.node("GeometryNodeInputIndex").outputs[0]
+    now, knit = (
+        t.node(
+            "GeometryNodeSampleIndex", {"Geometry": g, "Value": area, "Index": index}, domain="FACE"
+        ).outputs[0]
+        for g in (real, flat)
+    )
+    wide = m("SQRT", m("DIVIDE", now, m("MAXIMUM", knit, 1e-14)))
+    given = {"Geometry": i["Geometry"], "Name": PULLED, "Value": wide}
+    kept = t.node("GeometryNodeStoreNamedAttribute", given, domain="FACE").outputs[0]
+    # Cloth does not give in steps from face to face.
+    soft = t.node("GeometryNodeInputNamedAttribute", {0: PULLED}, data_type="FLOAT").outputs[0]
+    soft = t.node("GeometryNodeBlurAttribute", {"Value": soft, "Iterations": 4}).outputs[0]
+    fit = t.node("GeometryNodeInputNamedAttribute", {0: FIT}, data_type="FLOAT").outputs[0]
+    soft = m("DIVIDE", soft, m("ADD", fit, m("LESS_THAN", fit, 1e-6)))
+    given = {"Geometry": kept, "Name": PULLED, "Value": soft}
+    kept = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
+    # Over a knee, a heel or a toe it is drawn thin: how far the skin stands out of what lies round it.
+    place = t.node("GeometryNodeInputPosition").outputs[0]
+    smooth = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+    t.put(next(k for k in smooth.inputs if k.enabled), place)
+    smooth.inputs["Iterations"].default_value = 24
+    round_ = next(k for k in smooth.outputs if k.enabled)
+    out_ = t.vec(
+        "DOT_PRODUCT", t.vec("SUBTRACT", place, round_), t.node("GeometryNodeInputNormal").outputs[0]
+    )
+    given = {"Geometry": kept, "Name": BULGE, "Value": out_}
+    kept = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
+    t.node("NodeGroupOutput", {0: kept})
+    return tree
+
+
+def measure(obj, on=True):
+    """Puts the measuring behind everything that bends the object, or takes it off."""
+    for mod in [k for k in obj.modifiers if k.type == "NODES" and k.node_group and k.node_group.name == PULL]:
+        obj.modifiers.remove(mod)
+    if on and obj.data.uv_layers.active:
+        mod = obj.modifiers.new("布拉多开", "NODES")
+        mod.node_group = pull_group()
+        key = next(s.identifier for s in mod.node_group.interface.items_tree if s.name == "图")
+        getattr(mod.properties.inputs, key).value = obj.data.uv_layers.active.name
+    obj.update_tag()
+
+
+def worn_group():
+    """What wearing does to knitting: pulled it opens, pushed together it closes, rubbed it pills."""
+    tree, new = toon_nodes._group(WORN, "ShaderNodeTree", VERSION)
+    if not new:
+        return tree
+    socket = toon_nodes._socket
+    for name, value in (
+        ("线粗", 0.12),
+        ("布一格", 1.0),
+        ("毫米", 0.001),
+        ("松紧", 1.0),
+        ("起褶", 1.0),
+        ("起球", 0.0),
+    ):
+        socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=1e6)
+    for name, kind in (("线粗", "Float"), ("球", "Float"), ("Normal", "Vector")):
+        socket(tree, name, f"NodeSocket{kind}", "OUTPUT")
+    t = toon_nodes._Tree(tree)
+    i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
+    wide = t.node("ShaderNodeAttribute", attribute_name=PULLED).outputs["Factor"]
+    wide = m("ADD", wide, m("MULTIPLY", m("LESS_THAN", wide, 1e-6), i["布一格"]))  # not measured: as knitted
+    wide = m("MAXIMUM", m("MINIMUM", m("DIVIDE", wide, i["布一格"]), 3.0), 0.3)
+    out = t.node("ShaderNodeAttribute", attribute_name=BULGE).outputs["Factor"]
+    out = m("DIVIDE", out, m("MULTIPLY", m("MAXIMUM", i["毫米"], 1e-9), 1.6))
+    wide = m(
+        "MULTIPLY", wide, m("ADD", 1.0, m("MULTIPLY", m("MINIMUM", m("MAXIMUM", out, -0.25), 1.0), 0.45))
+    )
+    toe = t.node("ShaderNodeAttribute", attribute_name=TOE).outputs["Factor"]
+    # The thread stays as thick as it is while its loops grow. Drawn out hard it gets thinner as well.
+    thick = m("DIVIDE", i["线粗"], m("POWER", wide, m("MULTIPLY", i["松紧"], 1.35)))
+    thick = m("MULTIPLY", thick, m("MULTIPLY_ADD", toe, 0.75, 1.0))
+    at = t.node("ShaderNodeTexCoord").outputs["UV"]
+    at = vec("SCALE", at, m("DIVIDE", 1.0, m("MAXIMUM", i["毫米"], 1e-9)))
+    tight = t.step(wide, 0.92, 0.6)
+    line = vec("MULTIPLY", at, (0.028, 0.16, 0.0))  # folds lie round the leg
+    fold = t.node("ShaderNodeTexNoise", {"Vector": line, "Scale": 1.0, "Detail": 2.0, "Distortion": 0.6})
+    fold = m("ABSOLUTE", m("MULTIPLY_ADD", fold.outputs["Factor"], 2.0, -1.0))
+    fold = m("MULTIPLY", m("SUBTRACT", 1.0, m("SQRT", fold)), m("MULTIPLY", tight, i["起褶"]))
+    # Pills: small balls of broken fibre, thick in some places and none in others.
+    cells = t.node("ShaderNodeTexVoronoi", {"Vector": at, "Scale": 0.3}).outputs
+    luck = t.node("ShaderNodeSeparateColor", {0: cells["Color"]}).outputs
+    rubbed = t.step(t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.035}).outputs["Factor"], 0.4, 0.65)
+    size = m("MULTIPLY_ADD", luck[1], 0.09, 0.05)
+    ball = m("SUBTRACT", 1.0, m("DIVIDE", cells["Distance"], size))
+    ball = m("MULTIPLY", ball, m("LESS_THAN", luck[0], m("MULTIPLY", rubbed, i["起球"])))
+    ball = m("SQRT", m("MAXIMUM", ball, 0.0))
+    fuzz = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 6.0, "Detail": 4.0}).outputs["Factor"]
+    high = m("ADD", m("MULTIPLY", fold, 2.2), m("MULTIPLY", ball, m("MULTIPLY_ADD", fuzz, 0.7, 0.35)))
+    bump = t.node("ShaderNodeBump", {"Height": m("MULTIPLY", high, i["毫米"]), "Distance": 1.0}).outputs[0]
+    t.node("NodeGroupOutput", {0: thick, 1: t.step(ball, 0.12, 0.3), 2: bump})
+    return tree
 
 
 def key_light(ctx, name=""):

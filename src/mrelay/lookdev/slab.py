@@ -66,8 +66,8 @@ SLABS = {
     | {"厚": 2.0, "透过色": (0.8, 0.96, 0.55, 1), "散射比": (0.5, 1.0, 0.4)},
     "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
     | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
-    "尼龙纱": {"Base Color": (0.014, 0.012, 0.016, 1), "反光": _grey(0.05), "粗糙": 0.32, "拉长": 0.6}
-    | {"盖住": 0.9},
+    "尼龙纱": {"Base Color": (0.02, 0.019, 0.024, 1), "反光": _grey(0.06), "粗糙": 0.36, "拉长": 0.6}
+    | {"盖住": 0.94, "绒毛": 0.5, "绒毛色": (0.32, 0.33, 0.4, 1), "绒毛粗糙": 0.4},
     "黑丝线": {"Base Color": (0.012, 0.01, 0.015, 1), "反光": _grey(0.05), "粗糙": 0.35, "绒毛": 0.12}
     | {"盖住": 0.5, "斜着变浓": 1.3},
     "皮革": {"Base Color": (0.16, 0.06, 0.025, 1), "反光": _grey(0.045), "粗糙": 0.42},
@@ -87,8 +87,8 @@ SLABS = {
     "灰尘": {"Base Color": (0.42, 0.38, 0.32, 1), "反光": _grey(0.0), "粗糙": 1.0, "绒毛": 0.4},
 }
 WEAVES = {"平纹": (2, 1, 1), "斜纹": (3, 2, 1), "缎纹": (5, 4, 2)}  # round, of them on top, step
-KNIT, YARN = "针织", 0.13  # its thread, as a share of a stitch, from the middle to the edge
-THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15, KNIT: 0.35}  # mm from one to the next
+KNIT, YARN = "针织", 0.15  # its thread, as a share of a stitch, from the middle to the edge
+THREAD = {"平纹": 0.3, "斜纹": 0.5, "缎纹": 0.15, KNIT: 0.24}  # mm from one to the next
 FLAT = {"缎纹": (0.3, 0.3)}  # untwisted silk lies flat: how round, how much its fibres stand out
 LOOSE = {"亚麻布": 0.18, "纱布": 0.5}  # how much of that is gap
 SPREADS = ("斑驳", "落灰")
@@ -201,7 +201,18 @@ def _spread(t, kind, unit):
     return t.step(m("MULTIPLY_ADD", noise, 0.6, m("MULTIPLY", up, 0.7)), 0.35, 1.0)
 
 
-def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light=None, fibre=1.0):
+def build(
+    ctx,
+    pile,
+    objects,
+    color=None,
+    thread=0.0,
+    holes=(),
+    loose=0.0,
+    light=None,
+    fibre=1.0,
+    worn=(1.0, 1.0, 0.0),
+):
     """A material out of the pile; sizes are those of the scene."""
     unit = real_size.mm(ctx, 1.0)
     mat = bpy.data.materials.new("复合·" + " ".join(n for _, names in pile for n in names if n))
@@ -241,10 +252,11 @@ def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light
         at += 1
         return node.outputs["剩下"]
 
+    bare = outer  # what lies under a hole swells out of it
     for level, (mask, names) in enumerate(pile):
         torn = tear.nodes(t, holes, unit) if holes and level == 0 else None
         if mask is None:
-            left = lay(names[0], left, torn["Normal"] if torn else outer, torn=torn)
+            left = lay(names[0], left, torn["Normal"] if torn else bare, torn=torn)
             continue
         cloth, normal = None, outer
         if mask in WEAVES:
@@ -261,9 +273,15 @@ def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light
         elif mask == KNIT:
             wide = (thread or THREAD[KNIT]) * unit
             how = {"线多密": max(real_size.per_uv(o) for o in objects) / wide, "不匀": fibre}
-            how["线粗"] = YARN * (1 - loose)
+            given = {"线粗": YARN * (1 - loose), "布一格": max(real_size.per_uv(o) for o in objects)}
+            given |= {"毫米": unit} | dict(zip(("松紧", "起褶", "起球"), worn, strict=True))
+            used = t.node("ShaderNodeGroup", given, node_tree=weave.worn_group()).outputs
+            how |= {"线粗": used["线粗"], "Normal": used["Normal"]}
             knit = t.node("ShaderNodeGroup", how, node_tree=weave.knit_group()).outputs
             cloth = {key: knit[key] for key in ("深浅", "缝", "横着线")} | {"影子": 0.0}
+            # A pill covers the holes under it and is paler than the thread: it is all loose ends.
+            cloth["缝"] = m("MULTIPLY", cloth["缝"], m("SUBTRACT", 1.0, used["球"]))
+            cloth["深浅"] = m("MULTIPLY", cloth["深浅"], m("MULTIPLY_ADD", used["球"], 9.0, 1.0))
             share, normal = 1.0, knit["Normal"]
         else:
             share = _spread(t, mask, unit)
@@ -273,6 +291,8 @@ def build(ctx, pile, objects, color=None, thread=0.0, holes=(), loose=0.0, light
             some = lay(name, some, normal, cloth, torn) if name else some
             rest = some if rest is None else t.vec("ADD", rest, some)
         left = rest
+        if torn:
+            left, bare = t.vec("SCALE", left, torn["压影"]), torn["皮肤"]
     hole = t.node("ShaderNodeBsdfTransparent", {0: left}).outputs[0]
     total = t.node("ShaderNodeAddShader", {0: total, 1: hole}).outputs[0]
     end = t.node("ShaderNodeOutputMaterial", {0: total})
@@ -300,6 +320,7 @@ def _run(ctx, v):
                 if not mat.users:
                     bpy.data.materials.remove(mat)
             wet.forget(ctx, obj)
+            weave.measure(obj, False)
         return Result(True, f"{done} 处换回了原来的材质", {"removed": done})
     if v["torn"] and any(not o.data.vertices for o in objects):
         raise ValueError("没有顶点的物体撕不了")
@@ -312,11 +333,13 @@ def _run(ctx, v):
     holes = tear.places(ctx, objects, v["torn"], v["hole"], v["at"], v["seed"])
     loose = v["gap"] or (0.0 if v["layers"].strip() else LOOSE.get(v["preset"], 0.0))
     light = weave.key_light(ctx, v["light"].strip())
-    mat = build(ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"])
+    worn = (v["pull"], v["folds"], v["pills"])
+    mat = build(ctx, pile, objects, color, v["thread"], holes, loose, light, v["fibre"], worn)
     only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
-    mat[MARK], worn = True, set()
+    mat[MARK], old_ones = True, set()
     for obj in objects:
         wet.settle(ctx, obj, True, sky=False)
+        weave.measure(obj, any(k == KNIT for k, _ in pile))
         if not obj.material_slots:
             obj.data.materials.append(None)
         for slot in obj.material_slots:
@@ -324,12 +347,12 @@ def _run(ctx, v):
             if only and (not old or old.name not in only):
                 continue
             if old and MARK in old:
-                worn.add(old)
+                old_ones.add(old)
                 old = old.get(OLD)
             if old and OLD not in mat:
                 mat[OLD] = old
             slot.material = mat
-    for old in worn:
+    for old in old_ones:
         if not old.users:
             bpy.data.materials.remove(old)
     said = " > ".join(f"{k}({'|'.join(n)})" if k else n[0] for k, n in pile)
@@ -370,6 +393,11 @@ REGISTRY.add(
                 min=0.0,
                 max=0.9,
             ),
+            Param(
+                "pull", "float", "针织布拉开的地方变透、挤紧的地方变厚，几分", default=1.0, min=0.0, max=3.0
+            ),
+            Param("folds", "float", "针织布挤紧的地方起褶，几分", default=1.0, min=0.0, max=5.0),
+            Param("pills", "float", "起球，几分，0 是新的", default=0.0, min=0.0, max=1.0),
             Param("fibre", "float", "线里的细纤维和粗细不匀", default=1.0, min=0.0, max=3.0),
             Param("light", "str", "线的影子跟着哪盏灯；留空为太阳灯或最亮的灯", default=""),
             Param("torn", "int", "撕几个洞，只撕最上面一层", default=0, min=0, max=12),

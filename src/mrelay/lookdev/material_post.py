@@ -26,6 +26,8 @@ SHEER = "mrelay_sheer"  # and the one of sheer
 WET = "mrelay_wet"  # of wet
 SWEAT = "mrelay_sweat"  # of sweat
 SKIN = "mrelay_skin"  # of skin
+FRONT = "mrelay_front"  # of front
+HOLO = "mrelay_hologram"  # of hologram
 LMS = (
     (0.4122214708, 0.5363325363, 0.0514459929),
     (0.2119034982, 0.6806995451, 0.1073969566),
@@ -248,7 +250,7 @@ def lay(mat, how):
     out = toon_ops._output(tree)
     surface = out.inputs["Surface"]
     while surface.is_linked and any(
-        surface.links[0].from_node.get(k) for k in (THROUGH, FILM, SHEER, WET, SWEAT, SKIN)
+        surface.links[0].from_node.get(k) for k in (THROUGH, FILM, SHEER, WET, SWEAT, SKIN, FRONT, HOLO)
     ):
         surface = surface.links[0].from_node.inputs["Shader"]  # only the paint is finished
     if inner is not None:  # flat tones: each paint on its own comes to the same as the whole

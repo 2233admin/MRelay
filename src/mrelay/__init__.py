@@ -21,6 +21,7 @@ from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
 from .character import deliver as _deliver_ops  # noqa: F401  registers operations
 from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
+from .character import foot as _foot_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
@@ -37,6 +38,8 @@ from .lookdev import eye_cry as _eye_cry  # noqa: F401  registers operations
 from .lookdev import eye_ops as _eye_ops  # noqa: F401  registers operations
 from .lookdev import eye_tears as _eye_tears  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
+from .lookdev import front as _front  # noqa: F401  registers operations
+from .lookdev import hologram as _hologram  # noqa: F401  registers operations
 from .lookdev import light_through as _light_through  # noqa: F401  registers operations
 from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
@@ -49,6 +52,9 @@ from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operatio
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import skin as _skin  # noqa: F401  registers operations
 from .lookdev import slab as _slab  # noqa: F401  registers operations
+from .lookdev import snow as _snow  # noqa: F401  registers operations
+from .lookdev import stocking as _stocking  # noqa: F401  registers operations
+from .lookdev import strands as _strands  # noqa: F401  registers operations
 from .lookdev import thick as _thick  # noqa: F401  registers operations
 from .lookdev import thin_film as _thin_film  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations

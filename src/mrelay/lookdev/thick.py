@@ -16,9 +16,9 @@ from mathutils import Vector, noise
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, slab, toon_nodes, toon_ops
+from . import real_size, slab, stuff, toon_nodes, toon_ops
 
-GROUP, SKIN, VERSION = "MRelay 堆料", "MRelay 泡纹", 1
+GROUP, SKIN, VERSION = "MRelay 堆料", "MRelay 泡纹", 3
 MARK, HOW_MUCH = "mrelay_thick", "多少"
 FOAMS = {  # highest and widest heap, the largest loose bubble: mm
     "沐浴泡沫": (16.0, 45.0, 4.0),
@@ -27,10 +27,34 @@ FOAMS = {  # highest and widest heap, the largest loose bubble: mm
 }
 POURS = {  # slab, body of a run, its head, how far it runs, how far the pool spreads: mm
     "酸奶": ("酸奶", 3.2, 4.6, 70.0, 22.0),
+    "希腊酸奶": ("希腊酸奶", 4.0, 5.4, 34.0, 20.0),
+    "稀酸奶": ("稀酸奶", 2.2, 3.4, 105.0, 26.0),
     "蜂蜜": ("蜂蜜", 2.2, 4.2, 110.0, 18.0),
     "粘液": ("粘液", 2.6, 5.0, 90.0, 24.0),
     "巧克力酱": ("巧克力酱", 2.4, 3.8, 80.0, 24.0),
 }
+
+
+def seat(t, thing, side=""):
+    """(where the triangle of each point is now, which way it faces), for points that keep v0-v2 and w0-w2;
+    side goes before those names where a point is tied to two things."""
+
+    def own(name, kind="FLOAT"):
+        return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type=kind).outputs[0]
+
+    below = t.node("GeometryNodeObjectInfo", {0: thing}, transform_space="RELATIVE").outputs["Geometry"]
+    where = normal = None
+    for k in range(3):
+        share = own(f"{side}w{k}")
+        for of, now in (("GeometryNodeInputPosition", where), ("GeometryNodeInputNormal", normal)):
+            read = {"Geometry": below, "Value": t.node(of).outputs[0], "Index": own(f"{side}v{k}", "INT")}
+            node = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
+            for key, value in read.items():
+                t.put(next(s for s in node.inputs if s.name == key and s.enabled), value)
+            part = t.vec("SCALE", next(s for s in node.outputs if s.enabled), share)
+            both = part if now is None else t.vec("ADD", now, part)
+            where, normal = (both, normal) if of.endswith("Position") else (where, both)
+    return where, normal
 
 
 def grains_group():
@@ -53,18 +77,7 @@ def grains_group():
     def own(name, kind="FLOAT"):
         return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type=kind).outputs[0]
 
-    below = t.node("GeometryNodeObjectInfo", {0: i["底下"]}, transform_space="RELATIVE").outputs["Geometry"]
-    where = normal = None
-    for k in range(3):
-        share = own(f"w{k}")
-        for of, now in (("GeometryNodeInputPosition", where), ("GeometryNodeInputNormal", normal)):
-            read = {"Geometry": below, "Value": t.node(of).outputs[0], "Index": own(f"v{k}", "INT")}
-            node = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
-            for key, value in read.items():
-                t.put(next(s for s in node.inputs if s.name == key and s.enabled), value)
-            part = vec("SCALE", next(s for s in node.outputs if s.enabled), share)
-            both = part if now is None else vec("ADD", now, part)
-            where, normal = (both, normal) if of.endswith("Position") else (where, both)
+    where, normal = seat(t, i["底下"])
     # A run has a head that is thicker than the rest; behind it lies what it left. A heap just swells.
     s, long, loose = own("s"), own("long"), own("loose")
     front = m("MULTIPLY", i[HOW_MUCH], long)
@@ -97,6 +110,8 @@ def grains_group():
     smooth.inputs["Iterations"].default_value = 6
     smoothed = next(s for s in smooth.outputs if s.enabled)
     body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Position": smoothed}).outputs[0]
+    below = t.node("GeometryNodeObjectInfo", {0: i["底下"]}, transform_space="RELATIVE").outputs["Geometry"]
+    body = stuff.streaked(t, stuff.measured(t, body, below), apart[1])
     body = t.node("GeometryNodeSetMaterial", {"Geometry": body, "Material": i["料"]}).outputs[0]
     ball = t.node("GeometryNodeMeshIcoSphere", {"Radius": 1.0, "Subdivisions": 4}).outputs[0]
     ball = t.node("GeometryNodeSetShadeSmooth", {0: ball}).outputs[0]
@@ -148,8 +163,20 @@ class _Grains:
     def __init__(self, ground):
         self.ground, self.rows = ground, []
 
-    def add(self, hit, radius, lift, s=0.0, long=1.0, runs=0.0, loose=False, fall=(0, 0, 0)):
-        place, _, tri = hit
+    def add(
+        self,
+        hit,
+        radius,
+        lift,
+        s=0.0,
+        long=1.0,
+        runs=0.0,
+        loose=False,
+        fall=(0, 0, 0),
+        flow=(0, 0, 0),
+        run=0.0,
+    ):
+        place, out, tri = hit
         self.rows.append(
             (
                 *self.ground.tris[tri],
@@ -161,6 +188,9 @@ class _Grains:
                 runs,
                 loose,
                 *fall,
+                *flow,
+                *out,
+                run,
             )
         )
 
@@ -176,6 +206,11 @@ class _Grains:
             mesh.attributes.new(key, "FLOAT", "POINT").data.foreach_set("value", data[:, 3 + k])
         fall = mesh.attributes.new("fall", "FLOAT_VECTOR", "POINT").data
         fall.foreach_set("vector", data[:, 12:15].ravel())
+        for k, key in ((15, "flow"), (18, "out")):
+            mesh.attributes.new(key, "FLOAT_VECTOR", "POINT").data.foreach_set(
+                "vector", data[:, k : k + 3].ravel()
+            )
+        mesh.attributes.new("run", "FLOAT", "POINT").data.foreach_set("value", data[:, 21])
         obj = bpy.data.objects.new(name, mesh)
         ctx.scene.collection.objects.link(obj)
         return obj
@@ -268,13 +303,25 @@ def pour(ground, grains, centre, how, runs, mm, dice):
 
     def slide(x, long, thick, runs):
         low = 0.7 * math.sqrt(max(wide * wide * 0.6 - x * x, 0.0))
-        for n, (hit, hang) in enumerate(
-            run_down(ground, middle + side * x + other * low * _down(other), step, long)
-        ):
+        path = run_down(ground, middle + side * x + other * low * _down(other), step, long)
+        for n, (hit, hang) in enumerate(path):
+            before, after = path[max(n - 1, 0)], path[min(n + 1, len(path) - 1)]
+            flow = after[0][0] - before[0][0] + Vector((0, 0, before[1] - after[1]))
+            flow = flow.normalized() if runs else Vector()  # only what runs by itself is drawn out in lines
             wave = 1 + 0.2 * noise.noise(Vector((n * 0.09, x / wide * 9, 0)) + shift)
             thin = 1 / (1 + hang / (3 * head)) if hang else 1.0
             size = body * thick * wave * thin
-            grains.add(hit, size, 0.3 * size, s=n * step, long=long, runs=runs, fall=(0, 0, -hang))
+            grains.add(
+                hit,
+                size,
+                0.3 * size,
+                s=n * step,
+                long=long,
+                runs=runs,
+                fall=(0, 0, -hang),
+                flow=flow,
+                run=n * step,
+            )
 
     for x, long, thick in kept:
         slide(x, long, thick, 1.0)
@@ -283,6 +330,23 @@ def pour(ground, grains, centre, how, runs, mm, dice):
         x = -wide + (k + 0.5) * step
         near, long, thick = min((abs(x - at), long, thick) for at, long, thick in kept)
         slide(x, 0.05 * far + 0.42 * long * math.exp(-near / (0.9 * body * thick)), 0.8, 0.0)
+
+
+def coil(ground, grains, spot, body, wide, turns, dice):
+    """The stream lays itself down in rings, each on the one before, and ends in a tip."""
+    middle, out, _ = ground.at(spot)
+    side = out.orthogonal().normalized()
+    other, start = out.cross(side), dice.uniform(0, math.tau)
+    steps, gone = max(int(turns * 60), 2), 0.0
+    for k in range(steps):
+        x = k / steps
+        far = 0.62 * wide * (1 - x) ** 0.8 * (1 + 0.06 * math.sin(9 * x + start))
+        turn = start + math.tau * turns * x
+        hit = ground.at(middle + side * far * math.cos(turn) + other * far * math.sin(turn))
+        lift = body * (0.9 + 1.25 * turns * x)
+        flow = other * math.cos(turn) - side * math.sin(turn)
+        grains.add(hit, body * (1.0 - 0.55 * x**6), lift, 0.0, flow=flow, run=gone)
+        gone += math.tau * turns / steps * far
 
 
 def _down(other):
@@ -352,8 +416,8 @@ def _spots(ctx, v, ground, dice):
     return [sum((ground.points[k] for k in dice.choice(faces)), Vector()) / 3 for _ in range(v["count"])]
 
 
-def _clear(obj):
-    gone = [o for o in bpy.data.objects if o.get(MARK) == obj.name]
+def _clear(obj, mark=MARK):
+    gone = [o for o in bpy.data.objects if o.get(mark) == obj.name]
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
         bpy.data.objects.remove(old)
@@ -364,22 +428,26 @@ def _clear(obj):
     return len(gone)
 
 
-def _finish(ctx, obj, grains, name, fine, head, stuff, bubbles, much):
-    made = grains.object(name, ctx)
-    made[MARK] = obj.name
-    for mat in (stuff, bubbles):
-        if mat:
-            made.data.materials.append(mat)
+def finish(ctx, obj, made, tree, given, mats, mark=MARK):
+    """Hangs the nodes on what was made and ties it to the thing it lies on."""
+    made[mark] = obj.name
+    for mat in mats:
+        made.data.materials.append(mat)
     mod = made.modifiers.new("堆料", "NODES")
-    mod.node_group = grains_group()
-    given = {"底下": obj, HOW_MUCH: much, "细": fine, "头": head, "料": stuff, "泡": bubbles}
-    for item in mod.node_group.interface.items_tree:
-        if item.in_out == "INPUT" and item.name in given and given[item.name] is not None:
+    mod.node_group = tree
+    for item in tree.interface.items_tree:
+        if item.in_out == "INPUT" and given.get(item.name) is not None:
             # Read anew each time: Blender may drop what an older look at the inputs pointed to.
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
     made.update_tag()
     ctx.view_layer.update()
     return made
+
+
+def _finish(ctx, obj, grains, name, fine, head, mat, bubbles, much):
+    given = {"底下": obj, HOW_MUCH: much, "细": fine, "头": head, "料": mat, "泡": bubbles}
+    mats = [k for k in (mat, bubbles) if k]
+    return finish(ctx, obj, grains.object(name, ctx), grains_group(), given, mats)
 
 
 def _start(ctx, v):
@@ -391,6 +459,34 @@ def _start(ctx, v):
     return objects, None
 
 
+def cover(ground, grains, high, bubble, mm, dice):
+    """Foam over the whole of a thing, in swells: nothing of it shows. Returns how finely to melt it."""
+    corners = [[ground.points[v] for v in t] for t in ground.tris]
+    areas = np.cumsum([(b - a).cross(c - a).length / 2 for a, b, c in corners])
+    shift = Vector([dice.uniform(-50, 50) for _ in range(3)])
+    # A large thing gets larger grains, or there would be millions.
+    grain = max(2.3 * mm, math.sqrt(2.2 * areas[-1] / 45000))
+
+    def somewhere():
+        tri = int(np.searchsorted(areas, dice.random() * areas[-1]))
+        u, v = dice.random(), dice.random()
+        u, v = (1 - u, 1 - v) if u + v > 1 else (u, v)
+        a, b, c = corners[tri]
+        hit = ground.at(a * (1 - u - v) + b * u + c * v)
+        swell = noise.noise(hit[0] / (2.2 * high) + shift) + 0.4 * noise.noise(hit[0] / (0.7 * high) + shift)
+        return hit, high * min(max(0.55 + 0.75 * swell, 0.12), 1.2)
+
+    for _ in range(int(min(6 * areas[-1] / grain**2, 45000))):
+        hit, top = somewhere()
+        lift = top * dice.random() ** 0.6
+        grains.add(hit, grain * dice.uniform(0.75, 1.3), lift, 0.5 * lift / high * mm)
+    for _ in range(int(min(0.9 * areas[-1] / mm**2 / 6, 14000))):
+        hit, top = somewhere()
+        size = 0.5 * bubble * dice.random() ** 3.5 + dice.uniform(0.35, 0.8) * mm
+        grains.add(hit, size, top + size * dice.uniform(0.1, 0.6), 0.6 * mm, loose=True)
+    return max(0.6 * mm, 0.3 * grain)
+
+
 def _foam(ctx, v):
     objects, over = _start(ctx, v)
     if over:
@@ -398,17 +494,18 @@ def _foam(ctx, v):
     mm, dice, made = real_size.mm(ctx, 1.0), random.Random(v["seed"]), []
     high, wide, bubble = FOAMS[v["preset"]]
     high, wide = v["high"] or high, v["wide"] or wide
-    stuff, bubbles = _foam_material(ctx, mm), _bubble_material()
+    froth, bubbles = _foam_material(ctx, mm), _bubble_material()
     for obj in objects:
         ground = _Ground(ctx, obj)
         grains = _Grains(ground)
-        for spot in _spots(ctx, v, ground, dice):
+        fine = 0.6 * mm
+        if v["whole"]:
+            fine = cover(ground, grains, high * mm, bubble * mm, mm, dice)
+        for spot in () if v["whole"] else _spots(ctx, v, ground, dice):
             heap(ground, grains, spot, high * mm, wide * mm, bubble * mm, mm, dice)
         if not grains.rows:
             raise ValueError(f"{obj.name} 上没有放得住泡沫的地方")
-        made.append(
-            _finish(ctx, obj, grains, f"泡沫·{obj.name}", 0.6 * mm, mm, stuff, bubbles, v["amount"]).name
-        )
+        made.append(_finish(ctx, obj, grains, f"泡沫·{obj.name}", fine, mm, froth, bubbles, v["amount"]).name)
     return Result(True, f"{'、'.join(made)}{real_size.note(ctx, objects)}", {"objects": made})
 
 
@@ -419,17 +516,22 @@ def _pour(ctx, v):
     mm, dice, made = real_size.mm(ctx, 1.0), random.Random(v["seed"]), []
     name, body, head, far, wide = POURS[v["preset"]]
     how = (name, body, head, v["far"] or far, v["wide"] or wide)
-    stuff = slab.build(ctx, [(None, [name])], [])
-    stuff.name = v["preset"]
+    mat = stuff.of(ctx, name, v)
+    whey = v["whey"] if v["whey"] >= 0 else stuff.KINDS[name][3]
     for obj in objects:
         ground = _Ground(ctx, obj)
         grains = _Grains(ground)
         for spot in _spots(ctx, v, ground, dice):
             pour(ground, grains, spot, how, v["runs"], mm, dice)
-        fine = 0.25 * body * mm
+            if v["coil"]:
+                coil(ground, grains, spot, body * mm, how[4] * mm, v["coil"], dice)
+            if whey:  # it runs ahead of the rest, thin
+                thin = (name, 0.42 * body, 0.6 * head, how[3] * (1 + 0.5 * whey), how[4] * (1 + 0.35 * whey))
+                pour(ground, grains, spot, thin, v["runs"], mm, dice)
+        fine = (0.17 if whey else 0.25) * body * mm
         made.append(
             _finish(
-                ctx, obj, grains, f"{v['preset']}·{obj.name}", fine, head * mm, stuff, None, v["amount"]
+                ctx, obj, grains, f"{v['preset']}·{obj.name}", fine, head * mm, mat, None, v["amount"]
             ).name
         )
     return Result(True, f"{'、'.join(made)}{real_size.note(ctx, objects)}", {"objects": made})
@@ -451,6 +553,7 @@ REGISTRY.add(
         description="洗澡的泡沫：一堆堆白沫，上面有大大小小的肥皂泡。物体动，泡沫跟着动；多少能打关键帧",
         params=(
             *_WHERE,
+            Param("whole", "bool", "整个变成泡沫，不是一堆一堆的", default=False),
             Param("preset", "enum", "哪种泡沫", default="沐浴泡沫", choices=tuple(FOAMS)),
             Param("high", "float", "堆多高，毫米；0 按这种泡沫自己的", default=0.0, min=0.0, max=10000.0),
             Param("wide", "float", "一堆的半径，毫米；0 按这种泡沫自己的", default=0.0, min=0.0, max=10000.0),
@@ -464,13 +567,15 @@ REGISTRY.add(
     Operation(
         id="lookdev.pour",
         label="浇上去",
-        description="酸奶、蜂蜜、粘液、巧克力酱：浇上一摊，沿着表面往下淌，头上一滴最厚。淌多远能打关键帧",
+        description="酸奶、蜂蜜、粘液、巧克力酱：浇上一摊，颜色、混浊、乳清、奶块都能调，薄的地方透；沿着表面往下淌，头上一滴最厚。淌多远能打关键帧",
         params=(
             *_WHERE,
             Param("preset", "enum", "浇什么", default="酸奶", choices=tuple(POURS)),
             Param("runs", "int", "淌几道", default=6, min=0, max=60),
             Param("far", "float", "最远淌多远，毫米；0 按它自己的", default=0.0, min=0.0, max=100000.0),
             Param("wide", "float", "那一摊的半径，毫米；0 按它自己的", default=0.0, min=0.0, max=10000.0),
+            Param("coil", "float", "上面盘着堆几圈，像刚挤上去", default=0.0, min=0.0, max=8.0),
+            *stuff.params(Param),
             Param("amount", "float", "淌到哪了，0 刚浇上，1 淌到头", default=1.0, min=0.0, max=1.0),
             *_REST,
         ),

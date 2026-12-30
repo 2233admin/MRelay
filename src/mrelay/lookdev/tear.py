@@ -12,7 +12,7 @@ from mathutils import Vector
 
 from . import toon_nodes, wet
 
-GROUP, VERSION = "MRelay 撕破", 1
+GROUP, VERSION = "MRelay 撕破", 3
 
 
 def group():
@@ -29,7 +29,7 @@ def group():
         ("毫米", 0.001, 1000.0),
     ):
         socket(tree, name, "NodeSocketFloat", default=value, low=0.0, high=high)
-    for name in ("剩多少", "卷边", "高"):
+    for name in ("剩多少", "卷边", "高", "鼓起", "压着"):
         socket(tree, name, "NodeSocketFloat", "OUTPUT")
     t = toon_nodes._Tree(tree)
     i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
@@ -44,49 +44,92 @@ def group():
     )
     grain = vec("SCALE", place, m("DIVIDE", 1.0, m("MAXIMUM", i["洞"], 1e-9)))
     rag = t.node("ShaderNodeTexNoise", {"Vector": grain, "Scale": 2.2, "Detail": 3.0}).outputs["Factor"]
-    # The hole: wider than tall, with a ragged line.
-    a, b = m("DIVIDE", across, size), m("DIVIDE", up, m("MULTIPLY", size, 0.8))
-    far = m("SQRT", m("ADD", m("MULTIPLY", a, a), m("MULTIPLY", b, b)))
-    far = m("MULTIPLY_ADD", m("SUBTRACT", rag, 0.5), 1.3, far)
-    gone = t.step(far, 1.0, 0.94)
+    # The hole runs along the leg, for that way the stitches let go of each other. Smaller ones lie in line.
+    a, b = m("DIVIDE", across, size), m("DIVIDE", up, size)
+
+    def oval(x, y, wide, tall):
+        x, y = m("DIVIDE", m("SUBTRACT", a, x), wide), m("DIVIDE", m("SUBTRACT", b, y), tall)
+        return m("SQRT", m("ADD", m("MULTIPLY", x, x), m("MULTIPLY", y, y)))
+
+    far = oval(0.0, 0.0, 0.72, 1.15)
+    for x, y, wide, tall in ((-0.18, 1.75, 0.3, 0.5), (0.1, -1.9, 0.36, 0.62), (0.22, 2.75, 0.17, 0.3)):
+        far = m("SMOOTH_MIN", far, oval(x, y, wide, tall), 0.12)
+    far = m("MULTIPLY_ADD", m("SUBTRACT", rag, 0.5), 0.9, far)
+    gone = t.step(far, 1.0, 0.96)
     # Threads left across it: more near the edge than in the middle.
     row = m("DIVIDE", up, m("MULTIPLY", i["毫米"], 2.2))
     luck = t.node("ShaderNodeTexWhiteNoise", {"W": m("FLOOR", row)}, noise_dimensions="1D").outputs["Value"]
     wave = m("MULTIPLY", m("SINE", m("MULTIPLY_ADD", a, 2.5, m("MULTIPLY", luck, 20.0))), 0.25)
     line = m("ABSOLUTE", m("SUBTRACT", m("FRACT", m("ADD", row, wave)), 0.5))
-    kept = m("MULTIPLY", m("LESS_THAN", line, 0.09), m("LESS_THAN", luck, m("MULTIPLY", far, 0.45)))
+    kept = m("MULTIPLY", m("LESS_THAN", line, 0.045), m("LESS_THAN", luck, m("MULTIPLY_ADD", far, 0.22, 0.1)))
     gone = m("MULTIPLY", gone, m("SUBTRACT", 1.0, kept))
-    # The ladder: a narrow lane up and down from the hole, only its rungs left.
-    run = m("MULTIPLY", size, i["脱丝"])
+    # Ladders: lanes side by side, each as long as its luck, narrow to a point; only fine rungs are left.
+    lane_at = m("DIVIDE", across, m("MULTIPLY", i["毫米"], 4.2))
+    bend = m("MULTIPLY", m("SINE", m("DIVIDE", up, m("MULTIPLY", i["毫米"], 23.0))), 0.12)
+    lane_at = m("ADD", lane_at, bend)
+    which = m("MULTIPLY_ADD", m("SIGN", up), 57.0, m("FLOOR", lane_at))
+    fate = t.node("ShaderNodeTexWhiteNoise", {"W": which}, noise_dimensions="1D").outputs["Value"]
+    run = m("MULTIPLY", m("MULTIPLY", size, i["脱丝"]), m("MULTIPLY", fate, fate))
     end = m("DIVIDE", m("ABSOLUTE", up), m("MAXIMUM", run, 1e-9))
-    wide = m("MULTIPLY", m("MULTIPLY", i["毫米"], 4.5), m("SUBTRACT", 1.0, m("MULTIPLY", end, end)))
-    lane = m("DIVIDE", m("ABSOLUTE", m("ADD", across, m("MULTIPLY", size, 0.25))), m("MAXIMUM", wide, 1e-9))
-    lane_in = m("MULTIPLY", t.step(lane, 1.0, 0.85), m("LESS_THAN", end, 1.0))
-    rung = m("ABSOLUTE", m("SUBTRACT", m("FRACT", m("DIVIDE", up, m("MULTIPLY", i["毫米"], 1.8))), 0.5))
-    lane_gone = m("MULTIPLY", lane_in, m("GREATER_THAN", rung, 0.16))
-    gone = m("MULTIPLY", m("MAXIMUM", gone, m("MULTIPLY", lane_gone, 0.92)), here)
+    wide = m("MULTIPLY", m("SQRT", m("MAXIMUM", m("SUBTRACT", 1.0, end), 0.0)), 0.92)
+    lane = m("MULTIPLY", m("ABSOLUTE", m("SUBTRACT", m("FRACT", lane_at), 0.5)), 2.0)
+    lane = m("DIVIDE", lane, m("MAXIMUM", wide, 1e-6))
+    under = m("LESS_THAN", m("ABSOLUTE", a), 0.72)  # they start from the hole
+    lane_in = m("MULTIPLY", t.step(lane, 1.0, 0.8), m("MULTIPLY", m("LESS_THAN", end, 1.0), under))
+    sag = m("MULTIPLY", m("MULTIPLY", lane, lane), 0.35)
+    rung = m("MULTIPLY_ADD", fate, 7.0, m("ADD", m("DIVIDE", up, m("MULTIPLY", i["毫米"], 1.15)), sag))
+    held = t.node("ShaderNodeTexWhiteNoise", {"W": m("FLOOR", rung)}, noise_dimensions="1D").outputs["Value"]
+    rung = m("ABSOLUTE", m("SUBTRACT", m("FRACT", rung), 0.5))
+    lane_gone = m("MULTIPLY", lane_in, m("GREATER_THAN", rung, m("MULTIPLY", held, 0.16)))
+    gone = m("MULTIPLY", m("MAXIMUM", gone, m("MULTIPLY", lane_gone, 0.95)), here)
     # What was in the hole is rolled up round it.
-    roll = m("MULTIPLY", t.step(far, 0.94, 1.02), t.step(far, 1.22, 1.06))
+    roll = m("MULTIPLY", t.step(far, 0.95, 1.0), t.step(far, 1.09, 1.02))
     lips = m("MULTIPLY", t.step(lane, 0.85, 1.0), t.step(lane, 1.5, 1.1))
-    roll = m("MAXIMUM", roll, m("MULTIPLY", m("MULTIPLY", lips, m("LESS_THAN", end, 1.0)), 0.6))
+    roll = m(
+        "MAXIMUM",
+        roll,
+        m("MULTIPLY", m("MULTIPLY", m("MULTIPLY", lips, under), m("LESS_THAN", end, 1.0)), 0.35),
+    )
     roll = m("MULTIPLY", roll, here)
-    t.node("NodeGroupOutput", {0: m("SUBTRACT", 1.0, gone), 1: m("MULTIPLY", roll, 0.35), 2: roll})
+    # The cloth pinches: what is bare swells out of the hole, steep at the rim, and lies in the shade of it.
+    inner = m("MAXIMUM", m("SUBTRACT", 1.0, m("MULTIPLY", far, far)), 0.0)
+    swell = m("MULTIPLY", m("POWER", inner, 0.4), here)
+    hem = m("MULTIPLY", t.step(far, 0.84, 0.99), m("LESS_THAN", far, 1.05))
+    lane_hem = m(
+        "MULTIPLY",
+        m("MULTIPLY", t.step(lane, 0.3, 1.0), lane_in),
+        m("MULTIPLY", m("GREATER_THAN", far, 1.0), 0.5),
+    )
+    hem = m("MULTIPLY", m("MAXIMUM", hem, lane_hem), here)
+    out_ = {0: m("SUBTRACT", 1.0, gone), 1: m("MULTIPLY", roll, 0.35), 2: roll, 3: swell, 4: hem}
+    t.node("NodeGroupOutput", out_)
     return tree
 
 
 def nodes(t, holes, unit):
-    """{what is left of the cloth, how much thicker its edge is, its normal} for all the holes together."""
-    m, left, edge, tall = t.math, 1.0, 0.0, 0.0
+    """What is left of the cloth, how thick its edge is, its normal; the normal and shade of the skin."""
+    m, left, edge, tall, swell, hem = t.math, 1.0, 0.0, 0.0, 0.0, 0.0
     for where, outward, size, ladder in holes:
         given = {"中心": where, "朝外": outward, "洞": size, "脱丝": ladder, "毫米": unit}
         node = t.node("ShaderNodeGroup", given, node_tree=group())
         node.label = "撕破"
         left = m("MULTIPLY", left, node.outputs[0])
         edge, tall = m("MAXIMUM", edge, node.outputs[1]), m("MAXIMUM", tall, node.outputs[2])
-    bump = t.node(
-        "ShaderNodeBump", {"Height": m("MULTIPLY", tall, 0.8 * unit), "Distance": 1.0, "Strength": 1.0}
-    )
-    return {"剩多少": left, "卷边": edge, "Normal": bump.outputs[0]}
+        swell = m("MAXIMUM", swell, m("MULTIPLY", node.outputs[3], min(0.09 * size, 3.5 * unit)))
+        hem = m("MAXIMUM", hem, node.outputs[4])
+
+    def bump(height):
+        return t.node("ShaderNodeBump", {"Height": height, "Distance": 1.0, "Strength": 1.0}).outputs[0]
+
+    shade, skin = m("SUBTRACT", 1.0, m("MULTIPLY", hem, 0.42)), bump(swell)
+    roll = bump(m("MULTIPLY", tall, 0.8 * unit))
+    return {
+        "剩多少": left,
+        "卷边": edge,
+        "Normal": roll,
+        "皮肤": skin,
+        "压影": shade,
+    }
 
 
 def places(ctx, objects, count, size, names, seed):
