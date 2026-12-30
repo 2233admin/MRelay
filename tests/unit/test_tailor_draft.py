@@ -354,3 +354,16 @@ def test_broad_shoulders_widen_the_back_and_not_the_cup():
     assert reach(broad, "front", "neck") > reach(narrow, "front", "neck")
     sides = [sum(c[:, 0].max() for e, c in made[h] if e == "side") for made in (narrow, broad) for h in made]
     assert sum(sides[:2]) == pytest.approx(sum(sides[2:]), abs=2e-3)  # as wide round the bust as before
+
+
+def test_a_pleated_skirt_is_one_cloth_that_shows_the_waist_and_folds_the_rest_away():
+    p = plan({"do": "bodice"}, {"do": "skirt", "pleats": 20, "deep": 0.038, "long": 0.4})
+    edges = dict(p.outline["Skirt front"])
+    shown = sum(length(c) for e, c in edges.items() if re.fullmatch(r"waist \d+", e))
+    bodice = [length(c) for n in ("Front L", "Front R") for e, c in p.outline[n] if e.startswith("waist")]
+    assert shown == pytest.approx(sum(bodice), abs=1e-3)
+    hem = sum(length(c) for e, c in edges.items() if e.startswith("hem"))
+    assert hem == pytest.approx((SIZE["hip"] + 0.06) / 2 + 20 * 0.038, abs=1e-3)
+    assert set(p.info["Skirt front"]["press"].values()) == {170, -170}
+    with pytest.raises(ValueError, match="双数"):
+        plan({"do": "bodice"}, {"do": "skirt", "pleats": 7})

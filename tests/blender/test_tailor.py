@@ -341,17 +341,20 @@ def test_the_finish_closes_the_last_millimetres_and_can_be_done_again():
     from mrelay.tailor import dress, finish, pattern
 
     strip = pattern.strip(0.2, 0.1)
-    pieces = [dress.Piece(n, strip, [], 0.02) for n in "AB"]
+    pieces = [dress.Piece(n, strip, [], 0.02) for n in ("Seal one", "Seal two")]
     for k, p in enumerate(pieces):
         flat = np.c_[p.uv[:, 0], np.zeros(len(p.uv)), p.uv[:, 1] * (1, -1)[k] - 0.006 * k]
         p.make(bpy.context, flat, 0.0, bool(k))
     bpy.context.scene[dress.SEAMS] = json.dumps(
-        [["A", p_run(pieces[0]), "B", p_run(pieces[1]), "A.bottom - B.bottom"]]
+        [["Seal one", p_run(pieces[0]), "Seal two", p_run(pieces[1]), "Seal one.bottom - Seal two.bottom"]]
     )
     for _ in range(2):
-        finish._seal(["A", "B"])
+        finish._seal(["Seal one", "Seal two"])
         bpy.context.view_layer.update()
-        a, b = (finish._points(bpy.data.objects[n])[0][p_run(p)] for n, p in zip("AB", pieces, strict=True))
+        a, b = (
+            finish._points(bpy.data.objects[n])[0][p_run(p)]
+            for n, p in zip(("Seal one", "Seal two"), pieces, strict=True)
+        )
         np.testing.assert_allclose(a, b, atol=1e-5)
 
 

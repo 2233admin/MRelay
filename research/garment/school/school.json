@@ -1,0 +1,140 @@
+{
+ "size": {
+  "bust": 0.927,
+  "waist": 0.595,
+  "hip": 0.96,
+  "back length": 0.366,
+  "front length": 0.42,
+  "waist height": 1.073,
+  "hip depth": 0.218,
+  "bust points": 0.226,
+  "bust drop": 0.207,
+  "under bust": 0.65,
+  "front bust": 0.508,
+  "arm length": 0.461,
+  "wrist": 0.142,
+  "upper arm": 0.274,
+  "head": 0.537,
+  "back width": 0.379
+ },
+ "seconds": 12,
+ "mesh": 0.013,
+ "draft": [
+  {
+   "do": "bodice",
+   "ease": 0.09,
+   "waist ease": 0.03,
+   "darts": {
+    "center back": 0,
+    "side front": 0.1,
+    "side back": 0.27,
+    "side": 0.2
+   },
+   "cloth": "White"
+  },
+  {
+   "do": "sleeve",
+   "ease": 0.05,
+   "long": 0.17,
+   "cuff": 0.31,
+   "cloth": "White"
+  },
+  {
+   "do": "cut",
+   "piece": "Front *",
+   "from": "bust",
+   "to": "front",
+   "into": [
+    "Front side *",
+    "Front middle *"
+   ],
+   "edge": "princess"
+  },
+  {
+   "do": "unfold",
+   "piece": "Front middle *",
+   "into": "Front middle"
+  },
+  {
+   "do": "turn",
+   "piece": "Back *",
+   "dart": "blade",
+   "to": "armhole",
+   "at": 0.45
+  },
+  {
+   "do": "cut",
+   "piece": "Back *",
+   "from": "blade",
+   "to": "back",
+   "into": [
+    "Back side *",
+    "Back middle *"
+   ],
+   "edge": "princess"
+  },
+  {
+   "do": "unfold",
+   "piece": "Back middle *",
+   "into": "Back middle"
+  },
+  {
+   "do": "collar",
+   "cloth": "White"
+  },
+  {
+   "do": "skirt",
+   "pleats": 20,
+   "deep": 0.038,
+   "long": 0.4,
+   "cloth": "Plaid"
+  }
+ ],
+ "cloths": {
+  "White": {
+   "young": 3000,
+   "bend": 5,
+   "color": [
+    0.85,
+    0.86,
+    0.9
+   ]
+  },
+  "Plaid": {
+   "young": 3000,
+   "bend": 8,
+   "color": [
+    0.16,
+    0.02,
+    0.035
+   ]
+  }
+ },
+ "bows": {
+  "Ribbon": {
+   "wide": 0.14,
+   "high": 0.07,
+   "z": 1.385,
+   "y": -0.15,
+   "on": "Collar stand",
+   "side": "front",
+   "cloth": "Plaid",
+   "tails": {
+    "long": 0.12,
+    "wide": 0.04
+   }
+  }
+ },
+ "layers": [
+  [
+   "Skirt front",
+   "Skirt back"
+  ],
+  [
+   "Ribbon"
+  ]
+ ],
+ "refs": {
+  "Skirt *": "https://patternmakerpro.com/academy/docs/pattern-drafting/skirts/gathered-pleated/"
+ }
+}
