@@ -37,6 +37,7 @@ from .lookdev import eye_cry as _eye_cry  # noqa: F401  registers operations
 from .lookdev import eye_ops as _eye_ops  # noqa: F401  registers operations
 from .lookdev import eye_tears as _eye_tears  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
+from .lookdev import light_through as _light_through  # noqa: F401  registers operations
 from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
