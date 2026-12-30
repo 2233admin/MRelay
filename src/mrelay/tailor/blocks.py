@@ -22,6 +22,7 @@ from .curve import bezier, length
 # side, back,
 # centre back
 STEEP = np.array((0.75, 1.25))  # how the sleeve cap falls half-way down, against its chord
+FIT = {"chest": 0.0, "back": 0.0, "shoulder": 0.0}  # metres wider from armhole to armhole, or point to point
 ARMHOLE = 0.105  # metres an armhole is longer than the upper arm is round, at least
 CUP = 12.5  # bust over under bust of the figures the formulas were made for, a B cup, in cm
 WAIST = {
@@ -66,19 +67,23 @@ def _with_darts(start, end, darts):
     return [*out, ("waist", line((x, 0), (end, 0)))]
 
 
-def bodice(size, ease=0.12, waist_ease=0.06, darts=None):
-    """{"front": edges, "back": edges}. `ease` and `waist_ease` go all round; `darts` changes WAIST."""
-    made = _bodice(size, ease, waist_ease, darts, 0.0)
+def bodice(size, ease=0.12, waist_ease=0.06, darts=None, fit=None):
+    """{"front": edges, "back": edges}. `ease` and `waist_ease` go all round; `darts` changes WAIST, `fit` the
+    widths of FIT, as after a fitting."""
+    fit = {**FIT, **(fit or {})}
+    if set(fit) != set(FIT) or max(map(abs, fit.values())) > 0.06:
+        raise ValueError(f"fit 可用 {sorted(FIT)}，每项不超过 0.06 米")
+    made = _bodice(size, ease, waist_ease, darts, fit, 0.0)
     if "upper arm" in size:  # an armhole an arm goes through and can be lifted in; else it is cut deeper
         want = float(size["upper arm"]) + ARMHOLE
         for deeper in np.arange(0.0, 4.1, 0.25):
-            made = _bodice(size, ease, waist_ease, darts, deeper)
+            made = _bodice(size, ease, waist_ease, darts, fit, deeper)
             if sum(length(c) for half in made.values() for e, c in half if e == "armhole") >= want:
                 break
     return made
 
 
-def _bodice(size, ease, waist_ease, darts, deeper):
+def _bodice(size, ease, waist_ease, darts, fit, deeper):
     B, W, L = _need(size, "bust", "waist", "back length")
     e, we = 50 * ease, 50 * waist_ease
     if not 70 <= B <= 130:
@@ -91,7 +96,7 @@ def _bodice(size, ease, waist_ease, darts, deeper):
     F = min(B, 100 * float(size["under bust"]) + CUP) if "under bust" in size else B
     full = (B - F) / 2
     whole = B / 2 + e
-    back_width, chest = F / 8 + 7.4, F / 8 + 6.2
+    back_width, chest = F / 8 + 7.4 + 50 * fit["back"], F / 8 + 6.2 + 50 * fit["chest"]
     bl = L - (F / 12 + 13.7)  # the bust line
     neck = F / 24 + 3.4
     corner = chest + F / 32 + full  # from the centre front: where the front armhole turns
@@ -121,7 +126,7 @@ def _bodice(size, ease, waist_ease, darts, deeper):
         apex[0] = min(max(50 * float(size["bust points"]), 0.4 * chest), chest - 4)
     snp = np.array((neck, top))
     slope = np.array((math.cos(math.radians(22)), -math.sin(math.radians(22))))
-    tip = snp + slope * ((chest - neck) / slope[0] + 1.8)
+    tip = snp + slope * ((chest - neck + 50 * (fit["shoulder"] - fit["chest"])) / slope[0] + 1.8)
     low = np.array((corner, g))
     reach = np.linalg.norm(low - apex)
     angle = math.radians(F / 4 - 2.5) + more / reach

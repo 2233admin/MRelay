@@ -6,10 +6,10 @@ is an object with "do"; lengths are metres, everything after "do" and "piece" ma
 value is shown:
 
 bodice   "ease": 0.12, "waist ease": 0.06 (all round), "darts": {"front": 0.14, ...} (how the waist is
-         taken in), "name": "Front *", "back": "Back *". The Bunka block. Edges: waist, side, armhole,
-         shoulder, neck, center; darts: front: "bust" (in the armhole), "front", "side front"; back:
-         "blade" (in the shoulder), "back", "side back". A corset wants ease 0.02 to 0.04, a dress 0.06, a
-         shirt 0.10 and more.
+         taken in), "fit": {"chest": 0, "back": 0, "shoulder": 0} (wider across after a fitting), "name":
+         "Front *", "back": "Back *". The Bunka block. Edges: waist, side, armhole, shoulder, neck, center;
+         darts: front: "bust" (in the armhole), "front", "side front"; back: "blade" (in the shoulder),
+         "back", "side back". A corset wants ease 0.02 to 0.04, a dress 0.06, a shirt 0.10 and more.
 skirt    "long": 0.5, "ease": 0.04, "waist ease": 0.01, "flare": 0, "name": "Skirt front *", "back":
          "Skirt back *"; with "front waist": "Front *.waist", "back waist": "Back *.waist" its waist gets
          their lengths. Edges: hem, side, waist, center; darts "front 1", "front 2", "back 1", "back 2".
@@ -57,19 +57,21 @@ SMOOTH = 0.03  # metres of a style line over which its corners are rounded
 class Part:
     """A stretch of outline: its edge, its curve, and where it came from, to find it again."""
 
-    def __init__(self, edge, curve, home=None, at=0.0, span=1.0):
+    def __init__(self, edge, curve, home=None, at=0.0, span=1.0, also=()):
         self.edge, self.curve, self.home = edge, np.asarray(curve, float), home
-        self.at, self.span = (
-            at,
-            span,
-        )  # its place among the parts of the first outline, and the room it has there
+        # its place among the parts of the first outline, and the room it has there
+        self.at, self.span = at, span
+        self.also = also  # what it was called as (piece, edge) before its piece was cut on the fold
 
     def like(self, curve):
-        return Part(self.edge, curve, self.home, self.at, self.span)
+        return Part(self.edge, curve, self.home, self.at, self.span, self.also)
 
     def share(self, curve, k, n):
         """The k-th of n parts this one is cut into."""
-        return Part(self.edge, curve, self.home, self.at + self.span * k / n, self.span / n)
+        return Part(self.edge, curve, self.home, self.at + self.span * k / n, self.span / n, self.also)
+
+    def was(self, piece, edge):
+        return any(name in _kin(piece) and e == edge for name, e in (self.home or ("", ""), *self.also))
 
     @property
     def dart(self):
@@ -79,6 +81,9 @@ class Part:
 class Draft:
     def __init__(self, size):
         self.size, self.pieces, self.info, self.seams, self.marks = size, {}, {}, [], {}
+        self.kept = {}  # by first edge: which stretch of it is left, where a part was thrown away
+        self.cut_away = set()  # first edges of which nothing is left
+        self.facing = set()  # seams whose two edges run towards each other; those of two blocks run alike
 
     # ---- pieces
     # ----------------------------------------------------------------------------------------------
@@ -102,8 +107,7 @@ class Draft:
         piece, _, edge = ref.rpartition(".")
         found = [
             (p.at, name, p) for name, parts in self.pieces.items() for p in parts
-            if (p.home and p.home[0] in _kin(piece) and p.home[1] == edge) or (name in _kin(piece) and
-            p.edge == edge)
+            if p.was(piece, edge) or (name in _kin(piece) and p.edge == edge)
         ]  # fmt: skip
         if not found:
             raise ValueError(f"找不到边 {ref}")
@@ -120,7 +124,9 @@ class Draft:
     # -----------------------------------------------------------------------------------------------
 
     def bodice(self, s):
-        made = blocks.bodice(self.size, s.get("ease", 0.12), s.get("waist ease", 0.06), s.get("darts"))
+        made = blocks.bodice(
+            self.size, s.get("ease", 0.12), s.get("waist ease", 0.06), s.get("darts"), s.get("fit")
+        )
         front, back = s.get("name", "Front *"), s.get("back", "Back *")
         z = float(self.size.get("waist height", 1.05))
         self.put(front, made["front"], s, self.upright(z))
@@ -234,6 +240,9 @@ class Draft:
         way = _curve(way) if len(way) > 2 else _line(p, q)
         ring_a = [*parts[1:j], Part(edge, _smooth(_chain(parts[j].curve, way[::-1], parts[0].curve)))]
         ring_b = [*parts[j + 2 : -1], Part(edge, _smooth(_chain(parts[-1].curve, way, parts[j + 1].curve)))]
+        for new, ring in zip(into, (ring_b, ring_a), strict=True):
+            if not new:
+                self._thrown(name, ring_a if ring is ring_b else ring_b, ring)
         info = self.info.pop(name)
         del self.pieces[name]
         # the first name is the piece on the left as one looks along the line
@@ -242,8 +251,43 @@ class Draft:
                 if new in self.pieces:
                     raise ValueError(f"板片 {new} 已经有了")
                 self.pieces[new], self.info[new] = _joined(ring), dict(info)
+                for part in self.pieces[new]:
+                    if part.home is None and part.edge == edge:
+                        part.home = (new, edge)
         if all(into):
             self.seams.append([f"{n}.{edge}" for n in into])
+            self.facing.add(tuple(self.seams[-1]))
+
+    def _thrown(self, name, rest, gone):
+        """What was sewn to a part that is cut away is sewn only along what is left."""
+        for home in {p.home for p in gone if p.home and p.dart is None}:
+            others = [p for n, parts in self.pieces.items() if n != name for p in parts if p.home == home]
+            row = sorted([(p.at, k, p) for k, p in enumerate([*gone, *rest, *others]) if p.home == home])
+            ends = np.r_[0, np.cumsum([length(p.curve) for *_, p in row])]
+            left = [k for k, (_, at, _) in enumerate(row) if at >= len(gone)]
+            if not left:
+                self.cut_away |= {(n, home[1]) for n in _kin(home[0])}
+            else:
+                a, b = self.kept.get(home, (0.0, 1.0))
+                low, high = ends[left[0]] / ends[-1], ends[left[-1] + 1] / ends[-1]
+                self.kept[home] = (a + low * (b - a), a + high * (b - a))
+
+    def _fitted(self, seam):
+        """The seam along what both of its edges still have. One that names a stretch is taken as written."""
+        homes = [tuple(ref.rsplit(".", 1)) for ref in seam]
+        if not any(h in self.kept for h in homes) or any("[" in ref for ref in seam):
+            return seam
+        (a, b), (c, d) = (self.kept.get(h, (0.0, 1.0)) for h in homes)
+        turned = tuple(seam) in self.facing
+        low, high = max(a, 1 - d if turned else c), min(b, 1 - c if turned else d)
+        if high - low < 0.01:
+            return None
+        out = []
+        for ref, (x, y), turn in zip(seam, ((a, b), (c, d)), (False, turned), strict=True):
+            p, q = (1 - high, 1 - low) if turn else (low, high)
+            p, q = max((p - x) / (y - x), 0.0), min((q - x) / (y - x), 1.0)
+            out.append(ref if p < 0.002 and q > 0.998 else f"{ref}[{p:.6f}:{q:.6f}]")
+        return out
 
     def spread(self, s):
         """Slashed from one edge to the other and opened by `top` and `bottom` in all, evenly."""
@@ -268,6 +312,7 @@ class Draft:
         old, new = s["piece"], s["into"]
         parts, fold = self.get(old), s.get("edge", "center")
         k = _only(parts, fold)
+        folded = parts[k].home or (old, fold)
         parts = parts[k + 1 :] + parts[:k]
         line = np.array([parts[-1].curve[-1], parts[0].curve[0]])
         if np.abs(line[:, 0]).max() > 1e-6 or np.abs(self.get(old)[k].curve[:, 0]).max() > 1e-6:
@@ -281,18 +326,17 @@ class Draft:
         left, right = [], []
         for p in parts:
             home = p.home or (old, p.edge)
-            left.append(Part(_both(p.edge, "L"), p.curve, (_side(home[0], "L"), home[1]), p.at, p.span))
-            edge = blocks._swap(p.edge)
+            also = [*p.also, *([(old, p.edge)] if home != (old, p.edge) else [])]
+
+            def sided(side, name=_same, home=home, also=also):
+                first, *rest = [(_side(n, side), name(e)) for n, e in (home, *also)]
+                return first, tuple(rest)
+
+            first, rest = sided("L")
+            left.append(Part(_both(p.edge, "L"), p.curve, first, p.at, p.span, rest))
+            first, rest = sided("R", blocks._swap)
             mirror = (p.curve * (-1, 1))[::-1]
-            right.append(
-                Part(
-                    _both(edge, "R"),
-                    mirror,
-                    (_side(home[0], "R"), blocks._swap(home[1])),
-                    -p.at - p.span,
-                    p.span,
-                )
-            )
+            right.append(Part(_both(blocks._swap(p.edge), "R"), mirror, first, -p.at - p.span, p.span, rest))
         ring = [*left, *right[::-1]]
         # an edge that meets its mirror image is one edge
         for name in {parts[-1].edge, parts[0].edge}:
@@ -300,7 +344,7 @@ class Draft:
                 if p.edge in (name + " L", name + " R"):
                     p.edge = name
         self.pieces[new], self.info[new] = ring, info
-        gone = {_side(f"{old}.{fold}", "L"), _side(f"{old}.{fold}", "R")}
+        gone = {_side(f"{n}.{e}", side) for n, e in ((old, fold), folded) for side in "LR"}
         self.seams = [seam for seam in self.seams if not gone & set(seam)]
 
     # ---- into a pattern
@@ -332,8 +376,9 @@ class Draft:
                     if p.home != (name, p.edge):
                         note((name, p.edge), k, 1, name, edge)
                 out[edge] = p.curve.tolist()
-                if p.home and p.home != (name, edge):
-                    note(p.home, p.at, p.span, name, edge)
+                for home in (p.home, *p.also):
+                    if home and home != (name, edge):
+                        note(home, p.at, p.span, name, edge)
                 if p.dart is not None and p.edge.endswith(" <"):
                     seams.append([f"{name}.{edge}", f"{name}.{_mate(edge)}"])
             pieces[name] = {
@@ -354,7 +399,9 @@ class Draft:
         data = {k: v for k, v in data.items() if k not in ("size", "draft")}
         data["pieces"] = pieces
         data["seams"] = (
-            [seam for seam in self.seams if self._left(seam)] + seams + list(data.get("seams", []))
+            [seam for seam in map(self._fitted, filter(self._left, self.seams)) if seam]
+            + seams
+            + list(data.get("seams", []))
         )
         stages = [list(s) for s in data.get("stages", [])] or [[n for n in written if n not in self.pieces]]
         listed = {n for stage in stages for n in stage}
@@ -371,7 +418,9 @@ class Draft:
         try:
             return all(self.lines(ref.partition("[")[0]) for ref in seam)
         except ValueError:
-            return False
+            if any(tuple(ref.partition("[")[0].rsplit(".", 1)) in self.cut_away for ref in seam):
+                return False
+            raise ValueError(f"缝线 {' - '.join(seam)} 的一边不见了，这是 draft 的错") from None
 
 
 STEPS = ("bodice", "skirt", "sleeve", "band", "turn", "cut", "spread", "pleats", "unfold")
@@ -398,6 +447,10 @@ def resolve(data):
 
 # ---- on outlines
 # ---------------------------------------------------------------------------------------------
+
+
+def _same(edge):
+    return edge
 
 
 def _kin(piece):

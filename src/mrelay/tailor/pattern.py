@@ -135,6 +135,7 @@ class Pattern:
                 if side == "R":
                     self.flipped.add(one)
         self.seams = []
+        self.against = {}  # by seam: whether its two edges run towards each other, where that is known
         for pair in data.get("seams", []):
             for side in "LR" if "*" in "".join(pair) else " ":
                 self.seams += self._sewn(*(self.ends(end, side) for end in pair))
@@ -199,7 +200,7 @@ class Pattern:
     def _sewn(self, one, two):
         """Two chains of edges sewn along each other: a seam for every stretch without a corner."""
         if len(one) == len(two) == 1:
-            return [(one[0], two[0])]
+            return [(one[0], two[0])]  # which way round, the scene decides: a tie or a loop may be turned
 
         def way(end):
             p, q = self.edge(*end[0][:2])[0], self.edge(*end[-1][:2])[-1]
@@ -231,7 +232,10 @@ class Pattern:
                 s, t = 1 - t, 1 - s
             return (p, e, a + s * (b - a), a + t * (b - a))
 
-        return [(part(one, m, x, y, False), part(two, n, x, y, back)) for x, y in pairwise(cuts)]
+        pairs = [(part(one, m, x, y, False), part(two, n, x, y, back)) for x, y in pairwise(cuts)]
+        first = len(self.seams)
+        self.against |= {first + k: back for k in range(len(pairs))}
+        return pairs
 
     def edge(self, piece, edge):
         return self._all(piece)[edge]

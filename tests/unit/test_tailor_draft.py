@@ -5,7 +5,7 @@ from itertools import pairwise
 import numpy as np
 import pytest
 
-from mrelay.tailor import blocks, paper
+from mrelay.tailor import blocks, lay, paper
 from mrelay.tailor.curve import length
 from mrelay.tailor.pattern import Pattern
 
@@ -242,3 +242,71 @@ def test_a_seam_that_neither_fits_nor_gathers_is_reported():
     assert "10%" in paper.faults(p)[0]
     even = Pattern({"pieces": {"A": strip(0.30), "B": strip(0.30)}, "seams": [["A.top", "B.bottom"]]})
     assert paper.faults(even) == []
+
+
+def test_every_part_of_a_seam_is_sewn_the_right_way_round():
+    """A sleeve cap over two pieces: by where the parts hang one of them was once sewn upside down."""
+    p = plan({"do": "bodice"}, PRINCESS, FOLD, {"do": "sleeve"})
+    parts = [k for k, (a, _) in enumerate(p.seams) if a[1] in ("cap front", "cap back") and k in p.against]
+    assert len(parts) == 4
+    for k in parts:
+        (sleeve, cap, a, b), (piece, edge, _, _) = p.seams[k]
+        crown, hole = p.edge(sleeve, cap), p.edge(piece, edge)
+        ends = [crown[0] if a == 0 else None, crown[-1] if b == 1 else None]
+        ends = ends[::-1] if p.against[k] else ends
+        for end, at in zip(ends, (hole[0], hole[-1]), strict=True):
+            if end is not None and piece.startswith("Front side"):  # its low end meets the underarm
+                assert (at[1] < hole[:, 1].mean()) == (end[1] < crown[:, 1].mean())
+
+
+@pytest.mark.parametrize(("side", "out"), [("L", 1), ("R", -1)])
+def test_the_front_of_a_sleeve_hangs_in_front_on_both_arms(side, out):
+    """The left sleeve was once worn back to front, which left its armhole open."""
+    p = plan({"do": "bodice"}, {"do": "sleeve"})
+    name = "Sleeve " + side
+    ring = np.vstack([c[:-1] for _, c in p.outline[name]])
+    guides = {"arm " + side: [[0.17 * out, 0, 1.38], [0.75 * out, 0, -0.6]]}
+    middle = {}
+    for edge in ("cap front", "cap back"):
+        points, _ = lay.lay(p.info[name]["place"], p.edge(name, edge), ring, guides)
+        middle[edge] = points[:, 1].mean()
+    assert middle["cap front"] < -0.01 and middle["cap back"] > 0.01  # the figure looks along -y
+
+
+def test_a_piece_cut_twice_stays_sewn_to_its_neighbour():
+    """The cup of a maid dress once fell off: its side came from the first cut and was lost in the second."""
+    turned = {"do": "turn", "piece": "Front *", "dart": "bust", "to": "shoulder"}
+    split = {**PRINCESS, "into": ["Strap *", "Middle *"]}
+    low = {"piece": "Middle *", "from": "princess@0.7", "to": "center@0.3", "into": ["Mid *", None]}
+    low["edge"] = "neckline"
+    under = {"piece": "Mid *", "from": "princess@0.3", "to": "center@0.7", "into": ["Belt *", "Cup *"]}
+    folds = [{"do": "unfold", "piece": f"{n} *", "into": n} for n in ("Belt", "Cup")]
+    band = {"do": "band", "name": "Band", "on": ["Cup R.neckline", "Cup L.neckline"], "high": 0.02}
+    folds = [band, *folds]
+    p = plan(
+        {"do": "bodice"}, turned, split, {"do": "cut", **low}, {"do": "cut", **under, "edge": "under"}, *folds
+    )
+    sewn = {(a[0], b[0]): (x, y) for (a, b), (x, y) in zip(p.seams, p.seam_lengths(), strict=True)}
+    for side in "LR":
+        for piece in ("Cup", "Belt"):  # and along the strap only as far as they reach
+            x, y = sewn["Strap " + side, piece]
+            assert x == pytest.approx(y, abs=0.004)
+    assert any("shoulder" in a[1] and a[0] == "Strap L" for a, _ in p.seams)
+    assert sum({a[0], b[0]} == {"Band", "Cup"} for a, b in p.seams) == 2
+
+
+def test_a_fitting_changes_one_width_and_no_other():
+    def widths(**fit):
+        made = blocks.bodice(SIZE, fit=fit)
+        tips = [next(c for e, c in made[h] if e == "shoulder") for h in ("front", "back")]
+        low = next(c for e, c in made["front"] if e == "bust <")[0][0]
+        return low, tips[0][0][0], next(c for e, c in made["back"] if e == "armhole")[:, 0].min()
+
+    plain = widths()
+    for name, k in (("chest", 0), ("shoulder", 1)):
+        moved = np.subtract(widths(**{name: 0.02}), plain)
+        assert moved[k] == pytest.approx(0.01, abs=1e-6)
+        assert moved[1 - k] == pytest.approx(0, abs=1e-6)
+    assert widths(back=0.02)[2] == pytest.approx(plain[2] + 0.01, abs=1e-3)
+    with pytest.raises(ValueError, match="fit"):
+        widths(waist=0.01)

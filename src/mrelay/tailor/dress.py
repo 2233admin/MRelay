@@ -467,12 +467,13 @@ class Dressing:
                 continue
             one, two = self.pieces[a[0]], self.pieces[b[0]]
             ra, rb = self.run(*a), self.run(*b)
-            p, q = world(one.obj), world(two.obj)
-
-            # two runs that go the same way: measured all along, since the ends of a closed ring lie together
-            line, other = _along(p[ra]), _along(q[rb])
-            if np.linalg.norm(line - other, axis=1).sum() > np.linalg.norm(line - other[::-1], axis=1).sum():
-                rb = rb[::-1]
+            back = self.pattern.against.get(k)
+            if back is None:
+                # which way round: measured all along, since the ends of a closed ring lie together
+                line, other = _along(world(one.obj)[ra]), _along(world(two.obj)[rb])
+                off = [np.linalg.norm(line - o, axis=1).sum() for o in (other, other[::-1])]
+                back = off[0] > off[1]
+            rb = rb[::-1] if back else rb
             self.api.sew_seam(
                 one.obj.name, ra, two.obj.name, rb, name=f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60]
             )

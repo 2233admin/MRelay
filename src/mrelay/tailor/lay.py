@@ -31,8 +31,8 @@ def frame(guides, axis, side):
     if axis.startswith("arm"):
         over = np.cross(along, (0.0, 1.0, 0.0))
         over *= np.sign(over[2]) / np.linalg.norm(over)
-        ahead = np.cross(along, over)
-        return start, along, over, ahead * -np.sign(ahead[1])
+        # a piece is drawn as seen from outside, so +x turns back on the left arm and forward on the right
+        return start, along, over, np.cross(over, along)
     return start, along, np.array((0.0, SIDE[side], 0.0)), np.array((1.0, 0.0, 0.0))
 
 
