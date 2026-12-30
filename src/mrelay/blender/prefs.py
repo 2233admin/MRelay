@@ -160,6 +160,15 @@ def project_root() -> Path:
     return path
 
 
+def project_file(value: str) -> Path:
+    """The file a path parameter means: a relative one is in the project folder, as the check on agents
+    reads it, wherever Blender was started. Blender's own leading // stays beside the .blend."""
+    if value.startswith("//"):
+        return Path(bpy.path.abspath(value)).resolve()
+    given = Path(value).expanduser()
+    return (given if given.is_absolute() else project_root() / given).resolve()
+
+
 def abspath(value: str) -> str:
     return bpy.path.abspath(value)
 
