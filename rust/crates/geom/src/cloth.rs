@@ -90,6 +90,29 @@ pub struct Hand<'a> {
     pub goal: &'a [P],
 }
 
+/// Something round under the cloth, on the skin: the cloth goes over it, never under.
+pub struct Ball {
+    pub from: P,
+    pub to: P,
+    pub radius: f32,
+    /// Away from the skin it lies on.
+    pub up: P,
+}
+
+impl Ball {
+    /// How far a point has to be lifted to lie on it.
+    fn lift(&self, p: P, time: f32) -> f32 {
+        let d = sub(p, add(self.from, sub(self.to, self.from), time));
+        let (r, high) = (self.radius + GAP, dot(d, self.up));
+        let aside = dot(d, d) - high * high;
+        // Beyond the other side of the skin it is another part of the cloth.
+        if aside >= r * r || high < -1.6 * r {
+            return 0.0;
+        }
+        ((r * r - aside).sqrt() - high).max(0.0)
+    }
+}
+
 struct Pair {
     a: u32,
     b: u32,
@@ -462,7 +485,14 @@ impl Cloth {
     }
 
     /// One picture on, `time` seconds long.
-    pub fn frame(&mut self, body: &Body, hand: &Hand, time: f32, ground: Option<f32>) {
+    pub fn frame(
+        &mut self,
+        body: &Body,
+        hand: &Hand,
+        balls: &[Ball],
+        time: f32,
+        ground: Option<f32>,
+    ) {
         let n = self.x.len();
         let steps = (time * 600.0).ceil().max(1.0) as usize;
         let dt = time / steps as f32;
@@ -533,6 +563,12 @@ impl Cloth {
                                 let hold = free[p] * (knit.grip * deep + knit.stick * dt);
                                 let k = if l <= hold { 1.0 } else { hold / l };
                                 x[p] = add(x[p], along, -k * free[p]);
+                            }
+                            for ball in balls {
+                                let up = ball.lift(x[p], now);
+                                if up > 0.0 {
+                                    x[p] = add(x[p], ball.up, up);
+                                }
                             }
                             if let Some(g) = ground
                                 && x[p][2] < g + 0.001
@@ -672,7 +708,7 @@ mod tests {
         for _ in 0..24 {
             let to: Vec<P> = from.iter().map(|p| [p[0] + 0.02, p[1], p[2]]).collect();
             let none = Hand { points: &[], goal: &[] };
-            cloth.frame(&Body { from: &from, to: &to, tris: &tris }, &none, 1.0 / 24.0, None);
+            cloth.frame(&Body { from: &from, to: &to, tris: &tris }, &none, &[], 1.0 / 24.0, None);
             from = to;
         }
         let off = (cloth.x.iter().zip(&x))
@@ -695,13 +731,35 @@ mod tests {
                 .map(|p| x[*p as usize])
                 .map(|p| [p[0] * 1.2, p[1] * 1.2, p[2] - down])
                 .collect();
-            cloth.frame(&skin, &Hand { points: &top, goal: &goal }, 1.0 / 24.0, Some(0.0));
+            cloth.frame(&skin, &Hand { points: &top, goal: &goal }, &[], 1.0 / 24.0, Some(0.0));
         }
         assert!(cloth.x.iter().flatten().all(|v| v.is_finite()));
         assert!((cloth.x[top[0] as usize][2] - 0.105).abs() < 0.01);
         let hits = pierced(&cloth.x, &f);
         assert_eq!(hits, 0, "edges go through the cloth");
         assert!(cloth.x.iter().all(|p| p[0].hypot(p[1]) > 0.0385));
+    }
+
+    #[test]
+    fn a_ball_rolls_under_the_cloth_and_it_closes_behind_it() {
+        let (body, tris) = leg(0.04);
+        let (x, f, s) = tube(40, 50, 0.041, 0.04);
+        let mut cloth = Cloth::new(&x, &f, &s, KNIT);
+        let skin = Body { from: &body, to: &body, tris: &tris };
+        let none = Hand { points: &[], goal: &[] };
+        let r = 0.012;
+        let at = |k: usize| [0.04 + r, 0.0, 0.02 + 0.11 * k as f32 / 36.0];
+        for k in 0..36 {
+            let ball = Ball { from: at(k), to: at(k + 1), radius: r, up: [1.0, 0.0, 0.0] };
+            cloth.frame(&skin, &none, &[ball], 1.0 / 24.0, None);
+        }
+        let end = at(36);
+        assert!(cloth.x.iter().all(|p| long(sub(*p, end)) > r * 0.97));
+        let over = cloth.x.iter().map(|p| p[0]).fold(0.0, f32::max);
+        assert!(over > 0.04 + 2.0 * r, "it is not over the ball: {over}");
+        let behind = (cloth.x.iter().filter(|p| p[2] < end[2] - 0.05)).map(|p| p[0]);
+        assert!(behind.fold(0.0, f32::max) < 0.045, "it stands open behind the ball");
+        assert_eq!(pierced(&cloth.x, &f), 0);
     }
 
     #[test]

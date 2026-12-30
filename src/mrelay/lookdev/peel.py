@@ -1,29 +1,37 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Takes a stocking off: pushed down it gathers in folds, goes over the heel, slips off the toes and falls.
+"""Takes a stocking off: a hand turns the cuff down the leg, over the heel, off the toes, and lets it fall.
 
 Between the toes and the top a harmonic field is laid over the cloth. It has no peaks of its own, not at
-the heel either, so whoever walks down it from anywhere arrives at the toes: these are the ways the cloth can
-slide. The top is pushed along them; the cloth above the place where it still sits is squeezed to a fifth of
-its length, and what is too much stands up in folds (as at a joint: a wave of length L that takes
-up the share e of the cloth is L / pi * sqrt(e) high). When all of it is off the toes it falls as loose cloth.
+the heel either, so whoever walks down it from anywhere arrives at the toes: these are the ways the hand goes.
+Only the cuff is led along them; the rest is cloth, kept from going through itself and through the leg by
+the solver in rust/crates/geom/src/cloth.rs. The leg it slides on is the stocking as it was worn: closed over
+the gaps between the toes, and moving with the leg.
 
 It is worked out once along the animation and kept as a table, so the timeline can be dragged freely.
 """
 
 import math
 
+import bmesh
 import bpy
 import numpy as np
+from mathutils import Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
+from ..agent import rust_host
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import real_size, stocking, toon_nodes, toon_ops
 
 GROUP, VERSION, MARK = "MRelay 脱袜子", 1, "mrelay_peel"
 NAME, MOVED = "脱袜子", "moved"
-FOLD = 30.0  # mm of cloth in one fold
 CAP = 14.0  # mm at the toes that stay together as the end of the sock
 LEVEL = 9.0  # mm between the noted places on a way down
+GAP = 0.35  # mm: with the 0.7 of cloth.rs it slides this much higher than it was worn, so toes stay under it
+GRIP, STICK = 0.3, 0.03  # see Knit in cloth.rs
+OPEN = 0.85  # the hand never closes the cuff further than this
+THICK = 2.0  # how far layers stay apart, in edges of the net
+OVER = 0.57  # share of the time until the cuff is past the toes
+FOOT = 55.0  # mm from the toes where the cuff leaves the foot and goes straight on
 
 
 def group():
@@ -82,6 +90,24 @@ def group():
     return tree
 
 
+def _loops(edges, count):
+    """The points of closed lines, in order."""
+    near = [[] for _ in range(count)]
+    for a, b in edges.tolist():
+        near[a].append(b)
+        near[b].append(a)
+    left, out = set(range(count)), []
+    while left:
+        at = min(left)
+        loop = []
+        while at is not None:
+            loop.append(at)
+            left.discard(at)
+            at = next((k for k in near[at] if k in left), None)
+        out.append(np.array(loop))
+    return out
+
+
 class Net:
     """One sock as points and faces, lying as it was put on."""
 
@@ -90,11 +116,32 @@ class Net:
         sides = np.concatenate([faces[:, [k, (k + 1) % 4]] for k in range(4)])
         sides.sort(axis=1)
         self.edges, count = np.unique(sides, axis=0, return_counts=True)
-        self.rim = np.unique(self.edges[count == 1])
+        self.rim, hem = np.unique(self.edges[count == 1], return_inverse=True)
+        self.hem = hem.reshape(-1, 2)  # its edges, counted along the rim's own points
+        self.loops = _loops(self.hem, len(self.rim))
         self.long = np.linalg.norm(points[self.edges[:, 0]] - points[self.edges[:, 1]], axis=1)
         self.tris = np.concatenate([faces[:, [0, 1, 2]], faces[:, [0, 2, 3]]])
         self.tree = BVHTree.FromPolygons(points.tolist(), self.tris.tolist())
         self.degree = np.bincount(self.edges.ravel(), minlength=len(points)).astype(float)
+
+    def spaced(self, place, rounds=12):
+        """The rim as a hand holds it: without corners, and its points as far apart as they were made."""
+        place = place.copy()
+        for loop in self.loops:
+            here = place[loop]
+            for _ in range(rounds):
+                here = 0.5 * here + 0.25 * (np.roll(here, 1, axis=0) + np.roll(here, -1, axis=0))
+            rest = self.points[self.rim[loop]]
+            made, now = (
+                np.concatenate([[0], np.cumsum(np.linalg.norm(np.roll(x, -1, axis=0) - x, axis=1))])
+                for x in (rest, here)
+            )
+            want = made[:-1] / made[-1] * now[-1]
+            # No point in going round: what counts is that on the whole they stay where they are.
+            want = want + np.mean(now[:-1] - want)
+            closed = np.concatenate([here, here[:1]])
+            place[loop] = np.stack([np.interp(want % now[-1], now, closed[:, k]) for k in range(3)], axis=1)
+        return place
 
     def spread(self, value):
         """The sum over the neighbours."""
@@ -153,13 +200,6 @@ class Net:
                 break
             points = np.where((off > most)[:, None], mean, points)
         return points
-
-    def noise(self, dice, rounds):
-        """Smooth noise over the cloth, mostly between -1 and 1."""
-        x = dice.normal(size=len(self.points))
-        for _ in range(rounds):
-            x = 0.5 * x + 0.5 * self.spread(x) / self.degree
-        return (x - x.mean()) / max(x.std(), 1e-12) / 1.6
 
 
 def _shares(points, tris, tri, place):
@@ -256,133 +296,50 @@ class Ways:
         return out[0], out[1] / np.maximum(np.linalg.norm(out[1], axis=1, keepdims=True), 1e-12)
 
 
-def squeeze(s, length, top, tight, soft):
-    """Where cloth from s (0 at the toes) lies when its top has been pushed to top, and how squeezed."""
-    fine = np.linspace(0, length, 400)
-
-    def lies(start):
-        k = np.clip((fine - start) / soft, 0, 1)
-        share = 1 + (tight - 1) * k * k * (3 - 2 * k)
-        return share, np.concatenate([[0], np.cumsum((share[1:] + share[:-1]) / 2) * fine[1]])
-
-    low, high = -soft - length, length
-    for _ in range(40):
-        mid = (low + high) / 2
-        low, high = (mid, high) if lies(mid)[1][-1] < top else (low, mid)
-    share, where = lies(high)
-    return np.interp(s, fine, where), np.interp(s, fine, share)
+def _unit(x):
+    return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
 
 
-def _outside(points, leg, normals, tris, which, gap):
-    """Moves the points asked for out of the leg."""
-    which = np.flatnonzero(which)
-    if not len(which):
-        return points
-    place, tri = _nearest(BVHTree.FromPolygons(leg.tolist(), tris.tolist()), points[which])
-    out = normals[tris[tri]].mean(axis=1)
-    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
-    deep = np.einsum("ij,ij->i", points[which] - place, out)
-    near = np.linalg.norm(points[which] - place, axis=1) < 25 * gap
-    points[which] += out * np.where(near, np.maximum(gap - deep, 0), 0)[:, None]
-    return points
+def _normals(points, tris):
+    a, b, c = (points[tris[:, k]] for k in range(3))
+    up, out = np.cross(b - a, c - a), np.zeros_like(points)
+    for k in range(3):
+        np.add.at(out, tris[:, k], up)
+    return _unit(out)
 
 
-def _shape(ways, net, leg, normals, went, look, mm):
-    """The sock when its top has come so far down: (points, how much each has moved)."""
-    waver, lean, tight = look
-    length = ways.length
-    stop = tight * (length - 45 * mm) + 45 * mm
-    top = max(length - went, stop)
-    past = max(stop - (length - went), 0.0)
-    s = np.minimum(ways.s, length)
-    where, share = squeeze(s, length, top, tight, 26 * mm)
-    much = np.clip((1 - share) / (1 - tight), 0, 1)
-    slid = where - past + 7 * mm * lean * much * min((length - top) / (60 * mm), 1)
-    # An empty foot stays as wide as the foot was there: it does not follow the toes to a point.
-    ring = np.maximum(slid, np.minimum(s, 60 * mm))
-    place, out = ways.at(ring, leg, normals)
-    # Off the toes it goes on the way the foot points, and closes behind them.
-    front = ways.at(np.zeros(len(s)), leg, normals)[0]
-    middle = front[ways.cap].mean(axis=0)
-    deep = ways.at(np.full(len(s), min(60 * mm, length / 2)), leg, normals)[0].mean(axis=0)
-    ahead = middle - deep
-    ahead /= max(np.linalg.norm(ahead), 1e-12)
-    over = ring - slid
-    wave = np.sin(2 * np.pi * s / (FOLD * mm) + 2.6 * waver)
-    high = FOLD * mm / np.pi * np.sqrt(np.maximum(1 - share, 0)) * 0.8
-    lift = (0.6 + 1.4 * much) * mm + high * (1 + wave) / 2 * (1 + 0.35 * lean)
-    empty = _ease(np.clip(over / (90 * mm), 0, 1))
-    place = place + out * (lift * (1 - 0.5 * empty))[:, None]
-    flat = place - middle
-    up = np.linalg.eigh(np.cov((flat - ahead * (flat @ ahead)[:, None])[s > 40 * mm].T))[1][:, 1]
-    place = place - up * (0.55 * empty * (flat @ up))[:, None] + ahead * over[:, None]
-    place = net.even(place, 4.0)
-    place = _outside(place, leg, normals, ways.tris, over > 0, 1.5 * mm)
-    moved = np.clip((s - where + past) / (1.5 * mm), 0, 1)
-    return place, moved
+def _cuff(ways, net, worn, down, away, ground, mm):
+    """Where the hand has the rim: down the leg (0 to 1), then away from the toes (0 to 1)."""
+    slid = ways.s - (ways.length + 70 * mm) * _ease(down)
+    ring = np.maximum(slid, FOOT * mm)
+    normals = _normals(worn, net.tris)
+    place, out = ways.at(ring, worn, normals)
+    front = ways.at(np.zeros(len(slid)), worn, normals)[0][ways.cap].mean(axis=0)
+    deep = ways.at(np.full(len(slid), 60 * mm), worn, normals)[0].mean(axis=0)
+    ahead = _unit(front - deep)
+    place = net.even(place + out * 4 * mm + ahead * (ring - slid)[:, None], 3.0)[net.rim]
+    far = 1.4 * ways.length * away
+    # Held open while it goes over what still sits on the leg, and never crowded into a ring too small for it.
+    wide = 12 * mm * np.clip((52 * down - 6) / 16, 0, 1) * max(0.0, 1 - far / (200 * mm))
+    wide = max(wide, (OPEN * _round(net, net.points) - _round(net, place, True)) / (2 * math.pi))
+    # Once off the toes it is drawn away along the ground and up, wherever the foot points.
+    off = _unit(ahead * (1, 1, 0)) + np.array([0, 0, 0.6])
+    place = place + _unit(place - place.mean(axis=0)) * wide
+    place = net.spaced(place)
+    place = place + off * far
+    place[:, 2] = np.maximum(place[:, 2], ground + 10 * mm)
+    return place
 
 
-def _drop(points, faces, rest, frames, fps, ground, mm):
-    """Lets the empty sock fall: [points] for each of the frames.
+def _round(net, points, only=False):
+    """How long the rim is; only: the points are just those of the rim."""
+    if not only:
+        points = points[net.rim]
+    return float(np.linalg.norm(points[net.hem[:, 0]] - points[net.hem[:, 1]], axis=1).sum())
 
-    Position based dynamics (Mueller and others, 2007): threads hardly stretch but fold easily. Layers are not
-    kept apart one by one; where too much cloth is crowded into one place it is pressed outwards.
-    """
-    sides = [faces[:, [k, (k + 1) % 4]] for k in range(4)] + [faces[:, [0, 2]], faces[:, [1, 3]]]
-    a, b = np.unique(np.sort(np.concatenate(sides), axis=1), axis=0).T
-    n = len(points)
-    many = np.maximum(np.bincount(a, minlength=n) + np.bincount(b, minlength=n), 1)[:, None]
-    long = 0.85 * np.linalg.norm(rest[a] - rest[b], axis=1)  # off the leg it draws together
-    x, speed, out = points.copy(), np.zeros_like(points), []
-    parts = 8
-    dt = 1 / fps / parts
-    cell = 5 * mm
-    full = 14.0  # points in one cell from where it presses
 
-    def together(rows, value):
-        return np.stack([np.bincount(rows, value[:, k], n) for k in range(3)], axis=1)
-
-    for _ in range(frames):
-        for _ in range(parts):
-            speed[:, 2] -= 9810 * mm * dt
-            speed *= 1 - 1.5 * dt
-            new = x + speed * dt
-            for _ in range(5):
-                way = new[b] - new[a]
-                now = np.maximum(np.linalg.norm(way, axis=1), 1e-12)
-                off = (now - long) / now
-                off = np.where(off > 0, off, 0.12 * np.maximum(off, -1))[:, None] * way * 0.5
-                new += (together(a, off) - together(b, off)) / many * 1.5
-                new[:, 2] = np.maximum(new[:, 2], ground + 0.8 * mm)
-            # Nylon is springy: the smallest crumples do not last.
-            new += 0.12 * ((together(a, new[b]) + together(b, new[a])) / many - new)
-            low = new.min(axis=0) - 2 * cell
-            at = (new - low) / cell
-            base = np.floor(at).astype(int)
-            part = at - base
-            size = base.max(axis=0) + 3
-            crowd = np.zeros(size)
-            corners = [np.array([k >> 2, (k >> 1) & 1, k & 1]) for k in range(8)]
-            for c in corners:
-                share = np.prod(np.where(c, part, 1 - part), axis=1)
-                np.add.at(crowd, tuple((base + c).T), share)
-            press = np.maximum(crowd / full - 1, 0)
-            push = np.stack(np.gradient(np.minimum(press, 2.0)), axis=-1)
-            here = np.zeros_like(new)
-            for c in corners:
-                share = np.prod(np.where(c, part, 1 - part), axis=1)
-                here += push[tuple((base + c).T)] * share[:, None]
-            new -= np.clip(here * 0.25 * mm, -0.4 * mm, 0.4 * mm)
-            lies = new[:, 2] < ground + 1.2 * mm
-            new[:, 2] = np.maximum(new[:, 2], ground + 0.8 * mm)
-            new[lies, :2] = x[lies, :2] + 0.25 * (new[lies, :2] - x[lies, :2])
-            speed = (new - x) / dt
-            x = new
-        smooth = x.copy()
-        for _ in range(3):
-            smooth = 0.4 * smooth + 0.6 * (together(a, smooth[b]) + together(b, smooth[a])) / many
-        out.append(smooth)
-    return out
+def _raw(x, kind=np.float32):
+    return np.ascontiguousarray(x, kind).tobytes()
 
 
 def _clear(sock):
@@ -439,103 +396,241 @@ def _ease(x):
     return x * x * (3 - 2 * x)
 
 
+class Worn:
+    """A stocking on its leg, frame by frame: where it lies and which way is out."""
+
+    def __init__(self, ctx, sock):
+        self.ctx, self.sock = ctx, sock
+        self.body = bpy.data.objects.get(sock[stocking.MARK])
+        if self.body is None:
+            raise ValueError(f"{sock.name} 穿着的那条腿不见了")
+        # Where it lies is known by how its points were tied to the leg.
+        self.tie = np.stack([_layer(sock.data, f"v{k}", np.int32) for k in range(3)], axis=1)
+        self.share = np.stack([_layer(sock.data, f"w{k}", np.float32) for k in range(3)], axis=1)
+        self.lift = _layer(sock.data, "lift", np.float32)[:, None]
+
+    def at(self, frame):
+        """(points, the ways out, how low the leg is)"""
+        self.ctx.scene.frame_set(frame)
+        leg, normals = _read(self.ctx, self.body)
+        place, out = ((x[self.tie] * self.share[..., None]).sum(axis=1) for x in (leg, normals))
+        out = _unit(out)
+        return place + out * self.lift, out, float(leg[:, 2].min())
+
+
+class Job:
+    """One of the socks of an object, as cloth."""
+
+    def __init__(self, mine, faces, lies, mm, grip):
+        self.mine, self.net = mine, Net(lies[mine], faces)
+        if not len(self.net.rim):
+            raise ValueError("袜子没有开口，脱不下来")
+        self.ways = Ways(self.net, lies[mine], self.net.tris, mm)
+        metres = 0.001 / mm
+        thick = min(THICK * float(np.median(self.net.long)) * metres, 0.007)
+        shape = _raw(lies[mine] * metres), _raw(faces, np.uint32), _raw(self.ways.s * metres)
+        self.cloth = rust_host.load().Cloth(*shape, snug=0.9, thick=thick, grip=grip[0], stick=grip[1])
+
+
+def _split(sock, lies, near):
+    """[(points, faces)] of the socks of one object, or only of the one next to a thing."""
+    n = len(sock.data.vertices)
+    faces = np.array([tuple(f.vertices) for f in sock.data.polygons if len(f.vertices) == 4])
+    part = _pieces(n, np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 3]]]))
+    which = np.unique(part)
+    if near:
+        spot = np.array(near.matrix_world.translation)
+        which = [part[np.linalg.norm(lies - spot, axis=1).argmin()]]
+    out = []
+    for name in which:
+        mine, to = np.flatnonzero(part == name), np.full(n, -1)
+        to[mine] = np.arange(len(mine))
+        out.append((mine, to[faces[part[faces[:, 0]] == name]]))
+    return out
+
+
+def _play(ctx, sock, first, frames, near, mm, grip, act, ground=None):
+    """Works one stocking out and hangs the table on it. Gives the worst share of edges that pierce it.
+
+    act(job, k, lies, out) says what is done to it in frame k:
+    (points held, where to, balls under it).
+    """
+    _clear(sock)
+    worn, fps = Worn(ctx, sock), ctx.scene.render.fps / ctx.scene.render.fps_base
+    lies, out, sole = worn.at(first)
+    if ground is not None:
+        ground = ground if ground > -1e5 * mm else min(sole, 0.0)
+    jobs = [Job(*one, lies, mm, grip) for one in _split(sock, lies, near)]
+    n, metres, worst = len(lies), 0.001 / mm, 0.0
+    table = np.zeros((frames + 1, n, 3), np.float32)
+    moved = np.zeros((frames + 1, n), np.float32)
+    table[0], skin = lies, lies - out * GAP * mm
+    for k in range(1, frames + 1):
+        lies, out, _ = worn.at(first + k)
+        new = lies - out * GAP * mm
+        table[k] = lies
+        for job in jobs:
+            mine = job.mine
+            held, goal, balls = act(job, k, lies[mine], out[mine], ground)
+            raw = job.cloth.frame(
+                _raw(skin[mine] * metres), _raw(new[mine] * metres), _raw(job.net.tris, np.uint32),
+                _raw(held, np.uint32), _raw(goal * metres), 1 / fps,
+                None if ground is None else ground * metres, _raw(balls),
+            )  # fmt: skip
+            place = np.frombuffer(raw, np.float32).reshape(-1, 3) / metres
+            off = np.linalg.norm(place - lies[mine], axis=1) / mm
+            table[k, mine], moved[k, mine] = place, np.clip((off - 0.5) / 1.5, 0, 1)
+            if k % 4 == 0 or k == frames:  # counting takes a while
+                worst = max(worst, job.cloth.pierced() / len(job.net.edges))
+        skin = new
+    _hang(ctx, sock, table, moved, first)
+    return worst
+
+
+def _hang(ctx, sock, table, moved, first):
+    total, n = moved.shape
+    data = bpy.data.meshes.new(f"动·{sock.name}")
+    data.vertices.add(total * n)
+    data.vertices.foreach_set("co", table.ravel())
+    data.attributes.new(MOVED, "FLOAT", "POINT").data.foreach_set("value", moved.ravel())
+    keep = bpy.data.objects.new(data.name, data)
+    keep[MARK] = sock.name
+    ctx.scene.collection.objects.link(keep)
+    keep.hide_render, keep.hide_viewport = True, False
+    keep.hide_set(True)
+    mod = sock.modifiers.new(NAME, "NODES")
+    mod.node_group = tree = group()
+    after = next(
+        k
+        for k, x in enumerate(sock.modifiers)
+        if getattr(x, "node_group", None) and x.node_group.name.startswith(stocking.GROUP)
+    )
+    sock.modifiers.move(len(sock.modifiers) - 1, after + 1)
+    mod = sock.modifiers[NAME]
+    given = {"表": keep, "点数": n, "从": first, "到": first + total - 1}
+    for item in tree.interface.items_tree:
+        if item.in_out == "INPUT" and item.name in given:
+            getattr(mod.properties.inputs, item.identifier).value = given[item.name]
+    sock.update_tag()
+
+
+NOTHING = np.empty(0, np.uint32), np.empty((0, 3)), np.empty((0, 10))
+
+
 def _run(ctx, v):
     socks = _socks(ctx, v["objects"])
     if v["remove"]:
         done = sum(_clear(s) for s in socks)
         return Result(True, f"{done} 只丝袜又穿回去了", {"removed": done})
     scene, mm = ctx.scene, real_size.mm(ctx, 1.0)
-    near, now, made = stocking._named(v["on"]), scene.frame_current, []
+    near, now = stocking._named(v["on"]), scene.frame_current
     fps = scene.render.fps / scene.render.fps_base
     first = int(v["start"]) or scene.frame_start
-    slide = max(round(v["seconds"] * fps), 2)
-    fall = round(v["fall"] * fps)
+    slide, fall = max(round(v["seconds"] * fps), 2), round(v["fall"] * fps)
+
+    def act(job, k, lies, _, ground):
+        if k > slide:
+            return NOTHING
+        way = k / slide
+        away = _ease(max(way - OVER, 0) / (1 - OVER))
+        goal = _cuff(job.ways, job.net, lies, min(way / OVER, 1), away, ground, mm)
+        return job.net.rim, goal, NOTHING[2]
+
+    try:
+        worst = max(
+            _play(ctx, s, first, slide + fall, near, mm, (GRIP, STICK), act, v["ground"] * mm) for s in socks
+        )
+    finally:
+        scene.frame_set(now)
+    names, last = [s.name for s in socks], first + slide + fall
+    return Result(
+        True,
+        f"{'、'.join(names)}：第 {first} 帧开始脱，第 {last} 帧停下",
+        {"objects": names, "last": last, "pierced": round(worst, 4)},
+    )
+
+
+def _ball(ctx, sock, size, mm):
+    """A ball of so many mm, with a coloured band to see it roll by."""
+    name = f"球·{sock.name}"
+    if old := bpy.data.objects.get(name):
+        mesh = old.data
+        bpy.data.objects.remove(old)
+        bpy.data.meshes.remove(mesh)
+    form, mesh = bmesh.new(), bpy.data.meshes.new(name)
+    bmesh.ops.create_uvsphere(form, u_segments=48, v_segments=24, radius=size / 2 * mm)
+    form.to_mesh(mesh)
+    form.free()
+    mesh.shade_smooth()
+    ball = bpy.data.objects.new(name, mesh)
+    ball[MARK] = sock.name
+    ctx.scene.collection.objects.link(ball)
+    return ball
+
+
+def _run_ball(ctx, v):
+    socks = _socks(ctx, v["objects"])
+    if v["remove"]:
+        done = sum(_clear(s) for s in socks)
+        return Result(True, f"{done} 只丝袜里的球拿出来了", {"removed": done})
+    scene, mm = ctx.scene, real_size.mm(ctx, 1.0)
+    near, now = stocking._named(v["on"]), scene.frame_current
+    fps = scene.render.fps / scene.render.fps_base
+    first = int(v["start"]) or scene.frame_start
+    frames = max(round(v["seconds"] * fps), 4)
+    side = math.radians(v["side"])
+    made, worst = [], 0.0
     for sock in socks:
         _clear(sock)
-        body = bpy.data.objects.get(sock[stocking.MARK])
-        if body is None:
-            raise ValueError(f"{sock.name} 穿着的那条腿不见了")
-        n = len(sock.data.vertices)
-        rest = np.empty(3 * n)
-        sock.data.vertices.foreach_get("co", rest)
-        rest = rest.reshape(-1, 3)
-        faces = np.array([tuple(f.vertices) for f in sock.data.polygons if len(f.vertices) == 4])
-        part = _pieces(n, np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 3]]]))
-        # Where the leg was when the stocking was put on is known by how its points were tied to it.
-        tie = np.stack([_layer(sock.data, f"v{k}", np.int32) for k in range(3)], axis=1)
-        share = np.stack([_layer(sock.data, f"w{k}", np.float32) for k in range(3)], axis=1)
-        body.data.calc_loop_triangles()
-        shown = body.evaluated_get(ctx.evaluated_depsgraph_get()).data
-        shown.calc_loop_triangles()
-        tris = np.array([tuple(t.vertices) for t in shown.loop_triangles])
-        dice = np.random.default_rng(v["seed"])
-        scene.frame_set(first)
-        leg, _ = _read(ctx, body)
-        lies = (leg[tie] * share[..., None]).sum(axis=1)
-        which = np.unique(part)
-        if near:
-            spot = np.array(near.matrix_world.translation)
-            which = [part[np.linalg.norm(lies - spot, axis=1).argmin()]]
-        del rest
-        total = slide + fall + 1
-        table = np.zeros((total, n, 3), np.float32)
-        moved = np.zeros((total, n), np.float32)
-        jobs = []
-        for name in which:
-            mine = np.flatnonzero(part == name)
-            to = np.full(n, -1)
-            to[mine] = np.arange(len(mine))
-            its = to[faces[part[faces[:, 0]] == name]]
-            net = Net(lies[mine], its)
-            if not len(net.rim):
-                raise ValueError("袜子没有开口，脱不下来")
-            look = net.noise(dice, 60), net.noise(dice, 900), v["tight"]
-            jobs.append((mine, its, net, Ways(net, leg, tris, mm), look))
-        ends = {}
-        for k in range(slide + 1):
-            scene.frame_set(first + k)
-            leg, normals = _read(ctx, body)
-            for job, (mine, _, net, ways, look) in enumerate(jobs):
-                whole = ways.length + 25 * mm
-                went = whole * _ease(k / slide)
-                place, much = _shape(ways, net, leg, normals, went, look, mm)
-                table[k, mine], moved[k, mine] = place, much
-                ends[job] = place
-        if fall:
-            ground = v["ground"] * mm if v["ground"] > -1e5 else min(float(leg[:, 2].min()), 0.0)
-            for job, (mine, its, net, _, _) in enumerate(jobs):
-                shapes = _drop(ends[job], its, net.points, fall, fps, ground, mm)
-                table[slide + 1 :, mine] = np.array(shapes)[:fall]
-                moved[slide + 1 :, mine] = 1
-        scene.frame_set(now)
-        data = bpy.data.meshes.new(f"脱·{sock.name}")
-        data.vertices.add(total * n)
-        data.vertices.foreach_set("co", table.ravel())
-        data.attributes.new(MOVED, "FLOAT", "POINT").data.foreach_set("value", moved.ravel())
-        keep = bpy.data.objects.new(data.name, data)
-        keep[MARK] = sock.name
-        scene.collection.objects.link(keep)
-        keep.hide_render, keep.hide_viewport = True, False
-        keep.hide_set(True)
-        mod = sock.modifiers.new(NAME, "NODES")
-        mod.node_group = tree = group()
-        after = next(
-            k
-            for k, x in enumerate(sock.modifiers)
-            if getattr(x, "node_group", None) and x.node_group.name.startswith(stocking.GROUP)
-        )
-        sock.modifiers.move(len(sock.modifiers) - 1, after + 1)
-        mod = sock.modifiers[NAME]
-        given = {"表": keep, "点数": n, "从": first, "到": first + total - 1}
-        for item in tree.interface.items_tree:
-            if item.in_out == "INPUT" and item.name in given:
-                getattr(mod.properties.inputs, item.identifier).value = given[item.name]
-        sock.update_tag()
-        made.append(sock.name)
-    ctx.view_layer.update()
-    last = first + slide + fall
+        ball, radius, been = _ball(ctx, sock, v["size"], mm), v["size"] / 2 * mm, {}
+        ball.rotation_mode = "QUATERNION"
+
+        def spot(job, k, lies, out, grown, ball=ball, radius=radius, been=been):
+            """Down one side of the leg from the top, and up again."""
+            net, ways = job.net, job.ways
+            if "from" not in been:
+                rim = net.points[net.rim]
+                off = rim - rim.mean(axis=0)
+                been["from"] = net.rim[(off @ np.array([math.sin(side), -math.cos(side), 0.0])).argmax()]
+            low, high = v["low"] * ways.length, ways.length - 1.2 * radius
+            s = low + (high - low) * (0.5 + 0.5 * math.cos(2 * math.pi * v["times"] * k / frames))
+            all_ = np.full(len(lies), s)
+            place, way = ways.at(all_, lies, out)
+            p, up = place[been["from"]], _unit(way[been["from"]])
+            return p + up * (radius * grown - 0.5 * mm), up
+
+        def act(job, k, lies, out, _, ball=ball, been=been, radius=radius, spot=spot):
+            rim = job.net.rim  # the elastic at the top stays where it is
+            if been.setdefault("job", job) is not job:
+                return rim, lies[rim], NOTHING[2]
+            grown = _ease(min(k / (0.4 * fps), 1.0))
+            to, up = spot(job, k, lies, out, grown)
+            start = been.get("at")
+            if start is None:
+                start = to
+            step = to - start
+            turn = np.cross(up, step) / radius
+            if (much := float(np.linalg.norm(turn))) > 1e-9:
+                spun = Quaternion(Vector(turn / much), much)
+                ball.rotation_quaternion = spun @ ball.rotation_quaternion
+            ball.location = to
+            ball.scale = [max(grown, 1e-3)] * 3
+            for what in ("location", "rotation_quaternion", "scale"):
+                ball.keyframe_insert(what, frame=first + k)
+            been["at"] = to
+            row = [*(start / mm / 1000), *(to / mm / 1000), radius / mm / 1000 * grown, *up]
+            return rim, lies[rim], np.array([row])
+
+        try:
+            worst = max(worst, _play(ctx, sock, first, frames, near, mm, (0.3, 0.05), act))
+        finally:
+            scene.frame_set(now)
+        made.append(ball.name)
+    last = first + frames
     return Result(
-        True, f"{'、'.join(made)}：第 {first} 帧开始脱，第 {last} 帧停下", {"objects": made, "last": last}
+        True,
+        f"{'、'.join(made)}：第 {first} 到 {last} 帧在袜子里滚",
+        {"objects": [s.name for s in socks], "balls": made, "last": last, "pierced": round(worst, 4)},
     )
 
 
@@ -549,12 +644,12 @@ REGISTRY.add(
     Operation(
         id="lookdev.stocking_off",
         label="脱丝袜",
-        description="把穿好的丝袜整只脱下来：往下推，堆出褶子，过脚跟，从脚尖出来，掉在地上。照动画算一遍，时间轴随便拖",
+        description="把穿好的丝袜整只脱下来：手拿着袜口往下翻，过脚跟，从脚尖拽走，松手掉在地上。照动画算一遍，时间轴随便拖",
         params=(
             Param("objects", "str", "丝袜或者穿着它的腿，逗号分隔；留空为选中的", default=""),
             Param("on", "str", "只脱离这个物体最近的那只；留空为都脱", default=""),
             Param("start", "int", "第几帧开始脱；0 为从头", default=0, min=0, max=1000000),
-            Param("seconds", "float", "从袜口到离开脚尖要几秒", default=2.5, min=0.1, max=600.0),
+            Param("seconds", "float", "从袜口到离开脚尖要几秒", default=5.0, min=0.5, max=600.0),
             Param(
                 "fall",
                 "float",
@@ -566,10 +661,36 @@ REGISTRY.add(
             Param(
                 "ground", "float", "地面多高，毫米；默认是 0，腿更低就按脚底", default=-1e6, min=-1e6, max=1e6
             ),
-            Param("tight", "float", "堆得多紧：堆起来的布剩原来的几分长", default=0.2, min=0.08, max=0.8),
-            Param("seed", "int", "换一种褶子", default=1, min=0, max=100000),
             Param("remove", "bool", "穿回去", default=False),
         ),
         run=_run,
+    )
+)
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.stocking_ball",
+        label="袜子里跑球",
+        description="在穿好的丝袜和腿之间放一个球，沿着腿来回滚，把袜子从里面往外撑；球过去以后布自己合拢。"
+        "照动画算一遍，时间轴随便拖",
+        params=(
+            Param("objects", "str", "丝袜或者穿着它的腿，逗号分隔；留空为选中的", default=""),
+            Param("on", "str", "只管离这个物体最近的那只；留空为第一只", default=""),
+            Param("size", "float", "球的直径，毫米", default=30.0, min=4.0, max=200.0),
+            Param(
+                "side",
+                "float",
+                "球在腿的哪一面，度：0 前，90 是 +X 边，180 后",
+                default=0.0,
+                min=-360.0,
+                max=360.0,
+            ),
+            Param("low", "float", "滚到多低：离脚尖的路占全长几分", default=0.4, min=0.1, max=0.9),
+            Param("times", "float", "来回几趟", default=1.0, min=0.1, max=50.0),
+            Param("start", "int", "第几帧开始；0 为从头", default=0, min=0, max=1000000),
+            Param("seconds", "float", "一共几秒", default=5.0, min=0.5, max=600.0),
+            Param("remove", "bool", "拿出来，袜子恢复原样", default=False),
+        ),
+        run=_run_ball,
     )
 )

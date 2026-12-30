@@ -13,6 +13,7 @@ import math
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import joint, real_size, slab, tear, thick, toon_nodes, toon_ops, weave
@@ -252,6 +253,56 @@ def _cut(mesh, top, near):
     return points[used], [tuple(new[v] for v in f) for f in faces]
 
 
+def _evened(points, faces, top, rounds=30):
+    """The net with meshes of one size, on the same surface, and with a straight top edge."""
+    faces = np.array(faces)
+    sides = np.concatenate([faces[:, [k, (k + 1) % 4]] for k in range(4)])
+    both, count = np.unique(np.sort(sides, axis=1), axis=0, return_counts=True)
+    a, b = np.concatenate([both, both[:, ::-1]]).T
+    rim = both[count == 1]
+    edge = np.zeros(len(points), bool)
+    edge[rim] = points[rim, 2] > points[:, 2].max() - 0.1 * np.ptp(points[:, 2])
+    # Along the edge only its own neighbours count.
+    keep = ~edge[a] | np.isin(
+        a * len(points) + b, np.concatenate([rim @ [len(points), 1], rim @ [1, len(points)]])
+    )
+    a, b = a[keep], b[keep]
+    many = np.maximum(np.bincount(a, minlength=len(points)), 1)[:, None]
+    tree = BVHTree.FromPolygons(points.tolist(), faces.tolist())
+    new = points.copy()
+    for _ in range(rounds):
+        mean = np.stack([np.bincount(a, new[b, k], len(points)) for k in range(3)], axis=1) / many
+        new += 0.6 * (mean - new)
+        new = np.array([tree.find_nearest(p)[0] for p in new.tolist()])
+        low = new[edge, 2]
+        new[edge, 2] = low + 0.5 * (min(top, float(np.median(low))) - low)
+    return new
+
+
+def _cleared(ground, points, faces, lift, gap):
+    """How far off the skin each point has to lie, so that the flat meshes between them do not cut into it."""
+    seat = [ground.at(Vector(p)) for p in points]
+    place, out = (np.array([s[k] for s in seat]) for k in range(2))
+    lift = lift.copy()
+    for _ in range(6):
+        at = place + out * lift[:, None]
+        spots = [at[faces].mean(axis=1)] + [
+            (at[faces[:, k]] + at[faces[:, (k + 1) % 4]]) / 2 for k in range(4)
+        ]
+        worst = np.zeros(len(faces))
+        for spot in spots:
+            near = [ground.at(Vector(p)) for p in spot]
+            off = spot - np.array([n[0] for n in near])
+            worst = np.maximum(worst, gap - np.einsum("ij,ij->i", off, np.array([n[1] for n in near])))
+        if worst.max() <= 0.02 * gap:
+            break
+        more = np.zeros(len(points))
+        for k in range(4):
+            np.maximum.at(more, faces[:, k], worst)
+        lift += np.minimum(more, 3 * gap)
+    return lift
+
+
 def _named(name):
     obj = bpy.data.objects.get(name.strip()) if name.strip() else None
     if name.strip() and obj is None:
@@ -327,6 +378,7 @@ def _run(ctx, v):
         closed = _closed(ctx, obj, cell, v["span"] * mm)
         points, faces = _cut(closed, low + v["top"] * mm, near)
         bpy.data.meshes.remove(closed)
+        points = _evened(points, faces, low + v["top"] * mm)
         mesh = bpy.data.meshes.new(f"{v['preset']}·{obj.name}")
         mesh.from_pydata(points.tolist(), [], faces)
         rows, gap = [], 0.5 * mm
@@ -336,6 +388,7 @@ def _run(ctx, v):
                 (*ground.tris[tri], *ground.weights(place, tri), max((Vector(p) - place).dot(out), 0.0) + gap)
             )
         data = np.array(rows)
+        data[:, 6] = _cleared(ground, points, np.array(faces), data[:, 6], 0.35 * mm)
         for k, key in enumerate(("v0", "v1", "v2", "w0", "w1", "w2", "lift")):
             layer = mesh.attributes.new(key, "INT" if k < 3 else "FLOAT", "POINT").data
             layer.foreach_set("value", data[:, k].astype(np.int32) if k < 3 else data[:, k])

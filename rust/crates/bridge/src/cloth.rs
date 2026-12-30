@@ -1,6 +1,6 @@
 //! `Cloth` for Python: the solver of bmcp-geom on raw buffers of f32 and u32.
 
-use bmcp_geom::cloth::{Body, Cloth as Solver, Hand, Knit, pierced};
+use bmcp_geom::cloth::{Ball, Body, Cloth as Solver, Hand, Knit, pierced};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -51,8 +51,8 @@ impl Cloth {
         Ok(Cloth { solver: Solver::new(&points, &faces, &along, knit), faces })
     }
 
-    /// One picture on; gives the points at its end.
-    #[pyo3(signature = (body_from, body_to, tris, held, goal, time, ground=None))]
+    /// One picture on; gives the points at its end. A ball is ten numbers: from, to, radius, up.
+    #[pyo3(signature = (body_from, body_to, tris, held, goal, time, ground=None, balls=None))]
     #[allow(clippy::too_many_arguments)]
     fn frame<'py>(
         &mut self,
@@ -64,12 +64,22 @@ impl Cloth {
         goal: &[u8],
         time: f32,
         ground: Option<f32>,
+        balls: Option<&[u8]>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let from: Vec<[f32; 3]> = rows(body_from, "body_from")?;
         let to: Vec<[f32; 3]> = rows(body_to, "body_to")?;
         let tris: Vec<[u32; 3]> = rows(tris, "tris")?;
         let points: Vec<u32> = rows(held, "held")?;
         let goal: Vec<[f32; 3]> = rows(goal, "goal")?;
+        let balls: Vec<Ball> = rows::<[f32; 10]>(balls.unwrap_or_default(), "balls")?
+            .into_iter()
+            .map(|b| Ball {
+                from: [b[0], b[1], b[2]],
+                to: [b[3], b[4], b[5]],
+                radius: b[6],
+                up: [b[7], b[8], b[9]],
+            })
+            .collect();
         within(&tris, from.len().min(to.len()), "tris")?;
         if points.iter().any(|p| *p as usize >= self.solver.x.len()) || points.len() != goal.len() {
             return Err(PyValueError::new_err("held: no such point, or no goal for it"));
@@ -79,7 +89,7 @@ impl Cloth {
         }
         py.detach(|| {
             let body = Body { from: &from, to: &to, tris: &tris };
-            self.solver.frame(&body, &Hand { points: &points, goal: &goal }, time, ground);
+            self.solver.frame(&body, &Hand { points: &points, goal: &goal }, &balls, time, ground);
         });
         Ok(PyBytes::new(py, bytemuck::cast_slice(&self.solver.x)))
     }
