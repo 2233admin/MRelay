@@ -21,6 +21,7 @@ SETTINGS = "mrelay_material_post"
 SCREEN = "看片"  # 0 while the camera stand shoots the film
 MARK = "mrelay_post_node"
 THROUGH = "mrelay_light_through"  # the node of light_through: it hands on the shader it is given
+FILM = "mrelay_thin_film"  # so does the one of thin_film
 LMS = (
     (0.4122214708, 0.5363325363, 0.0514459929),
     (0.2119034982, 0.6806995451, 0.1073969566),
@@ -242,8 +243,8 @@ def lay(mat, how):
     core = inner or zone_material.node_of(mat) or toon_ops.npr_node(mat) or pencil_zones.zone_node(mat)
     out = toon_ops._output(tree)
     surface = out.inputs["Surface"]
-    if surface.is_linked and surface.links[0].from_node.get(THROUGH):
-        surface = surface.links[0].from_node.inputs["Shader"]  # light from behind is counted lamp by lamp
+    while surface.is_linked and any(surface.links[0].from_node.get(k) for k in (THROUGH, FILM)):
+        surface = surface.links[0].from_node.inputs["Shader"]  # only the paint is finished
     if inner is not None:  # flat tones: each paint on its own comes to the same as the whole
         base = _source(t, inner.inputs["Base"])
         for name in cel_nodes.COLORS:
