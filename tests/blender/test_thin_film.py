@@ -96,14 +96,14 @@ def test_a_film_of_no_thickness_is_not_there(tmp_path):
 
 
 def test_it_flows_without_a_driver(tmp_path):
-    assert _run(preset="油膜", flow=0.05).ok
+    assert _run(preset="油膜", flow=0.05, scale=700.0).ok
     assert np.abs(_shot(tmp_path, 1) - _shot(tmp_path, 40)).max() > 0.1
     trees = [bpy.data.node_groups[thin_film.GROUP], bpy.data.materials["Black"].node_tree]
     assert not any(t.animation_data and t.animation_data.drivers for t in trees)
 
 
 def test_drawn_stripes_are_flat(tmp_path):
-    assert _run(preset="赛璐璐").ok
+    assert _run(preset="赛璐璐", scale=1200.0).ok
     _node().inputs["粗糙"].default_value = 0.0
     seen = np.round(_shot(tmp_path).reshape(-1, 3), 2)  # the rest is where stripes meet
     kinds, count = np.unique(seen, axis=0, return_counts=True)

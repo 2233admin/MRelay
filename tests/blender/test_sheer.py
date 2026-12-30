@@ -116,7 +116,7 @@ def test_pulled_wide_it_shows_more(tmp_path):
 
 
 def test_a_net_is_holes_and_threads(tmp_path):
-    assert _run(preset="渔网", mesh=12.0, shine=0.0).ok
+    assert _run(preset="渔网", mesh=250.0, shine=0.0).ok
     scene = _shot(tmp_path)
     assert scene[:, 0].max() > 0.2
     image = bpy.data.images.load(str(tmp_path / "x.exr"), check_existing=False)

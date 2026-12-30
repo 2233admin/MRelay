@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import behind, toon_nodes, wet
+from mrelay.lookdev import behind, real_size, toon_nodes, wet
 
 LAYERS = ("lookdev.skin", "lookdev.sweat", "lookdev.wet", "lookdev.thin_film", "lookdev.sheer")
 
@@ -19,6 +19,7 @@ def _scene(enabled):
         for item in list(getattr(bpy.data, kind)):
             getattr(bpy.data, kind).remove(item)
     scene = bpy.context.scene
+    scene.pop(real_size.METRE, None)
     bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=1, depth=4)
     leg = bpy.context.object
     leg.name = "Leg"
@@ -74,21 +75,21 @@ def _moved(a, b):
 @pytest.mark.parametrize("engine", ["BLENDER_EEVEE", "CYCLES"])
 def test_drops_sit_here_and_there(tmp_path, engine):
     dry = _shot(tmp_path, engine=engine)
-    assert _run("lookdev.wet", size=0.15, soak=0.0).ok
+    assert _run("lookdev.wet", size=300, soak=0.0).ok
     assert 0.02 < _moved(_shot(tmp_path, engine=engine), dry) < 0.6
 
 
 def test_dry_is_dry(tmp_path):
     dry = _shot(tmp_path)
-    assert _run("lookdev.wet", size=0.15, amount=0.0).ok
+    assert _run("lookdev.wet", size=300, amount=0.0).ok
     assert _moved(_shot(tmp_path), dry) < 0.005
 
 
 def test_some_drops_run_and_beads_stay(tmp_path):
-    assert _run("lookdev.wet", size=0.15, running=0.0).ok
-    assert _moved(_shot(tmp_path, 1), _shot(tmp_path, 60)) < 0.005
-    assert _run("lookdev.wet", size=0.15, beads=0.0, running=1.0, speed=0.3).ok
-    assert _moved(_shot(tmp_path, 1), _shot(tmp_path, 60)) > 0.01
+    assert _run("lookdev.wet", size=300, running=0.0).ok
+    assert _moved(_shot(tmp_path, 1), _shot(tmp_path, 60)) < 0.001
+    assert _run("lookdev.wet", size=500, beads=0.0, running=1.0, speed=1000).ok
+    assert _moved(_shot(tmp_path, 1), _shot(tmp_path, 60)) > 0.005
 
 
 def test_drops_go_with_the_skin(tmp_path):
@@ -99,7 +100,7 @@ def test_drops_go_with_the_skin(tmp_path):
     key.value = 0
     for point in key.data:
         point.co.z += 0.5
-    assert _run("lookdev.wet", size=0.15, running=0.0, soak=0.0).ok
+    assert _run("lookdev.wet", size=300, running=0.0, soak=0.0).ok
     before = _shot(tmp_path)
     key.value = 1
     after = _shot(tmp_path)
@@ -109,15 +110,15 @@ def test_drops_go_with_the_skin(tmp_path):
 
 def test_wet_cloth_is_darker_and_skin_is_not(tmp_path):
     dry = _shot(tmp_path).mean()
-    assert _run("lookdev.wet", preset="湿透", size=0.15, beads=0.0, running=0.0).ok
+    assert _run("lookdev.wet", preset="湿透", size=300, beads=0.0, running=0.0).ok
     dark = _shot(tmp_path).mean()
-    assert _run("lookdev.wet", preset="湿透", size=0.15, beads=0.0, running=0.0, soak=0.0).ok
+    assert _run("lookdev.wet", preset="湿透", size=300, beads=0.0, running=0.0, soak=0.0).ok
     assert dark < 0.75 * dry < 0.95 * _shot(tmp_path).mean()
 
 
 def test_scattering_reddens_where_light_turns_to_shade(tmp_path):
     dry = _shot(tmp_path)[40:80].mean(axis=0)
-    assert _run("lookdev.skin", depth=0.15).ok
+    assert _run("lookdev.skin", depth=150).ok
     soft = _shot(tmp_path)[40:80].mean(axis=0)
     shade = dry[:, 0] < 0.15 * dry[:, 0].max()
     rim = np.flatnonzero(shade)[:8] if shade[-1] else np.flatnonzero(shade)[-8:]
@@ -165,3 +166,53 @@ def test_sweat_stays_when_the_rain_is_wiped_off():
     assert _run("lookdev.wet", remove=True).ok
     assert "mrelay_sweat" in mat and "mrelay_wet" not in mat
     assert wet.PLACE in leg.data.attributes
+
+
+def _roof(z):
+    bpy.ops.mesh.primitive_plane_add(size=20, location=(0, 0, z))
+    bpy.context.view_layer.update()
+
+
+def _open():
+    leg = bpy.data.objects["Leg"].data
+    return np.array([(v.co.z, leg.attributes[wet.OPEN].data[v.index].value) for v in leg.vertices])
+
+
+def test_under_a_roof_it_stays_dry(tmp_path):
+    assert _run("lookdev.wet", size=300).ok
+    assert _open()[:, 1].min() == 1.0  # an upright side is not its own shelter
+    _roof(2.5)
+    dry = _shot(tmp_path)
+    assert _run("lookdev.wet", size=300).ok
+    assert _open()[:, 1].max() == 0.0
+    assert _moved(_shot(tmp_path), dry) > 0.02
+    assert _run("lookdev.wet", size=300, shelter=False).ok
+    wetter = _shot(tmp_path)
+    assert _run("lookdev.wet", remove=True).ok
+    assert _moved(wetter, _shot(tmp_path)) > 0.02
+
+
+@pytest.mark.parametrize("op", ["lookdev.wet", "lookdev.sweat", "lookdev.skin", "lookdev.thin_film"])
+def test_the_size_is_real_however_big_the_model_is(tmp_path, op):
+    """The same figure ten times as big, seen from ten times as far: the same picture."""
+    how = {"thickness": 400.0, "vary": 200.0, "scale": 300.0} if op.endswith("film") else {}
+    how |= {"size": 200.0, "running": 0.0} if op.endswith(("wet", "sweat")) else {}
+    how |= {"depth": 100.0} if op.endswith("skin") else {}
+    assert _run("lookdev.real_size", height=4.0).ok and _run(op, **how).ok
+    small = _shot(tmp_path)
+    leg, camera = bpy.data.objects["Leg"], bpy.context.scene.camera
+    leg.scale = (10, 10, 10)
+    camera.location.y, camera.data.ortho_scale = -50, 20
+    bpy.context.view_layer.update()
+    assert "没设过" not in _run(op, **how).message
+    assert _moved(_shot(tmp_path), small) > 0.02
+    assert _run("lookdev.real_size", height=4.0).ok and _run(op, **how).ok
+    assert _moved(_shot(tmp_path), small) < 0.02
+
+
+def test_it_says_so_when_the_size_looks_wrong():
+    leg = bpy.data.objects["Leg"]
+    assert "没设过真实比例" in _run("lookdev.wet").message  # four metres
+    leg.scale = (0.4, 0.4, 0.4)
+    bpy.context.view_layer.update()
+    assert "没设过" not in _run("lookdev.wet").message

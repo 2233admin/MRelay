@@ -9,7 +9,7 @@ out for red, green and blue, each with the width of its band, so that thick film
 import bpy
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import behind, eye_tears, material_post, toon_nodes, toon_ops
+from . import behind, eye_tears, material_post, real_size, toon_nodes, toon_ops
 
 GROUP, VERSION = "MRelay 薄膜干涉", 1
 MARK = material_post.FILM
@@ -22,7 +22,7 @@ DIALS = (  # socket, value, highest
     ("多亮", 4.0, 50.0),
     ("厚度", 380.0, 5000.0),
     ("厚薄差", 200.0, 5000.0),
-    ("花纹大小", 1.5, 1000.0),
+    ("花纹大小", 0.15, 100000.0),
     ("流动快慢", 0.0, 1.0),
     ("往下流", 0.0, 1.0),
     ("膜的折射率", 1.33, 4.0),
@@ -64,11 +64,14 @@ PRESETS = {
         "厚薄差": 150.0,
         "膜的折射率": 1.6,
         "底下的折射率": 2.4,
-        "花纹大小": 0.8,
         "粗糙": 0.35,
         "色带": 1.0,
     },
 }
+
+
+# How wide the pattern is, mm.
+SWIRL = {"肥皂泡": 40, "油膜": 250, "镭射布": 180, "甲虫壳": 12, "赛璐璐": 220}
 
 
 def film_group():
@@ -87,13 +90,9 @@ def film_group():
     # How thick: a pattern that drifts, and a film that hangs is thin above and thick below.
     place = t.node("ShaderNodeTexCoord").outputs
     clock = m("MULTIPLY", t.node("GeometryNodeInputSceneTime").outputs["Frame"], i["流动快慢"])
-    pattern = {
-        "Vector": place["Object"],
-        "W": clock,
-        "Scale": i["花纹大小"],
-        "Detail": 2.0,
-        "Distortion": 1.2,
-    }
+    laid = t.turn(place["Object"], "VECTOR", "OBJECT", "WORLD")  # in the size it has in the scene
+    laid = vec("SCALE", laid, m("DIVIDE", 1.0, m("MAXIMUM", i["花纹大小"], 1e-9)))
+    pattern = {"Vector": laid, "W": clock, "Scale": 1.0, "Detail": 2.0, "Distortion": 1.2}
     swirl = t.node("ShaderNodeTexNoise", pattern, noise_dimensions="4D").outputs["Factor"]
     height = t.node("ShaderNodeSeparateXYZ", {0: place["Generated"]}).outputs[2]
     swirl = m("MULTIPLY", m("SUBTRACT", swirl, 0.5), 2.0)
@@ -170,14 +169,19 @@ def _run(ctx, v):
     if not mats:
         raise ValueError("这些物体上没有材质")
     how = {name: value for name, value, _ in DIALS if name != "Alpha"} | PRESETS[v["preset"]]
-    for key, name in (("thickness", "厚度"), ("vary", "厚薄差"), ("scale", "花纹大小"), ("flow", "流动快慢")):
+    for key, name in (("thickness", "厚度"), ("vary", "厚薄差"), ("flow", "流动快慢")):
         if v[key] >= 0:
             how[name] = v[key]
+    how["花纹大小"] = real_size.mm(ctx, v["scale"] if v["scale"] > 0 else SWIRL[v["preset"]])
     how["多亮"] *= v["amount"]
     how["染色"] = eye_tears._linear(v["color"])
     for mat in mats:
         behind.lay(mat, MARK, film_group(), "薄膜干涉", how)
-    return Result(True, f"{len(mats)} 个材质有了薄膜", {"materials": [m.name for m in mats]})
+    return Result(
+        True,
+        f"{len(mats)} 个材质有了薄膜{real_size.note(ctx, objects)}",
+        {"materials": [m.name for m in mats]},
+    )
 
 
 REGISTRY.add(
@@ -198,7 +202,7 @@ REGISTRY.add(
                 "vary", "float", "各处厚薄差多少，纳米；-1 为跟着 preset", default=-1.0, min=-1.0, max=5000.0
             ),
             Param(
-                "scale", "float", "花纹的大小，越大越细；-1 为跟着 preset", default=-1.0, min=-1.0, max=1000.0
+                "scale", "float", "花纹有多宽，毫米；-1 为跟着 preset", default=-1.0, min=-1.0, max=100000.0
             ),
             Param("flow", "float", "花纹流动得多快；-1 为跟着 preset", default=-1.0, min=-1.0, max=1.0),
             Param("color", "str", "再染一层颜色 #RRGGBB", default="#FFFFFF"),

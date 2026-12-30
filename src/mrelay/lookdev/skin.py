@@ -8,15 +8,15 @@ told; behind any other look, a toon one too, a layer of scattering is mixed in w
 import json
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import behind, material_post, toon_nodes, toon_ops
+from . import behind, material_post, real_size, toon_nodes, toon_ops
 
 GROUP, VERSION = "MRelay 次表面", 1
 MARK = material_post.SKIN
-PRESETS = {  # how far red, green and blue get; how far in all, for a body 1 high; shine; its roughness
-    "皮肤": ((1.0, 0.36, 0.2), 0.006, 0.028, 0.42),
-    "蜡": ((1.0, 0.7, 0.42), 0.04, 0.03, 0.4),
-    "玉": ((0.45, 1.0, 0.6), 0.05, 0.04, 0.15),
-    "牛奶": ((1.0, 0.92, 0.8), 0.03, 0.03, 0.2),
+PRESETS = {  # how far red, green and blue get; how far in all, mm; shine; its roughness
+    "皮肤": ((1.0, 0.37, 0.19), 3.7, 0.028, 0.42),
+    "蜡": ((1.0, 0.7, 0.42), 12.0, 0.03, 0.4),
+    "玉": ((0.45, 1.0, 0.6), 15.0, 0.04, 0.15),
+    "牛奶": ((1.0, 0.92, 0.8), 8.0, 0.03, 0.2),
 }
 TOLD = ("Subsurface Weight", "Subsurface Radius", "Subsurface Scale")
 
@@ -101,11 +101,11 @@ def _run(ctx, v):
     if not mats:
         raise ValueError("这些物体上没有材质")
     far, depth, shine, rough = PRESETS[v["preset"]]
-    depth = v["depth"] or depth * (v["height"] or max(max(o.dimensions) for o in objects))
+    depth = real_size.mm(ctx, v["depth"] or depth)
     for mat in [behind.apart(objects, m, toon_ops._materials) for m in mats]:
         with material_post.lifted(mat):
             _lay(mat, v["amount"], far, depth, shine, rough)
-    return Result(True, f"{len(mats)} 个材质有了次表面散射", {"depth": depth})
+    return Result(True, f"{len(mats)} 个材质有了次表面散射{real_size.note(ctx, objects)}", {"depth": depth})
 
 
 REGISTRY.add(
@@ -119,14 +119,13 @@ REGISTRY.add(
             Param("materials", "str", "只处理这些材质，逗号分隔；留空为全部", default=""),
             Param("preset", "enum", "什么东西", default="皮肤", choices=tuple(PRESETS)),
             Param("amount", "float", "掺多少；写实用 1，卡通用 0.3 到 0.6", default=1.0, min=0.0, max=1.0),
-            Param("depth", "float", "光散多远，场景单位；0 为按大小算", default=0.0, min=0.0, max=1000.0),
             Param(
-                "height",
+                "depth",
                 "float",
-                "整个人多高，只选了头或手时填；0 为选中的大小",
+                "光散多远，毫米；0 为跟着 preset，皮肤是 3.7",
                 default=0.0,
                 min=0.0,
-                max=1e5,
+                max=1000.0,
             ),
             Param("remove", "bool", "去掉", default=False),
         ),

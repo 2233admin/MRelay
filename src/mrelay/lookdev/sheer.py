@@ -12,7 +12,7 @@ import bpy
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import behind, eye_tears, material_post, toon_nodes, toon_ops
+from . import behind, eye_tears, material_post, real_size, toon_nodes, toon_ops
 
 SEEN, PAINT, PULL, VERSION = "MRelay 薄纱", "MRelay 薄纱 底色", "MRelay 拉伸", 1
 MARK = material_post.SHEER
@@ -22,19 +22,19 @@ WEAVE = (  # socket, value, highest
     ("边缘变浓", 1.0, 4.0),
     ("拉开变透", 2.0, 4.0),
     ("网眼", 0.0, 1.0),
-    ("网眼多密", 40.0, 5000.0),
+    ("网眼多密", 40.0, 20000.0),
     ("线粗", 0.18, 1.0),
     ("竖纹", 0.0, 1.0),
     ("竖纹多密", 200.0, 20000.0),
     ("色带", 0.0, 1.0),
 )
-PRESETS = {  # weave (its mesh: holes over the length of the object), how shiny, the colour of the cloth
+PRESETS = {  # weave (its mesh: how wide a hole is, mm), how shiny, the colour of the cloth
     "黑丝": ({"盖住多少": 0.6, "边缘变浓": 1.6}, 0.05, "#17141C"),
     "白丝": ({"盖住多少": 0.55, "边缘变浓": 0.8}, 0.05, "#F4F1F5"),
     "肉丝": ({"盖住多少": 0.35}, 0.08, "#C99A7E"),
     "薄纱": ({"盖住多少": 0.3, "边缘变浓": 0.6}, 0.02, ""),
-    "网纱": ({"盖住多少": 0.12, "网眼": 1.0, "网眼多密": 260.0, "线粗": 0.2}, 0.0, ""),
-    "渔网": ({"盖住多少": 0.0, "网眼": 1.0, "网眼多密": 60.0, "线粗": 0.14}, 0.0, "#17141C"),
+    "网纱": ({"盖住多少": 0.12, "网眼": 1.0, "网眼多密": 2.0, "线粗": 0.2}, 0.0, ""),
+    "渔网": ({"盖住多少": 0.0, "网眼": 1.0, "网眼多密": 12.0, "线粗": 0.14}, 0.0, "#17141C"),
     "赛璐璐黑丝": ({"盖住多少": 0.55, "边缘变浓": 1.2, "色带": 1.0}, 0.0, "#17141C"),
 }
 OF = "mrelay_sheer_of"  # the shared material this one was taken from
@@ -161,8 +161,8 @@ def pull_group():
     return group
 
 
-def _holes(objects, mat, along):
-    """Holes over one side of the picture, for so many along the object: a leg may fill a corner of the UV."""
+def _holes(objects, mat, wide):
+    """Holes over one side of the picture, each so wide in the scene: a leg may fill a corner of the UV."""
     best = 0.0
     for obj in objects:
         mesh, uv = obj.data, obj.data.uv_layers.active
@@ -170,18 +170,15 @@ def _holes(objects, mat, along):
         if not uv or not mesh.vertices:
             continue
         mesh.calc_loop_triangles()
-        tris = [t for t in mesh.loop_triangles if t.material_index in slots]
-        flat = (
-            sum(abs((b - a).cross(c - a)) for a, b, c in ([uv.uv[k].vector for k in t.loops] for t in tris))
-            / 2
-        )
-        real = sum(t.area for t in tris)
-        points = [mesh.vertices[k].co for t in tris for k in t.vertices]
-        if flat < 1e-9 or not points:
-            continue
-        long = max(max(p[k] for p in points) - min(p[k] for p in points) for k in range(3))
-        best = max(best, along * (real / flat) ** 0.5 / max(long, 1e-9))
-    return min(best or along, 5000.0)
+        real = flat = 0.0
+        for tri in (t for t in mesh.loop_triangles if t.material_index in slots):
+            a, b, c = (uv.uv[k].vector for k in tri.loops)
+            flat += abs((b - a).cross(c - a)) / 2
+            a, b, c = (obj.matrix_world @ mesh.vertices[k].co for k in tri.vertices)
+            real += (b - a).cross(c - a).length / 2
+        if flat > 1e-9:
+            best = max(best, (real / flat) ** 0.5 / wide)
+    return min(best or 1 / wide, 20000.0)
 
 
 def _bends(obj):
@@ -293,27 +290,26 @@ def _run(ctx, v):
         ("cover", "盖住多少"),
         ("edge", "边缘变浓"),
         ("stretch", "拉开变透"),
-        ("mesh", "网眼多密"),
     ):
         if v[key] >= 0:
             weave[name] = v[key]
     shine = v["shine"] if v["shine"] >= 0 else shine
     color = v["color"].strip() or color
     color = eye_tears._linear(color) if color else None
-    painted, along = [], weave["网眼多密"]
+    painted, wide = [], real_size.mm(ctx, v["mesh"] if v["mesh"] > 0 else weave["网眼多密"])
     mats = [_apart(objects, mat) for mat in mats]
     for mat in mats:
         own = [o for o in objects if mat in toon_ops._materials(o)]
         bare = v["under"] == "画上皮肤" or (
             v["under"] == "自动" and not any(has_skin(ctx, o, {mat}) for o in own)
         )
-        if v["mesh"] < 0:
-            weave = weave | {"网眼多密": _holes(own, mat, along)}
+        weave = weave | {"网眼多密": _holes(own, mat, wide)}
         _lay(mat, weave, shine, color, eye_tears._linear(v["skin"]) if bare else None)
         painted += [mat.name] if bare else []
     for obj in objects:
         _measure(obj, _bends(obj) and weave["拉开变透"] > 0)
     note = f"；{'、'.join(painted)} 底下没有身体，画上了肤色" if painted else ""
+    note += real_size.note(ctx, objects)
     return Result(
         True,
         f"{len(mats)} 个材质成了{v['preset']}{note}",
@@ -341,7 +337,7 @@ REGISTRY.add(
             _dial("cover", "正面看时线盖住多少", 1.0),
             _dial("edge", "斜着看变浓多少", 4.0),
             _dial("stretch", "被骨骼、表情或布料解算拉开的地方变透多少", 4.0),
-            _dial("mesh", "网眼多密，贴图一边有几格；自动时按物体大小算", 5000.0),
+            _dial("mesh", "一个网眼多宽，毫米", 1000.0),
             _dial("shine", "光泽", 1.0),
             Param(
                 "under", "enum", "底下有没有身体", default="自动", choices=("自动", "透出身体", "画上皮肤")
