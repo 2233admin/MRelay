@@ -23,6 +23,7 @@ ACTIONS: dict[str, str] = {
 DROPPED = (
     "character-modeling",
     "hair-modeling",
+    "hair-four-view",
     "procedural-assets",
     "scene-health-check",
     "render-troubleshooting",

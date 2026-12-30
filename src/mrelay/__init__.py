@@ -22,6 +22,8 @@ from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
 from .character import deliver as _deliver_ops  # noqa: F401  registers operations
 from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
+from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
+from .character.groom import props as _groom_props
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
 from .core.ops import REGISTRY
@@ -49,6 +51,7 @@ from .scene import space_map as _space_map
 from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operations
 from .scheduling import runner as _scheduler
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
+from .vision import kit as _kit_ops  # noqa: F401  registers operations
 
 _infheart = None
 
@@ -80,6 +83,7 @@ def register():
     _scheduler.register()
     interaction_ops.register()
     _geometry_tools.register()
+    _groom_props.register()
     operators.register()
     _drop.register()
     _library_ops.register_timers()
@@ -96,6 +100,7 @@ def unregister():
     _library_ops.unregister_timers()
     _drop.unregister()
     operators.unregister()
+    _groom_props.unregister()
     _geometry_tools.unregister()
     interaction_ops.unregister()
     _scheduler.unregister()
