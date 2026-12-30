@@ -1,0 +1,2 @@
+# The shipped programs and their checksums are compared byte for byte: never convert line endings.
+src/mrelay/bin/** -text
