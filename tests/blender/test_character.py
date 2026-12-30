@@ -742,6 +742,18 @@ def test_ratios_on_an_adult_keep_the_adult_head(run):
     assert run("character.measure", ratios='{"waist": 0.65}').message == "都在 4% 以内"
 
 
+def test_a_shape_key_of_your_own_stays_put_across_presets(run):
+    bpy.data.batch_remove([*bpy.data.objects, *bpy.data.meshes])
+    assert run("character.base", height=1.0).ok
+    assert run("character.proportion", preset="anime_adult_woman").ok
+    head = bpy.data.objects["Doll.Head"]
+    head.shape_key_add(name="mine", from_mix=False)  # no different from Basis
+    assert run("character.proportion", preset="girl").ok
+    keys = head.data.shape_keys.key_blocks
+    moved = max((a.co - b.co).length for a, b in zip(keys["mine"].data, keys["Basis"].data, strict=True))
+    assert moved < 1e-5
+
+
 def test_the_model_matches_a_sheet_drawn_from_itself(run, tmp_path):
     """Silhouettes of the base itself, front, side and back, must come out nearly the same."""
     import numpy as np

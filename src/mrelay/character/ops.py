@@ -215,8 +215,10 @@ def _new_head(ctx, name, pair, rest, start):
     return name
 
 
-def _as_shipped(parts):
-    """Put every point of the base figure back where doll.blend has it, shape keys included."""
+def _as_shipped(parts, grow):
+    """Put every point of the base figure back where doll.blend has it, shape keys included.
+
+    A key the file does not have keeps its own offsets from Basis, `grow` times as large."""
     with bpy.data.libraries.load(str(ASSETS / "doll.blend")) as (source, target):
         names = [n for n in source.objects if n in parts]
         target.objects = list(names)
@@ -226,9 +228,13 @@ def _as_shipped(parts):
         if mine not in done:  # left and right share meshes
             done.add(mine)
             if mine.shape_keys:
+                was = _coords(mine.shape_keys.key_blocks[0].data)
                 for block in mine.shape_keys.key_blocks:
                     if original := theirs.shape_keys.key_blocks.get(block.name):
-                        block.data.foreach_set("co", _coords(original.data).ravel())
+                        spots = _coords(original.data)
+                    else:
+                        spots = _coords(theirs.vertices) + (_coords(block.data) - was) * grow
+                    block.data.foreach_set("co", spots.ravel())
             mine.vertices.foreach_set("co", _coords(theirs.vertices).ravel())
             mine.update()
     for shipped in target.objects:
@@ -272,7 +278,7 @@ def _proportion(ctx, v):
     size = v["height"] or tall()
     first = _ratios(pair, rest)
     if worn and (v["preset"] or v["form"]):  # another kind of figure starts from the shipped one
-        _as_shipped(parts)
+        _as_shipped(parts, DOLL_HEIGHT / tall())
         worn = ""
     unit = tall() / DOLL_HEIGHT
     for mesh in meshes | {body.data}:
