@@ -21,6 +21,7 @@ from . import (
     pencil_out,
     pencil_paint,
     pencil_pen,
+    pencil_stamp,
     pencil_zones,
     toon,
     toon_lines,
@@ -136,6 +137,7 @@ def _check_pen(v):
     for key in ("pressure_curve", *pencil_more.CURVES):
         pencil_pen.curve_of(v[key])
     pencil_more.ranges(v["color_range"])
+    pencil_stamp.check(v)
     if v["alpha_measure"] and v["alpha_measure"] not in bpy.data.objects:
         raise ValueError(f"没有这个物体：{v['alpha_measure']}")
     for key in ("width_image", "color_image", *pencil_more.PICTURES):

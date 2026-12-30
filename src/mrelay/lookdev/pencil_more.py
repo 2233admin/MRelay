@@ -21,6 +21,8 @@ def _curve(name, text):
 
 PARAMS = (
     _share("soft", "线边发虚的程度"),
+    _share("brush_amount", "笔触图的强弱，自带的笔刷也算；0 为没有纹理", 1.0),
+    Param("start_open", "bool", "没闭合的线也从 start_angle 指的那边起笔", default=False),
     _curve("fade_curve", "透明度从起笔到收笔的曲线"),
     _curve("far_points", "粗细随距离变的曲线，横为远近，竖为从 far_width 到原样"),
     _share("alpha_near", "透明度从这个距离开始变", high=1e6),
@@ -28,6 +30,7 @@ PARAMS = (
     Param("alpha_measure", "str", "透明度的距离从这个物体量起；留空和粗细一样", default=""),
     _curve("alpha_points", "透明度随距离变的曲线"),
     _share("copies_vary", "重复的笔有多少没画"),
+    Param("copies_more", "int", "每条线随机再多画几笔，最多这么多", default=0, min=0, max=12),
     Param("copies_even", "bool", "重复的笔排得一样宽，像梳子；关掉是乱的", default=False),
     _share("shift_vary", "每一笔往里往外多挪的像素", high=200.0),
     _share("shift_x_vary", "每一笔左右多挪的像素", high=1000.0),
@@ -35,6 +38,7 @@ PARAMS = (
     _share("wobble_vary", "手抖大小每笔不一的程度"),
     _share("wobble_length_vary", "手抖来回长短每笔不一的程度"),
     Param("wobble_phase", "float", "手抖从哪里开始，几个来回", default=0.0, min=-1000.0, max=1000.0),
+    _share("wobble_phase_vary", "每一笔手抖从不同地方开始的程度；0 为每笔抖得一样", 1.0),
     Param("wobble_map", "path", "用这张图推线，中灰不动，白的往外黑的往里", default=""),
     _share("wobble_map_amount", "图最多推多少像素", 5.0, 200.0),
     _share("dash_gap_vary", "虚线间隔不一的程度，和长短分开算"),

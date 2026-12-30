@@ -66,11 +66,20 @@ def ink(name, v):
     pen = mat.grease_pencil
     pen.color = (0, 0, 0, 1)
     if v["stamp"] != "不用":
-        if v["stamp_map"]:
-            pencil_stamp.ink(mat, v["stamp_map"])
+        if pencil_stamp.pictured(v):
+            pencil_stamp.ink(mat, v)
     elif file or brush != BRUSHES[0]:
         pen.stroke_style = "TEXTURE"
-        pen.stroke_image = bpy.data.images.load(file, check_existing=True) if file else _picture(brush)
+        image, amount = (
+            bpy.data.images.load(file, check_existing=True) if file else _picture(brush),
+            v["brush_amount"],
+        )
+        if amount < 1:  # nought is a line without a picture
+            image = pencil_stamp.remade(
+                repr([file or brush, amount]),
+                lambda: 1.0 - amount * (1.0 - pencil_stamp.pixels_of(image)[..., 3]),
+            )
+        pen.stroke_image = image
         pen.mix_stroke_factor = 1.0  # the picture only says where ink lies
         pen.pixel_size = REACH.get(brush, 300.0) * length
     return mat

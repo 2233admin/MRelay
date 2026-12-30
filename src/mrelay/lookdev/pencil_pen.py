@@ -131,12 +131,20 @@ def _color(g, v, ask, tints):
     return color
 
 
+def _many(v):
+    return v["copies"] + v["copies_more"] > 1
+
+
 def _copies(g, v, ways):
     """The strokes drawn over each other, and the seed that tells the copies and the redraws apart."""
     copy = 0
-    if v["copies"] > 1:
+    if _many(v):
+        many = float(v["copies"])
+        if v["copies_more"] > 0:
+            many = g.math("FLOOR", g.random(many, many + v["copies_more"] + 0.999, v["seed"] + 78))
+        ways = g.store(ways, "many", many, "CURVE")
         node = g.node("GeometryNodeDuplicateElements", {0: ways}, None, domain="SPLINE")
-        node.inputs["Amount"].default_value = v["copies"]
+        g.put(node.inputs["Amount"], g.named("many"))
         ways = g.store(node.outputs[0], "copy", node.outputs[1], "CURVE", "INT")
         copy = g.named("copy", "INT")
         if v["copies_vary"] > 0:  # the first is always there
@@ -172,7 +180,7 @@ def _hand(g, v, ways, seed, dice):
     if v["shift_x_vary"] > 0 or v["shift_y_vary"] > 0:
         far = [dice(-v[key], v[key], salt) for key, salt in (("shift_x_vary", 73), ("shift_y_vary", 74))]
         ways = g.move(ways, g.vec("ADD", place, g.xyz(*far)))
-    if v["wobble"] <= 0 and v["copies"] < 2 and not v["wobble_map"]:
+    if v["wobble"] <= 0 and not _many(v) and not v["wobble_map"]:
         return ways
     across = g.vec("NORMALIZE", g.vec("CROSS_PRODUCT", tangent, (0.0, 0.0, 1.0)))
     whose = g.math("MULTIPLY_ADD", g.node("GeometryNodeCurveOfPoint"), 7.31, g.times(seed, 0.173))
@@ -180,6 +188,10 @@ def _hand(g, v, ways, seed, dice):
         v["wobble_length"], dice(1.0 - 0.8 * v["wobble_length_vary"], 1.0 + v["wobble_length_vary"], 75)
     )
     turns = g.add(g.math("DIVIDE", run, long), v["wobble_phase"])
+    if v["wobble_phase_vary"] < 1:  # all strokes swing alike, and each begins somewhere else in the swing
+        same = g.math("MULTIPLY_ADD", g.named("copy", "INT"), -977.0, seed) if _many(v) else seed
+        whose = g.times(same, 0.173)
+        turns = g.add(turns, dice(0.0, 8.0 * v["wobble_phase_vary"], 77))
     swing = g.node(
         "ShaderNodeTexNoise",
         {"Vector": g.xyz(turns, whose), "Scale": 1.0, "Detail": 1.0},
@@ -188,9 +200,11 @@ def _hand(g, v, ways, seed, dice):
     # The two ends of a closed stroke have to meet again.
     ends = g.math("MINIMUM", g.times(g.math("MINIMUM", way, g.no(way)), 10.0), 1.0)
     swing = g.times(swing, g.either(g.named("smooth"), 1.0, ends))
-    if v["copies"] > 1:
-        if v["copies_even"]:  # the teeth of a comb
-            tooth = g.math("DIVIDE", g.named("copy", "INT"), float(v["copies"] - 1))
+    if _many(v):
+        if v["copies_even"]:  # the teeth of a comb; a single one is in the middle
+            last = g.math("SUBTRACT", g.named("many"), 1.0)
+            tooth = g.math("DIVIDE", g.named("copy", "INT"), g.math("MAXIMUM", last, 1.0))
+            tooth = g.either(g.more(last, 0.5), 0.5, tooth)
             swing = g.add(swing, g.times(g.math("SUBTRACT", tooth, 0.5), 2.0 * v["spread"]))
         else:
             swing = g.add(swing, dice(-v["spread"], v["spread"], 31))
@@ -229,6 +243,18 @@ def shape(g, v, ways):
     if v["direction"] != "不管":
         wrong = g.times(g.named("spin"), 1.0 if v["direction"] == "顺时针" else -1.0)
         ways = g.node("GeometryNodeReverseCurve", {0: ways, 1: g.more(g.each(wrong), 0.5)})
+    if v["start_open"]:
+        aim = (math.cos(v["start_angle"]), math.sin(v["start_angle"]), 0.0)
+        out = g.vec("DOT_PRODUCT", g.node("GeometryNodeInputPosition"), aim)
+        way = g.node("GeometryNodeSplineParameter")
+        ends = g.count(
+            g.times(out, g.math("SUBTRACT", g.more(way, 0.9999), g.less(way, 1e-4))),
+            g.node("GeometryNodeCurveOfPoint"),
+        )[1]
+        loose = g.no(g.named("smooth"))
+        if v["direction"] != "不管":  # parts of a loop go the way of the loop
+            loose = g.times(loose, g.less(g.math("ABSOLUTE", g.named("spin")), 0.5))
+        ways = g.node("GeometryNodeReverseCurve", {0: ways, 1: g.more(g.each(g.times(loose, ends)), 1e-6)})
     if v["shortest"] > 0:
         ways = g.drop(ways, g.less(g.node("GeometryNodeSplineLength"), v["shortest"]), "CURVE")
     return ways

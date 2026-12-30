@@ -1,6 +1,7 @@
 """Balls, one for each setting: python tools/material_balls.py --out D:/tmp/material-balls
 
-`材质`: the material of zones. `后处理`: one finishing node behind four kinds of material. `笔`: the pens.
+`材质`: the material of zones. `后处理`: one finishing node behind four kinds of material. `笔` and `笔头`:
+the pens.
 """
 
 import argparse
@@ -73,6 +74,33 @@ PENS = {
     "粗细图": {"width_image": "<条>", "outline": 9.0, "width_map_amount": 0.8},
     "乱挪": {"copies": 4, "shift_x_vary": 12.0, "shift_y_vary": 12.0, "outline": 1.5, "spread": 0.0},
 }
+TIPS = {
+    "笔头边上淡": ONE | {"stamp_space": 1.4, "stamp_size": 2.5, "stamp_fade_start": 0.0},
+    "笔头中间淡": ONE | {"stamp_space": 1.4, "stamp_size": 2.5, "stamp_fade_end": 0.0},
+    "点排成格": MANY
+    | {"stamp_space": 1.6, "stamp_size": 3.0, "stamp_point_size": 0.12, "stamp_point_vary": 0.0}
+    | {"stamp_gap_x": 0.2, "stamp_gap_y": 0.3},
+    "点排成格又边上淡": MANY
+    | {"stamp_space": 1.6, "stamp_size": 3.0, "stamp_point_size": 0.12, "stamp_fade_start": 0.2}
+    | {"stamp_gap_x": 0.15, "stamp_gap_x_vary": 1.0, "stamp_gap_y_vary": 1.0},
+    "槽不均匀": ONE
+    | {
+        "stamp_size": 3.0,
+        "stamp_groove": 0.5,
+        "stamp_grooves": 7,
+        "stamp_groove_vary": 1.0,
+        "stamp_space": 0.3,
+    },
+    "笔头图拉长转角": ONE
+    | {"stamp_space": 2.2, "stamp_map": "<格子>", "stamp_stretch": 3.0, "stamp_angle": 0.8},
+    "笔头图减弱": ONE
+    | {"stamp_space": 2.2, "stamp_size": 2.5, "stamp_map": "<格子>", "stamp_map_amount": 0.5},
+    "毛笔": {"brush": "毛笔", "outline": 12.0},
+    "毛笔减弱": {"brush": "毛笔", "outline": 12.0, "brush_amount": 0.4},
+    "随机多画几笔": {"copies": 1, "copies_more": 6, "spread": 9.0, "outline": 1.5},
+    "每笔抖得一样": {"copies": 4, "copies_even": True, "spread": 9.0, "outline": 1.5}
+    | {"wobble": 6.0, "wobble_phase_vary": 0.0},
+}
 KINDS = {
     "普通": None,
     "卡通": ("lookdev.toon_apply", {"style": "cel", "outline": 0.0}),
@@ -126,20 +154,24 @@ def finishes(run, files):
                 run("lookdev.material_post", objects=",".join(names), preset=finish)
 
 
-def pens(run, files):
+def pens(run, files, wanted=PENS):
     from mrelay.lookdev import pencil, pencil_ops, toon
 
-    grid(PENS, 0.75)
-    run("lookdev.pencil_material", objects=",".join(PENS), shade="#C8C8D0", highlight_level=0.0)
+    grid(wanted, 0.75)
+    run("lookdev.pencil_material", objects=",".join(wanted), shade="#C8C8D0", highlight_level=0.0)
     bare = {key: 0.0 for key, *_ in pencil.KINDS} | {"pressure": "平", "split_angle": 0.0, "outline": 5.0}
     sets = {}
-    for k, (name, how) in enumerate(PENS.items()):
+    for k, (name, how) in enumerate(wanted.items()):
         v = {p.name: p.default for p in pencil_ops._LINES} | bare | filled(how, files)
         sets[name] = v | {"name": name, "objects": name, "order": k + 1, "rgb": toon.linear(v["color"])}
     pencil_ops._redraw(bpy.context, sets)  # all at once: each call of the operation draws every set again
 
 
-SHEETS = {"材质": zones, "后处理": finishes, "笔": pens}
+def tips(run, files):
+    pens(run, files, TIPS)
+
+
+SHEETS = {"材质": zones, "后处理": finishes, "笔": pens, "笔头": tips}
 
 
 def main():
