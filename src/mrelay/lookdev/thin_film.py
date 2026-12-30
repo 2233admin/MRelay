@@ -133,7 +133,7 @@ def film_group():
     hue = m("DIVIDE", m("ADD", m("FLOOR", m("MULTIPLY", ring, 7.0)), 0.5), 7.0)
     flat = t.node("ShaderNodeCombineColor", {0: hue, 1: 0.6, 2: squares}, mode="HSV").outputs[0]
     color = vec("MULTIPLY", t.mix(i["色带"], color, flat), i["染色"])
-    color = vec("SCALE", color, m("MULTIPLY", i["多亮"], i["Alpha"]))
+    color = vec("SCALE", color, m("MULTIPLY", i["多亮"], behind.solid(t, i["Alpha"])))
     shine = t.node("ShaderNodeBsdfAnisotropic", {"Color": color, "Roughness": i["粗糙"]}).outputs[0]
     glow = t.node("ShaderNodeEmission", {0: color, 1: i["自己发光"]}).outputs[0]
     film_ = t.node("ShaderNodeAddShader", {0: shine, 1: glow}).outputs[0]
@@ -159,6 +159,7 @@ def _run(ctx, v):
         for mat in mats:
             with material_post.lifted(mat):
                 done += behind.strip(mat, MARK)
+            behind.together(objects, mat)
         return Result(True, f"{done} 个材质去掉了薄膜", {"removed": done})
     bare = [o for o in objects if not any(toon_ops._materials(o))]
     if bare and not v["materials"].strip():

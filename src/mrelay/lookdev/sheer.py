@@ -12,7 +12,7 @@ import bpy
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import behind, eye_tears, light_through, material_post, toon_nodes, toon_ops
+from . import behind, eye_tears, material_post, toon_nodes, toon_ops
 
 SEEN, PAINT, PULL, VERSION = "MRelay 薄纱", "MRelay 薄纱 底色", "MRelay 拉伸", 1
 MARK = material_post.SHEER
@@ -218,24 +218,12 @@ def has_skin(ctx, obj, mats):
 
 
 def _strip(mat):
-    tree = mat.node_tree
     kept = json.loads(mat[MARK]) if isinstance(mat.get(MARK), str) else {}
     done = behind.strip(mat, MARK)
-    for node in (
-        [n for n in tree.nodes if n.type == "GROUP" and n.node_tree and n.node_tree.name == PAINT]
-        if done
-        else []
-    ):
-        source = next((k.from_socket for k in node.inputs["底色"].links), None)
-        for link in list(node.outputs[0].links):
-            target = link.to_socket
-            tree.links.remove(link)
-            if source:
-                tree.links.new(source, target)
-        tree.nodes.remove(node)
-    if kept:
-        for key, value in kept.items():
-            setattr(mat, key, value)
+    if done:
+        behind.unpaint(mat, MARK)
+    for key, value in kept.items():
+        setattr(mat, key, value)
     return done
 
 
@@ -245,19 +233,13 @@ def _lay(mat, weave, shine, color, skin):
         _strip(mat)
         tree = mat.node_tree
         if color or skin:
-            sockets = light_through.colors(tree)
+            sockets = behind.colors(tree)
             if not sockets:
                 raise ValueError(f"材质 {mat.name} 没认出底色入口，换不了颜色也画不上皮肤")
-            t = toon_nodes._Tree(tree)
-            for socket in sockets:
-                old = socket.links[0].from_socket if socket.is_linked else tuple(socket.default_value)
-                given = {"底色": old, "换颜色": float(bool(color)), "画上皮肤": float(bool(skin))} | weave
-                given |= {"布的颜色": color} if color else {}
-                given |= {"肤色": skin} if skin else {}
-                node = t.node("ShaderNodeGroup", given, node_tree=paint_group())
-                node.label = "薄纱底色"
-                node.location = socket.node.location.x - 220, socket.node.location.y
-                tree.links.new(node.outputs[0], socket)
+            given = {"换颜色": float(bool(color)), "画上皮肤": float(bool(skin))} | weave
+            given |= {"布的颜色": color} if color else {}
+            given |= {"肤色": skin} if skin else {}
+            behind.paint(mat, MARK, paint_group(), "薄纱底色", given, sockets)
         kept = {key: getattr(mat, key) for key in HOW}
         behind.lay(mat, MARK, seen_group(), "薄纱", weave | {SHINE: shine, "透出底下": float(not skin)})
         mat[MARK] = json.dumps(kept)

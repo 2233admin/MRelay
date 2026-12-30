@@ -10,7 +10,6 @@ of cloth, is after kensyouen_Y; the nodes are our own.
 
 import json
 import math
-import re
 
 import bpy
 import numpy as np
@@ -22,10 +21,6 @@ GROUP, TRACED, LAMP, VERSION = "MRelay 透光", "MRelay 透光 Cycles", "MRelay 
 CLEAR = "mrelay_lets_light"  # on faces: 1 where light comes through
 SETTINGS = material_post.THROUGH  # on the node and on the material
 LAYERS = 5
-COLOR = re.compile(
-    r"(\w+_)?(base ?_?(color|colour|map|tex)?|albedo|diffuse( ?_?(color|map))?|main_?tex)", re.I
-)
-ALPHA = re.compile(r"alpha", re.I)
 FAR, SKIP = 1000.0, 0.0005
 DIALS = (  # socket, value, highest
     ("透多少", 0.8, 4.0),
@@ -224,34 +219,6 @@ def strip(mat):
     return True
 
 
-def _named(tree, names):
-    """Inputs with such a name, the likeliest first."""
-    found = [k for n in tree.nodes for k in n.inputs if names.fullmatch(k.name) and k.type != "SHADER"]
-    # What a picture feeds counts for more than a plain colour, and a whole look for more than one BSDF.
-    return sorted(found, key=lambda k: (k.is_linked, k.node.type == "GROUP"), reverse=True)
-
-
-def colors(tree):
-    """The inputs that take the paint: the likeliest, and its fellows on nodes of the same kind."""
-    found = _named(tree, COLOR)
-    return [k for k in found if k.node.type == found[0].node.type and k.name == found[0].name]
-
-
-def _paint(tree):
-    """[what the colour is fed, what the alpha is fed]; None if no input looks like one."""
-    given = []
-    for names in (COLOR, ALPHA):
-        socket = next(iter(_named(tree, names)), None)
-        if socket is None:
-            given.append(None)
-        elif socket.is_linked:
-            given.append(socket.links[0].from_socket)
-        else:
-            value = socket.default_value
-            given.append(tuple(value) if hasattr(value, "__len__") else value)
-    return given
-
-
 def lay(mat, lamp, how):
     with material_post.lifted(mat):
         strip(mat)
@@ -260,7 +227,7 @@ def lay(mat, lamp, how):
         if not out.inputs["Surface"].is_linked:
             raise ValueError(f"材质 {mat.name} 的输出上没有接东西")
         t = toon_nodes._Tree(tree)
-        color, alpha = _paint(tree)
+        color, alpha = behind.painted(tree)
         lost = color is None
         color, alpha = (0.5, 0.5, 0.5, 1.0) if lost else color, 1.0 if alpha is None else alpha
         traced = tree.get_output_node("CYCLES")
@@ -310,6 +277,7 @@ def _run(ctx, v):
         for mat in mats:
             with material_post.lifted(mat):
                 done += strip(mat)
+            behind.together(objects, mat)
     else:
         if not mats:
             raise ValueError("这些物体上没有材质")
