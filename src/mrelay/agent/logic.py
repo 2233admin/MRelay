@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,9 +174,20 @@ def export_tool_schemas(registry: Registry, path: Path) -> None:
     """Write the agent tool list for the MCP server, which runs outside Blender. Atomic replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": TOOL_SCHEMA_VERSION, "tools": registry.tool_schemas()}
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=1)
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.tmp")  # two Blenders may start at the same time
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        for wait in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: another process has the file open right now
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def new_plan_id() -> str:
