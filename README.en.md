@@ -1,27 +1,72 @@
 <div align="center">
 
-# MRelay
+<img src="docs/media/hero.webp" width="100%" alt="MRelay: bubbles, a maid dress, a school uniform, yogurt and knitting, all simulated in Blender">
 
-### Turn your AI agent into a modeler, a patternmaker and an FX artist in Blender
+<h1>Your coding agent is a VFX studio now</h1>
 
-One picture, one sentence. The agent does the work. The tools measure it, catch the mistakes and keep every version.
+**Give it one picture and one sentence. It drafts patterns, sews clothes, blows bubbles and knits silk, in Blender.**<br>
+The tools measure the work, catch the mistakes and keep every version. Claude Opus 5.6 wrote the bubble and yogurt solvers. All open source.
 
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![Blender](https://img.shields.io/badge/Blender-5.3+-orange?logo=blender&logoColor=white)](https://www.blender.org/)
-[![Tests](https://github.com/2233admin/MRelay/actions/workflows/unit.yml/badge.svg)](https://github.com/2233admin/MRelay/actions/workflows/unit.yml)
-[![Stars](https://img.shields.io/github/stars/2233admin/MRelay?style=social)](https://github.com/2233admin/MRelay/stargazers)
+[![Blender 5.3+](https://img.shields.io/badge/Blender-5.3+-F5792A?style=for-the-badge&logo=blender&logoColor=white)](https://www.blender.org/)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-ready-D97757?style=for-the-badge&logo=claude&logoColor=white)](docs/MCP.md)
+[![Tests](https://img.shields.io/github/actions/workflow/status/2233admin/MRelay/unit.yml?style=for-the-badge&label=tests)](https://github.com/2233admin/MRelay/actions/workflows/unit.yml)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-4c8bf5?style=for-the-badge)](LICENSE)
 
 [中文](README.md) · **English**
 
-[Install](#install) · [Clothes from a picture](#clothes-from-a-picture) · [Bubbles and yogurt](#bubbles-yogurt-and-silk) · [Everything it does](#everything-it-does)
+[Start with one paste](#-start-with-one-paste) · [Clothes from a picture](#-clothes-from-a-picture) · [Bubbles and yogurt](#-bubbles-yogurt-and-silk) · [Everything it does](#-everything-it-does)
 
-![Bubbles crowd together and share flat walls; yogurt drops in and shoves them aside](docs/media/bubbles.webp)
-
-<sub>Every bubble is simulated: they crowd, pop and drift away. Claude Opus 5.6 wrote the solver. All of it runs inside Blender.</sub>
+| **460+** | **0 points** | **6 to 20 s** | **1:1** |
+|:---:|:---:|:---:|:---:|
+| operations your agent can call | through the body, 60 frames checked | for 144 frames of yogurt, on a CPU | paper patterns you can print and cut |
 
 </div>
 
-## Clothes from a picture
+## 🚀 Start with one paste
+
+Install [Blender 5.3](https://www.blender.org/download/), then paste this into Claude Code:
+
+```
+Install https://github.com/2233admin/MRelay for me.
+Follow "Install by hand" in README.en.md to build and install the Blender extension,
+then connect its MCP server to yourself. Tell me what each step does before you run it.
+```
+
+Restart Claude Code, then just ask:
+
+> Knit white silk over this ball, pile big soap bubbles on top, then drip some yogurt on it.
+
+> Draft a pleated school uniform from this picture, put it on the body and spin it around.
+
+No need to open Blender. The agent starts it in the background by itself. Clothes also need a GPU and two solvers, see [Clothes from a picture](#-clothes-from-a-picture).
+
+<details>
+<summary><b>Install by hand</b></summary>
+
+**1. Install the extension.** If `blender` is not found, use the full path to the program.
+
+```
+git clone https://github.com/2233admin/MRelay
+cd MRelay
+blender --command extension build --source-dir src/mrelay
+blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
+```
+
+**2. Connect Claude Code.** Replace the three paths with yours: project folder, Blender program, extension folder.
+
+```
+claude mcp add mrelay -e MRELAY_PROJECT="D:/MyProject" -e BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -- "C:/Users/<you>/AppData/Roaming/Blender Foundation/Blender/5.3/extensions/user_default/mrelay/bin/windows-x64/rust-blender-mcp.exe"
+```
+
+On Linux use `bin/linux-x64/rust-blender-mcp`. For other agents see the [MCP guide](docs/MCP.md) (Chinese).
+
+**Or chat inside Blender:** in the 3D viewport press <kbd>Alt</kbd> + <kbd>&#96;</kbd> (the key above Tab) to open the workbench, with chat, approvals and previews. Bring your own model. If you have an older `MRelay` or `MRelayStudio`, disable it first. The interface is in Chinese for now; your agent reads it fine.
+
+Platforms: Windows x64, Linux x64, macOS 11+ (Apple silicon). On Linux, text input in the workbench and some shader effects do not work yet.
+
+</details>
+
+## 🧵 Clothes from a picture
 
 **Most AI generators hand you one fused lump of mesh. This one drafts patterns: it reads the picture, draws the pieces, sews them, dresses the body and lets the cloth fly.**
 
@@ -45,7 +90,9 @@ It works in the order a real garment is made: **measure → block → draft → 
 
 It solves on the GPU: [ZOZO's contact solver](https://github.com/st-tech/ppf-contact-solver) handles sewing and shape, [Newton](https://github.com/newton-physics/newton) handles motion. Both are installed separately. How it works: [garment guide](research/garment/README.md) (Chinese).
 
-## Bubbles, yogurt and silk
+## 🫧 Bubbles, yogurt and silk
+
+![Bubbles crowd together and share flat walls; yogurt drops in and shoves them aside](docs/media/bubbles.webp)
 
 | Yogurt: squirts, sticks, slides, strings and snaps | Knitting: every stitch is a real loop, not a texture |
 |:---:|:---:|
@@ -56,7 +103,7 @@ It solves on the GPU: [ZOZO's contact solver](https://github.com/st-tech/ppf-con
 - **`lookdev.knit`**: white silk, black silk, cotton socks and sweaters, knitted stitch by stitch onto the model, and they move with it.
 - **Also**: footprints in snow, socks soaked by melting snow, wet footprints out of the bathroom, and stockings that come off.
 
-## Scenes from a reference
+## 🏙️ Scenes from a reference
 
 | Phone: glossy plastic, glass, plush | Manhole: cast iron relief, puddles, paving |
 |:---:|:---:|
@@ -64,44 +111,27 @@ It solves on the GPU: [ZOZO's contact solver](https://github.com/st-tech/ppf-con
 
 Both are built from scratch by scripts in this repo and rendered in EEVEE. No retouching. One command renders them again.
 
-## From concept art to character
+## 🎎 From concept art to character
 
 ![Top: concept art. Bottom: the hair built from it](docs/media/hair.webp)
 
 Split the sheet → body → face → hair → clothes → rig → shading. Every step is laid over the drawing and must pass its check before the next one starts. This part is improving fast; the picture shows where it really is today.
 
-## Install
+## ⚔️ Compared with letting AI write Blender scripts
 
-You need [Blender 5.3](https://www.blender.org/download/) or newer.
+| | AI writes a script each time | MRelay |
+|---|---|---|
+| Clothes | A mesh shaped like clothes | Real pattern pieces, sewn, ready to print and cut |
+| Is it right? | The model says "done" | A program measures clipping and tearing, with numbers and places |
+| Fluids, cloth, bubbles | Written from zero every time | Solvers ready to call |
+| One change | Often a full rewrite | Fixed parameters, undo, replay |
 
-```
-git clone https://github.com/2233admin/MRelay
-cd MRelay
-blender --command extension build --source-dir src/mrelay
-blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
-```
+## 🧰 Everything it does
 
-If `blender` is not found, use the full path to the program. You can also install the zip from inside Blender: Edit → Preferences → Get Extensions → the menu at the top right → Install from Disk.
+More than 460 operations, and your agent can call every one.
 
-In the 3D viewport, press <kbd>Alt</kbd> + <kbd>&#96;</kbd> (the key above Tab) to open the workbench. If you have an older `MRelay` or `MRelayStudio`, disable it first.
-
-Platforms: Windows x64, Linux x64, macOS 11+ (Apple silicon). On Linux, text input in the workbench and some shader effects do not work yet.
-
-## How to use it
-
-**With Claude Code or another agent**: turn on the local service on the MRelay page in Preferences, copy the client configuration, paste it into your agent, then just ask:
-
-> Knit white silk over this ball, pile big soap bubbles on top, then drip some yogurt on it.
-
-> Draft a pleated school uniform from this picture, put it on the body and spin it around.
-
-**Without a window**: the agent can start a headless Blender by itself and hand you a picture when it is done. See the [MCP guide](docs/MCP.md) (Chinese).
-
-**Inside Blender**: the workbench has chat, approvals and previews. Bring your own model.
-
-The names in the interface and many presets are in Chinese for now. Your agent reads them fine.
-
-## Everything it does
+<details>
+<summary><b>Show the full table</b></summary>
 
 | Area | What it can do | Main operations |
 |---|---|---|
@@ -116,9 +146,11 @@ The names in the interface and many presets are in Chinese for now. Your agent r
 | Shots | Cameras, depth of field, cuts, video | `shots.*` |
 | Delivery | FBX, USD, GLB, DNA, PSD and EXR, with a check report | `delivery.*` |
 
-More than 460 operations in all. **Not yet**: general fluids such as pouring a glass of water, general keyframe animation (head turns, expressions, zooms), and fog. Progress is in [issue 76](https://github.com/2233admin/MRelay/issues/76).
+</details>
 
-## Why it exists
+**Not yet**: general fluids such as pouring a glass of water, general keyframe animation (head turns, expressions, zooms), and fog. Progress is in [issue 76](https://github.com/2233admin/MRelay/issues/76).
+
+## 💡 Why it exists
 
 Models will keep getting better at drawing and scripting. Some things still will not go away, and those are what MRelay does:
 
@@ -129,19 +161,21 @@ Models will keep getting better at drawing and scripting. Some things still will
 
 Whether the tools help is tested, not claimed: the same job with them and without them, in [ablation](evals/ablation/README.md) (Chinese).
 
-## Credits
+## 🙏 Credits
 
 - The effects were inspired by work [@Sakura_Rabbiter](https://x.com/Sakura_Rabbiter) has shown in public. The code is our own; none of their project files were used.
 - Cloth solving: [ZOZO ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver) and [Newton](https://github.com/newton-physics/newton).
 - [qinglong-CPP3Dmodeling-skills](https://github.com/sdbds/qinglong-CPP3Dmodeling-skills) by @sdbds, AGPL-3.0. The hair workflow learned its acceptance rules from this project, and its face check is included unchanged with its own license.
 - The full lists: [hair tools](docs/借物表.md) and [toon rendering and lines](docs/手册.md#卡通渲染) (Chinese).
 
-## License
+## 📄 License
 
 [GPL-3.0-only](LICENSE). See also the [third-party notices](src/mrelay/infheart/THIRD_PARTY_NOTICES.md).
 
 <div align="center">
 
-**If you like where this is going, leave a ⭐.**
+### Welcome to the era of agents that make their own VFX
+
+**Leave a ⭐ and watch what it makes next.**
 
 </div>

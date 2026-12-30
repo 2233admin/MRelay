@@ -1,27 +1,72 @@
 <div align="center">
 
-# MRelay
+<img src="docs/media/hero.webp" width="100%" alt="MRelay：泡泡、女仆装、校服、酸奶、针织，全部在 Blender 里算出来">
 
-### 让 AI 在 Blender 里当你的建模师、打版师和特效师
+<h1>你的编程 Agent，现在是一间特效工作室</h1>
 
-一张图，一句话。Agent 动手做，工具负责量尺寸、查错误、存版本。
+**给它一张图、一句话。它在 Blender 里打版、缝衣服、吹泡泡、织丝袜。**<br>
+工具负责量尺寸、查错误、存版本。泡泡和酸奶的解算器由 Claude Opus 5.6 编写，全部开源。
 
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![Blender](https://img.shields.io/badge/Blender-5.3+-orange?logo=blender&logoColor=white)](https://www.blender.org/)
-[![Tests](https://github.com/2233admin/MRelay/actions/workflows/unit.yml/badge.svg)](https://github.com/2233admin/MRelay/actions/workflows/unit.yml)
-[![Stars](https://img.shields.io/github/stars/2233admin/MRelay?style=social)](https://github.com/2233admin/MRelay/stargazers)
+[![Blender 5.3+](https://img.shields.io/badge/Blender-5.3+-F5792A?style=for-the-badge&logo=blender&logoColor=white)](https://www.blender.org/)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-ready-D97757?style=for-the-badge&logo=claude&logoColor=white)](docs/MCP.md)
+[![Tests](https://img.shields.io/github/actions/workflow/status/2233admin/MRelay/unit.yml?style=for-the-badge&label=tests)](https://github.com/2233admin/MRelay/actions/workflows/unit.yml)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-4c8bf5?style=for-the-badge)](LICENSE)
 
 **中文** · [English](README.en.md)
 
-[安装](#安装) · [看图做衣服](#看图做衣服) · [泡泡和酸奶](#泡泡酸奶和丝袜) · [全部能力](#全部能力) · [手册](docs/手册.md)
+[一句话上手](#-一句话上手) · [看图做衣服](#-看图做衣服) · [泡泡和酸奶](#-泡泡酸奶和丝袜) · [全部能力](#-全部能力) · [手册](docs/手册.md)
 
-![泡泡互相挤、共用一片膜，酸奶落下来把它们推开](docs/media/bubbles.webp)
-
-<sub>每颗泡泡都是算出来的：会挤、会破、会飘走。解算器由 Claude Opus 5.6 编写，全程在 Blender 里。</sub>
+| **460+** | **0 个点** | **6～20 秒** | **1:1** |
+|:---:|:---:|:---:|:---:|
+| 个操作，Agent 直接调 | 穿进身体，60 帧逐帧查 | CPU 算完 144 帧酸奶 | 纸样，打印出来就能裁 |
 
 </div>
 
-## 看图做衣服
+## 🚀 一句话上手
+
+装好 [Blender 5.3](https://www.blender.org/download/)，把这段话贴给 Claude Code：
+
+```
+帮我装 https://github.com/2233admin/MRelay
+照 README.md 里“自己动手装”的步骤，打包并安装 Blender 扩展，再把它的 MCP 服务接到你自己身上。
+每一步先告诉我要做什么。
+```
+
+重开 Claude Code，然后直接说要什么：
+
+> 给这个球织一层白丝，上面堆一堆大泡泡，再滴几滴酸奶。
+
+> 照这张图打版，做一件百褶裙校服，穿到素体上，转一圈看看。
+
+不用开 Blender 窗口，Agent 会自己在后台启动它。做衣服还要一块显卡和两个解算器，见 [看图做衣服](#-看图做衣服)。
+
+<details>
+<summary><b>自己动手装</b></summary>
+
+**1. 装扩展。** `blender` 找不到的话，换成 Blender 程序的完整路径。
+
+```
+git clone https://github.com/2233admin/MRelay
+cd MRelay
+blender --command extension build --source-dir src/mrelay
+blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
+```
+
+**2. 接上 Claude Code。** 把三个路径换成你自己的：项目文件夹、Blender 程序、扩展目录。
+
+```
+claude mcp add mrelay -e MRELAY_PROJECT="D:/MyProject" -e BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -- "C:/Users/<你>/AppData/Roaming/Blender Foundation/Blender/5.3/extensions/user_default/mrelay/bin/windows-x64/rust-blender-mcp.exe"
+```
+
+Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/MCP.md)。
+
+**也可以在 Blender 里聊：** 在 3D 视图按 <kbd>Alt</kbd> + <kbd>&#96;</kbd>（Tab 上面那个键）打开工作台，自带对话、审批和预览，模型由你自己配。装过旧版 `MRelay` 或 `MRelayStudio` 的，请先停用旧的。
+
+平台：Windows x64、Linux x64、macOS 11+（Apple 芯片）。Linux 上工作台的文字输入和部分着色器特效还不能用。
+
+</details>
+
+## 🧵 看图做衣服
 
 **常见的 AI 生成给你一坨连在一起的网格。这里的 AI 会打版：看图画出板片，缝起来，穿到身上，再跟着动作甩起来。**
 
@@ -45,7 +90,9 @@
 
 解算用显卡：[ZOZO 的接触解算器](https://github.com/st-tech/ppf-contact-solver) 管缝合和大形，[Newton](https://github.com/newton-physics/newton) 管动作，两个都要另外装。做法见 [看图出板片](research/garment/README.md)。
 
-## 泡泡、酸奶和丝袜
+## 🫧 泡泡、酸奶和丝袜
+
+![泡泡互相挤、共用一片膜，酸奶落进去把它们推开](docs/media/bubbles.webp)
 
 | 酸奶：喷出来、粘住、下滑、拉丝、断开 | 针织：每一针都是真的线圈，不是贴图 |
 |:---:|:---:|
@@ -56,7 +103,7 @@
 - **`lookdev.knit`**：白丝、黑丝、棉袜、毛衣，一针一针织在模型上，跟着模型动。
 - **还有**：踩雪留脚印、雪化了弄湿袜子、洗完澡走出一串湿脚印、把袜子脱下来。
 
-## 照着图搭场景
+## 🏙️ 照着图搭场景
 
 | 手机：光滑塑料、玻璃、毛绒 | 井盖：铸铁浮雕、积水、石板 |
 |:---:|:---:|
@@ -64,42 +111,27 @@
 
 两张都由仓库里的脚本从零搭出来，用 EEVEE 出图，没有人工修图，一条命令就能重出。
 
-## 从设定图到角色
+## 🎎 从设定图到角色
 
 ![上排是设定图，下排是搭出来的头发](docs/media/hair.webp)
 
 拆件描线 → 素体 → 五官 → 头发 → 衣服 → 绑定 → 上色。每一步都拿模型和原画叠在一起比，过了检查才进下一步。这一块还在快速改进，上图是真实进度。
 
-## 安装
+## ⚔️ 和让 AI 直接写 Blender 脚本比
 
-需要 [Blender 5.3](https://www.blender.org/download/) 或更新的版本。
+| | 让 AI 现写脚本 | MRelay |
+|---|---|---|
+| 做衣服 | 捏一个衣服形状的网格 | 出真板片，缝起来，能打印能裁 |
+| 对不对 | 模型自己说“做好了” | 程序量：穿没穿、裂没裂，给出数字和位置 |
+| 流体、布料、泡泡 | 每次从头写 | 现成的解算器，一次调用 |
+| 改一处 | 常常整段重写 | 固定参数，能撤销，能重放 |
 
-```
-git clone https://github.com/2233admin/MRelay
-cd MRelay
-blender --command extension build --source-dir src/mrelay
-blender --command extension install-file -r user_default --enable mrelay-0.2.0.zip
-```
+## 🧰 全部能力
 
-`blender` 找不到的话，换成 Blender 程序的完整路径。也可以在 Blender 里装：编辑 → 偏好设置 → 获取扩展 → 右上角菜单 → 从磁盘安装。
+一共 460 多个操作，每一个 Agent 都能直接调。
 
-打开 Blender，在 3D 视图按 <kbd>Alt</kbd> + <kbd>&#96;</kbd>（Tab 上面那个键）打开工作台。装过旧版 `MRelay` 或 `MRelayStudio` 的，请先停用旧的。
-
-平台：Windows x64、Linux x64、macOS 11+（Apple 芯片）。Linux 上工作台的文字输入和部分着色器特效还不能用。
-
-## 怎么用
-
-**接 Claude Code 或别的 Agent**：在偏好设置的 MRelay 页启用本机服务，点“复制客户端配置”，粘贴过去，然后直接说要什么：
-
-> 给这个球织一层白丝，上面堆一堆大泡泡，再滴几滴酸奶。
-
-> 照这张图打版，做一件百褶裙校服，穿到素体上，转一圈看看。
-
-**不开窗口也行**：Agent 能自己启动一个没有窗口的 Blender，做完给你一张图。见 [MCP 说明](docs/MCP.md)。
-
-**在 Blender 里聊**：工作台自带对话、审批和预览，模型由你自己配。
-
-## 全部能力
+<details>
+<summary><b>展开全部能力表</b></summary>
 
 | 方面 | 能做什么 | 主要操作 |
 |---|---|---|
@@ -114,9 +146,11 @@ blender --command extension install-file -r user_default --enable mrelay-0.2.0.z
 | 镜头 | 相机、景深、切镜、出视频 | `shots.*` |
 | 交付 | FBX、USD、GLB、DNA、PSD、EXR，附检查报告 | `delivery.*` |
 
-一共 460 多个操作。**现在还做不到的**：倒一杯水那样的通用流体、通用关键帧动画（转头、表情、变焦）、雾。进度见 [issue 76](https://github.com/2233admin/MRelay/issues/76)。
+</details>
 
-## 为什么做它
+**现在还做不到的**：倒一杯水那样的通用流体、通用关键帧动画（转头、表情、变焦）、雾。进度见 [issue 76](https://github.com/2233admin/MRelay/issues/76)。
+
+## 💡 为什么做它
 
 模型会越来越会画、会写脚本，但有些事不会因为模型变强就消失。MRelay 只做这一类：
 
@@ -127,7 +161,7 @@ blender --command extension install-file -r user_default --enable mrelay-0.2.0.z
 
 工具有没有用，靠对照说话：同一件事，有工具做一遍，没工具做一遍，见 [消融实验](evals/ablation/README.md)。
 
-## 文档
+## 📚 文档
 
 | 想看什么 | 去哪里 |
 |---|---|
@@ -139,7 +173,7 @@ blender --command extension install-file -r user_default --enable mrelay-0.2.0.z
 | 自带的资产和许可 | [资产](docs/资产.md) |
 | 架构和安全规则 | [架构](docs/架构.md)、[功能清单](docs/功能完整性对照.md)、[设计规范](docs/设计规范.md) |
 
-## 致谢
+## 🙏 致谢
 
 - 特效的方向来自 [@Sakura_Rabbiter](https://x.com/Sakura_Rabbiter) 公开展示的作品。代码自己写，没有用其工程文件。
 - 衣服解算：[ZOZO ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver)、[Newton](https://github.com/newton-physics/newton)。
@@ -147,12 +181,14 @@ blender --command extension install-file -r user_default --enable mrelay-0.2.0.z
 - 头发工具用了谁的东西、学了谁的做法，见[借物表](docs/借物表.md)。
 - 三渲二和线条参考了谁、用了谁的源码，见 [手册的卡通渲染一节](docs/手册.md#卡通渲染)。
 
-## 许可
+## 📄 许可
 
 [GPL-3.0-only](LICENSE)，另见 [第三方声明](src/mrelay/infheart/THIRD_PARTY_NOTICES.md)。
 
 <div align="center">
 
-**觉得有意思，点个 ⭐，让更多人看到。**
+### 欢迎来到 AI 自己动手做特效的时代
+
+**点个 ⭐，看它下一步做出什么。**
 
 </div>
