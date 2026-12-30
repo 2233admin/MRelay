@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import math
 import re
-import struct
-import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
+from ..vision.photo import encode_png  # noqa: F401  asked for here by the rest of the add-on
 from . import panorama, tiling
 
 FloatImage = NDArray[np.float32]
@@ -27,7 +26,6 @@ RELIEF_SIDE = 192
 REPLACE_FEATHER = 0.25
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
 _LUMA = np.array((0.2126, 0.7152, 0.0722), dtype=np.float32)
-_COLOR_TYPE = {1: 0, 3: 2, 4: 6}
 
 
 def check_texture_source(width: int, height: int, channels: int, is_float: bool) -> None:
@@ -70,24 +68,6 @@ def environment_maps(rgb: FloatImage) -> list[tuple[str, FloatImage, bool]]:
         raise ValueError("环境图需要宽高比 2∶1 的等距柱状全景图")
     result = panorama.soften_poles(panorama.dissolve_wrap_step(panorama.blend_wrap(rgb)))
     return [("Environment.png", result, True)]
-
-
-def _chunk(tag: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-
-
-def encode_png(data: FloatImage, color: bool = False) -> bytes:
-    """8-bit PNG of 1, 3 or 4 channels, without view transforms; ``color`` adds an sRGB chunk."""
-    height, width = data.shape[:2]
-    channels = 1 if data.ndim == 2 else data.shape[2]
-    samples = np.rint(np.clip(data, 0, 1) * 255).astype(np.uint8).reshape(height, -1)
-    filtered = np.zeros((height, 1 + samples.shape[1]), dtype=np.uint8)
-    filtered[:, 1:] = samples
-    header = struct.pack(">IIBBBBB", width, height, 8, _COLOR_TYPE[channels], 0, 0, 0)
-    out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
-    if color:
-        out += _chunk(b"sRGB", b"\x00")
-    return out + _chunk(b"IDAT", zlib.compress(filtered.tobytes(), 3)) + _chunk(b"IEND", b"")
 
 
 def check_grade_size(width: int, height: int) -> None:

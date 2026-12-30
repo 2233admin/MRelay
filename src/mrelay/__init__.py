@@ -21,7 +21,10 @@ from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
 from .character import deliver as _deliver_ops  # noqa: F401  registers operations
 from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
+from .character import foot as _foot_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
+from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
+from .character.groom import props as _groom_props
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
 from .core.ops import REGISTRY
@@ -31,14 +34,36 @@ from .geometry import interactive as _geometry_tools
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
 from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
+from .lookdev import cel_ops as _cel_ops  # noqa: F401  registers operations
+from .lookdev import cel_surface as _cel_surface  # noqa: F401  registers operations
+from .lookdev import eye_cry as _eye_cry  # noqa: F401  registers operations
+from .lookdev import eye_ops as _eye_ops  # noqa: F401  registers operations
+from .lookdev import eye_tears as _eye_tears  # noqa: F401  registers operations
 from .lookdev import film_ops as _film_ops  # noqa: F401  registers operations
+from .lookdev import front as _front  # noqa: F401  registers operations
+from .lookdev import hologram as _hologram  # noqa: F401  registers operations
+from .lookdev import light_through as _light_through  # noqa: F401  registers operations
+from .lookdev import material_post as _material_post  # noqa: F401  registers operations
 from .lookdev import ops as _lookdev_ops  # noqa: F401  registers operations
 from .lookdev import painted_ops as _painted_ops  # noqa: F401  registers operations
 from .lookdev import pencil_ops as _pencil_ops  # noqa: F401  registers operations
+from .lookdev import photo_ops as _photo_ops  # noqa: F401  registers operations
 from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
+from .lookdev import real_size as _real_size  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
+from .lookdev import sheer as _sheer  # noqa: F401  registers operations
+from .lookdev import skin as _skin  # noqa: F401  registers operations
+from .lookdev import slab as _slab  # noqa: F401  registers operations
+from .lookdev import snow as _snow  # noqa: F401  registers operations
+from .lookdev import snow_field as _snow_field  # noqa: F401  registers operations
+from .lookdev import stocking as _stocking  # noqa: F401  registers operations
+from .lookdev import strands as _strands  # noqa: F401  registers operations
+from .lookdev import thick as _thick  # noqa: F401  registers operations
+from .lookdev import thin_film as _thin_film  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
+from .lookdev import wet as _wet  # noqa: F401  registers operations
+from .lookdev import zone_ops as _zone_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
 from .modeling import ops as _modeling_ops  # noqa: F401  registers operations
 from .notify import ops as _notify_ops  # noqa: F401  registers operations
@@ -53,6 +78,8 @@ from .scheduling import ops as _scheduling_ops  # noqa: F401  registers operatio
 from .scheduling import runner as _scheduler
 from .shots import ops as _shots_ops  # noqa: F401  registers operations
 from .tailor import ops as _tailor_ops  # noqa: F401  registers operations
+from .vision import kit as _kit_ops  # noqa: F401  registers operations
+from .vision import ops as _vision_ops  # noqa: F401  registers operations
 
 _infheart = None
 
@@ -84,6 +111,7 @@ def register():
     _scheduler.register()
     interaction_ops.register()
     _geometry_tools.register()
+    _groom_props.register()
     operators.register()
     _drop.register()
     _library_ops.register_timers()
@@ -100,6 +128,7 @@ def unregister():
     _library_ops.unregister_timers()
     _drop.unregister()
     operators.unregister()
+    _groom_props.unregister()
     _geometry_tools.unregister()
     interaction_ops.unregister()
     _scheduler.unregister()

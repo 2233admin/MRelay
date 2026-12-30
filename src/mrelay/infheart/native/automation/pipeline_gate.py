@@ -30,15 +30,15 @@ def _weight_errors(obj, rigs, limit):
     return missing, invalid, excess
 
 
-def pipeline_gate(ctx, names, limit_exclusive=12000, closed=True, require_rig=False,
+def pipeline_gate(ctx, names, limit_exclusive=geometry_gate.LIMIT, closed=True, require_rig=False,
                   require_weights=False, require_materials=False, require_uv=False,
                   max_influences=4, require_connected=False):
     """Validate an explicit mesh scope without changing selection or applying repairs."""
     if (not isinstance(names, (list, tuple)) or not names or
             not all(isinstance(n, str) and n for n in names) or len(set(names)) != len(names)):
         raise ValueError('提供非空且不重复的网格对象名列表')
-    if type(limit_exclusive) is not int or not 1 <= limit_exclusive <= 12000:
-        raise ValueError('三角面上限必须是 1 到 12000 的整数，且不含上限')
+    if type(limit_exclusive) is not int or not 1 <= limit_exclusive <= geometry_gate.MAX_LIMIT:
+        raise ValueError(f'三角面上限必须是 1 到 {geometry_gate.MAX_LIMIT} 的整数，且不含上限')
     if type(max_influences) is not int or max_influences < 1:
         raise ValueError('每顶点骨骼影响上限必须是正整数')
     if not all(type(v) is bool for v in (closed, require_rig, require_weights,
@@ -51,7 +51,7 @@ def pipeline_gate(ctx, names, limit_exclusive=12000, closed=True, require_rig=Fa
             raise ValueError('当前视图层缺少物体模式的网格 ' + name)
         objects.append(obj)
 
-    report = geometry_gate.inspect(ctx, objects, closed)
+    report = geometry_gate.inspect(ctx, objects, closed, max(limit_exclusive, geometry_gate.LIMIT))
     issues = report['issues']
     report.update(limit_exclusive=limit_exclusive, geometry_checked=True,
                   operation=dict(kind='pipeline_gate', names=list(names)),

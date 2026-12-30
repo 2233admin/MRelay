@@ -42,6 +42,38 @@ def test_a_panel_is_whole_above_and_cut_below():
     assert np.linalg.norm(left[-1] - right[-1]) > 0.05
 
 
+def test_an_end_follows_the_line_drawn_for_it():
+    path = [
+        [0.3, -0.75, 5.7],
+        [0.5, -0.8, 5.2],
+        [0.6, -0.8, 4.6],
+        [0.35, -0.8, 4.2],
+    ]  # out, then back in: a J
+    tips = [{"width": 1}, {"width": 1, "path": path, "wide": 0.3}]
+    sheet = hair.panel(FLOW, tips, [0.5])
+    how = {"center": CENTER, "seams": sheet["seams"]}
+    verts, faces, _, _, edges = hair.piece(sheet["lines"], sheet["clumps"], **how)
+    assert closed(faces) and np.isfinite(verts).all()
+    left, right = edges[1]
+    middle = (left + right) / 2
+    assert np.allclose(middle[-1], path[-1], atol=0.02)
+    assert middle[:, 0].max() > middle[-1, 0] + 0.15  # it swings out before it curls in
+    assert np.allclose(edges[0][1][:6], left[:6])  # above the split it is still one piece
+    assert np.abs(np.diff(middle, axis=0, n=2)).max() < 0.12  # and no kink where the line takes over
+
+
+def test_hug_draws_a_line_onto_the_head_and_lets_go_below():
+    def ball(p):
+        out = np.asarray(p, float) / np.linalg.norm(p)
+        return out, out
+
+    line = [[1.5, 0, 0.8], [1.6, 0, 0.3], [1.5, 0, -0.2], [1.5, 0, -1.0], [1.5, 0, -2.0]]
+    laid = hair.hug(line, ball, 0.05, 0.1, until=0.4)
+    far = np.linalg.norm(laid, axis=1) - 1
+    assert far[:2].max() <= 0.1001 and far[:2].min() >= 0.0499
+    assert np.allclose(laid[-1], line[-1])
+
+
 def test_the_uncut_plate_is_lighter_and_closed():
     verts, faces, *_ = hair.plate(FLOW, center=CENTER)
     assert closed(faces) and len(verts) < 150
@@ -68,6 +100,10 @@ def test_restyle_keeps_what_is_above_the_pivot():
     new = short["Hair.Back"]["panels"][0]["guides"][1]
     assert new[2] == pytest.approx(old[2])
     assert new[-1][2] > old[-1][2] + 0.5
+    drawn = [
+        t["path"][-1][2] for x in (style["pieces"], short) for t in x["Hair.Back"]["panels"][0]["tips"][:1]
+    ]
+    assert drawn[1] > drawn[0] + 0.5  # the drawn ends move along
 
 
 def test_a_lock_pointing_straight_away_from_the_head_has_width():

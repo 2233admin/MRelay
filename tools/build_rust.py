@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Build rust/ for this machine and put it into the extension: python tools/build_rust.py"""
+"""Build rust/ for this machine and put it into the extension: python tools/build_rust.py
+
+The extension ships the committed programs, so each platform folder records the source it was built from
+(SOURCE) and tests/unit fails when rust/ has moved on. --from puts CI's builds of all platforms in place.
+"""
 
 import argparse
 import hashlib
@@ -12,12 +16,48 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "src" / "mrelay" / "bin"
+PLATFORMS = ("linux-x64", "macos-arm64", "windows-x64")
+
+
+def source_stamp() -> str:
+    """Fingerprint of what the programs are compiled from. Line endings do not count: checkouts differ."""
+    rust = ROOT / "rust"
+    files = [rust / "Cargo.toml", rust / "Cargo.lock"]
+    for path in (rust / "crates").rglob("*"):
+        if path.is_file() and not {"tests", "__pycache__"} & set(path.relative_to(rust).parts):
+            files.append(path)
+    digest = hashlib.sha256()
+    for name, path in sorted((p.relative_to(rust).as_posix(), p) for p in files):
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        digest.update(f"{name}\0{len(data)}\0".encode() + data)
+    return digest.hexdigest()
+
+
+def take(downloads: Path):
+    """Copy the platform folders found under `downloads` (the artifacts of the rust workflow) into bin/."""
+    found = {p.name: p for p in downloads.rglob("*") if p.is_dir() and p.name in PLATFORMS}
+    if missing := [p for p in PLATFORMS if p not in found]:
+        raise SystemExit(f"{downloads} 里缺少 {', '.join(missing)}：三个平台的产物都要下载")
+    stamp = source_stamp()
+    for name, folder in found.items():
+        built_from = folder / "SOURCE"
+        if not built_from.is_file() or built_from.read_text().strip() != stamp:
+            raise SystemExit(f"{name} 的产物不是用现在的 rust/ 编的：确认下载的是最新提交那次运行")
+    for name, folder in found.items():
+        shutil.copytree(folder, BIN / name, dirs_exist_ok=True)
+    write_sums(BIN)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=BIN, help="folder that gets <platform>/")
+    parser.add_argument(
+        "--from", dest="downloads", type=Path, help="take CI's builds from this folder, no compile"
+    )
     args = parser.parse_args()
+    if args.downloads:
+        take(args.downloads)
+        return
     command = ["cargo", "build", "--release", "--locked", "-p", "rust-blender-mcp", "-p", "bmcp-bridge"]
     subprocess.run(command, cwd=ROOT / "rust", check=True)
     meta = subprocess.run(
@@ -36,6 +76,7 @@ def main():
     target.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built / f"rust-blender-mcp{exe}", target)
     shutil.copy2(built / library, target / module)
+    (target / "SOURCE").write_text(source_stamp() + "\n", newline="\n")
     write_sums(args.out)
     print(target)
 

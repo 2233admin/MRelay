@@ -6,6 +6,8 @@ from __future__ import annotations
 import bpy
 import numpy as np
 
+from . import pencil_stamp
+
 BRUSHES = ("平滑", "铅笔", "毛笔", "蜡笔")
 # How long the picture lies along the stroke, in the units of the stroke material.
 REACH = {"铅笔": 100.0, "毛笔": 800.0, "蜡笔": 300.0}
@@ -56,15 +58,28 @@ def _picture(brush):
     return image
 
 
-def ink(name, brush, file="", length=1.0):
-    """A stroke material; `file` is a picture of the user's own to lay along the stroke."""
+def ink(name, v):
+    """The stroke material of a pen."""
+    brush, file, length = v["brush"], v["brush_map"], v["brush_length"]
     mat = bpy.data.materials.new(name)
     bpy.data.materials.create_gpencil_data(mat)
     pen = mat.grease_pencil
     pen.color = (0, 0, 0, 1)
-    if file or brush != BRUSHES[0]:
+    if v["stamp"] != "不用":
+        if pencil_stamp.pictured(v):
+            pencil_stamp.ink(mat, v)
+    elif file or brush != BRUSHES[0]:
         pen.stroke_style = "TEXTURE"
-        pen.stroke_image = bpy.data.images.load(file, check_existing=True) if file else _picture(brush)
+        image, amount = (
+            bpy.data.images.load(file, check_existing=True) if file else _picture(brush),
+            v["brush_amount"],
+        )
+        if amount < 1:  # nought is a line without a picture
+            image = pencil_stamp.remade(
+                repr([file or brush, amount]),
+                lambda: 1.0 - amount * (1.0 - pencil_stamp.pixels_of(image)[..., 3]),
+            )
+        pen.stroke_image = image
         pen.mix_stroke_factor = 1.0  # the picture only says where ink lies
         pen.pixel_size = REACH.get(brush, 300.0) * length
     return mat

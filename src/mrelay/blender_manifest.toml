@@ -10,7 +10,7 @@ website = "https://github.com/2233admin/MRelay"
 tags = ["3D View", "Pipeline"]
 
 blender_version_min = "5.3.0"
-license = ["SPDX:GPL-3.0-only"]
+license = ["SPDX:GPL-3.0-only", "SPDX:AGPL-3.0-only"]
 platforms = ["windows-x64", "macos-arm64", "linux-x64"]
 
 wheels = [

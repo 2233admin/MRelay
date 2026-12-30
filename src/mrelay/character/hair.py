@@ -54,6 +54,23 @@ def spline(points, count, before=None):
     return np.stack([np.interp(want, s, d[:, c]) for c in range(d.shape[1])], axis=1)
 
 
+def hug(line, nearest, low, high, until=1.0):
+    """Lay a flow line on the head: down to share `until` it stands no nearer than `low` and no farther than `high`.
+
+    `nearest(point)` gives the closest point of the head and the way out of it there. Below `until` the line lets go
+    softly. This is what keeps a side fringe from standing off like the peak of a cap.
+    """
+    p = np.array(line, float)
+    share = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+    share /= max(share[-1], 1e-9)
+    for i, s in enumerate(share):
+        hold = 1 - float(_ease((s - until) / max(0.25, 1 - until))) if s > until else 1.0
+        spot, out = nearest(p[i])
+        off = float((p[i] - spot) @ out)
+        p[i] += (spot + np.asarray(out) * np.clip(off, low, high) - p[i]) * hold
+    return p
+
+
 def close(faces, count, creases, edge):
     """Add the inner skin (vertex i + count under vertex i) and the walls along every open edge."""
     used = {}
@@ -155,7 +172,9 @@ def panel(guides, tips, splits, *, at=None, seams=None, taper=1.7, lift=0.05, cu
     `guides` are two or more flow lines from the root to the hem, left to right; the surface runs smoothly through them.
     Every tip is {"width", "length", "flick", "lift"}: share of the panel, share of the guides' length, how many of its
     own widths the point turns aside, and how far it stands out. `splits` holds, for each pair of neighbours, where they
-    part. A seam shows a little (`fade`) before its split; `seams` {line number: [start, over]} makes a long one.
+    part. A tip with a "path" follows that line, drawn off the picture, from where it is free of both neighbours: that is
+    how an end gets its own swing and its own J. "wide" is its width there, else the width it has at the split.
+    A seam shows a little (`fade`) before its split; `seams` {line number: [start, over]} makes a long one.
     """
     g = [spline(_points(x, f"第 {i} 条走向线"), 49) for i, x in enumerate(guides)]
     if len(g) < 2 or len(splits) != len(tips) - 1:
@@ -224,7 +243,17 @@ def panel(guides, tips, splits, *, at=None, seams=None, taper=1.7, lift=0.05, cu
                 out.append((p + n * (lift * tip.get("lift", 0.0) * k - curl * k**2)).tolist())
             return out
 
-        left, right = side(lo, part[i]), side(hi, part[i + 1])
+        if tip.get("path"):
+            free = max(part[i], part[i + 1])
+            corners = [surface(u, free)[0] for u in (lo, hi)]
+            follow = follow_path(*corners, surface((lo + hi) / 2, free)[1], tip, taper, lift)
+            left, right = (
+                [surface(u, v)[0].tolist() for v in np.linspace(start, free, 5)[1:] if free - start > 1e-6]
+                + line
+                for u, start, line in zip((lo, hi), (part[i], part[i + 1]), follow, strict=True)
+            )
+        else:
+            left, right = side(lo, part[i]), side(hi, part[i + 1])
         clumps.append({"left": left[:-1], "right": right[:-1], "tip": left[-1]})
     marks = [[1.0, 0, 0.0] for _ in lines]
     for j in range(1, len(lines) - 1):
@@ -237,6 +266,28 @@ def panel(guides, tips, splits, *, at=None, seams=None, taper=1.7, lift=0.05, cu
             depth * (1.0 if start is None else 1.3),
         ]
     return {"lines": lines, "clumps": clumps, "seams": marks}
+
+
+def follow_path(left, right, out, tip, taper, lift):
+    """Both edges of an end that runs on from `left` and `right` along the tip's drawn path; the last point is shared."""
+    c = spline(_points(tip["path"], "发尾的走向", 3), 49)
+    t = np.linspace(0, 1, 49)
+    root = (left + right) / 2
+    # The drawn line need not start exactly where the piece parts; it is met within the first half.
+    c = c + (root - c[0]) * (1 - _ease(t / 0.55))[:, None]
+    way = _unit(np.gradient(c, axis=0))
+    across = np.empty_like(c)
+    across[0] = _unit(right - left)
+    for i in range(1, len(c)):
+        across[i] = _unit(across[i - 1] - way[i] * (way[i] @ across[i - 1]))
+    up = np.cross(across, way)
+    up *= 1 if up[0] @ out >= 0 else -1
+    begin = float(np.linalg.norm(right - left))
+    width = begin + (float(tip.get("wide", begin)) - begin) * _ease(t / 0.4)
+    half = across * (width / 2 * (1 - t**taper))[:, None]
+    c = c + up * (lift * tip.get("lift", 0.0) * _ease(t / 0.5))[:, None]
+    rows = np.arange(4, 49, 4)
+    return (c - half)[rows].tolist(), (c + half)[rows].tolist()
 
 
 def lock(
@@ -438,12 +489,14 @@ def piece(lines, clumps, *, center, rows=16, ridge=0.22, sink=0.1, thickness=0.1
 
 def restyle(style, *, length=1.0, volume=1.0, curl=0.0, uneven=0.0, seed=0):
     """The same flow lines, longer, fuller, curlier or less regular. `uneven` adds to how ragged each piece is cut."""
+    if caged := [name for name, spec in style["pieces"].items() if "cage" in spec]:
+        raise ValueError(f"{caged} 是手工捏的 cage，不能自动改长短；直接改它的 rows")
     cx, cy, _ = style["center"]
     pivot = style["pivot"]
     low = min(
         p[2]
         for spec in style["pieces"].values()
-        for x in spec.get("panels", [])
+        for x in [*spec.get("panels", []), *([spec["shell"]] if "shell" in spec else [])]
         for g in x["guides"]
         for p in g
     )
@@ -472,9 +525,26 @@ def restyle(style, *, length=1.0, volume=1.0, curl=0.0, uneven=0.0, seed=0):
                 {**p, "guides": [[move(q) for q in g] for g in p["guides"]]} for p in spec["panels"]
             ]
             for p in spec["panels"]:
+                if any("path" in t for t in p.get("tips", [])):
+                    p["tips"] = [
+                        t | {"path": [move(q) for q in t["path"]]} if "path" in t else t for t in p["tips"]
+                    ]
                 if "groups" in p:
                     p["uneven"] = min(1.5, p.get("uneven", 0.5) + 0.4 * uneven)
                     p["seed"] = p.get("seed", 0) + seed
+        if "shell" in spec:
+            sheet = dict(spec["shell"])
+            sheet["guides"] = [[move(q) for q in g] for g in sheet["guides"]]
+            sheet["sections"] = [
+                {
+                    **s,
+                    "locks": [
+                        k | {"path": [move(q) for q in k["path"]]} if k.get("path") else k for k in s["locks"]
+                    ],
+                }
+                for s in sheet["sections"]
+            ]
+            spec["shell"] = sheet
         if "locks" in spec:
             spec["locks"] = [{**k, "path": [move(q) for q in k["path"]]} for k in spec["locks"]]
         out[name] = spec

@@ -133,6 +133,31 @@ impl Analysis {
     pub fn watertight(&self) -> bool {
         self.closed && self.flipped_edges == 0
     }
+
+    /// What is broken about the surface itself, judged in the mesh's own space.
+    /// The object's matrix plays no part: Blender keeps the normals of a
+    /// mirrored (negative scale) object facing the way they did.
+    pub fn errors(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.faces == 0 {
+            out.push("no faces: there is no surface to render, export or print".into());
+        }
+        if self.nonmanifold_edges > 0 {
+            out.push(format!(
+                "{} non-manifold edges (three or more faces share an edge)",
+                self.nonmanifold_edges
+            ));
+        }
+        if self.flipped_edges > 0 {
+            out.push(format!(
+                "{} edges between faces that point opposite ways (flipped normals; recalculate outside)",
+                self.flipped_edges
+            ));
+        } else if self.closed && self.volume < 0.0 {
+            out.push("inside-out: every normal points inward (flip normals)".into());
+        }
+        out
+    }
 }
 
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
@@ -652,6 +677,17 @@ mod tests {
         );
         assert!((a.volume - 1.0).abs() < 1e-9, "volume {}", a.volume);
         assert!((a.area - 6.0).abs() < 1e-9);
+        assert!(a.errors().is_empty(), "{:?}", a.errors());
+    }
+
+    #[test]
+    fn a_mesh_without_faces_is_an_error() {
+        // Nothing at all, and vertices that no face uses.
+        for co in [vec![], vec![0., 0., 0., 1., 0., 0., 0., 1., 0.]] {
+            let errors = analyze(&build(co, &[])).errors();
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].starts_with("no faces"), "{errors:?}");
+        }
     }
 
     #[test]
@@ -703,6 +739,8 @@ mod tests {
         let a = analyze(&build(co, &faces));
         assert!(a.watertight());
         assert!((a.volume + 1.0).abs() < 1e-9);
+        assert_eq!(a.errors().len(), 1);
+        assert!(a.errors()[0].starts_with("inside-out"));
     }
 
     #[test]

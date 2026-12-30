@@ -77,17 +77,16 @@ def _strokes(name="主线", hidden=False):
     """[(kind, points, radii, colours)] as they will be drawn."""
     graph, out = bpy.context.evaluated_depsgraph_get(), []
     for obj in pencil.objects_of(bpy.context.scene, name):
-        if bool(obj.get(pencil.OWN + "_hidden")) != hidden:
-            continue
         for layer in obj.evaluated_get(graph).data.layers:
             drawing = layer.frames[0].drawing
-            kinds = [d.value for d in drawing.attributes["kind"].data]
+            kinds, behind = ([d.value for d in drawing.attributes[n].data] for n in ("kind", "hidden"))
             first = 0
             for stroke in drawing.strokes:
                 points = np.array([p.position[:] for p in stroke.points])
                 radii = np.array([p.radius for p in stroke.points])
                 colors = np.array([p.vertex_color[:3] for p in stroke.points])
-                out.append((pencil.KINDS[round(kinds[first])][0], points, radii, colors))
+                if (behind[first] > 0.5) == hidden:
+                    out.append((pencil.KINDS[round(kinds[first])][0], points, radii, colors))
                 first += len(points)
     return out
 
@@ -225,6 +224,98 @@ def test_errors_say_what_is_there(enabled):
     assert "没有这种线" in _says("lookdev.pencil_render", kinds="歪线")
     assert "要写 3 个颜色" in _says("lookdev.pencil_zones", objects="Box", colors="#FFFFFF")
     assert "从小到大" in _says("lookdev.pencil_zones", objects="Box", cuts="0.6,0.2")
+
+
+def _kinds(name="主线", **more):
+    return {k for k, *_ in _strokes(name, **more)}
+
+
+def test_the_same_scene_gives_the_same_lines(enabled):
+    pencil_scene.build(bpy.context.scene, 320)
+    _run("lookdev.pencil_lines", wobble=2.0, copies=2, intersection=0.0)
+    first = _strokes()
+    _run("lookdev.pencil_lines", wobble=2.0, copies=2, intersection=0.0)
+    assert len(first) == len(_strokes()) > 50
+    assert all(np.array_equal(a[1], b[1]) for a, b in zip(first, _strokes(), strict=True))
+
+
+def test_open_edges_folds_in_a_range_and_the_wireframe(enabled):
+    _camera()
+    bpy.ops.mesh.primitive_plane_add(size=1.5, rotation=(1.2, 0, 0.3))
+    _paint(bpy.context.object, "Sheet", (0.5, 0.5, 0.5, 1))
+    _run("lookdev.pencil_lines", **_bare(outline=2.0))
+    assert _kinds() == {"outline"}
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, open_outline=False))
+    assert not _strokes()
+    bpy.data.objects.remove(bpy.data.objects["Sheet"])
+    _cube("Box")
+    _run("lookdev.pencil_lines", **_bare(fold=2.0, fold_min=1.5, fold_max=1.6))
+    assert _kinds() == {"fold"}  # the corners of a box turn by a quarter
+    _run("lookdev.pencil_lines", **_bare(fold=2.0, fold_min=0.5, fold_max=1.4))
+    assert not _strokes()
+    _run("lookdev.pencil_lines", **_bare(wire=1.0, split_angle=0.1))
+    assert len(_strokes()) >= 9 and _kinds() == {"wire"}
+
+
+def test_a_body_that_cuts_itself_and_materials_that_want_no_cuts(enabled):
+    _camera()
+    _cube("A", (-0.3, 0, 0), 1.2)
+    _ball("B", (0.5, 0, 0.2), 0.8)
+    _run("lookdev.pencil_lines", **_bare(intersection=2.0, self_intersection=False))
+    assert _kinds() == {"intersection"}  # two objects
+    _run("lookdev.pencil_lines", **_bare(intersection=2.0, no_intersection="B.mat"))
+    assert not _strokes()
+    bpy.ops.object.select_all(action="DESELECT")
+    for name in "AB":
+        bpy.data.objects[name].select_set(True)
+    bpy.context.view_layer.objects.active = bpy.data.objects["A"]
+    bpy.ops.object.join()
+    _run("lookdev.pencil_lines", **_bare(intersection=2.0, self_intersection=False))
+    assert not _strokes()
+    _run("lookdev.pencil_lines", **_bare(intersection=2.0))
+    assert _kinds() == {"intersection"}
+
+
+def test_glass_shows_the_lines_behind_it_and_masks_hide_dashes(enabled):
+    _camera()
+    _cube("Back", (0, 2, 0), 1.0)
+    _ball("Front", (0, -2, 0), 1.6)
+    _run("lookdev.pencil_lines", name="后", objects="Back", **_bare(outline=2.0))
+    _run("lookdev.pencil_lines", name="前", objects="Front", **_bare(outline=2.0))
+    assert not _strokes("后")
+    _run("lookdev.pencil_lines", name="后", objects="Back", see_through="Front.mat", **_bare(outline=2.0))
+    assert _kinds("后") == {"outline"}
+    _run("lookdev.pencil_lines", name="后", objects="Back", **_bare(outline=2.0, hidden=1.0))
+    assert _strokes("后", hidden=True)
+    _run("lookdev.pencil_lines", name="前", objects="Front", mask_hidden=True, **_bare(outline=2.0))
+    assert not _strokes("后", hidden=True)
+
+
+def test_every_kind_can_have_a_pen_of_its_own(enabled):
+    _camera()
+    _cube("Box")
+    assert "没有这支笔" in _says("lookdev.pencil_lines", pens="硬边=棕笔")
+    _run("lookdev.pencil_pen", name="棕笔", color="#FF0000", width=5.0, taper=0.0)
+    _run("lookdev.pencil_lines", pens="硬边=棕笔", **_bare(outline=2.0, hard=1.0))
+    found = {k: (r.max(), c[0]) for k, _, r, c in _strokes()}
+    assert found["hard"][0] == pytest.approx(2.5 * found["outline"][0], rel=0.01)
+    assert found["hard"][1] == pytest.approx((1, 0, 0), abs=0.01) and found["outline"][1][0] < 0.1
+    _run("lookdev.pencil_pen", name="棕笔", color="#0000FF", width=5.0)  # what uses it follows
+    assert next(c[0] for k, _, _, c in _strokes() if k == "hard") == pytest.approx((0, 0, 1), abs=0.01)
+
+
+def test_objects_side_by_side_share_a_stroke_when_welded(enabled):
+    _camera()
+    _cube("Left", (-0.5, 0, 0), 1.0, (0, 0, 0))
+    _cube("Right", (0.5, 0, 0), 1.0, (0, 0, 0))
+
+    def longest():
+        return max(np.ptp(p[:, 0]) for _, p, _, _ in _strokes())
+
+    _run("lookdev.pencil_lines", **_bare(outline=2.0))
+    assert longest() == pytest.approx(1.0, abs=0.05)
+    _run("lookdev.pencil_lines", **_bare(outline=2.0, weld=True))
+    assert longest() == pytest.approx(2.0, abs=0.05)
 
 
 def _pixels(file):
@@ -473,6 +564,106 @@ def test_the_landscape_has_everything_it_paints(enabled):
         _run("lookdev.pencil_zones", objects=one, **pencil_scene.GOUACHE, **look)
 
 
+def _loop(**how):
+    """Points, widths and colours of the outline of a ball drawn in one even stroke."""
+    _run("lookdev.pencil_lines", objects="球", **(_bare(outline=4.0) | how))
+    return _strokes()
+
+
+def test_an_offset_moves_the_line_by_as_many_pixels():
+    _camera()
+    _ball("球")
+    pixel = 4.0 / 480  # the picture is 4 units and, by the reckoning of the pens, 480 pixels high
+
+    def size(strokes):
+        points = np.concatenate([s[1] for s in strokes])
+        return np.linalg.norm(points[:, [0, 2]], axis=1).mean(), points[:, [0, 2]].mean(0)
+
+    plain, middle = size(_loop())
+    for way in (10.0, -10.0):
+        assert size(_loop(shift=way))[0] - plain == pytest.approx(way * pixel, abs=0.3 * pixel)
+    moved = size(_loop(shift_x=12.0, shift_y=-6.0))[1] - middle
+    assert moved == pytest.approx([12 * pixel, -6 * pixel], abs=0.5 * pixel)
+
+
+def test_closed_lines_run_the_way_asked_for():
+    _camera()
+    _ball("球")
+    turns = []
+    for way in ("顺时针", "逆时针"):
+        x, z = _loop(direction=way)[0][1][:, [0, 2]].T
+        turns.append(np.sum(x[:-1] * z[1:] - x[1:] * z[:-1]))
+    assert turns[0] < 0 < turns[1]
+
+
+def test_dashes_can_start_later_and_differ():
+    _camera()
+    _ball("球")
+    lengths = {}
+    for vary in (0.0, 0.8):
+        strokes = _loop(dash=20.0, dash_gap=10.0, dash_vary=vary)
+        lengths[vary] = [np.linalg.norm(np.diff(s[1], axis=0), axis=1).sum() for s in strokes]
+    assert np.std(lengths[0.8]) > 2 * np.std(lengths[0.0])
+    first, later = (_loop(dash=20.0, dash_gap=10.0, dash_start=k)[0][1] for k in (0.0, 15.0))
+    assert np.linalg.norm(first[-1] - first[0]) > 2 * np.linalg.norm(later[-1] - later[0])
+
+
+def test_pictures_give_width_and_colour(tmp_path):
+    _camera()
+    _ball("球")
+    rows = np.ones((32, 2, 4), np.float32)
+    rows[:16, :, :3] = 0.0
+    image = bpy.data.images.new("halves", 2, 32)
+    image.pixels.foreach_set(rows.ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / "halves.png"), "PNG"
+    image.save()
+    _, points, radii, colors = _loop(width_image=image.filepath_raw, color_image=image.filepath_raw)[0]
+    top, bottom = np.abs(points[:, 2] - 0.6) < 0.2, np.abs(points[:, 2] + 0.6) < 0.2
+    assert radii[top].min() > 5 * radii[bottom].max()
+    assert colors[top][:, :3].min() > 0.8 > 0.2 > colors[bottom][:, :3].max()
+    assert "找不到图片" in _says("lookdev.pencil_lines", width_image=str(tmp_path / "gone.png"))
+
+
+def test_distance_can_thin_lines_along_a_curve():
+    _camera()
+    _ball("球")
+    far = {"near": 5.0, "far": 15.0, "far_width": 0.0}
+    straight, late = (_loop(far_curve=k, **far)[0][2].mean() for k in (1.0, 3.0))
+    whole = _loop()[0][2].mean()
+    assert straight / whole == pytest.approx(0.5, abs=0.03)
+    assert late / whole == pytest.approx(1 - 0.5**3, abs=0.03)
+
+
+def test_line_sets_of_an_older_version_can_be_drawn_again():
+    _camera()
+    _ball("球")
+    _loop()
+    obj = pencil.objects_of(bpy.context.scene)[0]
+    old = json.loads(obj[pencil.OWN])
+    for key in ("shift", "direction", "dash_vary", "width_image", "far_curve"):
+        del old[key]
+    obj[pencil.OWN] = json.dumps(old)
+    _ball("新", (0, 0, 1))
+    _run("lookdev.pencil_lines", name="第二", objects="新")
+    assert _strokes()
+
+
+def test_a_broad_nib_is_thin_along_its_edge():
+    _camera()
+    _ball("球")
+    _, points, radii, _ = _loop(flat=1.0, flat_angle=0.0, shortest=0.0)[0]
+    top, side = np.abs(points[:, 0]) < 0.05, np.abs(points[:, 2]) < 0.05
+    assert radii[top].max() < 0.1 * radii[side].min()
+
+
+def test_pressure_can_be_written_as_points():
+    _camera()
+    _ball("球")
+    radii = _loop(pressure_curve="0=0.2,0.5=1,1=0.2", taper=1.0)[0][2]
+    assert radii[len(radii) // 2] / radii[0] == pytest.approx(5, rel=0.05)
+    assert "0=0.2,0.5=1,1=0" in _says("lookdev.pencil_lines", pressure_curve="重,轻")
+
+
 def _sets():
     return {name: s["order"] for name, s in pencil.owned(bpy.context.scene).items()}
 
@@ -679,3 +870,28 @@ def test_lines_alone_put_the_output_back(enabled):
     result = _run("lookdev.pencil_render")
     assert (image.file_format, image.color_depth, image.color_mode) == ("OPEN_EXR", "32", "RGB")
     assert Path(result.outputs["file"]).name in result.message
+
+
+@pytest.mark.parametrize("mark", [toon_nodes.THROUGH_ATTR, toon_nodes.SHELL_ATTR])
+def test_copies_made_for_show_get_no_line(enabled, mark):
+    """The eyes moved in front of the bangs, and fur shells, carry their attribute. Here one stands aside."""
+    _camera()
+    group = bpy.data.node_groups.new("copy", "GeometryNodeTree")
+    for way, kind in (("INPUT", "NodeSocketGeometry"), ("OUTPUT", "NodeSocketGeometry")):
+        group.interface.new_socket("Geometry", in_out=way, socket_type=kind)
+    nodes, link = group.nodes, group.links.new
+    source, out = nodes.new("NodeGroupInput"), nodes.new("NodeGroupOutput")
+    moved = nodes.new("GeometryNodeTransform")
+    moved.inputs["Translation"].default_value = (1.5, 0, 0)
+    stored = nodes.new("GeometryNodeStoreNamedAttribute")
+    stored.inputs["Name"].default_value, stored.inputs["Value"].default_value = mark, 1.0
+    join = nodes.new("GeometryNodeJoinGeometry")
+    link(source.outputs[0], moved.inputs["Geometry"])
+    link(moved.outputs[0], stored.inputs["Geometry"])
+    link(stored.outputs[0], join.inputs[0])
+    link(source.outputs[0], join.inputs[0])
+    link(join.outputs[0], out.inputs[0])
+    _ball("Ball", at=(-0.75, 0, 0), radius=0.6).modifiers.new("copy", "NODES").node_group = group
+    _run("lookdev.pencil_lines", **_bare(outline=2.0))
+    ((_, points, _, _),) = _strokes()
+    assert points[:, 0].max() < 0  # around the ball itself, on the left

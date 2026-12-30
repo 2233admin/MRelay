@@ -2,8 +2,8 @@
 """Run with a factory-startup Blender 5.3 background process."""
 from pathlib import Path
 import sys
+import bpy  # first: with the bpy module, bmesh only exists after it
 import bmesh
-import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'tools'))
 from MRelay.automation.part_geometry import build_parts

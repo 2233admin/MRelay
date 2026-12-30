@@ -292,8 +292,12 @@ class Gateway:
         except Exception:
             return _tool_text(False, "内部错误")
         content = [{"type": "text", "text": json.dumps(_payload(result), ensure_ascii=False)}]
-        if result.ok and name in IMAGE_OUTPUTS:
-            image = self._image(result.outputs.get(IMAGE_OUTPUTS[name], ""))
+        # An operation's "picture" is meant to be looked at; a path alone would leave the agent blind.
+        shown = (
+            result.outputs.get(IMAGE_OUTPUTS.get(name, "picture")) if result.ok and result.outputs else None
+        )
+        if isinstance(shown, str):
+            image = self._image(shown)
             if image is not None:
                 content.insert(0, {"type": "image", "data": image, "mimeType": "image/png"})
         return {"content": content, "isError": not result.ok}
@@ -315,6 +319,8 @@ class Gateway:
         if not relative:
             return None
         path = inside(self.root / relative, self.root)
+        if path.suffix.lower() != ".png" or not path.is_file():
+            return None
         data = path.read_bytes()
         return base64.b64encode(data).decode("ascii")
 

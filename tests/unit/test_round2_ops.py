@@ -35,6 +35,7 @@ BUNDLED = {
     "blender-scripting-guidelines",
     "character-modeling",
     "hair-modeling",
+    "hair-four-view",
     "addon-development",
     "computer-use",
     "lighting-setup",

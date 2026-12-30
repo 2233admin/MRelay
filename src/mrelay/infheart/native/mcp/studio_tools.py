@@ -11,6 +11,7 @@ from ...src.studio.agent.creation_strategy import background_route
 from ...src.studio.agent.mcp.client import MCPImage, MCPToolResult
 from ...src.studio.agent.tools.main_thread import DeferredJob, MainThreadRunner, STATUS_DONE
 from .. import automation, mcp, project
+from ..automation.geometry_gate import LIMIT, MAX_LIMIT
 from ..production import crew, studio
 
 NAME = mcp.rust.NAME
@@ -31,7 +32,7 @@ def schema(name, description, properties, required):
 GATE_PARAMS = dict(
     names=dict(type="array", items=dict(type="string", minLength=1),
                minItems=1, uniqueItems=True, description="Explicit mesh names in the current view layer."),
-    limit_exclusive=dict(type="integer", minimum=1, maximum=12000, default=12000),
+    limit_exclusive=dict(type="integer", minimum=1, maximum=MAX_LIMIT, default=LIMIT),
     closed=dict(type="boolean", default=True),
     require_connected=dict(type="boolean", default=False, description="One surface island per mesh."),
     require_rig=dict(type="boolean", default=False),
@@ -199,13 +200,12 @@ def plan_from_chat(args):
 
 
 def production_result(run):
-    if run.result_outcome != "finished":
-        return MCPToolResult(run.status or "制作已停止", is_error=True)
+    finished = run.result_outcome == "finished"
     folder = Path(run.destination)
-    report = [run.status, run.receipt]
+    report = [run.status, run.receipt] if finished else [run.status or "制作已停止"]
     images = []
     audit = folder / "rust.json"
-    if audit.is_file():
+    if run.destination and audit.is_file():  # a run that was stopped says what was found up to there
         calls = json.loads(audit.read_text(encoding="utf-8"))
         report.append("Rust: " + ", ".join(c["tool"] + "/" + c["action"] for c in calls))
         for entry in calls:
@@ -218,7 +218,7 @@ def production_result(run):
                 break
     if not images:
         report.append("本次未附四视图，请勿声称已看图。")
-    return MCPToolResult("\n".join(report), images=images)
+    return MCPToolResult("\n".join(report), images=images, is_error=not finished)
 
 
 def selection_snapshot(ctx):

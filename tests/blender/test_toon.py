@@ -150,8 +150,11 @@ def test_the_alpha_of_the_bangs_says_where_eyes_show(enabled, tmp_path):
     assert covered[48, left, 0] > 0.2 and painted.alpha_mode == "STRAIGHT"
     done = _run("lookdev.toon_through", objects="Eye-0.4,Eye0.4", face="Head", distance=1.6)
     assert done.outputs["hair"] == "Hair"
-    change = np.abs(_render(tmp_path / "b.exr") - covered)[..., :3].max(axis=2)
+    seen = _render(tmp_path / "b.exr")
+    change = np.abs(seen - covered)[..., :3].max(axis=2)
     assert change[48, left] > 0.1 and change[48, right] < 0.02
+    # Clear in the picture means that eyes may show there, not that the hair is gone.
+    assert seen[48, left, 0] > 0.4 * covered[48, left, 0]  # the eye has no red: what is left is hair
     _run("lookdev.toon_through", objects="Eye-0.4,Eye0.4", face="Head", distance=1.6, hair="none")
     change = np.abs(_render(tmp_path / "c.exr") - covered)[..., :3].max(axis=2)
     assert change[48, left] > 0.05 and change[48, right] > 0.05

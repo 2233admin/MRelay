@@ -43,11 +43,17 @@ def _shape(box):
     return max(1, round((b-y)*factor)), max(1, round((r-x)*factor))
 
 
+def check_size(box):
+    if (box[2]-box[0])*(box[3]-box[1]) > 16777216:
+        raise ValueError('Expected at most 16 megapixels inside the crop')
+
+
 def _sample_rgb(image, box):
     w, h = image.size
-    if w*h > 16777216 or len(image.pixels) != w*h*4:
-        raise ValueError('Preview requires an RGBA buffer up to 16 megapixels')
     x, y, r, b = box
+    check_size(box)
+    if len(image.pixels) != w*h*4:
+        raise ValueError('Preview requires an RGBA buffer')
     height, width = _shape(box)
     pixels = np.empty(w*h*4, dtype=np.float32)
     image.pixels.foreach_get(pixels)
@@ -55,7 +61,8 @@ def _sample_rgb(image, box):
     iy = y + ((np.arange(height)+.5)*(b-y)/height).astype(int)
     ref = pixels.reshape(h, w, 4)[h-1-iy[:, None], ix]
     rgb = np.clip(ref[:, :, :3], 0, 1)
-    rgb = np.where(rgb <= .0031308, rgb*12.92, 1.055*rgb**(1/2.4)-.055)
+    if image.is_float:  # 8-bit pixels are stored as they are shown
+        rgb = np.where(rgb <= .0031308, rgb*12.92, 1.055*rgb**(1/2.4)-.055)
     return rgb*ref[:, :, 3:] + (1-ref[:, :, 3:])
 
 

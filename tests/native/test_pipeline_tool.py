@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Blender -b --factory-startup --python-exit-code 1 -P tests/test_pipeline_tool.py
 
-Set MRELAY_STUDIO_ROOT to a unified Studio installation. Use its real agent
-dispatcher and result types with the native backend from this checkout.
+Uses the Studio's real agent dispatcher and result types with the native backend,
+both from this checkout.
 """
 import json
 from importlib.util import module_from_spec, spec_from_file_location
@@ -20,18 +20,18 @@ def main():
     studio = Path(__file__).resolve().parents[2]/'src/mrelay/infheart'
     source = Path(__file__).resolve().parents[2] / 'src/mrelay/infheart/native'
     # Avoid registering the UI or writing to the installed add-on.
-    for package, path in [('MRelayStudio', studio),
-                          ('MRelayStudio.src', studio / 'src')]:
+    for package, path in [('MRelayCheck', studio.parent), ('MRelayCheck.infheart', studio),
+                          ('MRelayCheck.infheart.src', studio / 'src')]:
         module = ModuleType(package)
         module.__path__ = [str(path)]
         module.__file__ = str(path / '__init__.py')
         module.__package__ = package
         sys.modules[package] = module
-    spec = spec_from_file_location('MRelayStudio.native', source / '__init__.py')
+    spec = spec_from_file_location('MRelayCheck.infheart.native', source / '__init__.py')
     package = module_from_spec(spec)
     sys.modules[spec.name] = package
     spec.loader.exec_module(package)
-    from MRelayStudio.native.mcp import studio_tools as tools
+    from MRelayCheck.infheart.native.mcp import studio_tools as tools
     assert Path(tools.__file__).resolve() == source / 'mcp/studio_tools.py'
     assert tools.modeling_active(SimpleNamespace(active_skills=[dict(name="mesh-workflow",source="bundled")]))
     assert not tools.modeling_active(SimpleNamespace(active_skills=[dict(name="mesh-workflow",source="user")]))

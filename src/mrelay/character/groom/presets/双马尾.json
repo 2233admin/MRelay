@@ -1,0 +1,204 @@
+{
+ "version": 1,
+ "groups": [
+  {
+   "id": "g1",
+   "name": "底发",
+   "part": "底发",
+   "kind": "base",
+   "show": true,
+   "guide": {},
+   "hair": {},
+   "base": {}
+  },
+  {
+   "id": "g2",
+   "name": "罩子",
+   "part": "一体",
+   "kind": "fill",
+   "show": true,
+   "guide": {
+    "height": 0.85,
+    "offset": 0.16,
+    "fit_y": 0.35,
+    "fit_x": 0.6,
+    "flare": 0.02
+   },
+   "hair": {
+    "thickness": 0.17,
+    "join": 0.7,
+    "groove": 0.3,
+    "tips": 2,
+    "fork": 0.76,
+    "smoothness": 9,
+    "root_long": 0.22,
+    "layer": 0.03,
+    "swell": 0.15,
+    "taper": 2.6,
+    "hook": -22
+   },
+   "fill": {
+    "count": 12,
+    "position": 0,
+    "interval": 360,
+    "hairline": 0.02,
+    "uneven": 0.45,
+    "uneven_place": 0.3,
+    "uneven_cut": 0.25,
+    "uneven_length": 0.12,
+    "seed": 8
+   },
+   "each": {
+    "0": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 2,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "1": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 1,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "2": {
+     "length": 0.96,
+     "join": 0.56,
+     "hook": -10,
+     "tips": 2,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "3": {
+     "length": 1.1,
+     "join": 0.55,
+     "hook": -16,
+     "tips": 2,
+     "fork": 0.74
+    },
+    "4": {
+     "length": 0.8
+    },
+    "5": {
+     "length": 0.78
+    },
+    "6": {
+     "length": 0.76
+    },
+    "7": {
+     "length": 0.78
+    },
+    "8": {
+     "length": 0.8
+    },
+    "9": {
+     "length": 1.1,
+     "join": 0.55,
+     "hook": -16,
+     "tips": 2,
+     "fork": 0.74
+    },
+    "10": {
+     "length": 0.96,
+     "join": 0.56,
+     "hook": -10,
+     "tips": 2,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    },
+    "11": {
+     "length": 0.88,
+     "hook": -10,
+     "tips": 1,
+     "join": 0.56,
+     "swell": 0.12,
+     "fork": 0.74,
+     "taper": 2.2
+    }
+   }
+  },
+  {
+   "id": "g3",
+   "name": "扎发",
+   "part": "扎发",
+   "kind": "fill",
+   "show": true,
+   "guide": {
+    "height": 2,
+    "offset": 0,
+    "size_x": 0.3,
+    "size_y": 0.3,
+    "tie_down": 0.42,
+    "tie_angle": 125,
+    "tie_out": 0.1
+   },
+   "hair": {
+    "thickness": 0.12,
+    "smoothness": 18,
+    "tips": 2,
+    "fork": 0.74,
+    "taper": 2.4,
+    "swell": 0,
+    "section": "叶形",
+    "join": 0.45
+   },
+   "fill": {
+    "count": 6,
+    "position": 35,
+    "interval": 360,
+    "uneven_length": 0.2,
+    "bend": 15,
+    "center_x": -0.06,
+    "center_y": -0.042,
+    "uneven": 0.3
+   },
+   "each": {}
+  },
+  {
+   "id": "g4",
+   "name": "扎发1",
+   "part": "扎发",
+   "kind": "fill",
+   "show": true,
+   "guide": {
+    "height": 2,
+    "offset": 0,
+    "size_x": 0.3,
+    "size_y": 0.3,
+    "tie_down": 0.42,
+    "tie_angle": -125,
+    "tie_out": 0.1
+   },
+   "hair": {
+    "thickness": 0.12,
+    "smoothness": 18,
+    "tips": 2,
+    "fork": 0.74,
+    "taper": 2.4,
+    "swell": 0,
+    "section": "叶形",
+    "join": 0.45
+   },
+   "fill": {
+    "count": 6,
+    "position": 25.0,
+    "interval": 360,
+    "uneven_length": 0.2,
+    "bend": -15,
+    "center_x": 0.06,
+    "center_y": -0.042,
+    "reverse": 1,
+    "uneven": 0.3
+   },
+   "each": {}
+  }
+ ]
+}

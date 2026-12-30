@@ -323,20 +323,9 @@ pub fn run(py: Python<'_>, a: &CheckArgs) -> OpResult {
         let dims = floats(&object.g("dimensions")?).unwrap_or_else(|| vec![0.0; 3]);
         let mods = object.g("modifiers")?.len()?;
 
-        let mut err: Vec<String> = Vec::new();
+        let mut err = s.errors();
         let mut warn: Vec<String> = Vec::new();
         let mut info: Vec<String> = Vec::new();
-        if s.nonmanifold_edges > 0 {
-            err.push(format!(
-                "{} non-manifold edges (three or more faces share an edge)",
-                s.nonmanifold_edges
-            ));
-        }
-        if s.flipped_edges > 0 {
-            err.push(format!("{} edges between faces that point opposite ways (flipped normals; recalculate outside)", s.flipped_edges));
-        } else if s.closed && s.volume * det < 0.0 {
-            err.push("inside-out: every normal points inward (flip normals)".into());
-        }
         if s.boundary_edges > 0 {
             let msg = format!("{} boundary edges: the surface is open", s.boundary_edges);
             if print {
