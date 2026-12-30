@@ -191,3 +191,18 @@ def test_the_coat_is_on_the_sock_and_goes_with_it():
     cloth = _shape(sock, last)
     assert np.abs(gone.mean(axis=0) - cloth[_shape(sock, 14)[:, 2] < 0.06].mean(axis=0)).max() < 0.03
     assert gone[:, 2].max() < 0.04, "it did not stay on the leg"
+
+
+def test_a_ball_held_off_the_leg_leaves_a_film_between():
+    sock = _sock()
+    out = _run("lookdev.stocking_ball", objects="腿", size=24.0, off=10.0, side=90.0, seconds=2.0, low=0.4)
+    assert out.outputs["pierced"] < 0.002
+    ball = bpy.data.objects[out.outputs["balls"][0]]
+    now = _shape(sock, 20)
+    middle = np.array(ball.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.translation)
+    assert np.hypot(*middle[:2]) > 0.035 + 0.012 + 0.009, "the ball is off the skin"
+    away = np.linalg.norm(now - middle, axis=1)
+    assert 0.0115 < away.min() < 0.0145
+    # Above and below it the cloth hangs free, away from the leg and from the ball.
+    free = (np.hypot(now[:, 0], now[:, 1]) > 0.041) & (away > 0.016)
+    assert free.sum() > 10

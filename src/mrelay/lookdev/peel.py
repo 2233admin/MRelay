@@ -597,7 +597,7 @@ def _run_ball(ctx, v):
             all_ = np.full(len(lies), s)
             place, way = ways.at(all_, lies, out)
             p, up = place[been["from"]], _unit(way[been["from"]])
-            return p + up * (radius * grown - 0.5 * mm), up
+            return p + up * (radius * grown + (v["off"] * grown - 0.5) * mm), up
 
         def act(job, k, lies, out, _, ball=ball, been=been, radius=radius, spot=spot):
             rim = job.net.rim  # the elastic at the top stays where it is
@@ -684,6 +684,14 @@ REGISTRY.add(
                 default=0.0,
                 min=-360.0,
                 max=360.0,
+            ),
+            Param(
+                "off",
+                "float",
+                "球离开皮肤多远，毫米；0 贴着滚，大一点布就在球上下绷成一张薄膜",
+                default=0.0,
+                min=0.0,
+                max=100.0,
             ),
             Param("low", "float", "滚到多低：离脚尖的路占全长几分", default=0.4, min=0.1, max=0.9),
             Param("times", "float", "来回几趟", default=1.0, min=0.1, max=50.0),
