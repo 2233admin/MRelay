@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import heapq
-
 import numpy as np
 
 STEP = [(dy, dx, (dy * dy + dx * dx) ** 0.5) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
@@ -74,29 +72,13 @@ def path(strength, start, goal, corridor, guide=None, leash=8.0):
         yy, xx = np.mgrid[top:bottom, left:right]
         far = np.min((yy[..., None] - guide[:, 0]) ** 2 + (xx[..., None] - guide[:, 1]) ** 2, axis=-1)
         cost = cost + far / leash**2
+    # PROTECTED-FITTING-HOOK: BEGIN trace_astar_path
+    from ..fitting.surface_opt import astar_grid_path
+
     a, b = (y0 - top, x0 - left), (y1 - top, x1 - left)
-    best = np.full(cost.shape, np.inf)
-    back = {}
-    best[a] = 0
-    queue = [(0.0, a)]
-    while queue:
-        d, at = heapq.heappop(queue)
-        if at == b:
-            break
-        if d > best[at]:
-            continue
-        for dy, dx, long in STEP:
-            y, x = at[0] + dy, at[1] + dx
-            if 0 <= y < cost.shape[0] and 0 <= x < cost.shape[1]:
-                n = d + cost[y, x] * long
-                if n < best[y, x]:
-                    best[y, x] = n
-                    back[y, x] = at
-                    heapq.heappush(queue, (n, (y, x)))
-    out = [b]
-    while out[-1] != a:
-        out.append(back[out[-1]])
-    return [(y + top, x + left) for y, x in reversed(out)]
+    local = astar_grid_path(cost, a, b)
+    return [(y + top, x + left) for y, x in local]
+    # PROTECTED-FITTING-HOOK: END trace_astar_path
 
 
 def nearest(strength, at, radius):
@@ -135,11 +117,14 @@ def curve(points, closed=False, count=24):
     ]
 
 
-def snap(strength, anchors, scale, *, pull=2.5, corridor=6, closed=False):
+# PROTECTED-FITTING-HOOK: BEGIN trace_snap
+def snap(strength, anchors, scale, *, pull=2.5, corridor=6, closed=False, preserve_corners=False):
     """Anchors in drawing pixels to a snapped line in drawing pixels.
 
     Returns the line and how much of it really lies on the ink (0..1); a low value means the anchors are off.
     """
+    from ..fitting.surface_opt import taubin_smooth_polyline
+
     grid = [
         nearest(
             strength, (round((y + 0.5) * scale - 0.5), round((x + 0.5) * scale - 0.5)), round(pull * scale)
@@ -153,8 +138,15 @@ def snap(strength, anchors, scale, *, pull=2.5, corridor=6, closed=False):
         if a != b:
             line += path(strength, a, b, round(corridor * scale), guide, 2 * scale)[1:]
     on = float(np.mean([strength[p] > 0.25 for p in line]))
-    fine = smooth(line, 1.5 * scale)
+    fine = (
+        taubin_smooth_polyline(line, iters=max(4, round(2 * scale)))
+        if preserve_corners
+        else smooth(line, 1.5 * scale)
+    )
     return np.stack([(fine[:, 1] + 0.5) / scale - 0.5, (fine[:, 0] + 0.5) / scale - 0.5], axis=1), on
+
+
+# PROTECTED-FITTING-HOOK: END trace_snap
 
 
 def thin(points, tolerance):

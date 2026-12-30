@@ -26,6 +26,7 @@ BUNDLED = {
     "animation-keyframes",
     "material-authoring",
     "mesh-editing",
+    "mrelay-3d-rsi-modeling",
     "node-graph-editing",
     "procedural-assets",
     "product-rendering",

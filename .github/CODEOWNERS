@@ -1,0 +1,16 @@
+# Require explicit human maintainer review for protected numerical fitting solvers,
+# anti-tamper guard rails, agent policies, and CI workflow definitions.
+
+/src/mrelay/fitting/                                @2233admin
+/src/mrelay/lookdev/picture_camera.py               @2233admin
+/src/mrelay/character/plate.py                      @2233admin
+/src/mrelay/character/head.py                       @2233admin
+/src/mrelay/character/trace.py                      @2233admin
+/src/mrelay/agent/skills/bundled/mrelay-3d-rsi-modeling/ @2233admin
+/tests/unit/test_fitting_guard.py                   @2233admin
+/tests/unit/fitting_golden.json                     @2233admin
+/tools/reseal_fitting_guard.py                      @2233admin
+/.github/workflows/unit.yml                         @2233admin
+/.github/CODEOWNERS                                 @2233admin
+/CLAUDE.md                                          @2233admin
+/AGENTS.md                                          @2233admin
