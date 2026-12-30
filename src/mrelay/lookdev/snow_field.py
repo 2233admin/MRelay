@@ -18,9 +18,12 @@ from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
+from . import stuff as goo
 
 MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
 BITS, FALL = "MRelay 雪块", "MRelay 飘雪"
+SNOW = "雪"
+PLACE = "mrelay_patch_at"  # several patches can lie about, each at its own thing
 PACKED = "mrelay_packed"  # how far the snow is pressed together there now
 REST = 6  # frames without a change, after which a press counts as another one
 STEEP = 2.4  # how steep it can stand: about 67 degrees
@@ -414,10 +417,12 @@ def fall_group():
     return tree
 
 
-def _clear(names=()):
+def _clear(names=(), place=None):
     """Takes away the fields these things press, or all of them, and the water they left."""
     melt.dry(names)
     gone = [o for o in bpy.data.objects if MARK in o and (not names or set(names) & set(o[MARK].split("\n")))]
+    if place is not None:
+        gone = [o for o in gone if o.get(PLACE, place) == place]
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
         bpy.data.objects.remove(old)
@@ -544,7 +549,7 @@ def _run(ctx, v):
         return Result(True, "雪地清掉了", {"removed": _clear(names)})
     things = toon_ops._targets(ctx, v["objects"], ("MESH",))
     mark = "\n".join(o.name for o in things)
-    _clear([o.name for o in things])
+    _clear([o.name for o in things], v["at"] if v["patch"] else None)
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
     if v["patch"] and not (v["wide"] and v["long"]):
@@ -564,10 +569,14 @@ def _run(ctx, v):
                 f"雪地要 {many / 1e4:.0f} 万个点，太多：把 fine 调大，或用 wide、long 和 at 圈小一点"
             )
         field = Field(low, high, cell, v["ground"], deep)
-        thrown, touched = follow(ctx, things, field, dice, v["crumbs"], mm, tall)
+        thrown, touched = follow(
+            ctx, things, field, dice, v["crumbs"] if v["stuff"] == SNOW else 0.0, mm, tall
+        )
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
     drop = _verge(field, v["seed"]) if v["patch"] else 0.0
+    if v["patch"] and v["stuff"] != SNOW:
+        drop = _blur(drop, 5 * mm / cell)  # a spilt pool has a round edge
     # Shown lower by that much, the snow there is thin to begin with, and a foot must come down farther.
     field.after = np.minimum(field.after + drop, deep)
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
@@ -575,8 +584,14 @@ def _run(ctx, v):
     x, y = field.low[0] + xx * cell, field.low[1] + yy * cell
     ids = np.arange(nx * ny).reshape(ny, nx)
     faces = np.stack([ids[:-1, :-1], ids[:-1, 1:], ids[1:, 1:], ids[1:, :-1]], axis=-1).reshape(-1, 4)
-    stuff = snow.material(mm, v["drawn"], PACKED)
-    fine = stuff if v["drawn"] else snow.loose(mm)
+    if v["stuff"] == SNOW:
+        stuff = snow.material(mm, v["drawn"], PACKED)
+        fine = stuff if v["drawn"] else snow.loose(mm)
+    else:  # it flows together: no grains, no sharp edges
+        stuff = fine = goo.material(ctx, v["stuff"])
+        soft = 0.35 * deep / cell
+        lump = _blur(lump, soft)
+        tops = np.minimum(np.stack([_blur(t, soft) for t in tops]), deep * 1.6)
     flat = np.stack([x, y, np.full_like(x, v["ground"]) - drop], axis=-1).reshape(-1, 3)
     given = {"深": deep, "一直是最后": still}
     # Round it the snow goes on untouched, in a few large faces.
@@ -607,6 +622,7 @@ def _run(ctx, v):
     for item in mod.node_group.interface.items_tree:
         if item.in_out == "INPUT" and item.name in given:
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
+    made[0]["mrelay_stuff"] = v["stuff"]
     fps = scene.render.fps / scene.render.fps_base
     rows = fly(thrown, field, np.maximum(tops - drop, 0), last, dice, mm, fps)
     if len(rows):
@@ -644,6 +660,9 @@ def _run(ctx, v):
     ctx.view_layer.update()
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
     said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
+    if v["patch"]:
+        for obj in made:
+            obj[PLACE] = v["at"]
     return Result(True, said, {"objects": [o.name for o in made]})
 
 
@@ -777,7 +796,7 @@ def _write(ctx, v):
 
 _GROUND = (
     Param("ground", "float", "地面多高，场景单位", default=0.0),
-    Param("high", "float", "雪有多厚，毫米", default=60.0, min=1.0, max=5000.0),
+    Param("high", "float", "雪有多厚，毫米；酸奶有 8 就够", default=60.0, min=1.0, max=5000.0),
 )
 REGISTRY.add(
     Operation(
@@ -797,9 +816,16 @@ REGISTRY.add(
                 "只有这么一片雪，四周是干地面；要先定 wide 和 long，地面自己放一个平面",
                 default=False,
             ),
+            Param(
+                "stuff",
+                "enum",
+                "地上是什么：雪，或者洒了一摊酸奶、蜂蜜；洒的东西配 patch 用",
+                default=SNOW,
+                choices=(SNOW, *goo.KINDS),
+            ),
             Param("fine", "float", "一格多少毫米，越小越细越慢", default=4.0, min=0.2, max=1000.0),
             Param("rim", "float", "边上堆起来几分", default=1.0, min=0.0, max=4.0),
-            Param("crumbs", "float", "溅出来的雪块几分；0 没有", default=1.0, min=0.0, max=10.0),
+            Param("crumbs", "float", "溅出来的雪块几分；0 没有，酸奶不溅", default=1.0, min=0.0, max=10.0),
             Param("stick", "float", "碰过雪的东西沾多少雪；0 不沾", default=1.0, min=0.0, max=5.0),
             Param(
                 "melt",

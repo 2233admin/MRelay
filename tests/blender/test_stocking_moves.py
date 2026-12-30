@@ -1,0 +1,171 @@
+"""A sock comes off as cloth, a ball rolls inside one, and spilt yogurt is stepped in and carried on."""
+
+import bpy
+import numpy as np
+import pytest
+
+from mrelay.core.ops import REGISTRY
+from mrelay.lookdev import peel, prints, real_size, snow_field, stocking
+
+
+@pytest.fixture(autouse=True)
+def _scene(enabled):
+    for kind in ("objects", "meshes", "materials", "node_groups"):
+        for item in list(getattr(bpy.data, kind)):
+            getattr(bpy.data, kind).remove(item)
+    scene = bpy.context.scene
+    scene.pop(real_size.METRE, None)
+    old = scene.frame_start, scene.frame_end, scene.render.fps
+    scene.frame_start, scene.frame_end, scene.render.fps = 1, 60, 24
+    scene.frame_set(1)
+    yield
+    scene.frame_start, scene.frame_end, scene.render.fps = old
+    scene.frame_set(1)
+
+
+def _run(op, ok=True, **how):
+    out = REGISTRY.invoke(op, how, bpy.context, actor="human")
+    bpy.context.view_layer.update()
+    assert out.ok == ok, out.message
+    return out
+
+
+def _leg(high=0.3, wide=0.035):
+    """A round leg with a round end, standing on it."""
+    ring, rows = 40, []
+    levels = [(wide * np.sin(a), wide * (1 - np.cos(a))) for a in np.linspace(0.12, np.pi / 2, 9)]
+    levels += [(wide, z) for z in np.linspace(wide, high, 40)[1:]]
+    for r, z in levels:
+        rows += [(r * np.cos(a), r * np.sin(a), z) for a in np.linspace(0, 2 * np.pi, ring, endpoint=False)]
+    faces = [
+        (j * ring + i, j * ring + (i + 1) % ring, (j + 1) * ring + (i + 1) % ring, (j + 1) * ring + i)
+        for j in range(len(levels) - 1)
+        for i in range(ring)
+    ]
+    faces += [tuple(range(ring))[::-1], tuple(range((len(levels) - 1) * ring, len(levels) * ring))]
+    mesh = bpy.data.meshes.new("腿")
+    mesh.from_pydata([tuple(float(x) for x in p) for p in rows], [], faces)
+    obj = bpy.data.objects.new("腿", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.context.view_layer.update()
+    return obj
+
+
+def _sock(top=200.0):
+    _leg()
+    _run("lookdev.stocking", objects="腿", top=top, fine=5.0)
+    return next(o for o in bpy.data.objects if stocking.MARK in o)
+
+
+def _shape(obj, frame):
+    bpy.context.scene.frame_set(frame)
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    out = np.empty(3 * len(mesh.vertices))
+    mesh.vertices.foreach_get("co", out)
+    return out.reshape(-1, 3)
+
+
+def test_the_net_is_even_and_its_top_is_straight():
+    sock = _sock()
+    points = np.array([v.co for v in sock.data.vertices])
+    ends = np.array([e.vertices[:] for e in sock.data.edges])
+    long = np.linalg.norm(points[ends[:, 0]] - points[ends[:, 1]], axis=1)
+    assert np.percentile(long, 99) < 1.8 * np.median(long)
+    count = np.zeros(len(ends), int)
+    for face in sock.data.polygons:
+        for loop in face.loop_indices:
+            count[sock.data.loops[loop].edge_index] += 1
+    rim = points[np.unique(ends[count == 1])]
+    assert np.ptp(rim[:, 2]) < 0.001
+
+
+def test_it_comes_off_and_does_not_go_through_itself():
+    sock = _sock()
+    worn = _shape(sock, 1)
+    out = _run("lookdev.stocking_off", objects="腿", seconds=2.5, fall=0.8, ground=-300.0)
+    assert out.outputs["pierced"] < 0.01
+    last = out.outputs["last"]
+    assert np.allclose(_shape(sock, 1), worn, atol=1e-4)
+    half = _shape(sock, 20)
+    # The toe still sits where it was while the cuff is on its way down.
+    toe = worn[:, 2] < 0.01
+    assert np.linalg.norm(half[toe] - worn[toe], axis=1).max() < 0.004
+    assert half[:, 2].max() < worn[:, 2].max() - 0.02
+    end = _shape(sock, last)
+    assert end[:, 2].max() < -0.2 and end[:, 2].min() > -0.301
+    _run("lookdev.stocking_off", objects="腿", remove=True)
+    assert np.allclose(_shape(sock, last), worn, atol=1e-4)
+    assert not [o for o in bpy.data.objects if peel.MARK in o]
+
+
+def test_a_ball_rolls_inside_and_the_cuff_stays():
+    sock = _sock()
+    worn = _shape(sock, 1)
+    out = _run("lookdev.stocking_ball", objects="腿", size=24.0, seconds=2.0, low=0.4)
+    assert out.outputs["pierced"] < 0.002
+    ball = bpy.data.objects[out.outputs["balls"][0]]
+    for frame in (20, 25, 35):
+        now = _shape(sock, frame)
+        middle = np.array(ball.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.translation)
+        away = np.linalg.norm(now - middle, axis=1)
+        assert 0.0115 < away.min() < 0.0145, "the cloth lies on the ball"
+        assert np.linalg.norm(now - worn, axis=1).max() > 0.015
+        rim = worn[:, 2] > worn[:, 2].max() - 0.001
+        assert np.linalg.norm(now[rim] - worn[rim], axis=1).max() < 0.003
+    _run("lookdev.stocking_ball", objects="腿", remove=True)
+    assert out.outputs["balls"][0] not in bpy.data.objects
+
+
+def _steps():
+    """A block that comes down in the spill, at x = 0, then on clean ground."""
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=16, y_subdivisions=16, size=0.06)
+    foot = bpy.context.object
+    foot.name = "脚"
+    foot.modifiers.new("厚", "SOLIDIFY").thickness = -0.04
+    bpy.ops.object.modifier_apply(modifier="厚")
+    for frame, x, z in (
+        (1, 0, 0.05),
+        (8, 0, 0.001),
+        (14, 0, 0.001),
+        (22, 0.1, 0.06),
+        (30, 0.2, 0.0),
+        (38, 0.2, 0.0),
+        (46, 0.2, 0.08),
+    ):
+        foot.location = x, 0, z
+        foot.keyframe_insert("location", frame=frame)
+    return foot
+
+
+def test_yogurt_is_stepped_in_and_carried_on():
+    _steps()
+    for name, x in (("这里", 0.0), ("那里", 0.0)):
+        spot = bpy.data.objects.new(name, None)
+        spot.location.x = x
+        bpy.context.scene.collection.objects.link(spot)
+    bpy.context.view_layer.update()
+    how = {
+        "objects": "脚",
+        "stuff": "酸奶",
+        "patch": True,
+        "wide": 140.0,
+        "long": 140.0,
+        "high": 8.0,
+        "fine": 3.0,
+    }
+    made = _run("lookdev.snow_field", at="这里", stick=0.0, **how).outputs["objects"]
+    assert len(made) == 1, "yogurt throws no snow about"
+    pool = bpy.data.objects[made[0]]
+    under = np.abs(_shape(pool, 1)[:, :2]).max(axis=1) < 0.02
+    assert _shape(pool, 40)[under, 2].mean() < _shape(pool, 1)[under, 2].mean() - 0.003
+    _run("lookdev.wet_prints", objects="脚", stuff="酸奶", wet=1.0, dry=0.0, drips=0.0)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, drips=0.0)
+    found = {o["mrelay_stuff"]: o for o in bpy.data.objects if prints.MARK in o}
+    assert set(found) == {"水", "酸奶"}, "one does not wipe away the other"
+    there = _shape(found["酸奶"], 45)
+    assert len(there) and there[:, 0].min() > 0.12, "only where it went after it had been in it"
+    assert there[:, 2].max() > 0.001, "it has a height"
+    assert np.ptp(_shape(found["水"], 45)[:, 2]) < 1e-5
+    # A second pool leaves the first one alone.
+    _run("lookdev.snow_field", at="那里", stick=0.0, **how)
+    assert len([o for o in bpy.data.objects if snow_field.MARK in o]) == 2

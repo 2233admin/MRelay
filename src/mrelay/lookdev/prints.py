@@ -22,8 +22,10 @@ from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import real_size, snow_field, stocking, thick, toon_nodes, toon_ops
+from . import stuff as goo
 
-MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 1
+MARK, GROUP, VERSION = "mrelay_wet_prints", "MRelay 湿脚印", 2
+WATER = "水"
 FLOORS = ("光滑", "吸水")
 FILM = "mrelay_print"  # how much water stands there now; 1 is a full print
 TAKES = 0.15  # seconds until the ground has most of what it can get
@@ -274,6 +276,8 @@ def group():
     socket = toon_nodes._socket
     socket(tree, "Geometry", "NodeSocketGeometry")
     socket(tree, "几帧干", "NodeSocketFloat", default=1440.0, low=0.001, high=1e9)
+    for name in ("厚", "少于就没有"):
+        socket(tree, name, "NodeSocketFloat", default=0.0, low=0.0, high=1e6)
     socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
     t = toon_nodes._Tree(tree)
     i, m = t.node("NodeGroupInput").outputs, t.math
@@ -287,6 +291,14 @@ def group():
     much = m("MAXIMUM", m("SUBTRACT", much, m("DIVIDE", age, i["几帧干"])), 0.0)
     given = {"Geometry": i["Geometry"], "Name": FILM, "Value": much}
     body = t.node("GeometryNodeStoreNamedAttribute", given, domain="POINT").outputs[0]
+    # What is thick has a height and ends somewhere; water is only a film.
+    gone = m("LESS_THAN", own(FILM), i["少于就没有"])
+    body = t.node(
+        "GeometryNodeDeleteGeometry", {"Geometry": body, "Selection": gone}, domain="POINT"
+    ).outputs[0]
+    high = m("SQRT", m("MAXIMUM", m("SUBTRACT", own(FILM), i["少于就没有"]), 0.0))
+    up = t.node("ShaderNodeCombineXYZ", {2: m("MULTIPLY", high, i["厚"])}).outputs[0]
+    body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": up}).outputs[0]
     t.node("NodeGroupOutput", {0: body})
     return tree
 
@@ -330,8 +342,14 @@ def material(mm, dark, floor):
     return mat
 
 
-def _clear(names):
-    gone = [o for o in bpy.data.objects if MARK in o and set(names) & set(o[MARK].split("\n"))]
+def _clear(names, kind=None):
+    gone = [
+        o
+        for o in bpy.data.objects
+        if MARK in o
+        and set(names) & set(o[MARK].split("\n"))
+        and kind in (None, o.get("mrelay_stuff", WATER))
+    ]
     for old in gone:
         mesh, mats = old.data, [k for k in old.data.materials if k]
         bpy.data.objects.remove(old)
@@ -340,6 +358,14 @@ def _clear(names):
             if not mat.users:
                 bpy.data.materials.remove(mat)
     return len(gone)
+
+
+def _box(obj):
+    """From below the ground to the top of a spilt pool."""
+    shown = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    corners = np.array([shown.matrix_world @ Vector(c) for c in shown.bound_box])
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    return low - (0, 0, high[2] - low[2]), high
 
 
 def _soles(things, mm, wet):
@@ -386,7 +412,8 @@ def _run(ctx, v):
     ctx.view_layer.update()
     things = toon_ops._targets(ctx, v["objects"], ("MESH",))
     names = [o.name for o in things]
-    removed = _clear(names)
+    kind = v["stuff"]
+    removed = _clear(names, None if v["remove"] else kind)
     if v["remove"]:
         return Result(True, "湿脚印擦掉了", {"removed": removed})
     mm, scene = real_size.mm(ctx, 1.0), ctx.scene
@@ -404,6 +431,8 @@ def _run(ctx, v):
         for o in bpy.data.objects
         if snow_field.MARK in o and "from0" in o.data.attributes
     ]
+    pools = [_box(o) for o in bpy.data.objects if snow_field.MARK in o and o.get("mrelay_stuff") == kind]
+    dipped = {}
     dice = np.random.default_rng(v["seed"])
     drops = Drops(dice, 0.0 if still else v["drips"], mm, fps)
     with snow_field._only(ctx, things):
@@ -421,6 +450,11 @@ def _run(ctx, v):
             for n, sole in enumerate(soles):
                 points, tris = sole.shape(deps)
                 has = sole.water(frame)
+                if pools:  # only what has been in it carries any of it on
+                    been = dipped.setdefault(n, np.zeros(len(points), bool))
+                    for low_, high_ in pools:
+                        been |= ((points > low_) & (points < high_)).all(axis=1)
+                    has = has * been
                 gone = ground.tread(points, tris, has, soft, share, frame)
                 sole.lost += gone / sole.size / HOLDS
                 if drops.much:
@@ -454,16 +488,20 @@ def _run(ctx, v):
     for name, value in (("most", film[rows, cols]), ("from", begins), ("till", till)):
         data = mesh.attributes.new(name, "FLOAT", "POINT").data
         data.foreach_set("value", np.broadcast_to(value, len(used)).astype(np.float32))
-    mesh.materials.append(material(mm, v["dark"], v["floor"]))
+    mesh.materials.append(material(mm, v["dark"], v["floor"]) if kind == WATER else goo.material(ctx, kind))
     made = bpy.data.objects.new("湿脚印", mesh)
-    made[MARK] = "\n".join(names)
-    made.visible_shadow = False
+    made[MARK], made["mrelay_stuff"] = "\n".join(names), kind
+    made.visible_shadow = kind != WATER
     scene.collection.objects.link(made)
     dries = 1e9 if still or not v["dry"] else v["dry"] * fps
     thick_mod = made.modifiers.new("湿脚印", "NODES")
     thick_mod.node_group = group()
-    item = next(k for k in thick_mod.node_group.interface.items_tree if k.name == "几帧干")
-    getattr(thick_mod.properties.inputs, item.identifier).value = dries
+    given = {"几帧干": dries, "厚": 0.0, "少于就没有": 0.0}
+    if kind != WATER:
+        given |= {"厚": 2.2 * mm, "少于就没有": 0.12}
+    for item in thick_mod.node_group.interface.items_tree:
+        if item.name in given:
+            getattr(thick_mod.properties.inputs, item.identifier).value = given[item.name]
     ctx.view_layer.update()
     area = float((film > 0.1).sum()) * (v["fine"] / 2) ** 2 / 100
     said = f"湿脚印一共 {area:.0f} 平方厘米，最湿 {film.max():.2f}{real_size.note(ctx, things)}"
@@ -486,6 +524,13 @@ REGISTRY.add(
                 default=0.0,
                 min=0.0,
                 max=1.0,
+            ),
+            Param(
+                "stuff",
+                "enum",
+                "脚上带的是什么：水，或者踩过的酸奶、蜂蜜。水和酸奶各算一次，可以叠在一起",
+                default=WATER,
+                choices=(WATER, *goo.KINDS),
             ),
             Param("dry", "float", "一个湿透的脚印多少秒干掉；0 不会干", default=60.0, min=0.0, max=1e6),
             Param("dark", "float", "湿的地方变深几分：木头、水泥深，瓷砖浅", default=0.5, min=0.0, max=1.0),
