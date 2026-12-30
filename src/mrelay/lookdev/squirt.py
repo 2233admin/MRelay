@@ -10,9 +10,9 @@ import bpy
 import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import drops, knit, real_size, stuff, thick, toon_nodes
+from . import drops, knit, real_size, stuff, suds, thick, toon_nodes
 
-GROUP, VERSION, MARK = "MRelay 喷滴", 1, "mrelay_squirt"
+GROUP, VERSION, MARK = "MRelay 喷滴", 2, "mrelay_squirt"
 KINDS = {  # how fast it runs, m/s; how tough, Pa s
     "酸奶": (0.055, 7.0),
     "希腊酸奶": (0.022, 20.0),
@@ -34,7 +34,8 @@ def group():
     socket(tree, "从第几帧", "NodeSocketFloat", default=1.0, low=-1e6, high=1e6)
     socket(tree, "共几帧", "NodeSocketFloat", default=100.0, low=1.0, high=1e6)
     socket(tree, "细", "NodeSocketFloat", default=0.00035, low=0.0, high=1e6)
-    socket(tree, "料", "NodeSocketMaterial")
+    for name in ("料", "泡", "沫"):
+        socket(tree, name, "NodeSocketMaterial")
     socket(tree, "Geometry", "NodeSocketGeometry", "OUTPUT")
     t = toon_nodes._Tree(tree)
     i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
@@ -61,16 +62,37 @@ def group():
     apart = t.node("GeometryNodeSeparateGeometry", {0: points, 1: on_thread}, domain="POINT").outputs
 
     radius = t.node("GeometryNodeInputRadius").outputs[0]
-    body = t.node("GeometryNodePointsToVolume", {"Points": apart[1], "Radius": radius, "Voxel Size": i["细"]})
-    for node_socket in body.inputs:
-        if node_socket.name == "Resolution Mode":
-            node_socket.default_value = "Size"
-    body = t.node("GeometryNodeVolumeToMesh", {"Volume": body.outputs[0], "Threshold": 0.1}).outputs[0]
+
+    def split(points, below):
+        """(the others, those whose number is below this)"""
+        given = {0: points, 1: m("LESS_THAN", own("thread"), below)}
+        return t.node("GeometryNodeSeparateGeometry", given, domain="POINT").outputs
+
+    soap = split(apart[1], -0.5)
+    froth, single = split(soap[0], -1.5)
+
+    def melted(points):
+        given = {"Points": points, "Radius": radius, "Voxel Size": i["细"]}
+        body = t.node("GeometryNodePointsToVolume", given)
+        for node_socket in body.inputs:
+            if node_socket.name == "Resolution Mode":
+                node_socket.default_value = "Size"
+        return t.node("GeometryNodeVolumeToMesh", {"Volume": body.outputs[0], "Threshold": 0.1}).outputs[0]
+
+    body = melted(soap[1])
     smooth = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
     t.put(next(s for s in smooth.inputs if s.enabled), t.node("GeometryNodeInputPosition").outputs[0])
     smooth.inputs["Iterations"].default_value = 10
     smoothed = next(s for s in smooth.outputs if s.enabled)
     body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Position": smoothed}).outputs[0]
+
+    froth = t.node("GeometryNodeSetShadeSmooth", {0: melted(froth)}).outputs[0]
+    froth = t.node("GeometryNodeSetMaterial", {"Geometry": froth, "Material": i["沫"]}).outputs[0]
+    ball = t.node("GeometryNodeMeshIcoSphere", {"Radius": 1.0, "Subdivisions": 4}).outputs[0]
+    ball = t.node("GeometryNodeSetShadeSmooth", {0: ball}).outputs[0]
+    ball = t.node("GeometryNodeSetMaterial", {"Geometry": ball, "Material": i["泡"]}).outputs[0]
+    given = {"Points": single, "Instance": ball, "Scale": radius}
+    balls = t.node("GeometryNodeInstanceOnPoints", given).outputs[0]
 
     lines = t.node(
         "GeometryNodePointsToCurves", {"Points": apart[0], "Curve Group ID": own("thread")}
@@ -84,7 +106,11 @@ def group():
     below = t.node("GeometryNodeObjectInfo", {0: i["底下"]}, transform_space="RELATIVE").outputs["Geometry"]
     skin = stuff.measured(t, both.outputs[0], below)
     skin = t.node("GeometryNodeSetMaterial", {"Geometry": skin, "Material": i["料"]}).outputs[0]
-    t.node("NodeGroupOutput", {0: t.node("GeometryNodeSetShadeSmooth", {0: skin}).outputs[0]})
+    skin = t.node("GeometryNodeSetShadeSmooth", {0: skin}).outputs[0]
+    everything = t.node("GeometryNodeJoinGeometry")
+    for part in (balls, froth, skin):
+        tree.links.new(part, everything.inputs[0])
+    t.node("NodeGroupOutput", {0: everything.outputs[0]})
     return tree
 
 
@@ -149,6 +175,8 @@ def _run(ctx, v):
     if v["remove"]:
         done = sum(_clear(_mine(o)) for o in objects)
         return Result(True, f"清掉了 {done} 处", {"removed": done})
+    if v["way"] == "只要泡泡" and not v["suds"].strip():
+        raise ValueError("只要泡泡时，suds 要写一个空物体的名字，泡泡堆在那里")
     metre, jet = real_size.metre(ctx), v["way"] == "喷"
     fps = ctx.scene.render.fps / ctx.scene.render.fps_base
     speed, tough = KINDS[v["preset"]]
@@ -184,9 +212,12 @@ def _run(ctx, v):
             mu=tough / v["runny"],
             size=v["size"],
             power=v["power"],
-            count=v["count"],
+            count=0 if v["way"] == "只要泡泡" else v["count"],
             spread=v["spread"] / 1000,
         )
+        if v["suds"].strip():
+            spot = _place(ctx, v["suds"], "放泡泡的地方") / metre
+            flow.suds = suds.Suds(flow.surface, spot, v["heap"] / 1000, v["bubbles"], flow.floor, v["seed"])
         frames, steps = [], max(1, round(1 / fps / drops.DT))
         for _ in range(v["frames"]):
             for _ in range(steps):
@@ -197,11 +228,19 @@ def _run(ctx, v):
         )
         ctx.scene.collection.objects.link(made)
         mat = stuff.of(ctx, v["preset"], v)
+        for node in mat.node_tree.nodes:
+            if node.type == "GROUP" and "散射深" in node.inputs:
+                # It lies half a millimetre thin: light that went deeper is lost and leaves it grey.
+                node.inputs["散射深"].default_value = 0.35 * real_size.mm(ctx, 1.0)
         given = {"底下": obj, "从第几帧": float(begin), "共几帧": float(v["frames"]), "料": mat}
         given["细"] = v["fine"] * real_size.mm(ctx, 1.0)
+        mats = [mat]
+        if flow.suds:
+            given |= {"泡": thick._bubble_material(), "沫": thick._foam_material(ctx, real_size.mm(ctx, 1.0))}
+            mats += [given["泡"], given["沫"]]
         # Only now: what cannot be done leaves the older one as it was.
         _clear(_mine(obj))
-        thick.finish(ctx, obj, made, group(), given, [mat], MARK)
+        thick.finish(ctx, obj, made, group(), given, mats, MARK)
         names.append(made.name)
         told.append(f"{made.name}：第 {begin} 到 {begin + v['frames'] - 1} 帧")
     return Result(True, "；".join(told) + real_size.note(ctx, objects), {"objects": names})
@@ -212,10 +251,15 @@ REGISTRY.add(
         id="lookdev.squirt",
         label="喷、滴",
         description="酸奶、蜂蜜这些稠的料，从瓶口一股股喷出来，或一滴滴落下来：在空中拉断，贴上去，往下滑、挂丝、落到桌上。"
-        "没有固定的节奏和路线，换 seed 就换一遍。算好每一帧，直接播放、渲染；东西后来再动，贴着的料跟着动",
+        ""
+        "能堆一堆活的肥皂泡，会挤、会滑、会破、会飘走，料撞上去能推开。"
+        "没有固定的节奏和路线，换 seed 就换一遍。"
+        "算好每一帧，直接播放、渲染；东西后来再动，贴着的料跟着动",
         params=(
             Param("objects", "str", "喷在哪些物体上，逗号分隔；留空为选中的", default=""),
-            Param("way", "enum", "喷出来，还是滴下来", default="喷", choices=("喷", "滴")),
+            Param(
+                "way", "enum", "喷出来，滴下来，还是只要泡泡", default="喷", choices=("喷", "滴", "只要泡泡")
+            ),
             Param("preset", "enum", "什么料", default="酸奶", choices=LOOKS),
             Param("nozzle", "str", "喷口：一个空物体的名字；留空自己找地方", default=""),
             Param("aim", "str", "瞄准哪：一个空物体的名字；留空为物体中间", default=""),
@@ -225,6 +269,9 @@ REGISTRY.add(
             Param("spread", "float", "喷口晃多大、滴落散多开，毫米", default=14.0, min=0.0, max=1000.0),
             Param("size", "float", "料多粗，倍数", default=1.0, min=0.3, max=5.0),
             Param("count", "int", "滴的时候一共几滴", default=20, min=1, max=300),
+            Param("suds", "str", "在哪放一堆活的肥皂泡：一个空物体的名字；留空不放", default=""),
+            Param("bubbles", "int", "多少个泡泡", default=450, min=1, max=4000),
+            Param("heap", "float", "那堆泡泡的半径，毫米", default=22.0, min=1.0, max=1000.0),
             Param("runny", "float", "多稀，倍数：大的流得快、丝断得快", default=1.0, min=0.1, max=10.0),
             Param(
                 "floor",

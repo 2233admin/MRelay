@@ -116,9 +116,10 @@ class Flow:
         self.film, self.many = np.zeros((1024, 12)), 0  # place, way out, radius, when, then its triangle
         self.film_on = []
         self.drops, self.squeezes = [], []
+        self.suds, self.steps = None, 0
         if jet:
             self._plan_squeezes(seconds)
-        else:
+        elif count:
             self._plan_drops(count, seconds)
 
     # -- when and how it comes ------------------------------------------------------------------------------
@@ -183,10 +184,11 @@ class Flow:
                 # Thrown as high as it takes to come down on the mark at full power.
                 time = math.sqrt(float((to - self.nozzle) @ (to - self.nozzle))) / self.power
                 way = (to - self.nozzle) / time - 0.5 * G * time
-                size = max(0.15, 1 + 0.8 * sway(0.0065, 17) + 0.35 * sway(0.03, 18)) * (0.55 + 0.45 * push)
+                size = max(0.15, 1 + 0.8 * sway(0.019, 17) + 0.35 * sway(0.07, 18)) * (0.55 + 0.45 * push)
                 d = Drop(self.dice, 1.3e-8 * self.size**3 * size)
                 d.v = way * (v / self.power) + self.dice.normal(0, 0.004, 3)
-                d.p, d.chain = self.nozzle + d.v * DT * i / 4, self.pieces
+                # The first of them is the furthest on its way.
+                d.p, d.chain = self.nozzle + d.v * DT * (3 - i) / 4, self.pieces
                 self.fresh.append(d)
 
     # -- what becomes of it ---------------------------------------------------------------------------------
@@ -271,10 +273,12 @@ class Flow:
             if d.last is not None:
                 d.V -= min(d.V * 0.06, 3.7e-7 * d.r * self._noise(x, y, z, 0.006, 3))
             d.last = d.p
+            # A thin run all the way, thicker in places, and here and there it breaks off.
             left = (
-                2.1 * self._noise(x, y, z, 0.0055, 4) - 0.42 + 0.5 * (self._noise(x, y, z, 0.0021, 5) - 0.5)
+                0.95 * self._noise(x, y, z, 0.0055, 4) - 0.05 + 0.35 * (self._noise(x, y, z, 0.0021, 5) - 0.5)
             )
-            self._wet(d, d.r * min(1.5, max(0.0, left)))
+            left = max(left, 0.33) if self._noise(x, y, z, 0.009, 6) > 0.3 else 0.0
+            self._wet(d, d.r * min(0.9, left))
         if d.n[2] < -0.40 and not self.surface.below(d.p):
             d.mode, d.long, d.long_v, d.neck = "hang", d.r * 0.9, 0.0, d.r * 0.75
 
@@ -355,6 +359,12 @@ class Flow:
         for q in self.pools:
             q["R"] += (1.55 * (3 * q["V"] / 4 / math.pi) ** (1 / 3) - q["R"]) * DT / 0.12
         self.now += DT
+        self.steps += 1
+        if self.suds and self.steps % 3 == 0:
+            some = [d for d in self.drops if d.mode in ("fall", "slide", "hang")]
+            at = np.array([d.p for d in some]).reshape(-1, 3)
+            fast = np.array([math.sqrt(float(d.v @ d.v)) if d.mode == "fall" else 0.0 for d in some])
+            self.suds.step(3 * DT, (at, np.array([d.r for d in some]), fast))
 
     # -- what there is to draw ------------------------------------------------------------------------------
 
@@ -393,6 +403,17 @@ class Flow:
             s = i / (many - 1)
             out.append((*(a + (b - a) * s), r, hold[0] + (hold[1] - hold[0]) * s, 0.0, group, on))
 
+    def _bead(self, d, number, w):
+        """How thick the stream is at one of its pieces: beads here and there, long smooth runs between."""
+        some = min(1, max(0, 2.6 * self._noise(number, 0, 0, 13.7, 22) - 0.75))
+        much = (
+            some
+            * 2.2
+            * self._noise(number, 0, 0, 2.3, 21) ** 4
+            * (0.6 + 1.1 * self._noise(number, 0, 0, 5.3, 23))
+        )
+        return w * (0.85 + 0.3 * self._noise(number, 0, 0, 6.1, 24)) + max(0, 1.1 * d.r - w) * min(1.2, much)
+
     def draw(self):
         """Rows of (x, y, z, radius, how far it goes with the thing, height over it, thread, triangle)."""
         out, group = [], 0
@@ -407,7 +428,7 @@ class Flow:
             if w < 0.0003 * self.size:  # drawn too thin: it has snapped
                 continue
             many = max(2, int(gap / 0.0005))
-            ra, rb = (min(1.05 * q.r, max(w, 0.8 * q.r)) for q in (d, e))
+            ra, rb = (self._bead(q, n, w) for q, n in ((d, c), (e, c + 1)))
             for i in range(many):
                 t = i / many
                 r = min(ra + (rb - ra) * t, w * 1.35)
@@ -471,4 +492,6 @@ class Flow:
                     a, a + (b - a) * m, (0.0001 + end(s) + bead).tolist(), (1, 1), group - 1, h["on"], out
                 )
                 self._tube(b, b + (a - b) * m, (0.0001 + end(s)).tolist(), (0, 0), group, NOWHERE, out)
+        if self.suds:
+            out.extend(self.suds.rows())
         return out

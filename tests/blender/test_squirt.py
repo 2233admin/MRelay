@@ -1,5 +1,7 @@
 """Stuff squirted and dripped onto a ball: stays outside, never on a beat, on the timeline, off again."""
 
+from itertools import pairwise
+
 import bpy
 import numpy as np
 import pytest
@@ -94,6 +96,53 @@ def test_drops_come_spread_over_the_time_not_all_at_once():
     starts = np.sort([d.start for d in flow.drops])
     assert 3.0 < starts[-1] < 4.5 and np.count_nonzero(starts < 0.6) < 10
     assert np.std(np.diff(starts)) > 0.4 * np.mean(np.diff(starts))
+
+
+def _far_wall():
+    points = np.array([(-1, 9, -1), (1, 9, -1), (0, 9, 1.0)])
+    return drops.Surface(points, np.tile((0, -1.0, 0), (3, 1)), np.array([(0, 1, 2)]))
+
+
+def test_the_stream_leaves_in_order_so_it_does_not_bunch_up():
+    given = {"jet": True, "seconds": 3.0, "speed": 0.05, "mu": 7.0, "size": 1, "power": 1.5, "count": 0}
+    flow = drops.Flow(_far_wall(), (0, 0, 0.5), (0, 0.4, 0.5), 0.0, seed=1, spread=0.01, **given)
+    behind = []
+    for _ in range(120):
+        flow.step()
+        air = sorted((d for d in flow.drops if d.mode == "fall" and d.chain), key=lambda d: d.chain)
+        for a, b in pairwise(air):
+            if b.chain == a.chain + 1 and a.age < 1.5 * drops.DT:
+                behind.append(float((a.p - b.p) @ a.v) / float(a.v @ a.v) / drops.DT)
+    # Each is about a quarter of a step behind the one before.
+    assert len(behind) > 50 and min(behind) > 0.05 and max(behind) < 0.5
+
+
+def test_bubbles_live_are_pushed_aside_and_burst():
+    spot = bpy.data.objects.new("Spot", None)
+    spot.location = (0, 0, 0.12)
+    bpy.context.scene.collection.objects.link(spot)
+    bpy.context.view_layer.update()
+    assert not _run(way="只要泡泡").ok
+    assert _run(way="只要泡泡", suds="Spot", frames=72).ok
+    (made,) = _made()
+    frame, spots = _kept(made, "frame"), _kept(made, "position", 3)
+    size, hold = _kept(made, "size"), _kept(made, "hold")
+    first, last = np.count_nonzero(frame == 0), np.count_nonzero(frame == 71)
+    assert 60 < last < first
+    assert (hold == 0).any()  # some have drifted off
+    far = np.linalg.norm(spots - (0, 0, 0.075), axis=1)
+    assert (far > 0.0445 + 0.3 * size).all()
+    # They lean on each other, not into each other.
+    here, r = spots[frame == 0], size[frame == 0]
+    apart = np.linalg.norm(here[:, None] - here[None], axis=2) / (r[:, None] + r[None])
+    apart = apart[np.triu_indices(first, 1)]
+    assert np.quantile(apart[apart < 1.05], 0.05) > 0.45
+    alone = np.count_nonzero(frame == 60)
+    assert _run(way="滴", suds="Spot", frames=72, count=40, spread=4.0).ok
+    (made,) = _made()
+    thread = np.empty(len(made.data.vertices), np.int32)
+    made.data.attributes["thread"].data.foreach_get("value", thread)
+    assert np.count_nonzero((_kept(made, "frame") == 60) & (thread < 0)) < alone
 
 
 def test_dripping_falls_from_the_nozzle_and_ends_on_the_table():
