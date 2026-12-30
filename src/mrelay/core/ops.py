@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import traceback
@@ -224,7 +225,11 @@ class Registry:
             else:
                 result = op.run(context, values)
         except Exception as error:
-            result = Result(False, f"{type(error).__name__}: {error}")
+            message = f"{type(error).__name__}: {error}"
+            text = error.doc if isinstance(error, json.JSONDecodeError) else None
+            if bad := [k for k, given in values.items() if given == text]:  # say which argument
+                message = f"参数 {'、'.join(bad)} 要写成 JSON。{message}"
+            result = Result(False, message)
             record["trace"] = traceback.format_exc(limit=3)
         if op is not None:
             self._notify(op, actor, values, result, record)
