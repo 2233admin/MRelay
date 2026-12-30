@@ -11,6 +11,8 @@
 [![Tests](https://github.com/2233admin/MRelay/actions/workflows/unit.yml/badge.svg)](https://github.com/2233admin/MRelay/actions/workflows/unit.yml)
 [![Stars](https://img.shields.io/github/stars/2233admin/MRelay?style=social)](https://github.com/2233admin/MRelay/stargazers)
 
+**中文** · [English](README.en.md)
+
 [安装](#安装) · [看图做衣服](#看图做衣服) · [泡泡和酸奶](#泡泡酸奶和丝袜) · [全部能力](#全部能力) · [手册](docs/手册.md)
 
 ![泡泡互相挤、共用一片膜，酸奶落下来把它们推开](docs/media/bubbles.webp)
