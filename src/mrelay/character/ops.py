@@ -215,6 +215,29 @@ def _new_head(ctx, name, pair, rest, start):
     return name
 
 
+def _as_shipped(parts):
+    """Put every point of the base figure back where doll.blend has it, shape keys included."""
+    with bpy.data.libraries.load(str(ASSETS / "doll.blend")) as (source, target):
+        names = [n for n in source.objects if n in parts]
+        target.objects = list(names)
+    done = set()
+    for name, shipped in zip(names, target.objects, strict=True):
+        mine, theirs = parts[name].data, shipped.data
+        if mine not in done:  # left and right share meshes
+            done.add(mine)
+            if mine.shape_keys:
+                for block in mine.shape_keys.key_blocks:
+                    if original := theirs.shape_keys.key_blocks.get(block.name):
+                        block.data.foreach_set("co", _coords(original.data).ravel())
+            mine.vertices.foreach_set("co", _coords(theirs.vertices).ravel())
+            mine.update()
+    for shipped in target.objects:
+        mesh = shipped.data
+        bpy.data.objects.remove(shipped)
+        if not mesh.users:
+            bpy.data.meshes.remove(mesh)
+
+
 def _proportion(ctx, v):
     parts, pair, rest = _figure(ctx, v["label"])
     start = _parts(ctx, v["label"])[1]
@@ -225,15 +248,11 @@ def _proportion(ctx, v):
     want = _targets(v)
     if not want:
         raise ValueError("给 preset 或 ratios")
-    form = _form(
-        v["form"]
-        or (
-            json.loads(_bodies()[v["preset"]].read_text(encoding="utf-8")).get("form", "")
-            if v["preset"]
-            else ""
-        )
-    )
     body, skull = pair
+    worn = body.get("mrelay_form", "")  # the sections this body already has
+    preset = json.loads(_bodies()[v["preset"]].read_text(encoding="utf-8")) if v["preset"] else {}
+    kind = v["form"] or (preset.get("form", "") if v["preset"] else worn)
+    form = _form(kind)
     face = [o for n, o in parts.items() if n.startswith("Doll.") and n != "Doll.Body"]
     meshes = {o.data for o in face}
 
@@ -252,6 +271,9 @@ def _proportion(ctx, v):
 
     size = v["height"] or tall()
     first = _ratios(pair, rest)
+    if worn and (v["preset"] or v["form"]):  # another kind of figure starts from the shipped one
+        _as_shipped(parts)
+        worn = ""
     unit = tall() / DOLL_HEIGHT
     for mesh in meshes | {body.data}:
         mesh.transform(Matrix.Scale(1 / unit, 4), shape_keys=True)
@@ -274,7 +296,7 @@ def _proportion(ctx, v):
             f |= {k: want[k] / have[k] for k in want if k not in ("heads", "head_height", "head_depth")}
             p = _coords(body.data.vertices)
         p = shape.move_body(p, rest[0], f)
-        if form and turn == 1:
+        if form and not worn and turn == 1:
             faces = np.array([tuple(g.vertices) for g in body.data.polygons])
             wide = 2 * float(_coords(skull.data.vertices)[np.abs(rest[1][:, 2] - 5.7) < 0.35, 0].max())
             low = float(_coords(skull.data.vertices)[rest[1][:, 2] < 4.6, 2].min())
@@ -287,10 +309,13 @@ def _proportion(ctx, v):
     rows = _against(_ratios(pair, rest), want)
     worst = max(abs(r["off"]) for r in rows)
     note = ""
+    for obj in face:  # an adult head replaces the chibi one; going back shows it again
+        obj.hide_viewport = obj.hide_render = bool(form)
     if form:
-        for obj in face:
-            obj.hide_viewport = obj.hide_render = True
+        body["mrelay_form"] = kind
         note = f"；头 {_new_head(ctx, form['head'], pair, rest, start)}"
+    else:
+        body.pop("mrelay_form", None)
     return Result(
         True,
         f"比例已调，最大差 {worst:.1%}{note}",
