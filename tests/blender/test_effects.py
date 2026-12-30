@@ -347,6 +347,29 @@ def test_a_stocking_lies_on_the_leg_and_a_hand_pulls_it_off():
     assert not any(stocking.MARK in o for o in bpy.data.objects)
 
 
+def test_what_a_hand_pulls_hangs_like_a_taut_skin():
+    _leg()
+    hand = bpy.data.objects.new("Hand", None)
+    hand.location = (0.5, -0.1, 0.12)
+    bpy.context.scene.collection.objects.link(hand)
+    how = {"objects": "Leg", "hand": "Hand", "top": 200.0, "fine": 4.0, "folds": 0.0, "reach": 70.0}
+    assert _run("lookdev.stocking", **how).ok
+    sock = next(o for o in bpy.data.objects if stocking.MARK in o)
+    points = _shown(sock)
+    side = (points[:, 2] > 0.03) & (points[:, 2] < 0.19)
+    assert np.hypot(points[side][:, 0] - 0.5, points[side][:, 1]).min() > 0.039  # nowhere in the leg
+    # Seen from the side it falls in a hollow curve from the hand, the same way up and down.
+    out = [-points[np.abs(points[:, 2] - z) < 0.003][:, 1].min() - 0.04 for z in (0.12, 0.14, 0.16, 0.185)]
+    assert out[0] == pytest.approx(0.06, abs=0.004)
+    assert out[0] - out[1] > 1.5 * (out[1] - out[2]) > 0 and out[3] < 0.004
+    down = -points[np.abs(points[:, 2] - 0.10) < 0.003][:, 1].min() - 0.04
+    assert down == pytest.approx(out[1], abs=0.005)
+    # The material is told how far each place is lifted, for the lines that run to the hand.
+    ribs = sock.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.attributes[weave.RIBS]
+    lifted = np.array([v.vector[2] for v in ribs.data])
+    assert lifted.max() == pytest.approx(1, abs=0.01) and (lifted < 0.01).any()
+
+
 def _stain():
     layer = bpy.data.objects["Ball"].data.attributes.get(soak.WET)
     return None if layer is None else np.array([v.value for v in layer.data])

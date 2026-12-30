@@ -2,8 +2,9 @@
 """A stocking as a thing of its own, over a leg: it spans the gaps between toes and can be pulled off it.
 
 Its points are tied to the triangles below, so it goes with the leg however that moves. What a hand pulls
-stands up as a tent, steepest at the fingers, as a stretched skin does. Nothing is simulated: the tent
-follows from where the hand is now. How far the cloth is drawn out is measured from its
+stands up as a tent. Its shape is that of a taut skin at rest: from a guess every point is drawn to the middle
+of its neighbours, again and again, and kept out of the leg. That needs no time and no baking: it follows
+from where the hand is now. How far the cloth is drawn out is measured from its
 shape, so there it turns clear.
 """
 
@@ -14,9 +15,37 @@ import numpy as np
 from mathutils import Vector
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, slab, thick, toon_nodes, toon_ops
+from . import real_size, slab, thick, toon_nodes, toon_ops, weave
 
-GROUP, VERSION, MARK = "MRelay 袜子", 2, "mrelay_stocking"
+GROUP, VERSION, MARK = "MRelay 袜子", 3, "mrelay_stocking"
+GRIP = 0.045  # what the fingers hold, as a share of how far the cloth comes along
+
+
+def _taut(tree, t, body, loose, rounds):
+    """Draws the skin tight: the points marked loose settle between their neighbours, but not into the leg."""
+    m, vec = t.math, t.vec
+    first = tree.nodes.new("GeometryNodeRepeatInput")
+    last = tree.nodes.new("GeometryNodeRepeatOutput")
+    first.pair_with_output(last)
+    t.put(first.inputs["Iterations"], rounds)
+    t.put(first.inputs["Geometry"], body)
+
+    def own(name, kind):
+        return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type=kind).outputs[0]
+
+    here = t.node("GeometryNodeInputPosition").outputs[0]
+    mean = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+    t.put(next(k for k in mean.inputs if k.enabled), here)
+    mean.inputs["Iterations"].default_value = 4
+    t.put(mean.inputs["Weight"], own(loose, "FLOAT"))
+    mean = next(k for k in mean.outputs if k.enabled)
+    up = own("up", "FLOAT_VECTOR")
+    sunk = m("MINIMUM", vec("DOT_PRODUCT", vec("SUBTRACT", mean, own("bed", "FLOAT_VECTOR")), up), 0.0)
+    place = vec("SUBTRACT", mean, vec("SCALE", up, sunk))
+    given = {"Geometry": first.outputs["Geometry"], "Position": place}
+    moved = t.node("GeometryNodeSetPosition", given).outputs[0]
+    tree.links.new(moved, last.inputs["Geometry"])
+    return last.outputs["Geometry"]
 
 
 def group():
@@ -34,13 +63,21 @@ def group():
     t = toon_nodes._Tree(tree)
     i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
 
-    def own(name):
-        return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type="FLOAT").outputs[0]
+    def own(name, kind="FLOAT"):
+        return t.node("GeometryNodeInputNamedAttribute", {0: name}, data_type=kind).outputs[0]
 
     where, out = thick.seat(t, i["底下"])
     out = vec("NORMALIZE", out)
     lies = vec("ADD", where, vec("SCALE", out, own("lift")))
     body = t.node("GeometryNodeSetPosition", {"Geometry": i["Geometry"], "Position": lies}).outputs[0]
+
+    def keep(body, name, value, kind="FLOAT_VECTOR"):
+        given = {"Geometry": body, "Name": name}
+        node = t.node("GeometryNodeStoreNamedAttribute", given, data_type=kind, domain="POINT")
+        t.put(next(k for k in node.inputs if k.name == "Value" and k.enabled), value)
+        return node.outputs[0]
+
+    body = keep(keep(body, "bed", lies), "up", out)
     held = t.node("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
     given = {"Geometry": body, "Value": t.node("GeometryNodeInputPosition").outputs[0], "Index": i["捏住"]}
     for key, value in given.items():
@@ -48,25 +85,38 @@ def group():
     held = next(s for s in held.outputs if s.enabled)
     hand = t.node("GeometryNodeObjectInfo", {0: i["手"]}, transform_space="RELATIVE").outputs["Location"]
     way = vec("SCALE", vec("SUBTRACT", hand, held), i["拉起"])
-    # A skin drawn up at one point: high at the fingers, falling fast, flat into the leg.
-    r = m("MAXIMUM", own("tug"), 0.03)
-    rise = m("DIVIDE", m("LOGARITHM", m("MINIMUM", r, 1.0), math.e), math.log(0.03))
-    rise = m("MULTIPLY", rise, m("SUBTRACT", 1.0, m("MULTIPLY", m("POWER", m("MINIMUM", r, 1.0), 2.0), 0.6)))
+    # A guess to start from: high at the fingers, falling fast. What they hold goes with them.
+    r = m("MAXIMUM", own("tug"), GRIP)
+    rise = m("DIVIDE", m("LOGARITHM", m("MINIMUM", r, 1.0), math.e), math.log(GRIP))
     way = vec("SCALE", way, rise)
     normal = t.node("GeometryNodeInputNormal").outputs[0]
     # It never goes into the leg: it slides over it instead.
     sunk = m("MINIMUM", vec("DOT_PRODUCT", way, normal), 0.0)
     way = vec("SUBTRACT", way, vec("SCALE", normal, sunk))
-    # Folds run to the fingers like spokes.
+    body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": way}).outputs[0]
+    # Nothing is loose while the hand has not begun, nor in the fingers, nor out of its reach.
+    free = m("MULTIPLY", m("GREATER_THAN", own("tug"), GRIP), t.step(own("tug"), 1.0, 0.85))
+    body = keep(body, "loose", m("MULTIPLY", free, m("MINIMUM", m("MULTIPLY", i["拉起"], 6.0), 1.0)), "FLOAT")
+    body = _taut(tree, t, body, "loose", m("MULTIPLY", 40.0, m("GREATER_THAN", i["拉起"], 0.0)))
+    # Folds run to the fingers like spokes; close to them there are too few points to carry any.
+    normal = t.node("GeometryNodeInputNormal").outputs[0]
+    gone = vec("SUBTRACT", t.node("GeometryNodeInputPosition").outputs[0], own("bed", "FLOAT_VECTOR"))
     spoke = m(
         "SINE",
-        m("MULTIPLY_ADD", own("turn"), 13.0, m("MULTIPLY", m("SINE", m("MULTIPLY", own("turn"), 5.0)), 1.4)),
+        m("MULTIPLY_ADD", own("turn"), 11.0, m("MULTIPLY", m("SINE", m("MULTIPLY", own("turn"), 5.0)), 1.4)),
     )
-    much = m("MULTIPLY", m("MULTIPLY", rise, m("SUBTRACT", 1.0, rise)), vec("LENGTH", way))
-    much = m("MINIMUM", m("MULTIPLY", much, 0.22), m("MULTIPLY", i["毫米"], 2.5))
+    much = m("MULTIPLY", m("MULTIPLY", rise, m("SUBTRACT", 1.0, rise)), vec("LENGTH", gone))
+    much = m("MINIMUM", m("MULTIPLY", much, 0.12), m("MULTIPLY", i["毫米"], 1.2))
+    much = m("MULTIPLY", much, t.step(own("tug"), 0.12, 0.3))
     fold = m("MULTIPLY", m("MULTIPLY", m("MULTIPLY_ADD", spoke, 0.5, 0.5), much), i["褶"])
-    way = vec("ADD", way, vec("SCALE", normal, fold))
-    body = t.node("GeometryNodeSetPosition", {"Geometry": body, "Offset": way}).outputs[0]
+    body = t.node(
+        "GeometryNodeSetPosition", {"Geometry": body, "Offset": vec("SCALE", normal, fold)}
+    ).outputs[0]
+    # The threads crowd together towards the hand: the material draws them from this.
+    round_ = {0: m("COSINE", own("turn")), 1: m("SINE", own("turn")), 2: m("MULTIPLY", rise, i["拉起"])}
+    body = keep(body, weave.RIBS, t.node("ShaderNodeCombineXYZ", round_).outputs[0])
+    for name in ("bed", "up", "loose"):
+        body = t.node("GeometryNodeRemoveAttribute", {"Geometry": body, "Name": name}).outputs[0]
     body = t.node("GeometryNodeSetShadeSmooth", {0: body}).outputs[0]
     # Tight cloth bridges the flats of a coarse leg: it takes the light as one round thing.
     soft = t.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")

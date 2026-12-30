@@ -16,8 +16,9 @@ import numpy as np
 
 from . import toon_nodes
 
-RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 3
+RELIEF, GROUP, KNIT, VERSION = "MRelay 线高", "MRelay 织法", "MRelay 针织", 4
 PULL, WORN, PULLED = "MRelay 布拉多开", "MRelay 穿旧", "mrelay_wide"
+RIBS = "mrelay_ribs"  # round the hand that pulls (cosine, sine), and how far the cloth is lifted there
 BULGE, TOE, FIT = (
     "mrelay_bulge",
     "mrelay_toe",
@@ -473,6 +474,13 @@ def worn_group():
     # The thread stays as thick as it is while its loops grow. Drawn out hard it gets thinner as well.
     thick = m("DIVIDE", i["线粗"], m("POWER", wide, m("MULTIPLY", i["松紧"], 1.35)))
     thick = m("MULTIPLY", thick, m("MULTIPLY_ADD", toe, 0.75, 1.0))
+    # Where a hand pulls, threads bunch in fine lines that run to it, with clear cloth between.
+    ribs = t.node("ShaderNodeAttribute", attribute_name=RIBS).outputs["Vector"]
+    lifted = t.node("ShaderNodeSeparateXYZ", {0: ribs}).outputs[2]
+    spokes = {"Vector": vec("MULTIPLY", ribs, (1.0, 1.0, 0.0)), "Scale": 16.0, "Detail": 3.0}
+    spokes = m("SUBTRACT", t.node("ShaderNodeTexNoise", spokes).outputs["Factor"], 0.5)
+    spokes = m("MULTIPLY", m("MULTIPLY", spokes, 3.2), t.step(lifted, 0.02, 0.3))
+    thick = m("MULTIPLY", thick, m("MAXIMUM", m("ADD", 1.0, spokes), 0.25))
     at = t.node("ShaderNodeTexCoord").outputs["UV"]
     at = vec("SCALE", at, m("DIVIDE", 1.0, m("MAXIMUM", i["毫米"], 1e-9)))
     tight = t.step(wide, 0.92, 0.6)
