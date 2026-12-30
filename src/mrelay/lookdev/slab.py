@@ -18,7 +18,7 @@ import bpy
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import behind, eye_tears, real_size, tear, toon_nodes, toon_ops, weave, wet
 
-SLAB, VERSION = "MRelay 板", 2
+SLAB, VERSION = "MRelay 板", 3
 MARK, OLD = "mrelay_layers", "mrelay_layers_old"
 SOCKETS = (  # name, kind, value, highest
     ("上面透过", "Color", (1, 1, 1, 1), None),
@@ -37,6 +37,7 @@ SOCKETS = (  # name, kind, value, highest
     ("散射", "Float", 0.0, 1.0),
     ("散射深", "Float", 0.004, 1000.0),
     ("横着线", "Vector", (0, 0, 0), None),
+    ("散射比", "Vector", (1.0, 0.37, 0.19), None),  # skin: red goes farthest
 )
 
 
@@ -54,6 +55,15 @@ SLABS = {
     "麻线": {"Base Color": (0.5, 0.41, 0.28, 1), "粗糙": 0.7, "拉长": 0.4, "绒毛": 0.2},
     "毛线": {"Base Color": (0.02, 0.023, 0.036, 1), "反光": _grey(0.02), "粗糙": 0.9, "绒毛": 0.45}
     | {"绒毛色": (0.4, 0.43, 0.52, 1), "绒毛粗糙": 0.45},
+    "泡沫": {"Base Color": (0.95, 0.955, 0.96, 1), "反光": _grey(0.03), "粗糙": 0.25, "散射": 0.8}
+    | {"散射比": (1.0, 1.0, 1.0)},
+    "酸奶": {"Base Color": (0.93, 0.9, 0.84, 1), "反光": _grey(0.03), "粗糙": 0.2, "散射": 0.9}
+    | {"散射比": (1.0, 0.9, 0.75)},
+    "巧克力酱": {"Base Color": (0.07, 0.022, 0.009, 1), "反光": _grey(0.045), "粗糙": 0.13},
+    "蜂蜜": {"Base Color": (0.62, 0.2, 0.008, 1), "反光": _grey(0.04), "粗糙": 0.05, "散射": 0.5}
+    | {"厚": 2.0, "透过色": (0.97, 0.78, 0.26, 1)},
+    "粘液": {"Base Color": (0.16, 0.5, 0.05, 1), "反光": _grey(0.03), "粗糙": 0.05, "散射": 0.5}
+    | {"厚": 2.0, "透过色": (0.8, 0.96, 0.55, 1), "散射比": (0.5, 1.0, 0.4)},
     "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
     | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
     "尼龙纱": {"Base Color": (0.014, 0.012, 0.016, 1), "反光": _grey(0.05), "粗糙": 0.32, "拉长": 0.6}
@@ -145,7 +155,7 @@ def slab_group():
     plain = t.node("ShaderNodeTangent").outputs[0]
     threads = m("GREATER_THAN", vec("LENGTH", i["横着线"]), 0.0)
     shine["Tangent"] = t.either(threads, plain, i["横着线"])
-    inside = {"Color": deep, "Scale": i["散射深"], "Radius": (1.0, 0.37, 0.19)}
+    inside = {"Color": deep, "Scale": i["散射深"], "Radius": i["散射比"]}
     parts = (
         t.node("ShaderNodeBsdfDiffuse", {"Color": flat} | given),
         t.node("ShaderNodeSubsurfaceScattering", inside | given),
