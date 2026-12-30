@@ -15,7 +15,7 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from . import cut as cutting
-from . import lay, rest, tape
+from . import lay, rest, smooth, tape
 from .pattern import share
 
 FIGURE = "Figure"
@@ -160,9 +160,9 @@ def crossings(tree, faces, other=None):
 
 
 class Piece:
-    def __init__(self, name, edges, lines, h):
-        self.name, self.obj = name, None
-        self.uv, self.tri, self.runs = cutting.mesh(edges, lines, h)
+    def __init__(self, name, edges, lines, h, at=None):
+        self.name, self.obj, self.at = name, None, at or {}
+        self.uv, self.tri, self.runs = cutting.mesh(edges, lines, h, at)
 
     def make(self, ctx, points, table, flip):
         """The object where it starts; its UV map "Pattern" is the flat piece in metres, moved by `table`."""
@@ -174,6 +174,7 @@ class Piece:
         ctx.scene.collection.objects.link(self.obj)
         self.obj["mrelay_table"] = float(table)
         self.obj["mrelay_runs"] = json.dumps({k: [int(v) for v in run] for k, run in self.runs.items()})
+        self.obj["mrelay_at"] = json.dumps(self.at)
         layer = mesh.uv_layers.new(name="Pattern")
         layer.uv.foreach_set("vector", np.add(self.uv, (table, 0))[tri.ravel()].astype("f4").ravel())
 
@@ -181,7 +182,8 @@ class Piece:
 def edge_run(name, edge, a=0.0, b=1.0):
     """The vertices along an edge of a piece that is in the scene."""
     obj = bpy.data.objects[name]
-    return share(json.loads(obj["mrelay_runs"])[edge], a, b, bool(obj.get("mrelay_mirrored")))
+    at = json.loads(obj.get("mrelay_at", "{}")).get(edge)
+    return share(json.loads(obj["mrelay_runs"])[edge], a, b, bool(obj.get("mrelay_mirrored")), at)
 
 
 def _eased(points, tri, faces, wide=1):
@@ -284,11 +286,55 @@ class Drape:
         return out, turned
 
 
+class Welds:
+    """Which points become one when the seams weld. A stitch between two points that are one has no length,
+    and the solver stops there: a cup gathered onto a band, both welded to one strap, has one at each end."""
+
+    def __init__(self):
+        self.to, self.ends = {}, []
+
+    def _root(self, point):
+        while point in self.to:
+            point = self.to[point]
+        return point
+
+    def one(self, p, q):
+        return self._root(p) == self._root(q)
+
+    def join(self, a, ra, b, rb):
+        """The runs to weld, or None where that would leave a stitch sewn earlier without length. Where three
+        seams meet, the third finds its ends welded already."""
+        ra, rb = self._apart(a, ra, b, rb)
+        kept = dict(self.to)
+        for p, q in zip(ra, rb, strict=True):
+            p, q = self._root((a, p)), self._root((b, q))
+            if p != q:
+                self.to[p] = q
+        if any(self.one(p, q) for p, q in self.ends):
+            self.to = kept
+            return None
+        return ra, rb
+
+    def stitch(self, a, ra, b, rb):
+        """The runs of a seam that stays stitched, without the ends that are already one."""
+        ra, rb = self._apart(a, ra, b, rb)
+        self.ends += [((a, ra[k]), (b, rb[k])) for k in (0, -1)]
+        return ra, rb
+
+    def _apart(self, a, ra, b, rb):
+        for _ in range(2):
+            while min(len(ra), len(rb)) > 2 and self.one((a, ra[0]), (b, rb[0])):
+                ra, rb = ra[1:], rb[1:]
+            ra, rb = ra[::-1], rb[::-1]
+        return ra, rb
+
+
 class Dressing:
     def __init__(self, pattern, figure, axes, solver, detail=1.0, drape=None):
         self.detail, self.trees, self.drape, self.rooms = detail, {}, drape, {}
         self.pattern, self.figure, self.axes, self.api = pattern, figure, axes, solver
         self.pieces, self.sewn, self.table, self.notes, self.joined = {}, set(), 0.0, [], []
+        self.welds, self.places = Welds(), pattern.places(detail)
         self.materials, self.groups, self.made = {}, {}, []
 
     def _group(self, name, kind):
@@ -312,7 +358,8 @@ class Dressing:
         return group
 
     def run(self, piece, edge, a=0.0, b=1.0):
-        return share(self.pieces[piece].runs[edge], a, b, piece in self.pattern.flipped)
+        cut = self.pieces[piece]
+        return share(cut.runs[edge], a, b, piece in self.pattern.flipped, cut.at.get(edge))
 
     def _path(self, refs):
         """The laid edges end to end, and at each point the way out of the cloth there."""
@@ -375,7 +422,9 @@ class Dressing:
             for mine, other in ((a, b), (b, a)):
                 if mine[0] == name and other[0] in self.pieces:
                     line = _along(world(self.pieces[other[0]].obj)[self.run(*other)])
-                    run = share(piece.runs[mine[1]], *mine[2:], name in self.pattern.flipped)
+                    run = share(
+                        piece.runs[mine[1]], *mine[2:], name in self.pattern.flipped, piece.at.get(mine[1])
+                    )
                     joins.append((run, line))
         if not joins:
             return place
@@ -396,7 +445,7 @@ class Dressing:
         p, info = self.pattern, self.pattern.info[name]
         h = float(info.get("mesh", p.mesh)) * self.detail
         edges = p.outline[name]
-        piece = Piece(name, edges, p.lines[name], h)
+        piece = Piece(name, edges, p.lines[name], h, self.places.get(name))
         if self.drape:
             # beside a stitch the solver lets two sheets stand in each other; on finer cells that is a real
             # crossing, so every seam starts a little open and is sewn shut again
@@ -449,6 +498,12 @@ class Dressing:
         p, place = self.pattern, self.pattern.info[name].get("place", {})
         ring = np.vstack([e[:-1] for _, e in edges])
         more = self._path(place["edges"]) if place.get("kind") == "follow" else {}
+        line = None
+        if "above" in place:  # a collar is hung so much above the neckline, wherever that lies
+            ends = [end for ref in place["above"] for end in p.ends(ref, "")]
+            line = np.vstack([world(self.pieces[e[0]].obj)[self.run(*e)] for e in ends])
+            high = float(line[:, 2].mean()) + place.get("by", 0.0)
+            place = {k: v for k, v in place.items() if k not in ("above", "by", "over")} | {"at": high}
         if name in p.flipped:  # its outline runs the other way along the same edge
             more = {k: v[::-1] for k, v in more.items()}
         if loose and place.get("kind") == "tube" and place.get("wrap", 350) > 300:
@@ -456,6 +511,8 @@ class Dressing:
                 place = {**place, "room": self._room(place["axis"])}
             place = self._turned(name, piece, place, ring)
         points, out = lay.lay(place, piece.uv, ring, self.axes, **more)
+        if line is not None:
+            points, out = lay.leaned(points, out, line)
         if loose:
             points = self._clear(name, points, piece.tri, out)
             points = _stretched_back(points, piece.uv, piece.tri, low=0.0)  # beyond 1.5 it is refused
@@ -465,6 +522,7 @@ class Dressing:
         return points, (normal * out[piece.tri].mean(1)).sum() < 0
 
     def sew(self):
+        due = []
         for k, (a, b) in enumerate(self.pattern.seams):
             if k in self.sewn or a[0] not in self.pieces or b[0] not in self.pieces:
                 continue
@@ -477,17 +535,24 @@ class Dressing:
                 off = [np.linalg.norm(line - o, axis=1).sum() for o in (other, other[::-1])]
                 back = off[0] > off[1]
             rb = rb[::-1] if back else rb
-            # a stitch alone gives way under a heavy skirt; edges that are not gathered become one cloth
-            self.api.sew_seam(
-                one.obj.name,
-                ra,
-                two.obj.name,
-                rb,
-                name=f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60],
-                weld_when_closed=alike(one.uv[ra], two.uv[rb]),
-            )
+            # a leaf turned over its stand faces the other way, and the solver joins only what faces alike
+            loose = k in self.pattern.folds or not alike(one.uv[ra], two.uv[rb])
+            due.append((loose, k, a, b, ra, rb))
+        # a stitch alone gives way under a heavy skirt; edges that are not gathered become one cloth
+        for gathered, k, a, b, ra, rb in sorted(due, key=lambda d: d[:2]):
+            runs = None if gathered else self.welds.join(a[0], ra, b[0], rb)
+            joined = runs is not None
+            ra, rb = runs or self.welds.stitch(a[0], ra, b[0], rb)
+            one, two = self.pieces[a[0]].obj.name, self.pieces[b[0]].obj.name
+            called = f"{k} {a[0]}.{a[1]} - {b[0]}.{b[1]}"[:60]
+            how = {"weld_when_closed": joined, "weld": True}
+            if k in self.pattern.folds:
+                how |= {"fold_angle": self.pattern.folds[k], "fold_side": two}
+            elif joined:  # pressed open: the strip along a seam is stiffer than the cloth, and lies flat
+                how |= {"allowance": "open", "allowance_width": 0.01}
+            self.api.sew_seam(one, ra, two, rb, name=called, **how)
             self.sewn.add(k)
-            self.joined.append([one.obj.name, ra, two.obj.name, rb, f"{_said(a)} - {_said(b)}"])
+            self.joined.append([one, ra, two, rb, f"{_said(a)} - {_said(b)}"])
 
     def hold(self, names):
         for name in names:
@@ -700,7 +765,33 @@ def check(objects, near=0.013):
                     n in sewn and np.linalg.norm(sewn[n] - at, axis=1).min() <= near for n in {a, b}
                 )
     return {"pairs": pairs, "total": sum(pairs.values()), "away_from_seams": int(away), "open_seams_mm": gaps,
-            "speed_mm_s": speed(objects)}  # fmt: skip
+            "speed_mm_s": speed(objects), "rough": rough(objects, {n: v[2] for n, v in seen.items()}),
+            }  # fmt: skip
+
+
+def rough(objects, points):
+    """Pieces that do not lie as a pressed garment does, with the reason. See smooth.py."""
+    flat, gathered = {}, set()
+    for obj in objects:
+        if "mrelay_runs" in obj and len(points[obj.name]) == len(obj.data.vertices):
+            layer, uv = obj.data.uv_layers["Pattern"].data, np.zeros((len(obj.data.vertices), 2))
+            for loop in obj.data.loops:
+                uv[loop.vertex_index] = layer[loop.index].uv
+            flat[obj.name] = uv
+    for a, ra, b, rb, _ in json.loads(bpy.context.scene.get(SEAMS, "[]")):
+        if a in flat and b in flat:
+            x, y = (
+                float(np.linalg.norm(np.diff(flat[n][r], axis=0), axis=1).sum())
+                for n, r in ((a, ra), (b, rb))
+            )
+            gathered |= {a} if x > 1.12 * y else {b} if y > 1.12 * x else set()
+    found = {}
+    for name, uv in flat.items():
+        got = smooth.measure(points[name], uv, triangles(bpy.data.objects[name].data))
+        why = smooth.verdict(got, name in gathered, float(np.ptp(uv, axis=0).min()))
+        if why:
+            found[name] = {**got, "why": why}
+    return dict(sorted(found.items(), key=lambda kv: -kv[1]["creased"]))
 
 
 def speed(objects):

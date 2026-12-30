@@ -296,3 +296,19 @@ def test_cloth_that_dips_into_the_body_comes_out_and_the_rest_stays():
     assert np.linalg.norm(out, axis=1).min() > 0.2
     far = np.linalg.norm(cloth[:, :2], axis=1) > 0.15
     np.testing.assert_array_equal(out[far], cloth[far])
+
+
+def test_no_stitch_is_left_between_points_that_become_one():
+    from mrelay.tailor.dress import Welds
+
+    w = Welds()  # a cup and a band, both welded to one strap, and gathered onto each other
+    assert w.join("Cup", [0, 1, 2], "Strap", [5, 6, 7])
+    assert w.join("Band", [9, 8], "Strap", [7, 8])
+    assert w.stitch("Cup", [2, 3, 4, 5], "Band", [9, 10, 11]) == ([3, 4, 5], [10, 11])
+    assert w.stitch("Sleeve", [0, 1, 2], "Cuff", [0, 1, 2]) == ([0, 1, 2], [0, 1, 2])
+    assert w.join("Sleeve", [0, 9], "Cuff", [0, 9]) is None  # it would shut the stitch before it
+    assert not w.one(("Sleeve", 9), ("Cuff", 9))
+    w = Welds()  # shoulder, front and back neckline meet on a collar stand
+    w.join("Front", [0, 1, 2], "Back", [0, 1, 2])
+    w.join("Front", [2, 3, 4], "Stand", [6, 7, 8])
+    assert w.join("Back", [2, 3, 4], "Stand", [6, 5, 4]) == ([3, 4], [5, 4])

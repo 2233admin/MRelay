@@ -21,6 +21,10 @@ sleeve   "name": "Sleeve *", "front": ["Front *.armhole"], "back": ["Back *.armh
          front.
 band     "name", "on": [edges it is sewn to, in order], "high": 0.04, "rise": 0 (0.01 to 0.015 for a
          collar stand), "extra": 0 (to overlap). Edges: bottom, end 1, top, end 2.
+collar   "name": "Collar", "stand": 0.03 (high), "fall": 0.045 (how deep the leaf is at the back; 0 for
+         a stand alone), "point": 0.03 (how far its tips reach past the leaf), "on": the necklines from the
+         wearer's right front to the left. Drafted from the length of the neckline. Pieces "Collar stand"
+         (bottom, end 1, top, end 2) and "Collar" (outer, end 1, inner, end 2). Give it a firm cloth.
 turn     "piece", "dart", "to": edge, "at": 0.5: the dart is shut and opens there instead. "part": 0.5
          with "name" leaves half of it; "fill": true gives cloth instead of a dart: a skirt dart turned
          into the hem.
@@ -85,6 +89,7 @@ class Draft:
         self.size, self.pieces, self.info, self.seams, self.marks = size, {}, {}, [], {}
         self.kept = {}  # by first edge: which stretch of it is left, where a part was thrown away
         self.cut_away = set()  # first edges of which nothing is left
+        self.pressed = []  # seams with a fold
         self.facing = set()  # seams whose two edges run towards each other; those of two blocks run alike
 
     # ---- pieces
@@ -182,6 +187,25 @@ class Draft:
             end = at + self.long(ref)
             self.seams.append([f"{s['name']}.bottom[{at / whole:.6f}:{min(end / whole, 1):.6f}]", ref])
             at = end
+
+    def collar(self, s):
+        """A stand round the neck and, unless "fall" is 0, the leaf that is turned down over it."""
+        name, on = s.get("name", "Collar"), s.get("on", NECK)
+        long = self.long(on)
+        stand, leaf = blocks.collar(long, s.get("stand", 0.03), s.get("fall", 0.045), s.get("point", 0.03))
+        foot = name + " stand"
+        # hung open in front, as it is put on: so it is wide enough for neck and shoulders without a stretch
+        ring = {"kind": "cone", "axis": "neck", "side": "back", "wrap": 300, "above": list(on)}
+        ring["by"] = s.get("stand", 0.03) + 0.015
+        self.put(foot, stand, s, ring)
+        at = 0.0
+        for ref in on:
+            end = at + self.long(ref) / long
+            self.seams.append([f"{foot}.bottom[{at:.6f}:{min(end, 1):.6f}]", ref])
+            at = end
+        if leaf:
+            self.put(name, leaf, s, {**ring, "wrap": 262, "over": foot})
+            self.pressed.append([f"{name}.inner", f"{foot}.top", {"fold": 170}])
 
     def turn(self, s):
         """The outline between the dart and the new place turns about the tip until the dart is shut. With
@@ -403,13 +427,19 @@ class Draft:
         data["seams"] = (
             [seam for seam in map(self._fitted, filter(self._left, self.seams)) if seam]
             + seams
+            + self.pressed
             + list(data.get("seams", []))
         )
         stages = [list(s) for s in data.get("stages", [])] or [[n for n in written if n not in self.pieces]]
         listed = {n for stage in stages for n in stage}
-        stages[0] += [n for n in self.pieces if n not in listed and not self._set_in(n)]
+        rest = [n for n in self.pieces if n not in listed]
+        hung = {n: self.info[n]["place"] for n in rest if "above" in self.info[n]["place"]}
+        hung = sorted(hung, key=lambda n: "over" in hung[n])  # the stand on the neckline, then its leaf
+        stages[0] += [n for n in rest if n not in hung and not self._set_in(n)]
         sleeves = [n for n in self.pieces if n not in listed and self._set_in(n)]
-        data["stages"] = [s for s in (stages[0], sleeves, *stages[1:]) if s]  # a sleeve is set into the body
+        data["stages"] = [
+            s for s in (stages[0], sleeves, *([n] for n in hung), *stages[1:]) if s
+        ]  # a sleeve is set into the body
         return data, chains
 
     def _set_in(self, name):
@@ -425,7 +455,8 @@ class Draft:
             raise ValueError(f"缝线 {' - '.join(seam)} 的一边不见了，这是 draft 的错") from None
 
 
-STEPS = ("bodice", "skirt", "sleeve", "band", "turn", "cut", "spread", "pleats", "unfold")
+NECK = ("Front R.neck", "Back R.neck", "Back L.neck", "Front L.neck")
+STEPS = ("bodice", "skirt", "sleeve", "band", "collar", "turn", "cut", "spread", "pleats", "unfold")
 
 
 def resolve(data):

@@ -136,9 +136,13 @@ class Pattern:
                     self.flipped.add(one)
         self.seams = []
         self.against = {}  # by seam: whether its two edges run towards each other, where that is known
-        for pair in data.get("seams", []):
-            for side in "LR" if "*" in "".join(pair) else " ":
-                self.seams += self._sewn(*(self.ends(end, side) for end in pair))
+        self.folds = {}  # by seam: the angle in degrees it is pressed to, a collar over its stand
+        for one, two, *how in data.get("seams", []):
+            angle = float((how[0] if how else {}).get("fold", 0))
+            for side in "LR" if "*" in one + two else " ":
+                first = len(self.seams)
+                self.seams += self._sewn(self.ends(one, side), self.ends(two, side))
+                self.folds |= {k: angle for k in range(first, len(self.seams)) if angle}
         self.tacks = []
         for upper, at, under in data.get("tacks", []):
             for one, side in self._sides(upper):
@@ -236,6 +240,39 @@ class Pattern:
         first = len(self.seams)
         self.against |= {first + k: back for k in range(len(pairs))}
         return pairs
+
+    def places(self, detail=1.0):
+        """Where the points lie on every sewn edge: {piece: {edge: shares}}. Edges of one length are cut into
+        the same cells, and seams begin and end on points, so the solver can make one cloth of the two."""
+        h = {n: float(i.get("mesh", self.mesh)) * detail for n, i in self.info.items()}
+        inside = {(n, e) for n, lines in self.lines.items() for e, _ in lines}
+        taken = {}
+        for ends, sizes in zip(self.seams, self.seam_lengths(), strict=True):
+            if any(end[:2] in inside for end in ends):
+                continue
+            low = [2 if b - a > 0.99 else 1 for *_, a, b in ends]
+            cells = [max(k, round(size / h[end[0]])) for k, size, end in zip(low, sizes, ends, strict=True)]
+            if abs(sizes[0] - sizes[1]) <= 0.09 * max(sizes):
+                cells = [max(cells)] * 2
+                for *edge, a, b in ends:  # an edge sewn twice in one place keeps the first count
+                    same = [n for x, y, n in taken.get(tuple(edge), []) if abs(x - a) + abs(y - b) < 1e-3]
+                    cells = [same[0]] * 2 if same else cells
+            for (*edge, a, b), n in zip(ends, cells, strict=True):
+                held = taken.setdefault(tuple(edge), [])
+                if all(b <= x + 1e-3 or a >= y - 1e-3 for x, y, _ in held):
+                    held.append((a, b, n))
+        out = {}
+        for (piece, edge), held in taken.items():
+            at, size = [0.0], length(self.edge(piece, edge))
+            for a, b, n in [*sorted(held), (1.0, 1.0, 0)]:
+                if a - at[-1] > 1e-3:
+                    free = max(1, round((a - at[-1]) * size / h[piece]))
+                    at += np.linspace(at[-1], a, free + 1)[1:].tolist()
+                at += np.linspace(at[-1], b, n + 1)[1:].tolist()
+            at[-1] = 1.0
+            if len(at) > 2:
+                out.setdefault(piece, {})[edge] = at
+        return out
 
     def edge(self, piece, edge):
         return self._all(piece)[edge]
@@ -368,9 +405,13 @@ def _swap(value, side):
     return value.replace("*", side) if isinstance(value, str) and side else value
 
 
-def share(run, a, b, mirrored=False):
+def share(run, a, b, mirrored=False, at=None):
     """The part of a run of vertices from a to b, 0 to 1 along it; at least one edge. A right piece is counted
-    from the other end, like its left one, so that both get the same number of cells."""
+    from the other end, like its left one, so that both get the same number of cells. "at": see places."""
+    if at:
+        first, last = (int(np.abs(np.array(at) - v).argmin()) for v in (a, b))
+        first = min(first, len(run) - 2)
+        return [int(k) for k in run][first : max(last, first + 1) + 1]
     if mirrored:
         return share(list(run)[::-1], 1 - b, 1 - a)[::-1]
     r = [int(k) for k in run]

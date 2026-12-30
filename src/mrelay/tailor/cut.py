@@ -11,8 +11,9 @@ from mathutils.geometry import delaunay_2d_cdt
 
 
 def spaced(curve, cells):
+    """Points along a curve: so many cells alike, or at the given shares of its length."""
     d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(curve, axis=0), axis=1))]
-    at = np.linspace(0, d[-1], cells + 1)
+    at = d[-1] * (np.linspace(0, 1, cells + 1) if np.isscalar(cells) else np.asarray(cells))
     return np.c_[np.interp(at, d, curve[:, 0]), np.interp(at, d, curve[:, 1])]
 
 
@@ -86,13 +87,14 @@ def _no_slivers(uv, tri, h):
     return tri[~gone]
 
 
-def mesh(edges, lines, h):
-    """Points (n, 2), triangles counter-clockwise, and for every edge and line its vertices in order."""
+def mesh(edges, lines, h, at=None):
+    """Points (n, 2), triangles counter-clockwise, for every edge and line its vertices in order. "at" gives
+    the places of the points on an edge, from Pattern.places, where they are not simply `h` apart."""
     runs, ring = {}, []
     for name, curve in edges:
-        cells, start = _cells(curve, h), len(ring)
-        ring += list(spaced(curve, cells)[:-1])
-        runs[name] = list(range(start, start + cells + 1))
+        start = len(ring)
+        ring += list(spaced(curve, (at or {}).get(name, _cells(curve, h)))[:-1])
+        runs[name] = list(range(start, len(ring) + 1))
     n = len(ring)
     for run in runs.values():
         run[-1] %= n

@@ -350,3 +350,41 @@ def band(long, high, rise=0.0):
         ("top", top),
         ("end 2", bezier([top[-1], low[0]], 12)),
     ]
+
+
+def collar(long, stand=0.03, fall=0.045, point=0.03):
+    """(stand, leaf) of a shirt collar for a neckline `long`. The stand rises to the front by 12 mm and so
+    leans to the neck; the leaf bends more, which makes its outer edge long enough to lie over the stand."""
+    if not 0.01 <= stand <= 0.07:
+        raise ValueError("stand 要在 0.01 到 0.07 米")
+    if fall and not stand + 0.005 <= fall <= 0.12:
+        raise ValueError("fall 至少比 stand 大 0.005 米，才盖得住领座；只要立领就写 0")
+    if not 0 <= point <= 0.08:
+        raise ValueError("point 要在 0 到 0.08 米")
+
+    def ring(inner, deep, rise):
+        turn = 4 * rise / inner  # half the angle: the middle of the arc stands `rise` off its ends
+        r, t = inner / (2 * turn), np.linspace(-turn, turn, 60)
+        way = np.c_[np.sin(t), -np.cos(t)]
+        return (r + deep) * way, r * way[::-1]
+
+    low, top = ring(long, stand, 0.012)
+    size = long / length(low)
+    low, top = low * size, top * size  # the lower edge is the one that has to fit
+    foot = [("bottom", low), ("end 1", bezier([low[-1], top[0]], 12)), ("top", top)]
+    foot.append(("end 2", bezier([top[-1], low[0]], 12)))
+    if not fall:
+        return foot, None
+    low, top = ring(length(top), fall, 0.022)
+    if point:  # from the shoulder on the outer edge draws out into the tip
+        k = 45
+        on = low[k] - low[k - 1]
+        on /= np.linalg.norm(on)
+        past = low[-1] - low[-2]
+        past /= np.linalg.norm(past)
+        tip = low[-1] + point * (past * 0.75 + (past[1], -past[0]) * np.array(0.65))
+        far = np.linalg.norm(tip - low[k]) / 3
+        side = bezier([low[k], low[k] + on * far, tip - past * far, tip], 30)
+        low = np.vstack([side[::-1] * (-1, 1), low[len(low) - k : k], side])
+    leaf = [("outer", low), ("end 1", bezier([low[-1], top[0]], 16)), ("inner", top)]
+    return foot, [*leaf, ("end 2", bezier([top[-1], low[0]], 16))]

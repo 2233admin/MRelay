@@ -144,6 +144,14 @@ def cone(uv, ring, guides, axis="body", side="front", at=1.0, wrap=180.0, shift=
     ] * out + shift * o, fall * out - down * lean * along
 
 
+def leaned(points, out, line):
+    """A level ring turned to lie as `line` does: a neckline is lower in front."""
+    lean = math.atan(np.polyfit(line[:, 1], line[:, 2], 1)[0])
+    turn = np.array(((1, 0, 0), (0, math.cos(lean), -math.sin(lean)), (0, math.sin(lean), math.cos(lean))))
+    about = np.array((0.0, (line[:, 1].min() + line[:, 1].max()) / 2, line[:, 2].mean()))
+    return (points - about) @ turn.T + about, out @ turn.T
+
+
 def follow(uv, ring, guides, path=None, away=None, right=None, waves=10, gap=0.006, flare=0.0):
     """The strip's edge nearest v = 0 lies on `path`; it goes on `away` and waves to use up its length."""
     path, away = np.asarray(path, float), np.asarray(away, float)

@@ -249,7 +249,9 @@ def _check(ctx, v):
     said = f"{len(objects)} 件，相交 {found['total']} 对，其中 {off} 对不在缝边，{loose} 条缝没合拢"
     if moving:
         said += f"，布还没停（每秒 {found['speed_mm_s']:.0f} 毫米）"
-    return Result(not off and not loose and not moving, said, found)
+    if found["rough"]:
+        said += f"，{len(found['rough'])} 块不平整：{'、'.join(list(found['rough'])[:6])}"
+    return Result(not off and not loose and not moving and not found["rough"], said, found)
 
 
 def _bake(ctx, v):
@@ -426,7 +428,7 @@ REGISTRY.add(
     Operation(
         id="tailor.check",
         label="查衣服穿插",
-        description="数当前帧布和身体、布和布相交的面，指出有多少不在缝边，并列出没合拢的缝（毫米）",
+        description="数当前帧布和身体、布和布相交的面，指出有多少不在缝边，列出没合拢的缝（毫米）和不平整的板片，并说明原因",
         params=(Param("objects", "str", "物体名，逗号分隔；留空查人台和全部板片", default=""),),
         run=_check,
         undo=False,
