@@ -208,7 +208,7 @@ def paint_group():
     return group
 
 
-def settle(ctx, obj, on):
+def settle(ctx, obj, on, sky=True):
     """Keeps where every point is at rest and how open the sky is over it; or forgets both."""
     mesh = obj.data
     for name in (PLACE, OPEN):
@@ -221,7 +221,8 @@ def settle(ctx, obj, on):
     for k, point in enumerate(basis):
         flat[3 * k : 3 * k + 3] = world @ point.co
     mesh.attributes.new(PLACE, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", flat)
-    mesh.attributes.new(OPEN, "FLOAT", "POINT").data.foreach_set("value", _sky(ctx, obj))
+    if sky:
+        mesh.attributes.new(OPEN, "FLOAT", "POINT").data.foreach_set("value", _sky(ctx, obj))
     mesh.update()
 
 

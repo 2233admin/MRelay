@@ -1,0 +1,343 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Materials out of slabs, laid on each other and side by side.
+
+The idea is that of Unreal's Substrate, from Epic's public documentation; the nodes are our own. A slab is a
+sheet of matter: it throws some light back at its face, some out of its body, and lets the rest through. Each
+slab is handed the light that got past those above, and hands on what is left. So all of them can simply be
+added up, no pile gives back more than it gets, and what is left under the last one is what one sees through.
+
+    above -> [slab] -> left -> [slab] -> left -> ... -> see-through
+
+Side by side is the same sum: a mask shares the light out between two slabs.
+"""
+
+import re
+
+import bpy
+
+from ..core.ops import REGISTRY, Operation, Param, Result
+from . import behind, eye_tears, real_size, tear, toon_nodes, toon_ops, wet
+
+SLAB, WEAVE, VERSION = "MRelay 板", "MRelay 织法", 1
+MARK, OLD = "mrelay_layers", "mrelay_layers_old"
+SOCKETS = (  # name, kind, value, highest
+    ("上面透过", "Color", (1, 1, 1, 1), None),
+    ("Base Color", "Color", (0.5, 0.5, 0.5, 1), None),
+    ("Normal", "Vector", (0, 0, 1), None),
+    ("盖住", "Float", 1.0, 1.0),
+    ("斜着变浓", "Float", 0.0, 4.0),
+    ("反光", "Color", (0.04, 0.04, 0.04, 1), None),
+    ("粗糙", "Float", 0.5, 1.0),
+    ("拉长", "Float", 0.0, 1.0),
+    ("厚", "Float", 1.0, 1000.0),
+    ("透过色", "Color", (0, 0, 0, 1), None),
+    ("绒毛", "Float", 0.0, 1.0),
+    ("绒毛色", "Color", (1, 1, 1, 1), None),
+    ("绒毛粗糙", "Float", 0.4, 1.0),
+    ("散射", "Float", 0.0, 1.0),
+    ("散射深", "Float", 0.004, 1000.0),
+)
+
+
+def _grey(x):
+    return (x, x, x, 1)
+
+
+# A slab: what is not the default. Thickness in mm; the colour that gets through is that of one mm.
+SLABS = {
+    "皮肤": {"Base Color": (0.76, 0.43, 0.31, 1), "反光": _grey(0.028), "粗糙": 0.45, "散射": 1.0},
+    "棉线": {"Base Color": (0.72, 0.68, 0.6, 1), "粗糙": 0.85, "绒毛": 0.35, "绒毛粗糙": 0.5},
+    "丝线": {"Base Color": (0.55, 0.03, 0.05, 1), "反光": _grey(0.12), "粗糙": 0.28, "拉长": 0.8},
+    "靛蓝线": {"Base Color": (0.035, 0.07, 0.19, 1), "粗糙": 0.8, "绒毛": 0.15},
+    "白线": {"Base Color": (0.62, 0.6, 0.55, 1), "粗糙": 0.85, "绒毛": 0.2},
+    "丝绒": {"Base Color": (0.045, 0.008, 0.06, 1), "反光": _grey(0.01), "粗糙": 0.9, "绒毛": 1.0}
+    | {"绒毛色": (0.8, 0.45, 0.95, 1), "绒毛粗糙": 0.5},
+    "黑丝线": {"Base Color": (0.012, 0.01, 0.015, 1), "反光": _grey(0.05), "粗糙": 0.35, "绒毛": 0.12}
+    | {"盖住": 0.5, "斜着变浓": 1.3},
+    "皮革": {"Base Color": (0.16, 0.06, 0.025, 1), "反光": _grey(0.045), "粗糙": 0.42},
+    "清漆": {"反光": _grey(0.04), "粗糙": 0.04, "厚": 0.05, "透过色": _grey(1.0)},
+    "水膜": {"反光": _grey(0.02), "粗糙": 0.06, "厚": 0.2, "透过色": _grey(1.0)},
+    "有色漆": {
+        "Base Color": _grey(0.0),
+        "反光": _grey(0.04),
+        "粗糙": 0.05,
+        "厚": 0.4,
+        "透过色": (0.9, 0.03, 0.02, 1),
+    },
+    "油漆": {"Base Color": (0.05, 0.28, 0.3, 1), "粗糙": 0.35},
+    "铁": {"Base Color": (0, 0, 0, 1), "反光": (0.56, 0.54, 0.51, 1), "粗糙": 0.38},
+    "锈": {"Base Color": (0.2, 0.055, 0.015, 1), "粗糙": 0.95, "反光": _grey(0.02)},
+    "金": {"Base Color": (0, 0, 0, 1), "反光": (1.0, 0.71, 0.29, 1), "粗糙": 0.25},
+    "灰尘": {"Base Color": (0.42, 0.38, 0.32, 1), "反光": _grey(0.0), "粗糙": 1.0, "绒毛": 0.4},
+}
+WEAVES = {"平纹": (2, 1, 1), "斜纹": (3, 2, 1), "缎纹": (5, 4, 2)}  # round, of them on top, step
+SPREADS = ("斑驳", "落灰")
+PILES = {  # from the top down; a mask in front of a bracket sets what is in it side by side
+    "棉布": "平纹(棉线|棉线)",
+    "牛仔布": "斜纹(靛蓝线|白线)",
+    "绸缎": "缎纹(丝线|丝线)",
+    "天鹅绒": "丝绒",
+    "湿棉布": "水膜 > 平纹(棉线|棉线)",
+    "旧皮革": "落灰(灰尘|) > 皮革",
+    "糖果漆": "清漆 > 有色漆 > 铁",
+    "掉漆": "斑驳(油漆|锈) > 铁",
+    "黑丝袜": "黑丝线",
+    "黑丝和皮肤": "黑丝线 > 皮肤",
+}
+
+
+def slab_group():
+    group, new = toon_nodes._group(SLAB, "ShaderNodeTree", VERSION)
+    if not new:
+        return group
+    for name, kind, value, high in SOCKETS:
+        span = {} if high is None else {"low": 0.0, "high": high}
+        toon_nodes._socket(group, name, f"NodeSocket{kind}", default=value, **span)
+    toon_nodes._socket(group, "Shader", "NodeSocketShader", "OUTPUT")
+    toon_nodes._socket(group, "剩下", "NodeSocketColor", "OUTPUT")
+    t = toon_nodes._Tree(group)
+    i, m, vec = t.node("NodeGroupInput").outputs, t.math, t.vec
+    above, normal = i["上面透过"], i["Normal"]
+    view = t.node("ShaderNodeNewGeometry").outputs["Incoming"]
+    face = m("MAXIMUM", m("ABSOLUTE", vec("DOT_PRODUCT", normal, view)), 0.08)
+    # Threads stand up: at a slant more of them are in the way.
+    way = m("MULTIPLY_ADD", m("SUBTRACT", m("DIVIDE", 1.0, face), 1.0), i["斜着变浓"], 1.0)
+    cover = m("SUBTRACT", 1.0, m("POWER", m("SUBTRACT", 1.0, m("MINIMUM", i["盖住"], 1.0)), way))
+    cover = vec("SCALE", above, cover)
+    past = vec("SUBTRACT", above, cover)
+    # At its face (Schlick; a rough face has less of the bright rim).
+    rim = m("MULTIPLY", m("POWER", m("SUBTRACT", 1.0, face), 5.0), m("SUBTRACT", 1.0, i["粗糙"]))
+    lit = m("GREATER_THAN", vec("DOT_PRODUCT", i["反光"], (1.0, 1.0, 1.0)), 0.0)
+    back = t.mix(m("MULTIPLY", rim, lit), i["反光"], (1.0, 1.0, 1.0, 1.0))
+    into = vec("MULTIPLY", cover, vec("SUBTRACT", (1.0, 1.0, 1.0), back))
+    # Through its body (Beer): the longer the way, the more is lost, each colour by itself.
+    bent = m("SQRT", m("SUBTRACT", 1.0, m("DIVIDE", m("SUBTRACT", 1.0, m("MULTIPLY", face, face)), 2.25)))
+    path = m("DIVIDE", i["厚"], bent)
+    parts = t.node("ShaderNodeSeparateColor", {0: i["透过色"]}).outputs
+    clear = t.node("ShaderNodeCombineColor", {k: m("POWER", parts[k], path) for k in range(3)}).outputs[0]
+    through = vec("MULTIPLY", into, clear)
+    body = vec("SUBTRACT", into, through)
+    # Fuzz takes its share before the body gets any, most of it where one looks along the hairs.
+    edge = m("SUBTRACT", 1.0, face)
+    hairs = m("MULTIPLY", i["绒毛"], m("MULTIPLY_ADD", m("MULTIPLY", edge, edge), 0.9, 0.1))
+    fuzz = vec("SCALE", vec("MULTIPLY", body, i["绒毛色"]), hairs)
+    paint = vec("MULTIPLY", body, i["Base Color"])
+    paint = vec("SCALE", paint, m("SUBTRACT", 1.0, hairs))
+    deep = vec("SCALE", paint, i["散射"])
+    flat = vec("SUBTRACT", paint, deep)
+    given = {"Normal": normal}
+    shine = {"Color": vec("MULTIPLY", cover, back), "Roughness": i["粗糙"], "Anisotropy": i["拉长"]}
+    inside = {"Color": deep, "Scale": i["散射深"], "Radius": (1.0, 0.37, 0.19)}
+    parts = (
+        t.node("ShaderNodeBsdfDiffuse", {"Color": flat} | given),
+        t.node("ShaderNodeSubsurfaceScattering", inside | given),
+        t.node("ShaderNodeBsdfSheen", {"Color": fuzz, "Roughness": i["绒毛粗糙"]} | given),
+        t.node("ShaderNodeBsdfAnisotropic", shine | given),
+    )
+    out = parts[0].outputs[0]
+    for part in parts[1:]:
+        out = t.node("ShaderNodeAddShader", {0: out, 1: part.outputs[0]}).outputs[0]
+    t.node("NodeGroupOutput", {0: out, 1: vec("ADD", past, through)})
+    return group
+
+
+def weave_group():
+    """Warp and weft: which of the two lies on top here, and how high its thread stands."""
+    group, new = toon_nodes._group(WEAVE, "ShaderNodeTree", VERSION)
+    if not new:
+        return group
+    for name, value in (("线多密", 100.0), ("一轮", 2.0), ("经在上", 1.0), ("错开", 1.0), ("线宽", 0.001)):
+        toon_nodes._socket(group, name, "NodeSocketFloat", default=value, low=0.0, high=100000.0)
+    toon_nodes._socket(group, "是经线", "NodeSocketFloat", "OUTPUT")
+    toon_nodes._socket(group, "Normal", "NodeSocketVector", "OUTPUT")
+    toon_nodes._socket(group, "线间暗", "NodeSocketFloat", "OUTPUT")
+    t = toon_nodes._Tree(group)
+    i, m = t.node("NodeGroupInput").outputs, t.math
+    place = t.vec("SCALE", t.node("ShaderNodeTexCoord").outputs["UV"], i["线多密"])
+    # No thread is quite straight.
+    sway = t.node("ShaderNodeTexNoise", {"Vector": place, "Scale": 0.12, "Detail": 2.0}).outputs["Color"]
+    place = t.vec("ADD", place, t.vec("SCALE", t.vec("SUBTRACT", sway, (0.5, 0.5, 0.5)), 0.7))
+    u, v, _ = t.node("ShaderNodeSeparateXYZ", {0: place}).outputs
+    turn = m("MULTIPLY_ADD", m("FLOOR", v), i["错开"], m("FLOOR", u))
+    warp = m("LESS_THAN", m("FLOORED_MODULO", m("ADD", turn, 0.01), i["一轮"]), i["经在上"])
+    a, b = (m("MULTIPLY", m("SUBTRACT", m("FRACT", x), 0.5), 2.0) for x in (u, v))
+
+    def of(x, y):
+        return t.node("ShaderNodeMix", {0: warp, 2: y, 3: x}).outputs[0]
+
+    across, along = of(a, b), of(b, a)
+    round_ = m("SQRT", m("MAXIMUM", m("SUBTRACT", 1.0, m("MULTIPLY", across, across)), 0.0))
+    over = m("SUBTRACT", 1.0, m("MULTIPLY", m("MULTIPLY", along, along), m("DIVIDE", 0.7, i["一轮"])))
+    tall = m("MULTIPLY", round_, over)
+    bump = {"Height": m("MULTIPLY", tall, i["线宽"]), "Distance": 0.5, "Strength": 1.0}
+    shade = m("MULTIPLY_ADD", t.step(tall, 0.0, 0.7), 0.6, 0.4)
+    out = {0: warp, 1: t.node("ShaderNodeBump", bump).outputs[0], 2: shade}
+    t.node("NodeGroupOutput", out)
+    return group
+
+
+def parse(text):
+    """[(mask or None, [slab, ...]), ...] from the top down, out of `清漆 > 斑驳(油漆|锈) > 铁`."""
+    out = []
+    for part in text.replace("（", "(").replace("）", ")").replace("》", ">").split(">"):
+        part = part.strip()
+        got = re.fullmatch(r"(?:(\w+)\s*\(\s*(\w*)\s*\|\s*(\w*)\s*\)|(\w+))", part)
+        if not got:
+            raise ValueError(f"看不懂这一层：{part or '（空）'}。写法像：清漆 > 斑驳(油漆|锈) > 铁")
+        mask, a, b, alone = got.groups()
+        names = [alone] if alone else [a, b]
+        if wrong := [n for n in names if n and n not in SLABS]:
+            raise ValueError(f"没有这种板：{'、'.join(wrong)}；现有：{'、'.join(SLABS)}")
+        if mask and mask not in (*WEAVES, *SPREADS):
+            raise ValueError(f"没有这种分布：{mask}；现有：{'、'.join((*WEAVES, *SPREADS))}")
+        out.append((mask, names))
+    return out
+
+
+def _spread(t, kind, unit):
+    """A mask: 1 where the first of the two lies."""
+    m = t.math
+    place = t.node("ShaderNodeAttribute", attribute_name=wet.PLACE).outputs["Vector"]
+    place = t.vec("SCALE", place, 1 / (60 * unit))  # patches of some centimetres
+    noise = t.node("ShaderNodeTexNoise", {"Vector": place, "Detail": 7.0, "Roughness": 0.62}).outputs[
+        "Factor"
+    ]
+    if kind == "斑驳":
+        return t.step(noise, 0.46, 0.48)
+    up = t.node("ShaderNodeSeparateXYZ", {0: t.node("ShaderNodeNewGeometry").outputs["Normal"]}).outputs[2]
+    return t.step(m("MULTIPLY_ADD", noise, 0.6, m("MULTIPLY", up, 0.7)), 0.35, 1.0)
+
+
+def build(ctx, pile, objects, color=None, thread=0.4, holes=()):
+    """A material out of the pile; sizes are those of the scene."""
+    unit = real_size.mm(ctx, 1.0)
+    mat = bpy.data.materials.new("复合·" + " ".join(n for _, names in pile for n in names if n))
+    tree = mat.node_tree
+    tree.nodes.clear()
+    t = toon_nodes._Tree(tree)
+    m, outer = t.math, t.node("ShaderNodeNewGeometry").outputs["Normal"]
+    left, total, at = (1.0, 1.0, 1.0, 1.0), None, 0
+
+    def lay(name, above, normal, shade=None, torn=None):
+        nonlocal total, at
+        given = dict(SLABS[name]) | {"散射深": 3.7 * unit}
+        if color and at == 0 and name not in ("清漆", "水膜"):
+            given["Base Color"] = color
+        node = t.node(
+            "ShaderNodeGroup", {"上面透过": above, "Normal": normal} | given, node_tree=slab_group()
+        )
+        node.label, node.location = name, (at * 260, -at * 60)
+        if shade is not None:
+            paint = tuple(node.inputs["Base Color"].default_value)
+            t.put(node.inputs["Base Color"], t.vec("SCALE", paint[:3], shade))
+        if torn:
+            cover = node.inputs["盖住"].default_value
+            t.put(
+                node.inputs["盖住"], m("MULTIPLY", m("ADD", cover, torn["卷边"]), torn["剩多少"], clamp=True)
+            )
+        if total is None:
+            total = node.outputs[0]
+        else:
+            total = t.node("ShaderNodeAddShader", {0: total, 1: node.outputs[0]}).outputs[0]
+        at += 1
+        return node.outputs["剩下"]
+
+    for level, (mask, names) in enumerate(pile):
+        torn = tear.nodes(t, holes, unit) if holes and level == 0 else None
+        if mask is None:
+            left = lay(names[0], left, torn["Normal"] if torn else outer, torn=torn)
+            continue
+        shade, normal = None, outer
+        if mask in WEAVES:
+            turn, top, step = WEAVES[mask]
+            how = {"一轮": turn, "经在上": top, "错开": step, "线宽": thread * unit}
+            how["线多密"] = max(real_size.per_uv(o) for o in objects) / (thread * unit)
+            cloth = t.node("ShaderNodeGroup", how, node_tree=weave_group())
+            share, normal, shade = cloth.outputs["是经线"], cloth.outputs["Normal"], cloth.outputs["线间暗"]
+        else:
+            share = _spread(t, mask, unit)
+        rest = None
+        for name, part in zip(names, (share, m("SUBTRACT", 1.0, share)), strict=True):
+            some = t.vec("SCALE", left if not isinstance(left, tuple) else left[:3], part)
+            some = lay(name, some, normal, shade, torn) if name else some
+            rest = some if rest is None else t.vec("ADD", rest, some)
+        left = rest
+    hole = t.node("ShaderNodeBsdfTransparent", {0: left}).outputs[0]
+    total = t.node("ShaderNodeAddShader", {0: total, 1: hole}).outputs[0]
+    end = t.node("ShaderNodeOutputMaterial", {0: total})
+    end.location = at * 260 + 300, 0
+    last = [SLABS[n] for n in pile[-1][1] if n]
+    if holes or any(s.get("盖住", 1) < 1 or s.get("透过色", (0,))[0] > 0 for s in last) or "" in pile[-1][1]:
+        mat.surface_render_method, mat.use_transparency_overlap = "BLENDED", False
+        mat.use_transparent_shadow = True
+    return mat
+
+
+def _run(ctx, v):
+    objects = toon_ops._targets(ctx, v["objects"], ("MESH",))
+    if v["remove"]:
+        done = 0
+        for obj in objects:
+            for mat in [s.material for s in obj.material_slots if s.material and MARK in s.material]:
+                behind.swap([obj], mat, mat.get(OLD))
+                done += 1
+                if not mat.users:
+                    bpy.data.materials.remove(mat)
+        return Result(True, f"{done} 处换回了原来的材质", {"removed": done})
+    if v["torn"] and any(not o.data.vertices for o in objects):
+        raise ValueError("没有顶点的物体撕不了")
+    pile = parse(v["layers"].strip() or PILES[v["preset"]])
+    color = eye_tears._linear(v["color"]) if v["color"].strip() else None
+    holes = tear.places(ctx, objects, v["torn"], v["hole"], v["at"], v["seed"])
+    mat = build(ctx, pile, objects, color, v["thread"], holes)
+    only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
+    mat[MARK], worn = True, set()
+    for obj in objects:
+        wet.settle(ctx, obj, True, sky=False)
+        if not obj.material_slots:
+            obj.data.materials.append(None)
+        for slot in obj.material_slots:
+            old = slot.material
+            if only and (not old or old.name not in only):
+                continue
+            if old and MARK in old:
+                worn.add(old)
+                old = old.get(OLD)
+            if old and OLD not in mat:
+                mat[OLD] = old
+            slot.material = mat
+    for old in worn:
+        if not old.users:
+            bpy.data.materials.remove(old)
+    said = " > ".join(f"{k}({'|'.join(n)})" if k else n[0] for k, n in pile)
+    return Result(True, f"{mat.name}：{said}{real_size.note(ctx, objects)}", {"material": mat.name})
+
+
+REGISTRY.add(
+    Operation(
+        id="lookdev.layers",
+        label="复合材质",
+        description="把几种材质板叠起来、拼起来：清漆盖在漆上，漆下面是铁；经线和纬线织成布；丝袜盖着皮肤，还能撕破。"
+        "上面一层挡掉多少光，下面就少多少。汗水、雨水、薄膜还能再接在后面",
+        params=(
+            Param("objects", "str", "物体名，逗号分隔；留空为选中的", default=""),
+            Param("materials", "str", "只换这些材质，逗号分隔；留空为全部", default=""),
+            Param("preset", "enum", "现成的一种", default="棉布", choices=tuple(PILES)),
+            Param(
+                "layers",
+                "str",
+                "自己叠，从上到下用 > 隔开，如 清漆 > 斑驳(油漆|锈) > 铁。"
+                f"板：{'、'.join(SLABS)}；拼法：{'、'.join((*WEAVES, *SPREADS))}",
+                default="",
+            ),
+            Param("color", "str", "最上面那种板的颜色 #RRGGBB", default=""),
+            Param("thread", "float", "一根线多粗，毫米", default=0.4, min=0.001, max=1000.0),
+            Param("torn", "int", "撕几个洞，只撕最上面一层", default=0, min=0, max=12),
+            Param("hole", "float", "洞有多大，毫米", default=35.0, min=0.1, max=10000.0),
+            Param("at", "str", "洞撕在哪：空物体的名字，逗号分隔；留空为随便挑", default=""),
+            Param("seed", "int", "换一种挑法", default=1, min=0, max=100000),
+            Param("remove", "bool", "换回原来的材质", default=False),
+        ),
+        run=_run,
+    )
+)

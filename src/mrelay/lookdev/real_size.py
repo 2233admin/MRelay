@@ -22,6 +22,23 @@ def mm(ctx, value):
     return value * 0.001 * metre(ctx)
 
 
+def per_uv(obj, slots=None):
+    """How long one side of the picture is on the object, in units of the scene; 1 without a UV."""
+    mesh, uv = obj.data, obj.data.uv_layers.active
+    if not uv:
+        return 1.0
+    mesh.calc_loop_triangles()
+    real = flat = 0.0
+    for tri in mesh.loop_triangles:
+        if slots is not None and tri.material_index not in slots:
+            continue
+        a, b, c = (uv.uv[k].vector for k in tri.loops)
+        flat += abs((b - a).cross(c - a)) / 2
+        a, b, c = (obj.matrix_world @ mesh.vertices[k].co for k in tri.vertices)
+        real += (b - a).cross(c - a).length / 2
+    return (real / flat) ** 0.5 if flat > 1e-9 else 1.0
+
+
 def _span(objects):
     points = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
     return [max(p[k] for p in points) - min(p[k] for p in points) for k in range(3)]

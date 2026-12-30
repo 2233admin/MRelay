@@ -48,6 +48,7 @@ from .lookdev import real_size as _real_size  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import skin as _skin  # noqa: F401  registers operations
+from .lookdev import slab as _slab  # noqa: F401  registers operations
 from .lookdev import thin_film as _thin_film  # noqa: F401  registers operations
 from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations

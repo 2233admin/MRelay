@@ -163,22 +163,8 @@ def pull_group():
 
 def _holes(objects, mat, wide):
     """Holes over one side of the picture, each so wide in the scene: a leg may fill a corner of the UV."""
-    best = 0.0
-    for obj in objects:
-        mesh, uv = obj.data, obj.data.uv_layers.active
-        slots = {k for k, m in enumerate(toon_ops._materials(obj)) if m == mat}
-        if not uv or not mesh.vertices:
-            continue
-        mesh.calc_loop_triangles()
-        real = flat = 0.0
-        for tri in (t for t in mesh.loop_triangles if t.material_index in slots):
-            a, b, c = (uv.uv[k].vector for k in tri.loops)
-            flat += abs((b - a).cross(c - a)) / 2
-            a, b, c = (obj.matrix_world @ mesh.vertices[k].co for k in tri.vertices)
-            real += (b - a).cross(c - a).length / 2
-        if flat > 1e-9:
-            best = max(best, (real / flat) ** 0.5 / wide)
-    return min(best or 1 / wide, 20000.0)
+    slots = {o: {k for k, m in enumerate(toon_ops._materials(o)) if m == mat} for o in objects}
+    return min(max(real_size.per_uv(o, slots[o]) for o in objects) / wide, 20000.0)
 
 
 def _bends(obj):

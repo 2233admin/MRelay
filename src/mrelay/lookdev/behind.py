@@ -134,7 +134,7 @@ LAID = (
 )
 
 
-def _swap(objects, old, new):
+def swap(objects, old, new):
     for obj in objects:
         for slot in obj.material_slots:
             if slot.material == old:
@@ -148,7 +148,7 @@ def apart(objects, mat, all_of):
         return mat
     own = mat.copy()
     own.name, own[OF] = f"{mat.name}·单独", mat
-    _swap(objects, mat, own)
+    swap(objects, mat, own)
     return own
 
 
@@ -156,6 +156,6 @@ def together(objects, mat):
     """Gives the objects back the material they shared, once nothing is laid on theirs."""
     shared = mat.get(OF)
     if shared and not any(k in mat for k in (*LAID, material_post.SETTINGS)):
-        _swap(objects, mat, shared)
+        swap(objects, mat, shared)
         if not mat.users:
             bpy.data.materials.remove(mat)
