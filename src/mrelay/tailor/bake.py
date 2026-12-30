@@ -127,34 +127,6 @@ def _image(name, pixels, path, exact=False):
     return image
 
 
-def _outside(points, faces, body, off=0.002, rounds=12):
-    """Large faces cut the corner of a round body: push them out until the middle of every face and edge is
-    `off` from the skin. The fine cloth is outside already, so only this difference is moved."""
-    shown = body.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    skin = shown.to_mesh()
-    tree = dress._tree(dress.points_of(skin, body.matrix_world), [tuple(p.vertices) for p in skin.polygons])
-    shown.to_mesh_clear()
-    edges = np.unique(
-        np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0
-    )
-    points = points.copy()
-    for _ in range(rounds):
-        push, times = np.zeros_like(points), np.zeros(len(points))
-        for group in (faces, edges, np.arange(len(points))[:, None]):
-            for on, at in zip(group, points[group].mean(1), strict=True):
-                near, normal, _, far = tree.find_nearest(at, 0.03)
-                if near is None:
-                    continue
-                deep = off - (far if (at - np.array(near)) @ np.array(normal) > 0 else -far)
-                if deep > 1e-5:
-                    push[on] += deep * np.array(normal)
-                    times[on] += 1
-        if not times.any():
-            break
-        points += push / np.maximum(times, 1)[:, None]
-    return points
-
-
 def _light_mesh(plan, drape, detail, sheet, side, boxes):
     """One object with all the pieces, coarser, on the fine cloth. Returns it and for every piece its flat
     points."""
@@ -173,7 +145,7 @@ def _light_mesh(plan, drape, detail, sheet, side, boxes):
     points, faces, flat = np.vstack(points), np.vstack(faces), np.vstack(flat)
     body = bpy.context.scene.get(dress.BODY)
     if body is not None:
-        points = _outside(points, faces, body)
+        points = dress.outside(points, faces, body)
     mesh = bpy.data.meshes.new(NAME)
     mesh.from_pydata(points.tolist(), [], faces.tolist())
     mesh.uv_layers.new(name=UV).uv.foreach_set("vector", flat[faces.ravel()].astype("f4").ravel())

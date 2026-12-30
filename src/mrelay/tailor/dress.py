@@ -405,6 +405,7 @@ class Dressing:
                 piece.uv, piece.tri, [c for e, c in edges if e in sewn], 3 * self.drape.cell[name]
             )
             points, flip = self.drape.lay(name, open_)
+            points = outside(points, piece.tri, self.figure, off=0.0015)  # finer cells reach into hollows
         else:
             points, flip = self._place(name, piece, edges, loose)
         ends = np.vstack([piece.tri[:, [0, 1]], piece.tri[:, [1, 2]], piece.tri[:, [2, 0]]])
@@ -458,6 +459,7 @@ class Dressing:
         if loose:
             points = self._clear(name, points, piece.tri, out)
             points = _stretched_back(points, piece.uv, piece.tri, low=0.0)  # beyond 1.5 it is refused
+            points = outside(points, piece.tri, self.figure)
         t = points[piece.tri]
         normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
         return points, (normal * out[piece.tri].mean(1)).sum() < 0
@@ -616,6 +618,36 @@ def alike(a, b):
         return False
     x, y = (np.linalg.norm(np.diff(c, axis=0), axis=1) for c in (a, b))
     return bool((np.abs(x - y) <= 0.09 * np.maximum(x, y)).all())
+
+
+def outside(points, faces, body, off=0.002, rounds=12):
+    """Large faces cut the corner of a round body: push them out until the middle of every face and edge is
+    `off` from the skin. The fine cloth is outside already, so only this difference is moved."""
+    shown = body.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    skin = shown.to_mesh()
+    tree = _tree(points_of(skin, body.matrix_world), [tuple(p.vertices) for p in skin.polygons])
+    shown.to_mesh_clear()
+    edges = np.unique(
+        np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0
+    )
+    points = points.copy()
+    close = np.array([tree.find_nearest(p, 0.03)[0] is not None for p in points])  # the rest need no look
+    groups = [g[close[g].any(1)] for g in (faces, edges, np.arange(len(points))[:, None])]
+    for _ in range(rounds):
+        push, times = np.zeros_like(points), np.zeros(len(points))
+        for group in groups:
+            for on, at in zip(group, points[group].mean(1), strict=True):
+                near, normal, _, far = tree.find_nearest(at, 0.03)
+                if near is None:
+                    continue
+                deep = off - (far if (at - np.array(near)) @ np.array(normal) > 0 else -far)
+                if deep > 1e-5:
+                    push[on] += deep * np.array(normal)
+                    times[on] += 1
+        if not times.any():
+            break
+        points += push / np.maximum(times, 1)[:, None]
+    return points
 
 
 def _along(points, n=33):

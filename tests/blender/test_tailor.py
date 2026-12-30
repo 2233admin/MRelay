@@ -280,3 +280,19 @@ def test_a_seam_from_left_to_right_is_named():
     left = [k for k, x in enumerate(points) if x > 0.2]
     joined = [["Skirt", left, "Back L", left, "right one"], ["Skirt", left, "Back R", [0, 1], "wrong one"]]
     assert swapped(joined) == ["wrong one"]
+
+
+def test_cloth_that_dips_into_the_body_comes_out_and_the_rest_stays():
+    from mrelay.tailor.dress import outside
+
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.2, segments=48, ring_count=24)
+    ball = bpy.context.object
+    bpy.context.view_layer.update()
+    x, y = np.meshgrid(np.linspace(-0.3, 0.3, 25), np.linspace(-0.3, 0.3, 25))
+    cloth = np.c_[x.ravel(), y.ravel(), np.full(x.size, 0.198)]  # 2 mm too low on top of the ball
+    corner = [(r * 25 + c) for r in range(24) for c in range(24)]
+    faces = np.array([t for k in corner for t in ((k, k + 1, k + 26), (k, k + 26, k + 25))])
+    out = outside(cloth, faces, ball, off=0.0015)
+    assert np.linalg.norm(out, axis=1).min() > 0.2
+    far = np.linalg.norm(cloth[:, :2], axis=1) > 0.15
+    np.testing.assert_array_equal(out[far], cloth[far])
