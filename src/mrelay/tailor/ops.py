@@ -21,6 +21,7 @@ from . import (
     finish,
     lay,
     logic,
+    move,
     norms,
     paper,
     pattern,
@@ -32,6 +33,7 @@ from . import (
 
 _JOBS: dict[str, Any] = {}
 _WORKER = Path(__file__).with_name(logic.WORKER)
+_MOVER = Path(__file__).with_name("move_worker.py")
 _NAME = Param("name", "str", "衣服名", required=True)
 _STRENGTHEN = Param(
     "strengthen", "float", "穿的时候布临时硬几倍，好摆平；细化时恢复", default=1.0, min=1.0, max=20.0
@@ -262,6 +264,57 @@ def _solve(ctx, v):
     return Result(True, f"{v['name']} 开始解算，用 tailor.status 看进度", {"pid": proc.pid})
 
 
+def _move(ctx, v):
+    plan, folder = _read(v), _folder(v["name"])
+    if Path(bpy.data.filepath).parent == folder or (folder / "solved.blend").is_file():
+        raise ValueError("name 换一个新名字，停稳的那一级要留着")
+    if _now(folder) == "running":
+        raise ValueError(f"{v['name']} 还在解算")
+    python = Path(v["python"]).expanduser()
+    if not python.is_absolute() or not python.is_file():
+        raise ValueError("python 填装了 newton 的那个 Python 的完整路径")
+    try:
+        procenv.resolve(prefs.process_policy(), python)
+    except procenv.ProcessDenied:
+        raise ValueError(f"先在 MRelay 偏好设置的外部程序里登记 {python}") from None
+    if v["body"]:
+        body = bpy.data.objects.get(v["body"])
+    else:
+        body = ctx.scene.get(dress.BODY) or bpy.data.objects.get(dress.FIGURE)
+    if body is None or body.type != "MESH":
+        raise ValueError(f"没有网格 {v['body'] or '身体'}")
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in ("report.json", "moved.npz", "worker.log"):
+        (folder / old).unlink(missing_ok=True)
+    how = {"substeps": v["substeps"], "iterations": v["iterations"]}
+    got = move.pack(ctx, plan, body, v["start"], v["end"], v["keep"], folder, how)
+    command = [str(python), str(_MOVER), str(folder), v["device"]]
+    proc = procenv.spawn(
+        prefs.process_policy(),
+        command,
+        feature="tailor.move",
+        cwd=folder,
+        quiet=True,
+        env_allow=frozenset({"PROGRAMDATA", "CUDA_PATH"}),
+    )
+    _JOBS[folder] = proc
+    said = f"{v['name']}：{got['faces']} 面跟着 {body.name} 动，用 tailor.status 看进度，完成后 tailor.moved"
+    return Result(True, said, {**got, "pid": proc.pid})
+
+
+def _moved(ctx, v):
+    plan, folder = _read(v), _folder(v["name"])
+    if _now(folder) != "done" or not (folder / "moved.npz").is_file():
+        raise ValueError(f"{v['name']} 还没算完，先看 tailor.status")
+    found = move.show(ctx, plan, folder, v["start"] if v["start"] >= 0 else None)
+    good = not found["through"] and found["stretch"] < 1.1 and not found["torn"]
+    said = f"{found['frames']} 帧；最多一帧有 {found['through']} 个点在身体里，"
+    said += f"布最多比开始时长 {found['stretch']:.2f} 倍"
+    if found["torn"]:
+        said += f"；第 {found['torn_frame'] + 1} 帧有 {found['torn']} 个面被扯住"
+    return Result(good, said, found)
+
+
 def _now(folder):
     """Where the solve of this garment stands, also one that an earlier Blender started."""
     path, proc = folder / "report.json", _JOBS.get(folder)
@@ -278,11 +331,20 @@ def _status(ctx, v):
     now, told = _now(folder), logic.report(folder / "report.json")
     if folder not in _JOBS and not told:
         raise ValueError(f"{v['name']} 没有解算过")
-    result = str(folder / "solved.blend") if now == "done" else ""
+    made = next((f for f in ("solved.blend", "moved.npz") if (folder / f).is_file()), "")
+    result = str(folder / made) if now == "done" and made else ""
     moved = told.get("rest") or {}
     said = told.get("error", "")
+    if now == "failed" and not said:
+        proc, log = _JOBS.get(folder), folder / "worker.log"
+        code = proc.poll() if proc else None
+        said = f"解算程序在 {told.get('step', '启动')} 这一步自己退了" + (f"，代码 {code}" if code else "")
+        if log.is_file():
+            told["trace"] = log.read_text(encoding="utf-8", errors="replace")[-1800:]
     if now == "done":
         said = "布停稳了" if moved.get("settled") else "时间用完布还没停，把版图的 seconds 加大再算"
+        if made == "moved.npz":
+            said = "动作算完了，用 tailor.moved 放到板片上"
     return Result(
         now != "failed" and (now != "done" or bool(moved.get("settled"))),
         f"{v['name']}：{now} {said}".strip(),
@@ -518,6 +580,50 @@ REGISTRY.add(
             Param("device", "enum", "用什么算", default="CUDA", choices=("CUDA", "ROCM", "CPU")),
         ),
         run=_solve,
+        undo=False,
+        effect="writes_files",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.move",
+        label="衣服跟着动作",
+        description="Let the settled garment follow a moving body, on the GPU, with newton-physics in a "
+        "Python of its own (pip install newton). Open the solved.blend, animate the body (keys, armature, "
+        "shape keys; same points every frame) so that frame `start` is the pose the cloth rests on, then "
+        "call this with a new name. tailor.status follows it, tailor.moved plays the result on the pieces. "
+        "ZOZO's solver sews and drapes; this one only moves what is sewn. `keep` is how much of the hanging "
+        "folds the cloth keeps: 0 forgets them, 1 sets them hard; pressed lines always keep.",
+        params=(
+            Param("name", "str", "这段动作存成什么名字", required=True),
+            _PATTERN,
+            Param("python", "str", "装了 newton 的 Python 的完整路径", required=True),
+            Param("body", "str", "会动的身体，空着就是穿衣服的那个", default=""),
+            Param("start", "int", "动作从第几帧开始", default=1),
+            Param("end", "int", "到第几帧", required=True),
+            Param("keep", "float", "垂下来的褶记住多少", default=0.8, min=0.0, max=1.0),
+            Param("substeps", "int", "一帧分几步，0 是按身体的快慢自己定", default=0, min=0, max=80),
+            Param("iterations", "int", "每步迭代几次", default=25, min=2, max=60),
+            Param("device", "enum", "用什么算", default="cuda:0", choices=("cuda:0", "cpu")),
+        ),
+        run=_move,
+        undo=False,
+        effect="writes_files",
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="tailor.moved",
+        label="放上动作结果",
+        description="Play a finished tailor.move on the pieces on screen (the solved.blend it was started "
+        "from) and say how well it went: points inside the body, and how far the cloth was stretched. "
+        "tailor.finish may run before or after.",
+        params=(
+            _NAME,
+            _PATTERN,
+            Param("start", "int", "从第几帧放，-1 是解算时的那一帧", default=-1, min=-1),
+        ),
+        run=_moved,
         undo=False,
         effect="writes_files",
     )

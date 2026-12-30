@@ -146,16 +146,32 @@ def _unsealed(objects):
             obj.modifiers.remove(old)
 
 
-def _seal(pieces):
-    """A modifier on every piece that closes what the solve left a few millimetres open. See seal.py."""
+def unsealed(names):
+    _unsealed(bpy.data.objects[n] for n in names)
+
+
+def drawn(pieces, points=None):
+    """How far every point goes, in the world, to close what the solve left a few millimetres open. From where
+    the pieces are now, or from `points`."""
     objects = {n: bpy.data.objects[n] for n in pieces}
-    _unsealed(objects.values())
-    points = {n: _points(o)[0] for n, o in objects.items()}
+    points = points or {n: _points(o)[0] for n, o in objects.items()}
     uv = {n: dress.flat_of(o) for n, o in objects.items()}
     points = {n: p for n, p in points.items() if len(p) == len(uv[n])}
     seams = [
         s[:4] for s in json.loads(bpy.context.scene.get(dress.SEAMS, "[]")) if {s[0], s[2]} <= set(points)
     ]
+    skin = bpy.context.scene.get(dress.BODY) or bpy.data.objects.get(dress.FIGURE)
+    out = seal.closed(points, uv, seams)
+    for name, moved in out.items():
+        if skin is not None and np.abs(moved).max() >= 1e-5:  # not into the arm
+            there, faces = points[name] + moved, dress.triangles(objects[name].data)
+            out[name] = dress.outside(there, faces, skin, off=0.0012, rounds=6) - points[name]
+    return out
+
+
+def _seal(pieces):
+    """A modifier on every piece that closes what the solve left a few millimetres open. See seal.py."""
+    unsealed(pieces)
     group = bpy.data.node_groups.get(SEAL)
     if group is None:
         group = bpy.data.node_groups.new(SEAL, "GeometryNodeTree")
@@ -170,14 +186,10 @@ def _seal(pieces):
         group.links.new(start.outputs[0], move.inputs["Geometry"])
         group.links.new(by.outputs["Attribute"], move.inputs["Offset"])
         group.links.new(move.outputs[0], end.inputs[0])
-    skin = bpy.data.objects.get(dress.FIGURE)
-    for name, moved in seal.closed({n: points[n] for n in points}, uv, seams).items():
-        obj = objects[name]
+    for name, moved in drawn(pieces).items():
+        obj = bpy.data.objects[name]
         if np.abs(moved).max() < 1e-5:
             continue
-        if skin is not None:  # what is drawn together must not be drawn into the arm
-            there = points[name] + moved
-            moved = dress.outside(there, dress.triangles(obj.data), skin, off=0.0012, rounds=6) - points[name]
         own = np.linalg.solve(np.array(obj.matrix_world.to_3x3()), moved.T).T
         layer = obj.data.attributes.get(SEAL) or obj.data.attributes.new(SEAL, "FLOAT_VECTOR", "POINT")
         layer.data.foreach_set("vector", own.astype("f4").ravel())
@@ -214,7 +226,14 @@ def _put(pattern, trim, side, number, turned):
             return 0
         given = {"inside": turned(piece)}
         given |= {k: trim[k] for k in ("offset", "thread", "gap", "length") if k in trim}
-        got = solver.topstitch(piece, run, name=name, material=_material(name, color).name, **given)
+        given["material"] = _material(name, color).name
+        got = solver.topstitch(piece, run, name=name, **given)
+        for _ in range(3):  # the line is set in from the edge, and at a sharp corner runs out over the next
+            if not got.get("off_cloth") or len(run) < 6:
+                break
+            bpy.data.objects.remove(bpy.data.objects[got.get("object", name)])
+            run = run[1:-1]
+            got = solver.topstitch(piece, run, name=name, **given)
         made = bpy.data.objects[got.get("object", name)]
         made[MARK] = True
         return int(got.get("off_cloth", 0) or 0)
@@ -231,7 +250,7 @@ def _put(pattern, trim, side, number, turned):
         points, faces, slots, materials, n = [], [], [], [], 0
         for layer, shape in enumerate(trim["shapes"]):
             uv, tri, _ = cutting.mesh(outline(shape["edges"]), [], float(shape.get("mesh", 0.12)))
-            points.append(np.c_[uv * size, np.full(len(uv), 0.0005 * (layer + 1))])
+            points.append(np.c_[uv * size, np.full(len(uv), 0.0012 + 0.0005 * layer)])
             faces += (tri + n).tolist()
             slots += [layer] * len(tri)
             materials.append(_material(f"{name} {layer}", shape.get("color", color), rough=0.9))

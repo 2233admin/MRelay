@@ -496,6 +496,7 @@ class Dressing:
             )
             points, flip = self.drape.lay(name, open_)
             if self.drape.open >= 1:  # finer cells reach into hollows; a layer more leaves this one alone
+                points = _stretched_back(points, piece.uv, piece.tri)  # slivers across an old fold
                 points = outside(points, piece.tri, self.figure, off=0.0015)
         else:
             points, flip = self._place(name, piece, edges, loose)

@@ -42,6 +42,15 @@
 - [MPFB](https://extensions.blender.org/add-ons/mpfb/)（MakeHuman 的 Blender 插件，GPL-3.0-or-later，生成的人体是 CC0）：`tailor.body` 要用，试过 2.0.18。
 - 都不随 MRelay 分发。不填 `body` 时，用解算器插件示例里的橱窗人台。
 
+要衣服跟着动作飘，另外装 [Newton](https://github.com/newton-physics/newton)（要英伟达显卡，驱动 580 以上），装在单独的 Python 里，不进 Blender：
+
+```
+uv venv --python 3.13 D:/tools/newton/env
+uv pip install --python D:/tools/newton/env/Scripts/python.exe newton==1.9.0
+```
+
+再把这个 `python.exe` 的完整路径填进 MRelay 偏好设置的外部程序，不登记不会启动。第一次运行要编译显卡程序，会多等一会儿。
+
 ## 打版经验
 
 - 贴身的先穿（第一个 stage），外面的都松着摆，解算时缝线会拉合。蓬的袖子也算外面的。
@@ -56,6 +65,10 @@
 - **百褶要一开始就折好**。平着的布解不出褶。按瓦片式叠着摆，几层布在几何上不会相碰。
 - **换一件没调过的衣服验收**：[school/](school/) 是这样来的，第一次就暴露出工具不会做百褶。
 
+- **站在骨盆上看布**（`motion.py`）。转身时手腕每秒走好几米，直接算要极小的步长。把整个身体的转动换成惯性力，布和皮肤就几乎不动了。骨盆的位置只认身体不动的部分，不然一抬腿整个视角都跟着晃。
+- **用 Newton 要自己写身体的位置**。它的 `particle_target_q` 默认是起始姿势，不写就每一步把身体放回去，布会从腿里穿过去，而且不报错。
+- **布的 `density` 是相对值**，1 等于每平方米 0.2 公斤。当成 1 公斤的话布重五倍，什么都往下坠。
+
 ## 早先的上衣
 
 ![上衣](result.png)
@@ -65,6 +78,7 @@
 ## 致谢
 
 - ZOZO, Inc. 的 ppf-contact-solver（Apache-2.0）：解算、缝合、贴身摆放、人台。`solve_worker.py` 的步骤顺序参照它的 `debug/solve.py`，裁片网格的做法参照它的衬衫示例。
+- [Newton](https://github.com/newton-physics/newton)（Apache-2.0）：衣服跟着动作的解算，用它的 VBD 解算器和 Divide and Truncate 防穿插。`move_worker.py` 只调用它，不带它的代码。
 - 上衣原型的公式出自日本文化服装学院 1999 年发表的新文化式原型，代码自己写。
 - 写制版部分时读过 [GarmentCode](https://github.com/maria-korosteleva/GarmentCode)（MIT）和 [FreeSewing](https://github.com/freesewing/freesewing)（MIT）的做法，没有拷贝它们的代码。
 - DXF 的图层编号照 AAMA/ASTM D6673。
