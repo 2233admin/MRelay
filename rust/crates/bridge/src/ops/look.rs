@@ -707,6 +707,31 @@ fn shoot<'py>(
     let offscreen = !viewport && !background && !shaded && crop.is_none();
     let mut note = String::new();
     let mut data = serde_json::Map::new();
+    // An object asked for by name is shown even when renders leave it out. This
+    // comes first: wires and material colours skip what renders hide.
+    if matches!(
+        view,
+        LookView::Camera
+            | LookView::Pose
+            | LookView::Section
+            | LookView::Angles
+            | LookView::Frames
+    ) && !a.targets.is_empty()
+    {
+        let mut shown = Vec::new();
+        for o in lookup::objects(py, &a.targets)? {
+            if o.b("hide_render")? {
+                saved.set(&o, "hide_render", false)?;
+                shown.push(o.string("name")?);
+            }
+        }
+        if !shown.is_empty() {
+            note.push_str(&format!(
+                " Hidden from renders, shown for this look: {}.",
+                shown.join(", ")
+            ));
+        }
+    }
     if !viewport && as_png {
         // Images are shown as stored; the scene's shading does not apply.
     } else if !viewport {
@@ -864,9 +889,10 @@ fn shoot<'py>(
         saved.set(&render, "border_max_x", c[2])?;
         saved.set(&render, "border_min_y", 1.0 - c[3])?;
         saved.set(&render, "border_max_y", 1.0 - c[1])?;
-    } else if a.labels {
-        // Positions are measured on the whole frame.
-        saved.try_set(&render, "use_border", false);
+    } else {
+        // A render border the scene has on would leave the picture blank or cut
+        // off, and label positions are measured on the whole frame.
+        saved.set(&render, "use_border", false)?;
     }
     let crop_box = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
 
