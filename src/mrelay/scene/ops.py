@@ -49,7 +49,7 @@ def _origins() -> dict[str, str | None]:
 
 def _picked(value: str) -> Path:
     root = prefs.project_root()
-    source = Path(bpy.path.abspath(value)).expanduser().resolve()
+    source = prefs.project_file(value)
     if source.suffix.lower() not in logic.SHEET_SUFFIXES:
         raise ValueError("画板只接受图片或视频")
     return project_logic.adopt(root, source, lambda folder: inside(folder, root))

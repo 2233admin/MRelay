@@ -270,3 +270,13 @@ def test_the_real_model_cuts_a_mug_out(folder):
     there = before(mug(), path, light=np.array([0.4, -0.7, 0.6]) / 1.005)
     got = photo.load(ok("vision.cut", picture=str(path)).outputs["cut"])[..., 3] > 0.5
     assert (got & there).sum() / (got | there).sum() > 0.95
+
+
+def test_a_path_is_taken_from_the_project_folder(folder, monkeypatch, tmp_path):
+    """An agent names files by their place in the project, wherever Blender itself was started."""
+    picture = np.ones((64, 64, 3))
+    picture[16:48, 20:44] = 0.2
+    (folder / "shape.png").write_bytes(photo.encode_png(picture))
+    monkeypatch.chdir(tmp_path)
+    for op, args in (("vision.parts", {"picture": "shape.png"}), ("sheet.new", {"image": "shape.png"})):
+        ok(op, **args)

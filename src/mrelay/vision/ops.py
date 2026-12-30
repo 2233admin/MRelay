@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import eye, photo, pixels, see, touch, view
 
@@ -77,7 +78,7 @@ def _colour(text):
 
 def _seen(p):
     """(the picture on white, where the thing is, the places of paper colour inside it)."""
-    rgba = photo.load(p["picture"])
+    rgba = photo.load(prefs.project_file(p["picture"]))
     there, holes = see.thing(rgba[..., :3], rgba[..., 3], _colour(p["paper"]))
     if there.sum() < 16:
         raise ValueError("图里只看见底色，没有东西。底色不在边上的话用 paper 告诉它")
@@ -88,7 +89,6 @@ def _seen(p):
 
 
 def _written(picture, name):
-    from ..blender import prefs
 
     folder = prefs.log_dir() / "vision"
     folder.mkdir(parents=True, exist_ok=True)
@@ -300,7 +300,7 @@ def _window(text, shape, least=16):
 
 
 def _figure(context, p):
-    rgba = photo.load(p["picture"])
+    rgba = photo.load(prefs.project_file(p["picture"]))
     rgb = photo.on_paper(rgba)
     left, top, right, low = _window(p["box"], rgb.shape)
     share = np.zeros(rgb.shape[:2])
