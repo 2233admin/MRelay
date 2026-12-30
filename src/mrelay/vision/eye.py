@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""How near everything in a picture looks, by a small depth model in a process of its own. What it has seen
-before it does not have to look at again."""
+"""What a small model sees in a picture: how near everything looks, and which is the thing and which only what
+is behind it. It runs in a process of its own; what it has seen before it does not have to look at again."""
 
 from __future__ import annotations
 
@@ -16,17 +16,27 @@ import numpy as np
 from . import kit
 
 WORKER = Path(__file__).with_name("depth_worker.py")
+CUTTER = Path(__file__).with_name("cut_worker.py")
 KEEP = 40  # pictures it remembers
 SECONDS = 110  # whoever asks over MCP gives up after 120
 
 
 def ask(pictures):
     """{name: picture} -> {name: how near}; larger is nearer, every picture in a scale of its own."""
+    return _look(pictures, "深度", WORKER, "depth")
+
+
+def cut(picture):
+    """How much every pixel belongs to the main thing of the picture, 0 to 1."""
+    return np.clip(_look({"picture": picture}, "抠图", CUTTER, "cut")["picture"], 0, 1)
+
+
+def _look(pictures, tool, worker, kind):
     from ..blender import prefs
 
-    model = kit.model("深度")
+    model = kit.model(tool)
     runner, more = kit.runner()
-    folder = prefs.log_dir() / "vision" / "depth"
+    folder = prefs.log_dir() / "vision" / kind
     folder.mkdir(parents=True, exist_ok=True)
     given = {k: np.asarray(p, np.float32) for k, p in pictures.items()}
     # another model says something else about the same picture
@@ -41,7 +51,7 @@ def ask(pictures):
             out[name] = np.load(folder / f"seen-{mark}.npy").astype(float)
     new = {marks[k]: p for k, p in given.items() if k not in out}
     if new:
-        seen = _run(folder, new, model, runner, more)
+        seen = _run(folder, new, tool, worker, model, runner, more)
         for mark, near in seen.items():
             _keep(folder, f"seen-{mark}.npy", near)
         out |= {k: seen[marks[k]].astype(float) for k in given if k not in out}
@@ -64,21 +74,21 @@ def _keep(folder, name, values):
         os.unlink(part)
 
 
-def _run(folder, pictures, model, runner, more):
+def _run(folder, pictures, tool, worker, model, runner, more):
     work = Path(tempfile.mkdtemp(prefix="run-", dir=folder))  # two Blenders may be at it at once
     try:
         given, made = work / "in.npz", work / "out.npz"
         np.savez(given, **pictures)
         code, text = kit.run(
             runner,
-            [WORKER, model, given, made],
-            feature="vision.depth",
+            [worker, model, given, made],
+            feature=f"vision.{folder.name}",
             folder=work,
             env=more,
             seconds=SECONDS,
         )
         if code or not made.is_file():
-            raise ValueError(f"深度模型没跑起来（退出码 {code}）：{text.strip()[-300:]}")
+            raise ValueError(f"模型“{tool}”没跑起来（退出码 {code}）：{text.strip()[-300:]}")
         with np.load(made) as out:
             return {k: out[k] for k in out.files}
     finally:

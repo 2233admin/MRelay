@@ -78,6 +78,7 @@ _ORT = {
     ),
 }
 _DEPTH = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+_CUT = "de15b22ba131738a16dff04aab8bdf8dc32e3ac1"
 TOOLS = {
     "深度": _model(
         f"onnx-community/depth-anything-v2-small/resolve/{_DEPTH}/onnx/model.onnx",
@@ -89,6 +90,17 @@ TOOLS = {
         megabytes=95,
         sha256="afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
         main="model.onnx",
+    ),
+    "抠图": _model(
+        f"onnx-community/BiRefNet_lite-ONNX/resolve/{_CUT}/onnx/model_fp16.onnx",
+        does="从复杂背景里抠出主体（BiRefNet Lite）",
+        by="BiRefNet 作者（ZhengPeng7），ONNX 由 onnx-community 转",
+        licence="MIT",
+        page="https://huggingface.co/onnx-community/BiRefNet_lite-ONNX",
+        version=_CUT,
+        megabytes=110,
+        sha256="d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402",
+        main="model_fp16.onnx",
     ),
     "ONNX": _wheel(
         _ORT if sys.version_info[:2] == (3, 13) else {},
@@ -103,6 +115,11 @@ TOOLS = {
 _NOW: dict[str, str] = {}  # what a download that is going on, or went wrong, has to say
 
 
+def busy(name):
+    """Whether it is being downloaded right now."""
+    return _NOW.get(name, "").startswith("正在")
+
+
 def root():
     return Path.home() / ".mrelay" / "tools"
 
@@ -112,13 +129,22 @@ def _own_python(place):
     return next((p for p in (place / "Scripts/python.exe", place / "bin/python") if p.is_file()), None)
 
 
+def _own_copy(name):
+    """The folder somebody pointed us to for this tool, or None."""
+    try:
+        return json.loads((root() / name / STAMP).read_text("utf-8")).get("folder") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def folder_of(name):
     """Where a tool lies: fetched by us, or the user's own copy; None if it is not there."""
     tool, home = TOOLS[name], root() / name
+    if not (home / STAMP).is_file():
+        return None
     try:
-        told = json.loads((home / STAMP).read_text("utf-8"))
-        place = Path(told["folder"]) if told.get("folder") else home / tool.version[:12]
-    except (OSError, ValueError, TypeError, AttributeError):
+        place = Path(_own_copy(name) or home / tool.version[:12])
+    except TypeError:
         return None
     return place if (place / tool.main).is_file() or (name == "ONNX" and _own_python(place)) else None
 
@@ -337,13 +363,15 @@ def _fetch(context, values):
 
     name = values["name"]
     tool, home = TOOLS[name], root() / name
-    if folder_of(name):
-        return Result(True, f"{name} 已经有了", {"tools": status()})
+    own = _own_copy(name)
+    if folder_of(name) and not (own and values.get("pinned")):
+        more = f"，是你自己的那份：{own}；要换成登记的这份就加 pinned=true" if own else ""
+        return Result(True, f"{name} 已经有了{more}", {"tools": status()})
     if not bpy.app.online_access:
         raise ValueError(
             "Blender 没开联网：编辑 > 偏好设置 > 系统 > 允许在线访问；已经有一份的用 vision.use 指过去"
         )
-    if _NOW.get(name, "").startswith("正在"):
+    if busy(name):
         return Result(True, _NOW[name], {"tools": status()})
     # Blender's switch was asked above, in its own thread
     policy = replace(prefs.egress_policy(), online_access=lambda: True)
@@ -387,6 +415,7 @@ REGISTRY.add(
         params=(
             Param("name", "enum", "哪个工具", choices=tuple(TOOLS), required=True),
             Param("wait", "bool", "等它下载，最多一分半", default=True),
+            Param("pinned", "bool", "现在用的是你自己的那份时，换成登记的这份；你那份不删", default=False),
         ),
         run=_fetch,
         undo=False,

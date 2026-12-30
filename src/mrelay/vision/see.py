@@ -79,6 +79,27 @@ def thing(rgb, alpha=None, paper=None, near=NEAR):
     return ~outside, _masks(pixels.solid(like & ~outside))
 
 
+def own_colour(rgb, share, reach=12):
+    """The picture with the colour of what is behind taken out of the soft edge: a pixel that is only partly
+    the thing takes the colour of the whole ones beside it, up to `reach` pixels far."""
+    done = np.pad(share > 0.95, 1)
+    width, done = done.shape[1], done.ravel()
+    colour = np.pad(np.asarray(rgb, float), ((1, 1), (1, 1), (0, 0))).reshape(-1, 3)
+    steps = np.array([-1, 1, -width, width, -width - 1, -width + 1, width - 1, width + 1])
+    at = np.flatnonzero(np.pad(share > 0, 1).ravel() & ~done)
+    for _ in range(reach):
+        near = at[:, None] + steps
+        on = done[near]
+        ready = on.any(1)
+        if not ready.any():
+            break
+        on, near = on[ready], near[ready]
+        colour[at[ready]] = (colour[near] * on[..., None]).sum(1) / on.sum(1)[:, None]
+        done[at[ready]] = True
+        at = at[~ready]
+    return colour.reshape(-1, width, 3)[1:-1, 1:-1]
+
+
 def _reached(mask):
     """What of the mask hangs together with the border of the picture."""
     number, _ = pixels.labels(mask, False)
