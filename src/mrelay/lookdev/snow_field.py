@@ -17,7 +17,7 @@ from mathutils import Matrix, Vector, noise
 from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import real_size, snow, strokes, thick, toon_nodes, toon_ops
+from . import melt, real_size, snow, strokes, thick, toon_nodes, toon_ops
 
 MARK, GROUP, VERSION = "mrelay_snow_field", "MRelay 雪地", 1
 BITS, FALL = "MRelay 雪块", "MRelay 飘雪"
@@ -175,8 +175,11 @@ def _moves(obj):
     return False
 
 
-def follow(ctx, things, field, dice, crumbs, mm):
-    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow."""
+def follow(ctx, things, field, dice, crumbs, mm, tall):
+    """Runs through the frames. Gives back what flies, and for each thing when each corner was in the snow.
+
+    tall takes how high each corner of each thing is, frame by frame; None if nobody wants to know.
+    """
     scene, thrown = ctx.scene, []
     frames = range(scene.frame_start, scene.frame_end + 1)
     if not any(_moves(o) for o in things):
@@ -192,6 +195,8 @@ def follow(ctx, things, field, dice, crumbs, mm):
             if old is None or len(old) != len(points):
                 old = points
             before[obj.name] = points
+            if tall is not None:
+                tall.setdefault(obj.name, []).append(points[:, 2].astype(np.float32))
             low = min(points[:, 2].min(), old[:, 2].min()) - field.ground
             if low > field.deep:
                 continue
@@ -404,7 +409,8 @@ def fall_group():
 
 
 def _clear(names=()):
-    """Takes away the fields these things press, or all of them."""
+    """Takes away the fields these things press, or all of them, and the water they left."""
+    melt.dry(names)
     gone = [o for o in bpy.data.objects if MARK in o and (not names or set(names) & set(o[MARK].split("\n")))]
     for old in gone:
         mesh, mats = old.data, [s for s in old.data.materials if s]
@@ -508,6 +514,23 @@ def _stick_on(ctx, obj, when, deep, field, much, stuff, mm, dice, still):
     return made
 
 
+def _thaw(ctx, obj, made, first, tall, mm, seconds, still):
+    """Lets what sticks to a thing melt, into the stocking if it wears one."""
+    scene, mesh = ctx.scene, made.data
+    start, end = scene.frame_start, scene.frame_end
+    fps = scene.render.fps / scene.render.fps_base
+    rows = np.empty((len(mesh.vertices), 9))
+    for k, name in enumerate(("v0", "v1", "v2", "w0", "w1", "w2", "radius", "s")):
+        value = np.empty(len(rows), dtype=np.int32 if k < 3 else np.float32)
+        mesh.attributes[name].data.foreach_get("value", value)
+        rows[:, k] = value
+    begins = np.full(len(rows), float(start)) if still else start + rows[:, 7] * max(end - start, 1)
+    rows[:, 7], rows[:, 8] = melt.times(rows[:, 6] / mm, begins, fps, seconds)
+    melt.shrink(made, rows[:, 7], rows[:, 8])
+    first = np.where(np.isnan(first), np.nan, start) if still else first
+    return melt.soak(ctx, obj, rows, first, tall, range(start, end + 1), mm, seconds)
+
+
 def _run(ctx, v):
     ctx.view_layer.update()
     names = [n.strip() for n in v["objects"].replace("，", ",").split(",") if n.strip()]
@@ -519,6 +542,7 @@ def _run(ctx, v):
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
     still = not any(_moves(o) for o in things)
+    tall = {} if v["melt"] and v["stick"] else None
     with _only(ctx, things):
         if v["wide"] and v["long"]:
             middle, half = _place(v["at"]), np.array([v["wide"], v["long"]]) * mm / 2
@@ -532,7 +556,7 @@ def _run(ctx, v):
                 f"雪地要 {many / 1e4:.0f} 万个点，太多：把 fine 调大，或用 wide、long 和 at 圈小一点"
             )
         field = Field(low, high, cell, v["ground"], deep)
-        thrown, touched = follow(ctx, things, field, dice, v["crumbs"], mm)
+        thrown, touched = follow(ctx, things, field, dice, v["crumbs"], mm, tall)
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
@@ -596,13 +620,17 @@ def _run(ctx, v):
         given = {"每秒几帧": fps, "多高": room, "毫米": mm, "雪花": flake}
         made.append(_new(ctx, "飘雪", spots, [], given, fall_group(), [], mark))
         _put(made[-1].data, "luck", [[dice.random() for _ in range(3)] for _ in spots], "FLOAT_VECTOR")
+    wetted = 0
     if v["stick"]:
         for obj in things:
             if obj.name in touched:
                 one = _stick_on(ctx, obj, touched[obj.name], deep, field, v["stick"], fine, mm, dice, still)
                 made += [one] if one else []
+                if one and tall:
+                    wetted += _thaw(ctx, obj, one, touched[obj.name][0], tall[obj.name], mm, v["melt"], still)
     ctx.view_layer.update()
-    said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{real_size.note(ctx, things)}"
+    water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
+    said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
     return Result(True, said, {"objects": [o.name for o in made]})
 
 
@@ -735,6 +763,14 @@ REGISTRY.add(
             Param("rim", "float", "边上堆起来几分", default=1.0, min=0.0, max=4.0),
             Param("crumbs", "float", "溅出来的雪块几分；0 没有", default=1.0, min=0.0, max=10.0),
             Param("stick", "float", "碰过雪的东西沾多少雪；0 不沾", default=1.0, min=0.0, max=5.0),
+            Param(
+                "melt",
+                "float",
+                "沾的雪多少秒化完，照 2 毫米大的一粒算；水弄湿丝袜，往下渗。0 不化",
+                default=0.0,
+                min=0.0,
+                max=1e5,
+            ),
             Param("falling", "int", "天上飘多少片雪花；0 不飘", default=0, min=0, max=100000),
             Param("drawn", "bool", "赛璐璐画法：平涂两阶", default=False),
             *thick._REST,

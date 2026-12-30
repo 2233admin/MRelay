@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from mrelay.core.ops import REGISTRY
-from mrelay.lookdev import joint, real_size, snow_field, stocking, strokes
+from mrelay.lookdev import joint, melt, real_size, snow_field, stocking, strokes
 
 
 @pytest.fixture(autouse=True)
@@ -194,3 +194,61 @@ def test_snow_that_nothing_touches_and_too_fine_a_field_are_refused():
     how = {"objects": "Stamp", "wide": 5000.0, "long": 5000.0, "fine": 0.5}
     out = REGISTRY.invoke("lookdev.snow_field", how, bpy.context, actor="human")
     assert not out.ok and "fine" in out.message
+
+
+def test_water_spreads_with_an_edge_and_runs_down_where_there_is_too_much():
+    count = 61
+    ends = np.stack([np.arange(count - 1), np.arange(1, count)], axis=1)
+    size, flat = np.ones(count - 1), np.zeros(count)
+    first, last = np.zeros(count), np.full(count, 5.0)
+    give = np.where(np.arange(count) == 30, 6.0, 0.0)
+    begins, till, most = melt.spread(give, first, last, ends, size, range(1, 60), lambda k: flat, 24)
+    assert most[30] == 1 and most[29] == pytest.approx(most[31]) and most[:10].max() == most[-10:].max() == 0
+    wet = most > 0.02
+    assert (till[wet] > begins[wet]).all() and begins[34] > begins[31]  # farther off it comes later
+    slope = np.arange(count, 0, -1.0)  # the last point is the lowest
+    _, _, down = melt.spread(give, first, last, ends, size, range(1, 60), lambda k: slope, 24)
+    assert down[31:].sum() > 1.5 * down[:30].sum()
+
+
+def _thawed(**how):
+    """A leg that steps into the snow and out of it, in a stocking."""
+    leg, sock = _dressed()
+    for frame, z in ((1, 0.3), (4, 0.21), (7, 0.21), (10, 0.3)):
+        leg.location.z = z
+        leg.keyframe_insert("location", frame=frame)
+    bpy.context.scene.frame_end = 80
+    out = _run("lookdev.snow_field", objects="Leg", **how)
+    return sock, next(o for o in bpy.data.objects if o.name.startswith("沾的雪")), out
+
+
+def test_stuck_snow_thaws_and_wets_the_stocking_and_all_of_it_comes_off_again():
+    sock, lumps, out = _thawed(melt=1.0)
+    assert "弄湿 1 只丝袜" in out.message
+    scene, seen = bpy.context.scene, {}
+    mat = sock.data.materials[0]
+    for frame in (80, 1, 12, 30):
+        scene.frame_set(frame)
+        shown = lumps.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        seen[frame] = len(shown.vertices), _read(sock, melt.DAMP, "value")
+    assert seen[12][0] > 0 and seen[80][0] < 0.05 * seen[12][0]
+    assert seen[1][1].max() == 0 and seen[80][1].sum() > 1.5 * seen[12][1].sum() > 0
+    assert (seen[80][1] >= seen[30][1] - 1e-6).all() and seen[80][1].max() <= 1 + 1e-6
+    high = np.array([v.co.z for v in sock.data.vertices])
+    assert seen[80][1][high > 0.2].max() == 0  # the snow was 60 mm deep
+    assert mat.get(melt.MARK) and mat.node_tree.nodes.get("湿布")
+    _run("lookdev.snow_field", objects="Leg", remove=True)
+    assert not mat.get(melt.MARK) and not mat.node_tree.nodes.get("湿布")
+    end = next(n for n in mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL")
+    assert end.inputs[0].links and "damp_most" not in sock.data.attributes
+    assert not [m for m in sock.modifiers if m.node_group and m.node_group.name == melt.SEEP]
+
+
+def test_snow_that_is_not_told_to_melt_stays_and_leaves_the_stocking_dry():
+    sock, lumps, out = _thawed()
+    assert "弄湿" not in out.message and not sock.data.materials[0].get(melt.MARK)
+    seen = []
+    for frame in (20, 80):
+        bpy.context.scene.frame_set(frame)
+        seen.append(len(lumps.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices))
+    assert seen[0] == seen[1] > 0
