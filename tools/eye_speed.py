@@ -6,6 +6,8 @@
 `共用`: ours, one view, one wave, the Scene Time node. `驱动`: the same with a driver on the frame.
 `每层一套`: every layer works out the view and the wave for itself, with a driver, as is commonly done.
 `不动`: ours without anything that moves.
+
+Play twice after making: the first time the shaders are still being compiled, and the numbers are far too low.
 """
 
 import argparse

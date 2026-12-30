@@ -73,8 +73,19 @@ def take_out(mat):
     groups = {n.node_tree for n in tree.nodes if n.get(MARK) and n.type == "GROUP"}
     out = tree.nodes.get(kept["out"])
     ours = out is not None and out.inputs[0].is_linked and out.inputs[0].links[0].from_node.get(MARK)
+    fed = []
+    for source, index, target, at in kept.get("links", ()):
+        node = tree.nodes.get(target)
+        if node and tree.nodes.get(source):
+            socket = node.inputs[at]
+            if socket.is_linked and socket.links[0].from_node.get(
+                MARK
+            ):  # nobody has put something else there
+                fed.append((tree.nodes[source].outputs[index], socket))
     for node in [n for n in tree.nodes if n.get(MARK)]:
         tree.nodes.remove(node)
+    for source, socket in fed:
+        tree.links.new(source, socket)
     if ours and (source := tree.nodes.get(kept["node"])):
         tree.links.new(source.outputs[kept["socket"]], out.inputs[0])
     for group in groups:
@@ -84,8 +95,45 @@ def take_out(mat):
     return True
 
 
-def put_in(mat, group, v):
+def _dials(v):
+    return {
+        "深度倍数": v["depth"],
+        "折射": v["refraction"],
+        "最多错开": v["limit"],
+        "晃动": v["sway"],
+        "晃动快慢": v["speed"],
+    }
+
+
+def _shows(tree, picture):
+    return any(n.type == "TEX_IMAGE" and n.image == picture and not n.get(MARK) for n in tree.nodes)
+
+
+def _taking(tree, picture):
+    """Where the colour of a picture goes in a material."""
+    nodes = [n for n in tree.nodes if n.type == "TEX_IMAGE" and n.image == picture]
+    return [link for n in nodes for link in n.outputs["Color"].links]
+
+
+def put_in(mat, group, v, picture=None):
+    """picture: what the material shows now; the layers take its place, and all the rest stays."""
     tree = mat.node_tree
+    if picture and (links := _taking(tree, picture)):
+        before, t = set(tree.nodes), toon_nodes._Tree(tree)
+        kept = []
+        for link in links:
+            source, target = link.from_node, link.to_node
+            at = list(target.inputs).index(link.to_socket)
+            kept.append((source.name, list(source.outputs).index(link.from_socket), target.name, at))
+        targets = [link.to_socket for link in links]
+        eye = t.node("ShaderNodeGroup", _dials(v), node_tree=group)
+        for socket in targets:
+            tree.links.new(eye.outputs["Color"], socket)
+        for node in set(tree.nodes) - before:
+            node[MARK] = True
+        eye.label = "分层视差"
+        mat[KEPT] = json.dumps({"out": "", "links": kept}, ensure_ascii=False)
+        return eye
     out = toon_ops._output(tree)
     link = out.inputs[0].links[0] if out.inputs[0].is_linked else None
     kept = {"out": out.name, "node": "", "socket": 0}
@@ -95,8 +143,7 @@ def put_in(mat, group, v):
             "socket": list(link.from_node.outputs).index(link.from_socket),
         }
     before, t = set(tree.nodes), toon_nodes._Tree(tree)
-    dials = {"深度倍数": v["depth"], "折射": v["refraction"], "晃动": v["sway"], "晃动快慢": v["speed"]}
-    eye = t.node("ShaderNodeGroup", dials, node_tree=group)
+    eye = t.node("ShaderNodeGroup", _dials(v), node_tree=group)
     color = eye.outputs["Color"]
     if v["shade"] > 0:  # an eye is painted, so of the light it takes only whether it is in the shade
         lit = t.node("ShaderNodeBsdfDiffuse", {"Color": (1.0, 1.0, 1.0, 1.0)}).outputs[0]
@@ -117,12 +164,14 @@ def put_in(mat, group, v):
 def _run(ctx, v):
     objects = toon_ops._targets(ctx, v["objects"], toon_ops.SHAPES)
     only = {n.strip() for n in v["materials"].replace("，", ",").split(",") if n.strip()}
+    fresh = set()
     if not v["remove"]:
         for obj in objects:
             if not obj.data.uv_layers:
                 raise ValueError(f"{obj.name} 没有 UV，图贴不上去")
             if not any(toon_ops._materials(obj)):
                 obj.data.materials.append(bpy.data.materials.new(f"{obj.name} 眼睛"))
+                fresh.add(obj.data.materials[-1])
     mats = [
         m for m in {m for o in objects for m in toon_ops._materials(o) if m} if not only or m.name in only
     ]
@@ -130,21 +179,52 @@ def _run(ctx, v):
         raise ValueError(f"这些物体上没有材质 {'、'.join(sorted(only - {m.name for m in mats}))}")
     if v["remove"]:
         done = [m.name for m in mats if take_out(m)]
+        for obj in objects:
+            for name in eye_layers.AXES:
+                if obj.type == "MESH" and name in obj.data.attributes:
+                    obj.data.attributes.remove(obj.data.attributes[name])
         return Result(True, f"{len(done)} 个材质恢复原样", {"materials": sorted(done)})
-    if v["layers"].strip():
-        layers, shape = parse(v["layers"]), _image(v["shape"].strip()) if v["shape"].strip() else None
+    picture = _image(v["picture"].strip()) if v["picture"].strip() else None
+    if picture and v["into"] == "原材质":
+        lost = [m.name for m in mats if m not in fresh and not _shows(m.node_tree, picture)]
+        if lost:
+            raise ValueError(
+                f"材质 {'、'.join(sorted(lost))} 的最外层没有用 {picture.name}，可能在节点组里；"
+                "换别的图或材质，或写 into=自发光 换掉整个材质"
+            )
+    if picture:
+        iris, pupil = _numbers(v["iris"], 3, "iris"), _numbers(v["pupil"], 4, "pupil")
+        layers, shape = eye_layers.split(picture, iris, pupil, v["highlight"])
+    elif v["layers"].strip():
+        layers, name = parse(v["layers"]), v["shape"].strip()
+        # What lies inside is seen through the lowest picture, so it never shows outside of it.
+        shape = None if name == "无" else _image(name) if name else layers[0].image
     else:
         layers, shape = eye_layers.paint_eye(_screen(v["color"]))
     group = eye_layers.group(layers, shape)  # one for all of them
+    for obj in objects:
+        which = {k for k, m in enumerate(obj.data.materials) if m in mats}
+        if obj.type == "MESH" and which:
+            eye_layers.lay_axes(obj.data, which)
     for mat in mats:
         take_out(mat)
-        put_in(mat, group, v)
+        put_in(mat, group, v, picture if v["into"] == "原材质" else None)
     names = [layer.name for layer in layers]
     return Result(
         True,
         f"{len(mats)} 个材质里有 {len(layers)} 层：{'、'.join(names)}",
         {"materials": sorted(m.name for m in mats), "layers": names},
     )
+
+
+def _numbers(text, count, name):
+    try:
+        out = [float(x) for x in text.replace("，", ",").split(",")]
+    except ValueError:
+        out = []
+    if len(out) != count or min(out[2:]) <= 0 or max(out) > 1:
+        raise ValueError(f"{name} 要写 {count} 个 0 到 1 的数，逗号分隔：{text}")
+    return out
 
 
 def _screen(text):
@@ -171,11 +251,47 @@ REGISTRY.add(
                 "深度按图宽算，正的在里面，负的浮在外面；空着为自己画一只",
                 default="",
             ),
-            Param("shape", "str", "眼睛的开口：这张图透明的地方看不见里面的层；空着为不裁", default=""),
+            Param(
+                "picture",
+                "str",
+                "手上只有一整张虹膜图时写这里，自动拆成底色、瞳孔、光纹、外圈；正面看和原图一样",
+                default="",
+            ),
+            Param(
+                "into",
+                "enum",
+                "拆图时接到哪：原材质 只替换那张图，光照和反光都留着；自发光 换掉整个材质",
+                default="原材质",
+                choices=("原材质", "自发光"),
+            ),
+            Param(
+                "iris", "str", "拆图用：虹膜的中心和半径，按图的宽高算，左下角为 0", default="0.5,0.5,0.46"
+            ),
+            Param("pupil", "str", "拆图用：瞳孔的中心、半宽、半高", default="0.5,0.5,0.1,0.1"),
+            Param("highlight", "float", "拆图时加一块浮着的高光；0 为不加", default=0.0, min=0.0, max=1.0),
+            Param(
+                "shape",
+                "str",
+                "眼睛的开口：这张图透明的地方看不见里面的层；空着为用最底下那张，无 为不裁",
+                default="",
+            ),
             Param("color", "str", "自己画时的瞳色，#RRGGBB", default="#3D7FD6"),
             Param("depth", "float", "全部深度的倍数；0 为平的", default=1.0, min=0.0, max=10.0),
             Param(
-                "refraction", "float", "里面的层像隔着角膜一样折一下；1 为不折", default=1.0, min=1.0, max=3.0
+                "refraction",
+                "float",
+                "里面的层像隔着角膜一样折一下；1 为不折",
+                default=1.33,
+                min=1.0,
+                max=3.0,
+            ),
+            Param(
+                "limit",
+                "float",
+                "从很偏的地方看，里面的层最多错开自己深度的几倍，免得瞳孔滑到眼皮底下；0 为不管",
+                default=0.7,
+                min=0.0,
+                max=10.0,
             ),
             Param(
                 "sway", "float", "水润的晃动，占图宽的比例；只动标了 晃 的层", default=0.0, min=0.0, max=1.0

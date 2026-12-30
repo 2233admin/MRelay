@@ -17,6 +17,7 @@ import numpy as np
 from . import toon_nodes
 
 NAME = "MRelay · 分层视差"
+AXES = ("mrelay_eye_u", "mrelay_eye_v")  # on the corners of the mesh
 BLENDS = {"普通": "MIX", "相加": "ADD", "正片叠底": "MULTIPLY"}
 SIDE = 512
 
@@ -29,27 +30,93 @@ class Layer:
         self.blend, self.size, self.sways = blend, size, sways
 
 
+def lay_axes(mesh, indices):
+    """Writes down how the whole of each eye lies, as seen from every corner of it.
+
+    The eye of a game is a bowl. Were every point to go by its own slope, the layers would be bent even from
+    the front. Kept against the corner's own tangents, the directions turn with the head on any rig.
+    """
+    for name in AXES:
+        if name in mesh.attributes:
+            mesh.attributes.remove(mesh.attributes[name])
+    faces = [p for p in mesh.polygons if p.material_index in indices]
+    if not faces or max(len(p.vertices) for p in faces) > 4:
+        return False  # there are no tangents for larger faces; every point goes by its own slope
+    mesh.calc_tangents()
+    parent = {}
+
+    def find(a):
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for face in faces:
+        for vertex in face.vertices:
+            parent[find(vertex)] = find(face.vertices[0])
+    islands = {}
+    for face in faces:
+        islands.setdefault(find(face.vertices[0]), []).extend(face.loop_indices)
+    count = len(mesh.loops)
+    spots, points = np.empty(count * 2), np.empty(len(mesh.vertices) * 3)
+    mesh.uv_layers.active.data.foreach_get("uv", spots)
+    mesh.vertices.foreach_get("co", points)
+    corner = np.empty(count, int)
+    mesh.loops.foreach_get("vertex_index", corner)
+    spots, points = spots.reshape(-1, 2), points.reshape(-1, 3)[corner]
+    out = np.zeros((2, count, 3), np.float32)
+    for loops in islands.values():
+        loops = np.array(loops)
+        flat = np.c_[spots[loops], np.ones(len(loops))]
+        along = np.linalg.lstsq(flat, points[loops], rcond=None)[0][:2]  # how the place runs with the picture
+        long = np.linalg.norm(along, axis=1)
+        if long.min() < 1e-9:
+            continue
+        along /= long[:, None]
+        for index in loops:
+            loop = mesh.loops[index]
+            tangent, normal = np.array(loop.tangent), np.array(loop.normal)
+            frame = np.stack([tangent, loop.bitangent_sign * np.cross(normal, tangent), normal])
+            out[:, index] = along @ frame.T - np.eye(3)[:2]  # nothing where the corner lies as the whole does
+    mesh.free_tangents()
+    for name, values in zip(AXES, out, strict=True):
+        mesh.attributes.new(name, "FLOAT_VECTOR", "CORNER").data.foreach_set("vector", values.ravel())
+    return True
+
+
 def _axes(t):
     """The way to the viewer, along the picture's width, its height, and out of the sheet."""
     seen = t.node("ShaderNodeNewGeometry").outputs
     # A normal map that points along the picture gives its direction in the world, mirrored pictures as well.
-    ways = [
+    own = [
         t.node("ShaderNodeNormalMap", {"Color": (*color, 1.0)}).outputs[0]
         for color in ((1.0, 0.5, 0.5), (0.5, 1.0, 0.5))
     ]
-    parts = [t.vec("DOT_PRODUCT", seen["Incoming"], way) for way in (*ways, seen["Normal"])]
-    return parts
+    own = [t.vec("DOT_PRODUCT", seen["Incoming"], way) for way in (*own, seen["Normal"])]
+    here = t.node("ShaderNodeCombineXYZ", dict(enumerate(own))).outputs[0]
+    whole = []
+    for name, add in zip(AXES, own, strict=False):
+        way = t.node("ShaderNodeAttribute", attribute_name=name).outputs["Vector"]
+        whole.append(t.math("ADD", t.vec("DOT_PRODUCT", here, way), add))
+    flat = t.node("ShaderNodeCombineXYZ", {0: whole[0], 1: whole[1]}).outputs[0]
+    # What is left of a direction of length 1 points out of the sheet.
+    rest = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", flat, flat))
+    return flat, t.math("SQRT", t.math("MAXIMUM", rest, 0.0))
 
 
-def _slopes(t, bend):
+def _slopes(t, bend, limit):
     """How far a ray runs sideways for each step in depth: before the sheet, and bent, behind it."""
-    x, y, z = _axes(t)
-    flat = t.node("ShaderNodeCombineXYZ", {0: x, 1: y}).outputs[0]
+    flat, z = _axes(t)
     before = t.vec("SCALE", flat, t.math("DIVIDE", -1.0, t.math("MAXIMUM", z, 0.15)))
     inside = t.vec("SCALE", flat, t.math("DIVIDE", 1.0, bend))
     left = t.math("SUBTRACT", 1.0, t.vec("DOT_PRODUCT", inside, inside))
     left = t.math("SQRT", t.math("MAXIMUM", left, 0.0225))
-    return before, t.vec("SCALE", inside, t.math("DIVIDE", -1.0, left))
+    behind = t.vec("SCALE", inside, t.math("DIVIDE", -1.0, left))
+    # Seen from far aside a pupil would slide under the lid. It slows down on its way there instead.
+    much = t.math("DIVIDE", t.vec("LENGTH", behind), t.math("MAXIMUM", limit, 1e-4))
+    slower = t.math("INVERSE_SQRT", t.math("MULTIPLY_ADD", much, much, 1.0))
+    slower = t.math("MAXIMUM", slower, t.math("LESS_THAN", limit, 1e-4))
+    return before, t.vec("SCALE", behind, slower)
 
 
 def _wave(t, spot, much, speed):
@@ -73,6 +140,7 @@ def group(layers, shape):
     for name, value, low, high in (
         ("深度倍数", 1.0, 0.0, 10.0),
         ("折射", 1.0, 1.0, 3.0),
+        ("最多错开", 0.0, 0.0, 10.0),
         ("晃动", 0.0, 0.0, 1.0),
         ("晃动快慢", 0.25, 0.0, 10.0),
         ("视线 左右", 0.0, -1.0, 1.0),
@@ -88,7 +156,9 @@ def group(layers, shape):
     t = toon_nodes._Tree(tree)
     uv = t.node("ShaderNodeTexCoord").outputs["UV"]
     spot = t.vec("SUBTRACT", uv, (0.5, 0.5, 0.0))  # from the middle, where layers grow from
-    before, behind = (t.vec("SCALE", s, given["深度倍数"]) for s in _slopes(t, given["折射"]))
+    before, behind = (
+        t.vec("SCALE", s, given["深度倍数"]) for s in _slopes(t, given["折射"], given["最多错开"])
+    )
     gaze = t.node("ShaderNodeCombineXYZ", {0: given["视线 左右"], 1: given["视线 上下"]}).outputs[0]
     inner = t.vec("SUBTRACT", spot, gaze)  # what floats before the eye does not turn with it
     swaying = {}
@@ -99,16 +169,16 @@ def group(layers, shape):
         return node.outputs
 
     opening = 1.0 if shape is None else picture(shape, uv, "CLIP")["Alpha"]
-    color, cover, clipped = (0.0, 0.0, 0.0, 1.0), 0.0, False
+    color, cover = None, 0.0
     for k, one in enumerate(layers):
         inside = one.depth >= 0
-        if not inside and not clipped:
-            cover, clipped = t.math("MULTIPLY", cover, opening), True
         base = inner if inside else spot
         if one.sways:
             if inside not in swaying:
                 swaying[inside] = t.vec("ADD", base, wave)
             base = swaying[inside]
+        if one.depth == 0 and not one.sways:
+            base = spot  # what is painted on the eye stays where it is
         depth = given[f"{one.name} 深度"]
         n = t.node("ShaderNodeVectorMath", operation="MULTIPLY_ADD")
         for index, value in enumerate((behind if inside else before, depth, base)):
@@ -119,23 +189,103 @@ def group(layers, shape):
             t.put(n2.inputs[index], value)
         # The lowest goes on beyond its border, or a gap would open when seen from the side.
         out = picture(one.image, n2.outputs[0], "EXTEND" if k == 0 else "CLIP")
-        color = t.mix(out["Alpha"], color, out["Color"], BLENDS[one.blend])
+        there = out["Alpha"]
+        if one.depth > 0 and shape is not None:  # only what lies deeper is seen through the opening
+            there = t.math("MULTIPLY", there, opening)
+        if color is None:
+            color, cover = out["Color"], there
+            continue
+        color = t.mix(there, color, out["Color"], BLENDS[one.blend])
         if one.blend != "正片叠底":
-            rest = t.math("SUBTRACT", 1.0, out["Alpha"])
-            cover = out["Alpha"] if cover == 0.0 else t.math("MULTIPLY_ADD", cover, rest, out["Alpha"])
-    if not clipped:
-        cover = t.math("MULTIPLY", cover, opening)
+            rest = t.math("SUBTRACT", 1.0, there)
+            cover = t.math("MULTIPLY_ADD", cover, rest, there)
     t.node("NodeGroupOutput", {"Color": color, "Alpha": cover})
     return tree
+
+
+# --- One picture of a whole iris, taken apart ---
+
+
+def _blurred(values, size):
+    """Gaussian blur, `size` in pixels."""
+    high, wide = values.shape[:2]
+    y, x = np.fft.fftfreq(high)[:, None], np.fft.rfftfreq(wide)[None]
+    fall = np.exp(-2 * (np.pi * size) ** 2 * (x**2 + y**2))
+    fall = fall.reshape(*fall.shape, *(1,) * (values.ndim - 2))
+    return np.fft.irfft2(np.fft.rfft2(values, axes=(0, 1)) * fall, s=(high, wide), axes=(0, 1))
+
+
+def _sampled(pixels, x, y):
+    """The colours at places between the pixels."""
+    high, wide = pixels.shape[:2]
+    x, y = np.clip(x * wide - 0.5, 0, wide - 1.001), np.clip(y * high - 0.5, 0, high - 1.001)
+    a, b = x.astype(int), y.astype(int)
+    u, v = (x - a)[..., None], (y - b)[..., None]
+    low = pixels[b, a] * (1 - u) + pixels[b, a + 1] * u
+    return low * (1 - v) + (pixels[b + 1, a] * (1 - u) + pixels[b + 1, a + 1] * u) * v
+
+
+def split(image, iris, pupil, highlight=0.0):
+    """(layers, opening) out of one picture that has all of an eye in it.
+
+    iris: middle and radius, pupil: middle and half its width and height, in parts of the picture. The hole
+    behind the pupil is filled with what is around it. From the front the layers give the picture again.
+    """
+    wide, high = image.size
+    pixels = np.empty(wide * high * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    whole = pixels.reshape(high, wide, 4)[..., :3].astype(float)
+    y, x = np.mgrid[0:high, 0:wide]
+    x, y = (x + 0.5) / wide, (y + 0.5) / high
+    (cx, cy, radius), (px, py, half, tall) = iris, pupil
+    soft = 2.0 / wide
+    out = np.hypot(x - cx, y - cy)
+    disc = _soft(out - radius * 0.985, soft)
+    hole = np.hypot((x - px) / half, (y - py) / tall)  # 1 at the border of the pupil
+
+    # Behind the pupil: every direction goes on inwards as it is just outside.
+    grow = np.where(hole < 1.3, 1.3 / np.maximum(hole, 1e-3), 1.0)[..., None]
+    near = _sampled(whole, px + (x - px) * grow[..., 0], py + (y - py) * grow[..., 0])
+    near = np.where(grow > 1, near, whole)
+    # Beyond the iris: the border goes on outwards, for the layer below is seen past its own edge.
+    back = np.minimum(1.0, radius * 0.9 / np.maximum(out, 1e-6))
+    near = np.where((back < 1)[..., None], _sampled(near, cx + (x - cx) * back, cy + (y - cy) * back), near)
+    ground = _blurred(near, 0.022 * wide)
+
+    ring = _soft(radius * 0.86 - out, radius * 0.05) * disc
+    dark = _soft((hole - 1.12) * min(half, tall), min(half, tall) * 0.12)
+    # Marks that stand out from the ground, at full strength where they are clear.
+    marks = np.clip(np.abs(near - ground).max(-1) * 9 - 0.25, 0, 1)
+    marks = np.clip(_blurred(marks, 0.0025 * wide) * 1.4, 0, 1) * _soft(1.05 - hole, 0.06) * disc
+
+    def made(part, color, alpha):
+        return _image(f"{image.name}·{part}", color, alpha, image.colorspace_settings.name)
+
+    layers = [
+        Layer("原图", made("原图", whole, 1.0), 0.0),
+        Layer("底色", made("底色", ground, 1.0), 0.1),
+        Layer("瞳孔", made("瞳孔", whole, dark), 0.15),
+        Layer("光纹", made("光纹", near, marks), 0.07, sways=True),
+        Layer("外圈", made("外圈", whole, ring), 0.0),
+    ]
+    if highlight > 0:
+        a, b = (x - cx) / radius, (y - cy) / radius
+        turned = (a + 0.42) * 0.94 + (b - 0.42) * 0.34, (b - 0.42) * 0.94 - (a + 0.42) * 0.34
+        shine = _soft((np.hypot(turned[0] / 0.17, turned[1] / 0.23) - 1) * 0.2 * radius, soft)
+        shine = np.maximum(shine, _soft((np.hypot(a - 0.4, b + 0.36) - 0.075) * radius, soft))
+        layers.append(Layer("高光", made("高光", np.ones(3), shine * highlight), -0.05, sways=True))
+    return layers, made("开口", np.zeros(3), disc)
 
 
 # --- An eye painted here, for whoever has no pictures yet ---
 
 
-def _image(name, color, alpha):
-    pixels = np.empty((SIDE, SIDE, 4), np.float32)
+def _image(name, color, alpha, space="sRGB"):
+    high, wide = next((np.shape(v)[:2] for v in (alpha, color) if np.ndim(v) > 1), (SIDE, SIDE))
+    pixels = np.empty((high, wide, 4), np.float32)
     pixels[..., :3], pixels[..., 3] = np.clip(color, 0, 1), np.clip(alpha, 0, 1)
-    image = bpy.data.images.new(name, SIDE, SIDE, alpha=True)
+    image = bpy.data.images.new(name, wide, high, alpha=True)
+    image.colorspace_settings.name = space
     image.alpha_mode = "CHANNEL_PACKED"  # colours go on under what is clear, so no border turns dark
     image.pixels.foreach_set(pixels.ravel())
     image.pack()
