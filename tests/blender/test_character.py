@@ -714,3 +714,27 @@ def test_a_piece_on_top_must_not_be_pierced(run):
         row["off"] = [0.02] * len(row["off"])
     file.write_text(json.dumps(style), encoding="utf-8")
     assert "压住" in steps(run("character.hair_step", **same))
+
+
+def test_the_model_matches_a_sheet_drawn_from_itself(run, tmp_path):
+    """Silhouettes of the base itself, front, side and back, must come out nearly the same."""
+    import numpy as np
+
+    from mrelay.character import ops
+    from mrelay.vision import raster
+
+    assert run("character.base", height=1.0).ok
+    bpy.context.view_layer.update()
+    corners = ops._triangles([o for o in bpy.context.view_layer.objects if o.type == "MESH"])
+    low, high = corners[..., 2].min(), corners[..., 2].max()
+    scale = (high - low) / 600
+    sheet = np.ones((660, 1500, 3), np.float32)
+    for column, view in enumerate(("front", "left", "back")):
+        axis, sign, *_ = ops.SEEN[view]
+        x = corners[..., axis] * sign / scale + 250 + 500 * column
+        flat = np.stack([x, 630 - (corners[..., 2] - low) / scale], axis=-1)
+        sheet[raster.covered(flat - 0.5, 660, 1500)] = 0.2
+    ops._picture(sheet, ops.prefs.project_root() / "self.png")
+    assert run("character.reference", path="self.png", views="front,left,back", height=float(high - low)).ok
+    views = run("character.compare").outputs["views"]
+    assert {name: view["iou"] > 0.97 for name, view in views.items()} == dict.fromkeys(views, True), views

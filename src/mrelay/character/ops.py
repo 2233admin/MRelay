@@ -3066,14 +3066,32 @@ def _compare(ctx, v):
     image = bpy.data.images[sheet["image"]]
     figures = _figures(_subject(_pixels(image), sheet["threshold"]))
     corners = _triangles(objects)
+    shown = [o for o in ctx.view_layer.objects if o.type in ("MESH", "CURVE") and not o.hide_render]
+    everything = _triangles(shown) if names else corners
     report, strips = {}, []
     for (name, view), figure in zip(sheet["views"].items(), figures, strict=True):
         axis, sign, *_ = SEEN[name]
         floor, scale = view["box"][3], sheet["scale"]
-        flat = np.stack(
-            [corners[..., axis] * sign / scale + view["center_px"], floor - corners[..., 2] / scale], axis=-1
-        )
-        model = raster.covered(flat - 0.5, *figure.shape)  # a pixel's middle at whole numbers
+
+        def cast(
+            points,
+            axis=axis,
+            sign=sign,
+            floor=floor,
+            scale=scale,
+            middle=view["center_px"],
+            shape=figure.shape,
+        ):
+            flat = np.stack(
+                [points[..., axis] * sign / scale + middle, floor - points[..., 2] / scale], axis=-1
+            )
+            return raster.covered(flat - 0.5, *shape)  # a pixel's middle at whole numbers
+
+        # A side view is placed by its feet, which need not be the model's origin: put the model's feet there.
+        feet = slice(int(floor - 0.03 * (floor - view["box"][1])), floor)
+        under = np.flatnonzero(cast(everything)[feet].any(axis=0))
+        slide = (view["center_px"] - float(under.mean())) * scale if len(under) else 0.0
+        model = cast(corners + np.eye(3)[axis] * sign * slide)
         both, either = (model & figure).sum(), (model | figure).sum()
         bands = []
         x0, y0, _x1, y1 = view["box"]
@@ -3088,7 +3106,7 @@ def _compare(ctx, v):
                     else None
                 )
                 bands.append([round((floor - y) * scale, 3), edge, mine])
-        report[name] = {"iou": round(float(both / either), 3), "bands": bands}
+        report[name] = {"iou": round(float(both / either), 3), "slid": round(slide, 4), "bands": bands}
         paint = np.ones((*figure.shape, 3), np.float32)
         paint[model & figure], paint[figure & ~model], paint[model & ~figure] = (
             (0.55, 0.55, 0.55),
@@ -3748,7 +3766,14 @@ REGISTRY.add(
         params=(
             Param("path", "path", "项目目录内的图片", required=True),
             Param("views", "str", "从左到右的视图，逗号分隔", default="front,right,back"),
-            Param("height", "float", "角色全高（米）", default=1.7, min=0.01, max=100),
+            Param(
+                "height",
+                "float",
+                "图里人物从脚底到最高点（含头发和帽子）的高度（米）",
+                default=1.7,
+                min=0.01,
+                max=100,
+            ),
             Param("threshold", "float", "与背景的最小差异", default=0.06, min=0.01, max=0.9),
         ),
         run=_reference,
@@ -3776,7 +3801,8 @@ REGISTRY.add(
         id="character.compare",
         label="对照设定图",
         description="Compare the model's silhouette with every view of the loaded sheet. Returns overlap, and left/right "
-        "edges by height for sheet and model, plus a picture: grey matches, red is missing, blue sticks out.",
+        "edges by height for sheet and model, plus a picture: grey matches, red is missing, blue sticks out. "
+        "Every view is lined up by the feet; `slid` is how far (m) that moved the model.",
         params=(Param("names", "str", "只比较这些对象，JSON 数组文本；[] 为全部", default="[]"),),
         run=_compare,
         undo=False,
