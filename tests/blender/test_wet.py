@@ -216,3 +216,34 @@ def test_it_says_so_when_the_size_looks_wrong():
     leg.scale = (0.4, 0.4, 0.4)
     bpy.context.view_layer.update()
     assert "没设过" not in _run("lookdev.wet").message
+
+
+def test_skin_has_detail_of_its_own_size_and_gives_everything_back(tmp_path):
+    """Seen close it is not one flat colour; from far away it is, on the whole, the colour it was."""
+    leg, mat = bpy.data.objects["Leg"], bpy.data.materials["Skin"]
+    real_size_of_a_leg = {"objects": "Leg", "height": 0.4}  # a leg of ten centimetres radius
+    assert REGISTRY.invoke("lookdev.real_size", real_size_of_a_leg, bpy.context, actor="human").ok
+    node = mat.node_tree.nodes["Principled BSDF"]
+    before = {s.identifier: getattr(s, "default_value", None) for s in node.inputs if s.type == "VALUE"}
+    count = len(mat.node_tree.nodes), len(mat.node_tree.links)
+    assert _run("lookdev.skin", detail=0.0).ok
+    plain = _shot(tmp_path)
+    assert _run("lookdev.skin").ok
+    fine = _shot(tmp_path)
+
+    def grain(shot):
+        return np.abs(np.diff(shot[30:90, 30:90], axis=0)).mean()
+
+    assert grain(fine) > 2 * grain(plain)
+    assert fine[30:90, 30:90].mean() == pytest.approx(plain[30:90, 30:90].mean(), rel=0.2)
+    assert _run("lookdev.skin", remove=True).ok
+    after = {s.identifier: getattr(s, "default_value", None) for s in node.inputs if s.type == "VALUE"}
+    assert after == before and (len(mat.node_tree.nodes), len(mat.node_tree.links)) == count
+    assert wet.PLACE not in leg.data.attributes
+
+
+def test_the_rain_keeps_its_shelter_when_skin_is_laid_after_it():
+    leg = bpy.data.objects["Leg"]
+    assert _run("lookdev.wet").ok and _run("lookdev.skin").ok
+    assert wet.OPEN in leg.data.attributes
+    assert _run("lookdev.wet", remove=True).ok and wet.PLACE in leg.data.attributes

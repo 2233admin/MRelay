@@ -211,6 +211,7 @@ def paint_group():
 def settle(ctx, obj, on, sky=True):
     """Keeps where every point is at rest and how open the sky is over it; or forgets both."""
     mesh = obj.data
+    sky = sky or (on and OPEN in mesh.attributes)  # the rain may need it still
     for name in (PLACE, OPEN):
         if old := mesh.attributes.get(name):
             mesh.attributes.remove(old)
@@ -224,6 +225,13 @@ def settle(ctx, obj, on, sky=True):
     if sky:
         mesh.attributes.new(OPEN, "FLOAT", "POINT").data.foreach_set("value", _sky(ctx, obj))
     mesh.update()
+
+
+def forget(ctx, obj):
+    """Drops what settle kept, unless a layer on the mesh still reads it."""
+    marks = (MARK, material_post.SWEAT, material_post.SKIN, "mrelay_layers")
+    if obj.type == "MESH" and not any(k in m for m in toon_ops._materials(obj) if m for k in marks):
+        settle(ctx, obj, False)
 
 
 def _sky(ctx, obj):
@@ -268,8 +276,7 @@ def _run(ctx, v, mark, presets):
                 done += _strip(mat, mark)
             behind.together(objects, mat)
         for obj in objects:
-            if not any(k in m for m in toon_ops._materials(obj) if m for k in (MARK, material_post.SWEAT)):
-                settle(ctx, obj, False)
+            forget(ctx, obj)
         return Result(True, f"{done} 个材质擦干了", {"removed": done})
     if not mats:
         raise ValueError("这些物体上没有材质")

@@ -134,6 +134,7 @@ def test_every_ready_pile_can_be_laid_and_taken_off():
         assert ball.data.materials[0].name.startswith("复合·")
     assert _run(remove=True).outputs["removed"] == 1
     assert ball.data.materials[0].name == "Before" and len(bpy.data.materials) == 1
+    assert not any(a.name.startswith("mrelay_") for a in ball.data.attributes)
 
 
 def test_water_and_sweat_go_on_a_pile():

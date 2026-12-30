@@ -283,6 +283,7 @@ def _run(ctx, v):
                 done += 1
                 if not mat.users:
                     bpy.data.materials.remove(mat)
+            wet.forget(ctx, obj)
         return Result(True, f"{done} 处换回了原来的材质", {"removed": done})
     if v["torn"] and any(not o.data.vertices for o in objects):
         raise ValueError("没有顶点的物体撕不了")
