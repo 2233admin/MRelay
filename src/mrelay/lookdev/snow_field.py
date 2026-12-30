@@ -44,6 +44,12 @@ def _only(ctx, wanted):
         ctx.scene.frame_set(now)
 
 
+def _tree(points, tris):
+    """To cast rays at some triangles of a large mesh: takes along only the corners they have."""
+    used, own = np.unique(tris, return_inverse=True)
+    return BVHTree.FromPolygons(points[used].tolist(), own.reshape(-1, 3).tolist())
+
+
 class Field:
     def __init__(self, low, high, cell, ground, deep):
         self.low, self.cell, self.ground, self.deep = np.array(low), cell, ground, deep
@@ -66,7 +72,7 @@ class Field:
         b = np.minimum(np.ceil((flat.max(axis=(0, 1)) - self.low) / self.cell).astype(int), self.count - 1)
         if (a > b).any():
             return None
-        tree = BVHTree.FromPolygons(points.tolist(), some.tolist())
+        tree = _tree(points, some)
         up, below = Vector((0, 0, 1)), self.ground - 10 * self.deep
         moved = []
         for y in range(a[1], b[1] + 1):
@@ -541,6 +547,8 @@ def _run(ctx, v):
     _clear([o.name for o in things])
     mm, dice, scene = real_size.mm(ctx, 1.0), random.Random(v["seed"]), ctx.scene
     deep, cell = v["high"] * mm, v["fine"] * mm
+    if v["patch"] and not (v["wide"] and v["long"]):
+        raise ValueError("只要一片雪的话，先用 wide 和 long 说它多大，用 at 说放在哪")
     still = not any(_moves(o) for o in things)
     tall = {} if v["melt"] and v["stick"] else None
     with _only(ctx, things):
@@ -559,6 +567,9 @@ def _run(ctx, v):
         thrown, touched = follow(ctx, things, field, dice, v["crumbs"], mm, tall)
     if not touched:
         raise ValueError("没有东西碰到雪：检查物体有没有低于雪面，或者 ground、high 是不是对")
+    drop = _verge(field, v["seed"]) if v["patch"] else 0.0
+    # Shown lower by that much, the snow there is thin to begin with, and a foot must come down farther.
+    field.after = np.minimum(field.after + drop, deep)
     xx, yy, tops, first, last, lump = field.settle(v["rim"], v["seed"])
     ny, nx = field.top.shape
     x, y = field.low[0] + xx * cell, field.low[1] + yy * cell
@@ -566,16 +577,18 @@ def _run(ctx, v):
     faces = np.stack([ids[:-1, :-1], ids[:-1, 1:], ids[1:, 1:], ids[1:, :-1]], axis=-1).reshape(-1, 4)
     stuff = snow.material(mm, v["drawn"], PACKED)
     fine = stuff if v["drawn"] else snow.loose(mm)
-    flat = np.stack([x, y, np.full_like(x, v["ground"])], axis=-1).reshape(-1, 3)
+    flat = np.stack([x, y, np.full_like(x, v["ground"]) - drop], axis=-1).reshape(-1, 3)
     given = {"深": deep, "一直是最后": still}
     # Round it the snow goes on untouched, in a few large faces.
     around, wide = [], 6 * max(high - low)
     ring = np.concatenate([ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]])
+    ring = ring[:0] if v["patch"] else ring
     away = flat[ring] + (flat[ring] - flat.mean(axis=0)) * (wide / max(high - low))
     for k in range(len(ring)):
         n = (k + 1) % len(ring)
         around.append((len(flat) + k, len(flat) + n, ring[n], ring[k]))
-    flat, faces = np.concatenate([flat, away]), np.concatenate([faces, np.array(around)])
+    flat = np.concatenate([flat, away])
+    faces = np.concatenate([faces, np.array(around, dtype=faces.dtype).reshape(-1, 4)])
     made = [_new(ctx, "雪地", flat.tolist(), faces.tolist(), given, None, [stuff], mark)]
 
     def wider(value, rest):
@@ -595,7 +608,7 @@ def _run(ctx, v):
         if item.in_out == "INPUT" and item.name in given:
             getattr(mod.properties.inputs, item.identifier).value = given[item.name]
     fps = scene.render.fps / scene.render.fps_base
-    rows = fly(thrown, field, tops, last, dice, mm, fps)
+    rows = fly(thrown, field, np.maximum(tops - drop, 0), last, dice, mm, fps)
     if len(rows):
         given = {"每秒几帧": fps, "料": fine}
         bits = _new(ctx, "雪块", np.zeros((len(rows), 3)).tolist(), [], given, bits_group(), [fine], mark)
@@ -632,6 +645,25 @@ def _run(ctx, v):
     water = f"，化的水弄湿 {wetted} 只丝袜" if wetted else ""
     said = f"雪地 {nx}×{ny} 格，{len(rows)} 粒溅起来的雪{water}{real_size.note(ctx, things)}"
     return Result(True, said, {"objects": [o.name for o in made]})
+
+
+def _verge(field, seed):
+    """How much lower the snow is towards the rim of a patch; at the very rim it is under the ground."""
+    ny, nx = field.top.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    wide = 0.16 * min(nx, ny) * field.cell
+    across, along = np.abs(2 * xx / (nx - 1) - 1), np.abs(2 * yy / (ny - 1) - 1)
+    round_ = (across**2.6 + along**2.6) ** (1 / 2.6)  # between a circle and a square
+    edge = (1 - round_) * min(nx, ny) / 2 * field.cell / wide
+    rag = [
+        [
+            noise.fractal((x * field.cell / wide * 0.7, y * field.cell / wide * 0.7, seed + 0.5), 1.0, 2.0, 6)
+            for x in range(nx)
+        ]
+        for y in range(ny)
+    ]
+    share = np.clip(np.minimum(edge - 0.45 + 0.8 * np.array(rag), 8 * edge), 0, 1)
+    return field.deep * 1.25 * (1 - share * (2 - share))
 
 
 def _reach(ctx, things, top, still):
@@ -759,6 +791,12 @@ REGISTRY.add(
             Param("wide", "float", "雪地左右多宽，毫米；0 按踩到的范围自己定", default=0.0, min=0.0, max=1e6),
             Param("long", "float", "雪地前后多长，毫米；0 同上", default=0.0, min=0.0, max=1e6),
             Param("at", "str", "定了宽和长时，雪地中心在哪个物体下面；留空为原点", default=""),
+            Param(
+                "patch",
+                "bool",
+                "只有这么一片雪，四周是干地面；要先定 wide 和 long，地面自己放一个平面",
+                default=False,
+            ),
             Param("fine", "float", "一格多少毫米，越小越细越慢", default=4.0, min=0.2, max=1000.0),
             Param("rim", "float", "边上堆起来几分", default=1.0, min=0.0, max=4.0),
             Param("crumbs", "float", "溅出来的雪块几分；0 没有", default=1.0, min=0.0, max=10.0),

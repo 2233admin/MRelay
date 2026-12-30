@@ -11,12 +11,13 @@ wet and how wet, so the frames can be shown in any order.
 import bpy
 import numpy as np
 
-from . import stocking, toon_nodes, wet
+from . import stocking, toon_nodes, weave, wet
 
-THAW, SEEP, LAYER, VERSION = "MRelay 雪化", "MRelay 雪水", "MRelay 湿布", 1
+THAW, SEEP, LAYER, VERSION = "MRelay 雪化", "MRelay 雪水", "MRelay 湿布", 2
 DAMP, MARK = "mrelay_damp", "mrelay_damp_layer"
 FILM = 0.05  # mm of water a thin stocking holds
 PACKED = 0.12  # how much of loose snow is water
+SOLE = 1.1  # how full the cloth under a sole gets that stood in snow
 RUN = 30.0  # mm a second: how fast what the cloth cannot hold runs straight down
 CREEP = 20.0  # mm2 a second: how fast it spreads where the cloth is full
 
@@ -94,15 +95,19 @@ def layer_group():
     rag = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.32, "Detail": 5.0}).outputs["Factor"]
     much = m("MULTIPLY_ADD", m("SUBTRACT", rag, 0.5), m("MULTIPLY", t.step(much, 0.0, 0.25), 0.7), much)
     full = m("MULTIPLY_ADD", t.step(much, 0.18, 0.34), 0.6, m("MULTIPLY", t.step(much, 0.3, 1.0), 0.4))
-    clear = t.node("ShaderNodeBsdfTransparent", {0: (0.7, 0.6, 0.57, 1)}).outputs[0]
-    body = t.node("ShaderNodeMixShader", {0: m("MULTIPLY", full, 0.55), 1: i["Shader"], 2: clear}).outputs[0]
+    clear = t.node("ShaderNodeBsdfTransparent", {0: (0.18, 0.15, 0.145, 1)}).outputs[0]
+    body = t.node("ShaderNodeMixShader", {0: m("MULTIPLY", full, 0.45), 1: i["Shader"], 2: clear}).outputs[0]
     # The film is not even: it stands thicker here and there, and that is what glitters.
     wave = t.node("ShaderNodeTexNoise", {"Vector": at, "Scale": 0.55, "Detail": 3.0}).outputs["Factor"]
     bump = t.node("ShaderNodeBump", {"Height": wave, "Distance": m("MULTIPLY", i["毫米"], 0.35)}).outputs[0]
     shine = t.node("ShaderNodeBsdfAnisotropic", {"Roughness": 0.24, "Normal": bump}).outputs[0]
     facing = t.node("ShaderNodeFresnel", {"IOR": 1.45, "Normal": bump}).outputs[0]
     film = m("MULTIPLY", m("MULTIPLY", t.step(much, 0.3, 0.9), facing), 0.65)
-    t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: film, 1: body, 2: shine}).outputs[0]})
+    out = t.node("ShaderNodeMixShader", {0: film, 1: body, 2: shine}).outputs[0]
+    # The light on the skin is reckoned in the cloth already.
+    bare = t.node("ShaderNodeBsdfTransparent", {0: (1, 1, 1, 1)}).outputs[0]
+    near = weave.from_skin(t, i["毫米"])
+    t.node("NodeGroupOutput", {0: t.node("ShaderNodeMixShader", {0: near, 1: out, 2: bare}).outputs[0]})
     return tree
 
 
@@ -226,7 +231,11 @@ def soak(ctx, obj, lumps, touched, tall, frames, mm, seconds):
         # The dust between the lumps thaws at once where it touches, and leaves the cloth damp.
         when = np.max(touched[corners], axis=0)
         damp = np.isfinite(when)
-        give[damp] += 0.05
+        # Under a sole it is pressed on hard, and the warmth of the foot melts more than the cloth can hold.
+        normals = np.empty(3 * count, dtype=np.float32)
+        mesh.vertices.foreach_get("normal", normals)
+        under = np.clip((-normals[2::3] - 0.5) / 0.35, 0, 1)
+        give[damp] += 0.05 + SOLE * under[damp]
         first[damp] = np.minimum(first[damp], when[damp])
         last[damp] = np.maximum(last[damp], when[damp] + 0.5 * seconds * fps)
 

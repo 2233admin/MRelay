@@ -158,6 +158,9 @@ def group():
     return tree
 
 
+SLANT = 1.45  # how much more thread light meets than one who looks straight at it
+
+
 def _loop(turns=6):
     """Half a stitch from the top of its loop to the foot, as points: x in stitches, y in rows."""
     out = []
@@ -239,6 +242,34 @@ def knit_group():
     glint = m("MULTIPLY_ADD", t.step(glint, 0.985, 1.0), m("MULTIPLY", i["不匀"], 5.0), 1.0)
     t.node("NodeGroupOutput", {0: vec("NORMALIZE", bent), 1: shade, 2: gap, 3: way, 4: glint})
     return tree
+
+
+CLOSE = 2.0  # mm: nearer than that no shadow map tells the cloth from the skin
+
+
+def veil(t, thick, own):
+    """How much light the cloth lets on to skin that it lies on.
+
+    The skin is seen through the cloth, but the light it is seen by came through the cloth as well. Eevee's
+    shadows cannot tell the two apart, half a mm from one another, and lit the skin as if it were bare.
+    So where the cloth lies on the skin this is reckoned here, for every engine alike, and `from_skin` leaves
+    out the shadow, which Cycles would throw on top. Where a hand lifts the cloth, shadows do it.
+    """
+    m = t.math
+    long = 4 * sum(math.dist(a, b) for a, b in itertools.pairwise(_loop()))  # both sides of a whole stitch
+    # Light comes from all sides, so on the average it meets the threads aslant.
+    open_ = m("EXPONENT", m("MULTIPLY", thick, -SLANT * long))
+    shut = m("MULTIPLY", m("SUBTRACT", 1.0, open_), own)
+    ribs = t.node("ShaderNodeAttribute", attribute_name=RIBS).outputs["Vector"]
+    lifted = t.step(t.node("ShaderNodeSeparateXYZ", {0: ribs}).outputs[2], 0.01, 0.06)
+    return m("SUBTRACT", 1.0, m("MULTIPLY", shut, m("SUBTRACT", 1.0, lifted)))
+
+
+def from_skin(t, unit):
+    """1 for light on its way between the cloth and the skin right under it."""
+    path, m = t.node("ShaderNodeLightPath").outputs, t.math
+    near = m("LESS_THAN", path["Ray Length"], m("MULTIPLY", unit, CLOSE))
+    return m("MULTIPLY", near, m("SUBTRACT", 1.0, path["Is Camera Ray"]))
 
 
 def _tubes(points, faces, cuts=64):

@@ -18,7 +18,7 @@ import bpy
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import behind, eye_tears, real_size, tear, toon_nodes, toon_ops, weave, wet
 
-SLAB, VERSION = "MRelay 板", 3
+SLAB, VERSION = "MRelay 板", 4
 MARK, OLD = "mrelay_layers", "mrelay_layers_old"
 SOCKETS = (  # name, kind, value, highest
     ("上面透过", "Color", (1, 1, 1, 1), None),
@@ -156,10 +156,14 @@ def slab_group():
     threads = m("GREATER_THAN", vec("LENGTH", i["横着线"]), 0.0)
     shine["Tangent"] = t.either(threads, plain, i["横着线"])
     inside = {"Color": deep, "Scale": i["散射深"], "Radius": i["散射比"]}
+    velvet = {"Base Color": (0, 0, 0, 1), "Specular IOR Level": 0.0, "Sheen Weight": 1.0}
+    velvet |= {"Sheen Tint": fuzz, "Sheen Roughness": i["绒毛粗糙"]}
     parts = (
         t.node("ShaderNodeBsdfDiffuse", {"Color": flat} | given),
         t.node("ShaderNodeSubsurfaceScattering", inside | given),
-        t.node("ShaderNodeBsdfSheen", {"Color": fuzz, "Roughness": i["绒毛粗糙"]} | given),
+        # Not the sheen node: Eevee takes that for plain paint, up to 16 times too bright. It has the real
+        # thing only in here.
+        t.node("ShaderNodeBsdfPrincipled", velvet | given),
         t.node("ShaderNodeBsdfAnisotropic", shine | given),
     )
     out = parts[0].outputs[0]
@@ -221,7 +225,7 @@ def build(
     tree.nodes.clear()
     t = toon_nodes._Tree(tree)
     m, outer = t.math, t.node("ShaderNodeNewGeometry").outputs["Normal"]
-    left, total, at = (1.0, 1.0, 1.0, 1.0), None, 0
+    left, total, at, veil = (1.0, 1.0, 1.0, 1.0), None, 0, None
 
     def lay(name, above, normal, cloth=None, torn=None):
         nonlocal total, at
@@ -288,6 +292,11 @@ def build(
             cloth["缝"] = m("MULTIPLY", cloth["缝"], m("SUBTRACT", 1.0, used["球"]))
             cloth["深浅"] = m("MULTIPLY", cloth["深浅"], m("MULTIPLY_ADD", used["球"], 9.0, 1.0))
             share, normal = 1.0, knit["Normal"]
+            if level == len(pile) - 1:
+                own = max((SLABS[n].get("盖住", 1.0) for n in names if n), default=0.0)
+                veil = weave.veil(t, used["线粗"], own)
+                if torn:
+                    veil = m("SUBTRACT", 1.0, m("MULTIPLY", m("SUBTRACT", 1.0, veil), torn["剩多少"]))
         else:
             share = _spread(t, mask, unit)
         rest = None
@@ -298,8 +307,13 @@ def build(
         left = rest
         if torn:
             left, bare = t.vec("SCALE", left, torn["压影"]), torn["皮肤"]
+    if veil is not None:
+        left = t.vec("SCALE", left, veil)
     hole = t.node("ShaderNodeBsdfTransparent", {0: left}).outputs[0]
     total = t.node("ShaderNodeAddShader", {0: total, 1: hole}).outputs[0]
+    if veil is not None:
+        clear = t.node("ShaderNodeBsdfTransparent", {0: (1, 1, 1, 1)}).outputs[0]
+        total = t.node("ShaderNodeMixShader", {0: weave.from_skin(t, unit), 1: total, 2: clear}).outputs[0]
     end = t.node("ShaderNodeOutputMaterial", {0: total})
     end.location = at * 260 + 300, 0
     last = [SLABS[n] for n in pile[-1][1] if n]

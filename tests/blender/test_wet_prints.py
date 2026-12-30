@@ -1,0 +1,207 @@
+"""Out of the snow and over dry ground: a patch of snow, soaked soles, prints that get paler and dry."""
+
+import bpy
+import numpy as np
+import pytest
+
+from mrelay.core.ops import REGISTRY
+from mrelay.lookdev import prints, real_size, snow_field, stocking
+
+
+@pytest.fixture(autouse=True)
+def _scene(enabled):
+    for kind in ("objects", "meshes", "materials", "node_groups"):
+        for item in list(getattr(bpy.data, kind)):
+            getattr(bpy.data, kind).remove(item)
+    scene = bpy.context.scene
+    scene.pop(real_size.METRE, None)
+    old = scene.frame_start, scene.frame_end
+    scene.frame_start, scene.frame_end = 1, 60
+    scene.frame_set(1)
+    yield
+    scene.frame_start, scene.frame_end = old
+    scene.frame_set(1)
+
+
+def _run(op, ok=True, **how):
+    out = REGISTRY.invoke(op, how, bpy.context, actor="human")
+    bpy.context.view_layer.update()
+    assert out.ok == ok, out.message
+    return out
+
+
+def _block(steps, name="脚"):
+    """A box 60 mm wide with a flat, finely cut sole that comes down at each (frame, x) for ten frames."""
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=16, y_subdivisions=16, size=0.06)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.extrude_region_move(TRANSFORM_OT_translate={"value": (0, 0, 0.05)})
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    obj = bpy.context.object
+    obj.name = name
+    for frame, x in steps:
+        for off, z in ((-3, 0.1), (0, 0.0), (10, 0.0), (13, 0.1)):
+            obj.location = (x, 0, z)
+            obj.keyframe_insert("location", frame=frame + off)
+    return obj
+
+
+def _prints():
+    return next(o for o in bpy.data.objects if prints.MARK in o)
+
+
+def _film(frame):
+    bpy.context.scene.frame_set(frame)
+    obj = _prints()
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    out, co = np.empty(len(mesh.vertices)), np.empty(3 * len(mesh.vertices))
+    mesh.attributes[prints.FILM].data.foreach_get("value", out)
+    mesh.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3), out
+
+
+STEPS = ((5, 0.0), (22, 0.2), (39, 0.4))
+
+
+def test_each_print_is_paler_than_the_one_before():
+    _block(STEPS)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    co, film = _film(60)
+    wet = [film[np.abs(co[:, 0] - x) < 0.02].mean() for _, x in STEPS]
+    assert wet[0] > 0.6
+    assert wet[0] > 1.15 * wet[1] > 1.15**2 * wet[2] > 0.1
+
+
+def test_print_is_as_large_as_the_sole_and_not_there_before_the_step():
+    _block(STEPS)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=0.0)
+    co, film = _film(60)
+    one = co[(np.abs(co[:, 0]) < 0.1) & (film > 0.2)]
+    assert np.ptp(one[:, 0]) == pytest.approx(0.06, abs=0.006)
+    co, film = _film(18)
+    assert film[np.abs(co[:, 0]) < 0.02].min() > 0.5
+    assert film[co[:, 0] > 0.15].max() == 0
+
+
+def test_prints_dry_from_the_thin_ones_on():
+    _block(STEPS)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0, dry=2.0)
+    _, there = _film(20)
+    co, later = _film(20 + 30)
+    first = np.abs(co[:, 0]) < 0.02
+    assert 0 < later[first].mean() < 0.6 * there[first].mean()
+    _, gone = _film(400)
+    assert gone.max() == 0
+
+
+def test_same_frame_twice_is_the_same_whatever_came_between():
+    _block(STEPS)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0)
+    _, a = _film(30)
+    _film(60)
+    _, b = _film(30)
+    assert np.array_equal(a, b)
+
+
+def test_dry_feet_leave_nothing_and_remove_cleans_up():
+    foot = _block(STEPS)
+    out = _run("lookdev.wet_prints", ok=False, objects="脚")
+    assert "干的" in out.message
+    many = len(bpy.data.objects)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0)
+    _run("lookdev.wet_prints", objects="脚", wet=1.0)  # again: not a second one
+    assert len(bpy.data.objects) == many + 1
+    _run("lookdev.wet_prints", objects="脚", remove=True)
+    assert len(bpy.data.objects) == many and foot.name in bpy.data.objects
+    assert not [m for m in bpy.data.materials if m.name.startswith("湿脚印")]
+
+
+def _patch(**how):
+    at = bpy.data.objects.new("雪在这", None)
+    bpy.context.scene.collection.objects.link(at)
+    given = {"wide": 300.0, "long": 300.0, "at": "雪在这", "patch": True, "high": 40.0}
+    return _run("lookdev.snow_field", objects="脚", **(given | how))
+
+
+def test_patch_of_snow_ends_under_the_ground():
+    _block(((5, 0.0),))
+    _patch(crumbs=0.0, stick=0.0)
+    snow = next(o for o in bpy.data.objects if snow_field.MARK in o and "from0" in o.data.attributes)
+    points, _ = snow_field._shape(snow, bpy.context.evaluated_depsgraph_get())
+    x, y = points[:, 0], points[:, 1]
+    rim = np.maximum(np.abs(x), np.abs(y)) > 0.149
+    assert np.abs(points[:, :2]).max() < 0.16  # nothing goes on to the horizon
+    assert points[rim, 2].max() < 0
+    near = (np.hypot(x, y) > 0.06) & (np.hypot(x, y) < 0.08)
+    assert points[near, 2].mean() > 0.025
+
+
+def test_patch_wants_to_know_how_large():
+    _block(((5, 0.0),))
+    assert "wide" in _run("lookdev.snow_field", ok=False, objects="脚", patch=True).message
+
+
+def test_out_of_the_snow_on_to_dry_ground():
+    """The whole way: tread in snow, thaw, soak the stocking, print the ground, but not under the snow."""
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.04, depth=0.4, vertices=48, location=(0, 0, 0.2))
+    leg = bpy.context.object
+    bpy.ops.object.transform_apply()
+    leg.name = "脚"
+    _run("lookdev.stocking", objects="脚", top=300.0, fine=4.0)
+    for frame, x, z in ((1, 0, 0.1), (5, 0, 0), (18, 0, 0), (22, 0.15, 0.1), (28, 0.3, 0), (45, 0.3, 0)):
+        leg.location = (x, 0, z)
+        leg.keyframe_insert("location", frame=frame)
+    _patch(melt=0.5)
+    sock = next(o for o in bpy.data.objects if stocking.MARK in o)
+    most = np.empty(len(sock.data.vertices))
+    sock.data.attributes["damp_most"].data.foreach_get("value", most)
+    height = np.array([v.co.z for v in sock.data.vertices])
+    assert most[height < 0.002].mean() > 0.9  # the sole is soaked, not only where lumps hung
+    _run("lookdev.wet_prints", objects="脚")
+    co, film = _film(60)
+    assert film[np.hypot(co[:, 0] - 0.3, co[:, 1]) < 0.03].mean() > 0.2
+    assert not (np.hypot(co[:, 0], co[:, 1]) < 0.09).any()
+
+
+def _light(engine):
+    """Mean light of a leg in a stocking under an even sky."""
+    scene = bpy.context.scene
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.04, depth=0.3, vertices=96, location=(0, 0, 0.15))
+    leg = bpy.context.object
+    bpy.ops.object.transform_apply()
+    leg.name = "腿"
+    skin = bpy.data.materials.new("皮肤")
+    skin.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.8, 0.5, 0.4, 1)
+    leg.data.materials.append(skin)
+    _run("lookdev.stocking", objects="腿", top=290.0, fine=4.0, sheer=0.6)
+    world = scene.world or bpy.data.worlds.new("w")
+    scene.world = world
+    world.node_tree.nodes["Background"].inputs[0].default_value = (1, 1, 1, 1)
+    world.node_tree.nodes["Background"].inputs[1].default_value = 0.6
+    cam = bpy.data.objects.new("c", bpy.data.cameras.new("c"))
+    scene.collection.objects.link(cam)
+    cam.location, cam.rotation_euler = (0, -0.5, 0.15), (np.pi / 2, 0, 0)
+    cam.data.type, cam.data.ortho_scale, cam.data.clip_start = "ORTHO", 0.05, 0.01
+    scene.camera = cam
+    scene.render.engine = engine
+    scene.view_settings.view_transform = "Raw"
+    scene.render.resolution_x = scene.render.resolution_y = 96
+    scene.render.resolution_percentage = 100
+    scene.eevee.taa_render_samples = 32
+    scene.cycles.samples, scene.cycles.device, scene.cycles.use_denoising = 32, "CPU", False
+    path = bpy.app.tempdir + f"veil_{engine}.png"
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(path)
+    out = np.array(image.pixels[:]).reshape(-1, 4)[:, :3].mean()
+    bpy.data.images.remove(image)
+    return out
+
+
+def test_stocking_is_as_dark_in_eevee_as_in_cycles():
+    a = _light("CYCLES")
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    b = _light("BLENDER_EEVEE")
+    assert b == pytest.approx(a, rel=0.2)  # was 1.6 times as bright
