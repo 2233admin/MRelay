@@ -101,7 +101,8 @@ def read(told, unit, ground, middle, side=None):
 
     `told`: {"joints": {name: [column, row]}, "trunk"/"arm"/"leg": [[row or share, half width, front, back], ...]}; the
     three measures of a section are pixels, null keeps the usual one. `side` {joint: column} in a view that looks to the
-    left of the picture tells how far forward a joint is; the first column of it, "axis", is where the body stands."""
+    left of the picture tells how far forward a joint is; the first column of it, "axis", is where the body stands.
+    `told["bow"]` [[share, pixels]]: how far the leg stands out sideways from the line through its joints."""
     joints = told.get("joints", {})
     if missing := [n for n in JOINTS if n not in joints]:
         raise ValueError(f"joints 还缺 {'、'.join(missing)}：每个写 [列, 行]，取她的左边（图的右边）")
@@ -137,6 +138,8 @@ def read(told, unit, ground, middle, side=None):
     out["trunk"] = table(TRUNK, told.get("trunk"), lambda row: ((ground - row) * unit - at["hip"][2]) / rise)
     out["arm"] = table(LIMBS["arm"], told.get("arm"), float)
     out["leg"] = table(LIMBS["leg"], told.get("leg"), float)
+    if told.get("bow"):
+        out["bow"] = [[float(k), float(v) * unit] for k, v in sorted(told["bow"])]
     neck = told.get("neck") or [None] * 3
     # The hips are at least as wide as the legs that come out of them.
     for share in [k for k in out["trunk"] if k < 0.1]:
@@ -209,7 +212,10 @@ def build(n):
     for t in (0.5, 1.0):
         spot = at["neck"] + (end - at["neck"]) * t
         x, y = _section(neck, turn)
-        new = net.ring(np.stack([x, y + spot[1], np.full(HALF + 1, spot[2])], 1))
+        up = np.full(HALF + 1, spot[2])
+        if t == 1.0 and "rim" in n:  # the head begins higher behind than under the chin
+            up = np.interp(y + spot[1], *np.array(n["rim"], float).T)
+        new = net.ring(np.stack([x, y + spot[1], up], 1))
         net.bridge(ring, new, closed=False)
         ring = new
     marks["neck"] = ring
@@ -254,6 +260,8 @@ def build(n):
     start = np.clip((at["hip"][2] - crotch) / (at["hip"][2] - at["knee"][2]) + 0.05, 0.1, 0.6)
     for t in (*np.linspace(start, 0.82, 5), 0.93, 1.0, 1.08, 1.2, 1.35, 1.52, 1.72, 1.9, 2.0):
         p, _ = _along(chain, t)
+        if n.get("bow"):
+            p[0] += np.interp(t, *np.array(n["bow"], float).T)
         x, y = _section(_table(table, t), even, 1.0)
         spots = np.stack([p[0] + x, p[1] + y, np.full(ROUND, p[2])], 1)
         spots[:, 0] = np.maximum(spots[:, 0], 0.004 * at["hip"][2])  # legs touch, they do not cross

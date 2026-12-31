@@ -212,7 +212,9 @@ def profile(rgb, skin, box, ahead, paper):
     first = full.argmax(1)
     rows = np.arange(y1 - y0)
     step = max(int(0.02 * (x1 - x0)), 2)
-    good = full.any(1) & (on[rows, np.minimum(first + step, on.shape[1] - 1)] > 0.35)
+    # Skin just behind the drawn line, however thick that line is.
+    behind = [on[rows, np.minimum(first + k * step, on.shape[1] - 1)] for k in (1, 2, 3)]
+    good = full.any(1) & (np.max(behind, 0) > 0.35)
     if good.sum() < 8:
         return None
     # The longest stretch without a gap of more than a few rows.

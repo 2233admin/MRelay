@@ -252,6 +252,45 @@ def nets(pictures, parts):
     return out, said
 
 
+def outside(net, tree, gap=0.03, rounds=3):
+    """Hair never runs through the head: points of the net that lie in it come out to `gap` over the skin, and what hangs
+    on them comes along a little, so no dent is left. Gives how many lay inside. `tree`: a BVH tree of the head."""
+    p, gap = np.array(net.points, float), gap + max(net.thick, 0)
+    pairs = []
+    for q in net.lines:
+        q = np.atleast_2d(np.asarray(q, int))
+        for a, b in ((q[1:], q[:-1]), (q[:, 1:], q[:, :-1])):
+            a, b = a.ravel(), b.ravel()
+            ok = (a >= 0) & (b >= 0) & (a != b)
+            pairs.append(np.stack([a[ok], b[ok]], 1))
+    a, b = np.unique(np.sort(np.concatenate(pairs), 1), axis=0).T
+    many = np.maximum(np.bincount(a, minlength=len(p)) + np.bincount(b, minlength=len(p)), 1)[:, None]
+    inside = 0
+    for turn in range(rounds):
+        push = np.zeros_like(p)
+        for i, at in enumerate(p.tolist()):
+            hit, normal, _, _ = tree.find_nearest(at)
+            if hit is None:
+                continue
+            hit, normal = np.array(hit), np.array(normal)
+            deep = (p[i] - hit) @ normal
+            if deep < gap:
+                push[i] = hit + normal * gap - p[i]
+                inside += turn == 0 and deep < 0
+        if not push.any():
+            break
+        for _ in range(0 if turn == rounds - 1 else 8):
+            near = np.zeros_like(p)
+            np.add.at(near, a, push[b])
+            np.add.at(near, b, push[a])
+            near /= many
+            more = (near**2).sum(1) > (push**2).sum(1)
+            push[more] = 0.9 * near[more]
+        p += push
+    net.points = p
+    return int(inside)
+
+
 def _whole(context, values):
     plan = _plan(values.get("plan"))
     head, where, seen = block._start(context)
@@ -268,6 +307,7 @@ def _whole(context, values):
             raise ValueError(f"已经有一个叫 {title} 的物体，不是罩子；先改名")
         obj = obj or author._object(context, title)
         objects[title] = {"locks": len(n.lines), "faces": 0}
+        objects[title]["in the head"] = outside(n, head.tree)
         block._write(context, obj, n, head, where, seen)
         objects[title]["faces"] = len(obj.data.polygons)
     ops._refill(context)

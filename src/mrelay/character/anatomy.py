@@ -1,0 +1,221 @@
+"""Find the joints of any standing body in an A pose by itself and say how it is built, as ratios that hold for people
+whatever the style: how thick a joint is next to the flesh around it, how long a hand is next to its forearm, where the
+ear sits. How tall the head or how long the legs are is the drawing's business and is reported apart. Pure NumPy.
+
+The body faces -y, stands on z = 0, x > 0 is its left side; quads or triangles, any density.
+"""
+
+import heapq
+
+import numpy as np
+
+from . import basefit
+
+LEG = ("hip", "knee", "ankle")
+
+
+def _reach(p, faces, start):
+    """How far every point is from `start` along the edges."""
+    k = faces.shape[1]
+    pairs = np.unique(np.sort(np.vstack([faces[:, [i, (i + 1) % k]] for i in range(k)]), 1), axis=0)
+    long = np.linalg.norm(p[pairs[:, 0]] - p[pairs[:, 1]], axis=1)
+    order = np.argsort(np.r_[pairs[:, 0], pairs[:, 1]], kind="stable")
+    to, cost = np.r_[pairs[:, 1], pairs[:, 0]][order], np.r_[long, long][order]
+    first = np.searchsorted(np.r_[pairs[:, 0], pairs[:, 1]][order], np.arange(len(p) + 1))
+    first, to, cost = first.tolist(), to.tolist(), cost.tolist()
+    far = [np.inf] * len(p)
+    far[start] = 0.0
+    heap = [(0.0, start)]
+    while heap:
+        d, a = heapq.heappop(heap)
+        if d > far[a]:
+            continue
+        for i in range(first[a], first[a + 1]):
+            b, e = to[i], d + cost[i]
+            if e < far[b]:
+                far[b] = e
+                heapq.heappush(heap, (e, b))
+    return np.array(far)
+
+
+def _girth(ring, normal):
+    """(centre, thickness, longer over shorter) of an outline: the round of the same area, however it is turned."""
+    middle = (ring.max(0) + ring.min(0)) / 2
+    side = basefit._unit(np.cross([0, 1.0, 0], normal))
+    flat = np.stack([(ring - middle) @ side, (ring - middle) @ np.cross(normal, side)], 1)
+    flat = flat[np.argsort(np.arctan2(flat[:, 1], flat[:, 0]))]
+    x, y = flat.T
+    x2, y2 = np.roll(x, -1), np.roll(y, -1)
+    cross = x * y2 - x2 * y
+    area = cross.sum() / 2
+    centre = np.array([((x + x2) * cross).sum(), ((y + y2) * cross).sum()]) / (6 * area)
+    turned = flat @ np.stack([np.cos(a := np.linspace(0, np.pi, 24, endpoint=False)), np.sin(a)])
+    long = np.ptp(turned, axis=0)
+    return (
+        middle + centre[0] * side + centre[1] * np.cross(normal, side),
+        2 * float(np.sqrt(area / np.pi)),
+        float(long.max() / long.min()),
+    )
+
+
+def _nearest(p, tri, at, normal):
+    rings = [r for r in basefit.outlines(p, tri, at, normal) if len(r) > 5]
+    if not rings:
+        raise ValueError("这里切不到完整的一圈")
+    return min(rings, key=lambda r: np.linalg.norm((r.max(0) + r.min(0)) / 2 - at))
+
+
+def landmarks(p, faces):
+    """{joint: [x, y, z]} of the left half, with chin and crown, in the units of the body."""
+    tri = basefit.triangles(faces)
+    up, tall = np.eye(3)[2], np.ptp(p[:, 2])
+    level = lambda z: [r for r in basefit.outlines(p, tri, np.array([0, 0, z]), up) if len(r) > 5]  # noqa: E731
+    legs = lambda z: [r for r in level(z) if 0.0 < (r[:, 0].max() + r[:, 0].min()) / 2 < 0.2 * tall]  # noqa: E731
+    over = lambda r: r[:, 0].min() < -1e-3 * tall and r[:, 0].max() > 1e-3 * tall  # noqa: E731
+    crotch = next(z for z in np.linspace(0.62, 0.3, 129) * tall if not any(over(r) for r in level(z)))
+
+    # The arm, by how far each place is from the finger tips.
+    hand = np.flatnonzero((p[:, 0] > 0.12 * tall) & (p[:, 2] > 0.25 * tall))
+    tip = hand[np.argmax(p[hand, 0] - 0.6 * p[hand, 2])]
+    far = _reach(p, faces, tip)
+    # The armpit: the highest place where the arm still has an outline of its own.
+    arms = lambda z: [  # noqa: E731
+        r
+        for r in level(z)
+        if r[:, 0].min() > 0.03 * tall and any(over(q) and q[:, 0].max() < r[:, 0].min() for q in level(z))
+    ]
+    pit = next(z for z in np.linspace(0.8, 0.6, 101) * tall if arms(z))
+    ring = max(arms(pit), key=len)
+    pit = np.array([ring[:, 0].min(), ring[np.argmin(ring[:, 0]), 1], pit])
+    lines, thick, run, flat = [], [], [], []
+    for s in np.arange(0.06, 0.5, 0.006) * tall:
+        band = p[(np.abs(far - s) < 0.012 * tall) & (p[:, 0] > 0)]
+        if len(band) < 6:
+            continue
+        at = (band.max(0) + band.min(0)) / 2
+        way = basefit._unit(at - lines[-6]) if len(lines) > 5 else basefit._unit(at - p[tip])
+        centre, wide, shape = _girth(_nearest(p, tri, at, way), way)
+        if len(lines) > 25 and wide > 1.6 * thick[-1]:
+            break
+        lines.append(centre)
+        thick.append(wide)
+        run.append(s / tall)
+        flat.append(shape)
+        if len(lines) > 25 and (centre - pit) @ way > 0:
+            break
+    lines, thick, run = np.array(lines), np.array(thick), np.array(run)
+    # The palm is flat, the wrist nearly round: it is the thinnest place after the palm.
+    end = max(
+        (i for i in range(len(run)) if run[i] < 0.14 and flat[i] > 2.0),
+        default=int(np.argmin(np.abs(run - 0.1))),
+    )
+    after = (np.arange(len(run)) > end) & (run < run[end] + 0.035)
+    w = np.flatnonzero(after)[np.argmin(thick[after])]
+    wrist = lines[w]
+    way = basefit._unit(lines[-3] - lines[-14])  # the joint lies in line with the arm, above the armpit
+    shoulder = lines[-3] + way * ((pit - lines[-3]) @ way + 0.8 * thick[-3])
+    whole = np.linalg.norm(shoulder - wrist)
+    along = (lines - shoulder) @ (wrist - shoulder) / whole**2
+    bend = np.linalg.norm(lines - shoulder - along[:, None] * (wrist - shoulder), axis=1)
+    mid = (along > 0.45) & (along < 0.62)
+    e = np.flatnonzero(mid)[np.argmax(bend[mid])]
+    e = e if bend[e] > 0.03 * whole else np.argmin(np.abs(along - 0.54))
+    elbow = lines[e]
+
+    # The leg, by heights.
+    z = np.linspace(0.025, 0.97 * crotch / tall, 90) * tall
+    rings = [legs(h) for h in z]
+    keep = [i for i, r in enumerate(rings) if r]
+    z = z[keep]
+    leg = [_girth(max(rings[i], key=len), up) for i in keep]
+    wide, at = np.array([g[1] for g in leg]), np.array([g[0] for g in leg])
+    low = (z > 0.045 * tall) & (z < 0.1 * tall)
+    a = np.flatnonzero(low)[np.argmin(wide[low])]
+    bulge = np.flatnonzero((z > 0.3 * crotch) & (z < 0.52 * crotch))
+    bulge = bulge[np.argmax(wide[bulge])]
+    slim = np.flatnonzero((z > z[bulge] + 0.06 * crotch) & (z < 0.66 * crotch))
+    k = slim[np.argmin(wide[slim])]
+    if wide[k] > 0.995 * wide[slim[0]]:  # no waist at the knee: where it is on people
+        k = int(np.argmin(np.abs(z - 0.59 * crotch)))
+    hip = at[-1] * [1, 1, 0] + [0, 0, crotch + 0.055 * tall]
+    # The neck and the head.
+    trunk = lambda h: max((r for r in level(h) if over(r)), key=lambda r: np.ptp(r[:, 0]), default=None)  # noqa: E731
+    found = [(h, trunk(h)) for h in np.linspace(shoulder[2] / tall, 0.95, 60) * tall]
+    found = [(h, r) for h, r in found if r is not None]
+    thin = np.array([np.ptp(r[:, 0]) for _, r in found])
+    n = int(np.argmin(thin[: max(3, int(0.7 * len(thin)))]))
+    root = next(
+        (i for i in range(n, -1, -1) if thin[i] > 1.25 * thin[n]), 0
+    )  # the neck ends where the shoulders begin
+    centre = lambda r: np.array([0, (r[:, 1].max() + r[:, 1].min()) / 2, r[:, 2].mean()])  # noqa: E731
+    # The chin: the lowest place that has most of its height still under the lips; its underside is nearly level, so going
+    # up from the neck the outline leaps forward there first.
+    fine = np.linspace(found[n][0], found[n][0] + 0.09 * tall, 91)
+    out = np.array([r[:, 1].min() if (r := trunk(h)) is not None else np.nan for h in fine])
+    leap = out[:-4] - out[4:]
+    j = int(np.argmax(leap > 0.45 * np.nanmax(leap))) + 4
+    return {
+        k: np.round(np.asarray(v, float), 4).tolist()
+        for k, v in {
+            "neck": centre(found[root][1]), "shoulder": shoulder, "elbow": elbow, "wrist": wrist, "tip": p[tip],
+            "hip": hip, "knee": at[k], "ankle": at[a], "crotch": [0, 0, crotch], "chin": [0, out[j], fine[j]],
+            "crown": [0, 0, p[:, 2].max()],
+        }.items()
+    }  # fmt: skip
+
+
+def build(p, faces, joints=None):
+    """({ratio: value}, {style ratio: value}, joints): the first hold for people, the second belong to the drawing."""
+    j = {k: np.asarray(v, float) for k, v in (joints or landmarks(p, faces)).items()}
+    tri = basefit.triangles(faces)
+    gap = lambda a, b: float(np.linalg.norm(j[a] - j[b]))  # noqa: E731
+
+    def cut(chain, t):
+        a, b = (j[k] for k in (chain[:2] if t <= 1 else chain[1:]))
+        at = a + (b - a) * (t if t <= 1 else t - 1)
+        way = np.eye(3)[2] if chain[0] == "hip" else basefit._unit(b - a)
+        return _girth(_nearest(p, tri, at, way), way)[1:]
+
+    arm = {t: cut(basefit.ARM, t) for t in (0.55, 0.75, 1.0, 1.25, 1.95)}
+    leg = {t: cut(LEG, t) for t in (0.4, 0.7, 1.0, 1.3, 1.5, 2.0)}
+    mean = lambda x: x[0]  # noqa: E731
+    fore, shin = gap("elbow", "wrist"), gap("knee", "ankle")
+    calf = max(mean(leg[1.3]), mean(leg[1.5]))
+    foot = p[(p[:, 0] > 0) & (p[:, 2] < 0.6 * j["ankle"][2])]
+    face = float(j["crown"][2] - j["chin"][2])
+    lower = p[(p[:, 0] > 0) & (np.linalg.norm(p - j["tip"], axis=1) < 1.02 * gap("wrist", "tip"))]
+    way = basefit._unit(j["wrist"] - j["elbow"])
+    palm = lower[np.abs((lower - j["wrist"]) @ way - 0.45 * gap("wrist", "tip")) < 0.12 * gap("wrist", "tip")]
+    spread = np.linalg.svd(palm - palm.mean(0), full_matrices=False)[2]
+    axes = sorted(np.ptp(palm @ v) for v in spread)
+    people = {
+        "elbow / upper arm": mean(arm[1.0]) / mean(arm[0.55]),
+        "forearm / elbow": mean(arm[1.25]) / mean(arm[1.0]),
+        "wrist / forearm": mean(arm[1.95]) / mean(arm[1.25]),
+        "wrist wide / deep": arm[1.95][1],
+        "wrist / length of forearm": mean(arm[1.95]) / fore,
+        "elbow / length of forearm": mean(arm[1.0]) / fore,
+        "forearm / upper arm, length": fore / gap("shoulder", "elbow"),
+        "hand / forearm, length": gap("wrist", "tip") / fore,
+        "palm / hand, width to length": axes[-1] / gap("wrist", "tip"),
+        "knee / thigh": mean(leg[1.0]) / mean(leg[0.4]),
+        "calf / knee": calf / mean(leg[1.0]),
+        "ankle / calf": mean(leg[2.0]) / calf,
+        "knee / length of shin": mean(leg[1.0]) / shin,
+        "ankle / length of shin": mean(leg[2.0]) / shin,
+        "shin / thigh, length": shin / gap("hip", "knee"),
+        "foot / shin, length": float(np.ptp(foot[:, 1])) / shin,
+        "arm hangs to": (gap("shoulder", "elbow") + fore) / float(j["shoulder"][2] - j["crotch"][2]),
+        "wrist / ankle": mean(arm[1.95]) / mean(leg[2.0]),
+    }
+    down = basefit._unit(j["wrist"] - j["shoulder"])
+    style = {
+        "heads tall": float(j["crown"][2]) / face,
+        "crotch / chin": float(j["crotch"][2] / j["chin"][2]),
+        "shoulder / head": 2 * float(j["shoulder"][0]) / face,
+        "hand / head": gap("wrist", "tip") / face,
+        "angle of the arm": float(np.degrees(np.arccos(-down[2]))),
+        "angle at the elbow": float(np.degrees(np.arccos(np.clip(basefit._unit(j["elbow"] - j["shoulder"]) @ way, -1, 1)))),
+        "arm turned forward": float(np.degrees(np.arcsin(-down[1]))),
+    }  # fmt: skip
+    return people, style, {k: v.tolist() for k, v in j.items()}

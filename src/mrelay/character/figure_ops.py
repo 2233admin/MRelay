@@ -107,7 +107,8 @@ def _face(told, rounds):
     base = json.loads((ASSETS / "heads" / "anime.json").read_text(encoding="utf-8"))
     numbers, off, drawn = portrait.solve(base, traced, marks, rounds)
     seen = portrait.colours(drawing(told["sheet"]), drawn) if told.get("sheet") else {}
-    return numbers, off, {"size": marks["half"] * unit, "chin": (ground - marks["chin"]) * unit}, seen
+    place = {"size": marks["half"] * unit, "chin": (ground - marks["chin"]) * unit, "drawn": drawn}
+    return numbers, off, place | {"ears": told.get("ears", True)}, seen
 
 
 def _sheet_read(ctx, v):
@@ -153,7 +154,7 @@ def _make(ctx, v):
     if f"{start}Doll.Body" in bpy.data.objects:
         raise ValueError(f"已有 {start}Doll.Body；换一个 label，或者先删掉旧的")
     numbers, off, place, seen = _face(*_need(told, ("face",), v["reading"]), v["rounds"])
-    size, chin = place["size"], place["chin"]
+    size, chin = place["size"], place["chin"] - told.get("lower", 0.0)
     body = figure.read(told, unit, ground, middle, told.get("side"))
     # The neck of the head is the end of the neck of the body.
     side = told.get("side") or {}
@@ -171,8 +172,14 @@ def _make(ctx, v):
         numbers = portrait.nape(numbers, nose + centre)
         neck = numbers["neck"]
         points, faces, marks = heads.build(numbers)
+    points = portrait.crisp(points, faces, place["drawn"])
+    if not place["ears"]:
+        points = portrait.earless(numbers, points, faces)
     move = np.array([0, deep - size * neck["centre"][1], chin])
-    rim = (points[marks["neck"]] * size + move)[:, 2].mean()
+    edge = points[marks["neck"]] * size + move
+    rim = edge[:, 2].mean()
+    edge = edge[np.argsort(edge[:, 1])]
+    body["rim"] = [[float(y), float(z + 0.08 * size)] for _, y, z in edge]
     body["joints"]["head"] = [0, deep, float(rim + 0.12 * size)]
     body["joints"]["crown"] = [0, deep, float(chin + numbers["high"] * size)]
     body["neck"] = [r * 0.985 for r in body["neck"]]  # it ends inside the neck of the head

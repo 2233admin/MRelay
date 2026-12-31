@@ -187,6 +187,34 @@ def midline(p, faces, z):
     return np.array(out)
 
 
+def limit(p, faces):
+    """Where the points of a half model end up once it is mirrored and subdivided: what is seen is the smooth surface,
+    and it cuts every tip off."""
+    p, faces = np.asarray(p, float), np.asarray(faces)
+    on = p[:, 0] < 1e-6
+    other = np.arange(len(p)) + len(p)
+    other[on] = np.flatnonzero(on)
+    whole = np.vstack([p, p * [-1, 1, 1]])
+    quads = np.vstack([faces, other[faces][:, ::-1]])
+    many = np.bincount(quads.ravel(), minlength=len(whole))
+    corner = np.zeros_like(whole)
+    for k in range(4):
+        np.add.at(corner, quads[:, k], whole[quads[:, (k + 2) % 4]])
+    pairs = np.vstack([quads[:, [k, (k + 1) % 4]] for k in range(4)])
+    pairs, times = np.unique(np.sort(pairs, 1), axis=0, return_counts=True)
+    edge, count = np.zeros_like(whole), np.zeros(len(whole))
+    for a, b in (pairs.T, pairs.T[::-1]):
+        np.add.at(edge, a, whole[b])
+        np.add.at(count, a, 1)
+    n = np.maximum(many, 1)[:, None]
+    out = (n * n * whole + 4 * edge + corner) / (n * (n + 5))
+    rim = np.zeros(len(whole), bool)
+    rim[pairs[times == 1].ravel()] = True
+    keep = rim | (many == 0) | (count != many)
+    out[keep] = whole[keep]
+    return out[: len(p)]
+
+
 def _every(n, change):
     """`change` on every point of the numbers of a head that lies on its skin."""
     n = copy.deepcopy(n)
@@ -362,11 +390,12 @@ def solve(base, traced, marks, rounds=5):
     best = None
     for turn in range(rounds + 1):
         p, faces, parts = head.build(n)
-        wide = silhouette(p, faces, z, ears(n, p))
+        seen = limit(p, faces)
+        wide = silhouette(seen, faces, z, ears(n, p))
         off = {"jaw": float(np.abs(wide - np.interp(z, *drawn.jaw.T)).max())}
         if drawn.profile is not None:
             row = drawn.profile[(drawn.profile[:, 0] > 0.08)]
-            deep = midline(p, faces, row[:, 0])
+            deep = midline(seen, faces, row[:, 0])
             level = float(np.median(deep[-4:] - row[-4:, 1]))  # where the drawing ends above, the head stays
             want = row[:, 1] + level
             keep = np.isfinite(deep) & (np.abs(row[:, 0] - drawn.mouth[0]) > 0.03)  # not into the mouth
@@ -383,7 +412,74 @@ def solve(base, traced, marks, rounds=5):
             n = _depths(n, drawn, deep[keep], row[keep, 0], want[keep])
     n, off = best
     n["high"] = drawn.high
+    n = _ear(n, drawn)
     return _face(n, drawn, head.build(n)[0]), {k: round(v, 4) for k, v in off.items()}, drawn
+
+
+def crisp(points, faces, drawn, rounds=30):
+    """Move the front of a built head until its smooth surface runs along the drawn profile: a tip that is one row of
+    points wide is flattened by smoothing, so its point has to stand further out than the drawing."""
+    if drawn.profile is None:
+        return points
+    p = points.copy()
+    row = drawn.profile[drawn.profile[:, 0] > 0.08]
+    k = np.flatnonzero(
+        (p[:, 0] < 1e-6) & (p[:, 2] > row[0, 0]) & (p[:, 2] < row[-1, 0] - 0.05) & (p[:, 1] < 0.55)
+    )
+    front = midline(limit(p, faces), faces, p[k, 2])
+    k = k[np.abs(limit(p, faces)[k, 1] - front) < 0.02]  # the skin, not the mouth behind it
+    k = k[np.abs(p[k, 2] - drawn.mouth[0]) > 0.05]
+    k = k[np.argsort(p[k, 2])]
+    start = p[k, 2].copy()
+    seen = limit(p, faces)[k]
+    level = np.median((seen[:, 1] - np.interp(seen[:, 2], *row.T))[-4:])
+    pushed = np.zeros(len(k))
+    narrow = _bell(points[:, 0], 0.1) * (points[:, 1] < 0.9)
+    for _ in range(rounds):
+        seen = limit(p, faces)[k]
+        pushed += np.clip(np.interp(seen[:, 2], *row.T) + level - seen[:, 1], -0.03, 0.03)
+        pushed = np.clip(pushed, -0.15, 0.15)
+        fade = np.interp(points[:, 2], [start[0] - 0.06, start[0], start[-1], start[-1] + 0.1], [0, 1, 1, 0])
+        p[:, 1] = points[:, 1] + np.interp(points[:, 2], start, pushed) * narrow * fade
+    return p
+
+
+def earless(n, points, faces):
+    """The same head with the ears smoothed away, for characters that have none or wear others."""
+    p, on = points.copy(), np.isin(np.arange(len(points)), ears(n, points))
+    edges = np.unique(
+        np.sort(np.vstack([np.asarray(faces)[:, [k, (k + 1) % 4]] for k in range(4)]), 1), axis=0
+    )
+    for _ in range(2):  # the root of the ear goes along
+        near = np.zeros(len(p), bool)
+        near[edges[on[edges].any(1)].ravel()] = True
+        on = near
+    count = np.maximum(np.bincount(edges.ravel(), minlength=len(p)), 1)[:, None]
+    for _ in range(600):
+        total = np.zeros_like(p)
+        np.add.at(total, edges[:, 0], p[edges[:, 1]])
+        np.add.at(total, edges[:, 1], p[edges[:, 0]])
+        p[on] = (total / count)[on]
+    return p
+
+
+def _ear(n, drawn):
+    """An ear reaches from the brow down to the underside of the nose, whoever wears it."""
+    n = copy.deepcopy(n)
+    outline = np.array(n["ear"]["outline"], float)
+    top = float(drawn.brow[:, 1].mean()) if drawn.brow is not None else float(drawn.eye[0][:, 1].max()) + 0.15
+    low = float(drawn.eye[1][:, 1].min()) - 0.12
+    if drawn.profile is not None:
+        part = drawn.profile[
+            (drawn.profile[:, 0] > drawn.mouth[0] + 0.1) & (drawn.profile[:, 0] < low + 0.12)
+        ]
+        low = float(part[np.argmin(part[:, 1]), 0]) - 0.04
+    z = outline[:, 2]
+    outline[:, 2] = low + (z - z.min()) * (top - low) / np.ptp(z)
+    middle = outline[:, 1].mean()
+    outline[:, 1] = middle + (outline[:, 1] - middle) * min(1.25, (top - low) / np.ptp(z) * 0.9)
+    n["ear"]["outline"] = outline.tolist()
+    return n
 
 
 def _gap(points, line):
@@ -485,7 +581,7 @@ def colours(rgb, drawn, size=48):
         out["lash"] = dark(band * [signs[0], 1], 50)
     if drawn.brow is not None:
         line = _resample(drawn.brow, 40)
-        band = np.vstack([[*line, 0, d] for d in np.linspace(-0.02, 0.02, 7)])
+        band = np.vstack([line + np.array([0.0, d]) for d in np.linspace(-0.02, 0.02, 7)])
         out["brow"] = dark(band * [signs[0], 1], 15)
     if drawn.iris is None:
         return out

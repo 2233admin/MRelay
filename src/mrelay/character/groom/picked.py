@@ -846,7 +846,7 @@ def weave(locks, form, **more):
             own = own / np.maximum(1 - np.clip((at - last) / max(hang, 1e-6), 0, 1) ** 2.2, 0.3)
         t = np.clip((at - last) / max(hang, 1e-6), 0, 1)
         own = np.maximum(own, opt["full"] * begin * (1 - 0.3 * t))
-        if not fused:  # no wider than the bend leaves room for on its inner side
+        if opt["full"] and not fused:  # no wider than the bend leaves room for on its inner side
             own = np.minimum(own, calm(0.8 * _bends(c), 1, 1))
         t = ease(t * 1.6)
         half = begin * (1 - t) + own * t
