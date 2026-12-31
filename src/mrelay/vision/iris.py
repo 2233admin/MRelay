@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import pixels, see
+from . import lids, pixels, see
 from .strokes import blur
 
 SIDE = 480  # pixels of the enlarged, upright picture of one eye
 REACH = 0.42  # half of that picture, in distances between the eyes
 RAYS = 180
+FAR, RAISED = 0.56, 0.3  # the same for the picture that has the brow in it, and how much higher it lies
 
 
 def _cubic(t):
@@ -42,17 +43,22 @@ def sample(p, x, y):
 class Upright:
     """The eye enlarged and turned so that the head stands straight; `back` says where a place really is."""
 
-    def __init__(self, rgb, at, turn, apart):
+    def __init__(self, rgb, at, turn, apart, reach=REACH, raised=0.0):
         self.at, self.apart = np.asarray(at, float), float(apart)
-        self.k = SIDE / (2 * REACH * apart)  # enlarged pixels to one of the picture
+        self.k = SIDE / (2 * reach * apart)  # enlarged pixels to one of the picture
         c, s = np.cos(turn), np.sin(turn)
         self.turn = np.array([[c, s], [-s, c]])  # rows: rightwards and downwards of the head
+        self.at = self.at - raised * apart * self.turn[1]
         y, x = np.indices((SIDE, SIDE)) + 0.5
         put = self.back(np.stack([x, y], -1))
         self.rgb = np.clip(sample(rgb, put[..., 0], put[..., 1]), 0, 1)
 
     def back(self, p):
         return (np.asarray(p, float) - SIDE / 2) / self.k @ self.turn + self.at
+
+    def ahead(self, p):
+        """The way there: a place of the picture in this one."""
+        return (np.asarray(p, float) - self.at) @ self.turn.T * self.k + SIDE / 2
 
 
 def _skin(lab):
@@ -185,7 +191,7 @@ def _spread(mask):
     return [float(x.mean() + 0.5), float(y.mean() + 0.5)], [float(2 * x.std()), float(2 * y.std())]
 
 
-def read(rgb, at, turn, apart, iris=0.3):
+def read(rgb, at, turn, apart, iris=0.3, outer=0):
     """One eye. `at`: about where its pupil is; `turn`: how the head leans; `apart`: distance of the eyes;
     `iris`: about how wide it is in those. (what was found in pixels of the picture, the enlarged picture,
     {part: mask})."""
@@ -215,11 +221,15 @@ def read(rgb, at, turn, apart, iris=0.3):
     count = np.bincount(over[over > 0])
     lash = number == count.argmax() if len(count) else np.zeros_like(ink)
     # where the ink is thin for good it is the outline of the hair that runs into the lashes
+    everything = lash
     number = pixels.labels(pixels.shrunk(lash, max(1, int(0.03 * wide))))[0]
     near = np.abs(x - middle[0]) < 0.45 * wide
     count = np.bincount(number[near & (number > 0)])
     if len(count):
-        lash &= pixels.grown(number == count.argmax(), 0.16 * wide)
+        lash = lash & pixels.grown(number == count.argmax(), 0.16 * wide)
+    # the dark rim down the sides of the iris is not a lash
+    rim = pixels.grown(body, 0.09 * wide) & (y > top + 0.2 * np.ptp(ring[:, 1]))
+    lash &= ~rim
     # white: pale, beside the iris and under the lashes, closer to its own colour than to the skin's
     grey = np.hypot(lab[..., 1], lab[..., 2])
     like = (lab[..., 1] * skin[1] + lab[..., 2] * skin[2]) / (skin[1] ** 2 + skin[2] ** 2 + 1e-9)
@@ -275,22 +285,6 @@ def read(rgb, at, turn, apart, iris=0.3):
                 {"at": up.back(_spread(one)[0]).tolist(), "size": float(np.sqrt(one.sum())) / up.k}
             )
     out["lights"] = sorted(out["lights"], key=lambda h: -h["size"])[:4]
-    columns = np.flatnonzero(lash.any(0))
-    if len(columns) > 0.5 * wide:
-        columns = columns[:: max(1, len(columns) // 24)]
-        first = [np.flatnonzero(lash[:, c]) for c in columns]
-        out["lash"] = {
-            "top": up.back(np.stack([columns, [f[0] for f in first]], 1)).tolist(),
-            "low": up.back(
-                np.stack(
-                    [
-                        columns,
-                        [line[c] if line[c] < SIDE else f[-1] for c, f in zip(columns, first, strict=True)],
-                    ],
-                    1,
-                )
-            ).tolist(),
-        }
     half = (ring[:, 1].min() + ring[:, 1].max()) / 2
     core = pixels.shrunk(body, int(0.08 * wide)) & ~pixels.grown(lights, 3)
     core &= ~pupil if pupil is not None else True
@@ -306,7 +300,12 @@ def read(rgb, at, turn, apart, iris=0.3):
         "pupil": np.zeros_like(body) if pupil is None else pupil,
         "lights": lights,
     }
-    return out, up.rgb, masks
+    far = Upright(rgb, at, turn, apart, FAR, RAISED)
+    high = see.oklab(far.rgb)[..., 0]
+    shapes = lids.read(up, far, lab, high, masks | {"ink": everything & ~rim}, skin, wide, middle)
+    out["lash"], out["crease"] = (lids.told(one, up, outer) for one in shapes[:2])
+    out["brow"] = lids.told(shapes[2], far, outer)
+    return out, [shown(up.rgb, masks), lids.shown(far, up, *shapes)], up.rgb, masks
 
 
 TINTS = {

@@ -544,9 +544,10 @@ def _eyes(context, p):
         raise ValueError("眼睛在图里不到 8 像素宽，读不出东西。换大一点的图")
     found, sheets, layers = [], [], {}
     for name, spot in zip(("左", "右") if len(at) == 2 else ("眼",), at, strict=True):
-        one, big, masks = iris.read(rgb, spot, turn, apart, share)
+        outer = {"左": -1, "右": 1}.get(name, 0)
+        one, pair, big, masks = iris.read(rgb, spot, turn, apart, share, outer)
         found.append({"eye": name} | one)
-        sheets.append(iris.shown(big, masks))
+        sheets.append(np.concatenate(pair, 0))
         tag = {"左": "left", "右": "right", "眼": "eye"}[name]
         layers |= {f"{tag}.{c}": v for c, v in _layers(big, masks["iris"] | masks["white"]).items()}
         layers |= {f"{tag}.{part}": m.astype(np.float16) for part, m in masks.items()}
@@ -558,7 +559,14 @@ def _eyes(context, p):
     out["table"] = str(table)
     for one in found:  # what goes back over the wire is short; all of it is in the table
         one["iris"].pop("ring")
-        one["lash"] = one["lash"] is not None
+        for part in ("lash", "crease", "brow"):
+            told = one[part]
+            one[part] = told and {
+                "from": told["line"][0],
+                "to": told["line"][-1],
+                "thick": max(told["thick"]),
+                **({"tufts": len(told["tufts"])} if "tufts" in told else {"seen": told["seen"]}),
+            }
     doubt = [one["eye"] for one in found if one["iris"]["sure"] < 0.8]
     lost = [one["eye"] for one in found if one["pupil"] is None]
     said = "；".join(
@@ -567,6 +575,9 @@ def _eyes(context, p):
     )
     if lost:
         said += f"。{'、'.join(lost)}没读到瞳孔，可能没画"
+    for part, word in (("lash", "睫毛"), ("crease", "双眼皮"), ("brow", "眉毛")):
+        if none := [one["eye"] for one in found if one[part] is None]:
+            said += f"。{'、'.join(none)}没读到{word}"
     if doubt:
         said += f"。{'、'.join(doubt)}的边界把握不大，对着图看一眼"
     return Result(True, said + "。眼皮挡住的那段虹膜量不出来", out)
@@ -857,7 +868,9 @@ _add(
 _add(
     "vision.eyes",
     "量眼睛",
-    "把画里的眼睛单独放大、转正，分出虹膜、瞳孔、高光、睫毛、眼白，量成位置和大小。"
+    "把画里的眼睛单独放大、转正，分出虹膜、瞳孔、高光、眼白、上睫毛、双眼皮、眉毛，量成能照着建的数。"
+    "睫毛是一条带（中线加十二处粗细）加一根根尖（根、尖、长、宽），还有整圈轮廓；"
+    "眉毛和双眼皮是中线加粗细，被刘海挡住的一段顺着接上，seen 是真看见的比例。线都从鼻子往外排。"
     "不认颜色，两只眼颜色不同也行。先看图说出两只瞳孔的大概位置，差几个像素没关系；"
     "头歪多少、眼睛多大由这两点算出来。所有的点在 table，遮罩在 exr。做眼睛以原画量出来的为准",
     (

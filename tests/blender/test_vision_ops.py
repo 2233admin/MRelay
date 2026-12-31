@@ -375,6 +375,7 @@ def test_eyes_are_measured_from_where_they_are_pointed_at(folder):
         rgb[(np.hypot(u, v / 1.1) < 12.5) & (v > -11)] = [0.8, 0.5, 0.1]
         rgb[np.hypot(u, v) < 3] = [0.2, 0.1, 0.02]
         rgb[(np.abs(u) < 28) & (v < -10) & (v > -16)] = 0.08
+        rgb[(np.abs(u) < 20) & (np.abs(v + 38) < 2)] = 0.3
     path = folder / "eyes.png"
     path.write_bytes(photo.encode_png(rgb, color=True))
     out = ok("vision.eyes", picture=str(path), eyes="[[153, 81], [66, 78]]").outputs
@@ -382,6 +383,9 @@ def test_eyes_are_measured_from_where_they_are_pointed_at(folder):
     for one, middle in zip(out["eyes"], (65, 155), strict=True):
         assert abs(one["iris"]["centre"][0] - middle) < 1 and abs(one["iris"]["wide"] - 25) < 2
         assert np.hypot(one["pupil"]["centre"][0] - middle, one["pupil"]["centre"][1] - 80) < 1
+        assert abs(one["brow"]["from"][1] - 42) < 1 and one["lash"]["thick"] > 3 and one["crease"] is None
+    assert "双眼皮" in ok("vision.eyes", picture=str(path), eyes="[[153, 81], [66, 78]]").message
+    assert len(json.loads(Path(out["table"]).read_text("utf-8"))["eyes"][0]["brow"]["line"]) == 12
     assert "left.iris" in exr.decode(Path(out["exr"]).read_bytes())
     assert "eyes" in call("vision.eyes", picture=str(path), eyes="65, 80").message
     assert "wide" in call("vision.eyes", picture=str(path), eyes="[[65, 80]]").message
