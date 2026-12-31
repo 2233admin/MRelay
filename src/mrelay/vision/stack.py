@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import pixels
 from .same import shrunk
 
 VEIL = 0.16  # an empty part of a layer is never quite empty
@@ -39,22 +40,68 @@ def _edges(v):
     return np.hypot(y, x)
 
 
-def _drift(line, there, sheet):
-    """How well the lines of a layer meet those of the drawing for every shift, and the best shift."""
-    size = sheet.shape
-    f = np.fft.rfft2(sheet, size)
-    hit = np.fft.irfft2(f * np.conj(np.fft.rfft2(line, size)), size)
-    under = np.fft.irfft2(np.fft.rfft2(sheet**2, size) * np.conj(np.fft.rfft2(there, size)), size)
-    score = hit / np.sqrt(np.maximum(under, 1e-3 * under.max()) * (line**2).sum() + 1e-12)
-    room = max(size) // 8
-    score[room : size[0] - room] = -1
-    score[:, room : size[1] - room] = -1
-    row, column = np.unravel_index(score.argmax(), size)
-    return (
-        float(score[row, column]),
-        int((row + size[0] // 2) % size[0] - size[0] // 2),
-        int((column + size[1] // 2) % size[1] - size[1] // 2),
-    )
+def _paints(rgb, solid, many=10):
+    """The colours a layer is made of."""
+    q = rgb[solid]
+    q = q[:: max(len(q) // 3000, 1)]
+    out = [np.median(q, 0)]
+    far = np.linalg.norm(q - out[0], axis=1)
+    while len(out) < many and far.max() > 0.1:
+        out.append(q[far.argmax()])
+        far = np.minimum(far, np.linalg.norm(q - out[-1], axis=1))
+    return np.array(out)
+
+
+def _like(rgb, paints):
+    """How much every pixel has each of the colours."""
+    return [np.exp(-(((rgb - c) / 0.12) ** 2).sum(2)) for c in paints]
+
+
+def _smooth(n):
+    for q in (2, 3, 5):
+        while n % q == 0:
+            n //= q
+    return n == 1
+
+
+class _Sheet:
+    """A drawing that layers are laid over at one size."""
+
+    def __init__(self, rgb, paints):
+        rows, columns = (next(m for m in range(n, 2 * n + 9) if _smooth(m)) for n in rgb.shape[:2])
+        rgb = np.pad(rgb, ((0, rows - rgb.shape[0]), (0, columns - rgb.shape[1]), (0, 0)), "edge")
+        self.shape = rgb.shape[:2]  # a little larger than the drawing: sizes the transform is quick with
+        line = _edges(rgb.mean(2))
+        self.line, self.power = np.fft.rfft2(line), np.fft.rfft2(line**2)
+        self.paint = [np.fft.rfft2(q) for q in _like(rgb, paints)]
+        self.paints = paints
+        y, x = (np.abs(np.fft.fftfreq(n)) * n for n in self.shape)
+        self.far = np.hypot(y[:, None], x[None]) / max(self.shape)
+        self.shut = (y[:, None] > self.shape[0] // 5) | (x[None] > self.shape[1] // 5)
+
+    def best(self, layer):
+        """(score, down, right, how well the lines meet) of the shift that suits the layer best: its lines on
+        drawn lines, its colours on the same colours. Much of it may be covered, so what does not fit is not
+        held against it; and a layer that fits as well where it was stays there."""
+        solid = layer[..., 3] > 0.9
+        if solid.sum() < 12:
+            return -1.0, 0, 0, 0.0
+        turned = [np.conj(np.fft.rfft2(q * solid)) for q in _nearest(layer[..., :3], self.paints)]
+        same = np.fft.irfft2(sum(a * b for a, b in zip(self.paint, turned, strict=True)), self.shape)
+        line = _edges(layer[..., :3].mean(2) * layer[..., 3] + 1 - layer[..., 3]) * solid
+        hit = np.fft.irfft2(self.line * np.conj(np.fft.rfft2(line)), self.shape)
+        under = np.fft.irfft2(self.power * np.conj(np.fft.rfft2(solid * 1.0)), self.shape)
+        meets = hit / np.sqrt(np.maximum(under, 1e-3 * under.max()) * (line**2).sum() + 1e-12)
+        score = same / solid.sum() + meets - self.far
+        score[self.shut] = -1
+        row, column = np.unravel_index(score.argmax(), self.shape)
+        down, right = ((q + n // 2) % n - n // 2 for q, n in zip((row, column), self.shape, strict=True))
+        return float(score[row, column]), int(down), int(right), float(meets[row, column])
+
+
+def _nearest(rgb, paints):
+    near = np.stack([((rgb - c) ** 2).sum(2) for c in paints]).argmin(0)
+    return [(near == k) * 1.0 for k in range(len(paints))]
 
 
 def moved(rgba, k, down, right, shape):
@@ -80,28 +127,62 @@ def laid(rgba, sheet):
     whole = tall / rgba.shape[0]
     if abs(wide / rgba.shape[1] / whole - 1) > 0.02:
         raise ValueError("这一层和原图的长宽比不一样，没法放回原位")
-    small = max(tall / 360, 1.0)
-    grey = _edges(shrunk(sheet.mean(2), small))
-    shape = grey.shape
+    paints = _paints(rgba[..., :3], rgba[..., 3] > 0.9)
 
-    def at(k, sheet_, shape_):
-        q = moved(rgba, k, 0, 0, shape_)
-        solid = q[..., 3] > 0.9
-        line = _edges(q[..., :3].mean(2) * q[..., 3] + 1 - q[..., 3]) * solid
-        return (*_drift(line, solid.astype(float), sheet_), k)
+    def tried(small, sizes):
+        """The best of these sizes, looked for in a drawing that many times smaller."""
+        paper = _Sheet(np.dstack([shrunk(sheet[..., c], small) for c in range(3)]), paints)
+        size = round(tall / small), round(wide / small)
+        q = np.dstack([rgba[..., :3] * rgba[..., 3:], rgba[..., 3]])
+        less = max(small / whole, 1.0)
+        q = np.dstack([shrunk(q[..., c], less) for c in range(4)])
+        q[..., :3] /= np.maximum(q[..., 3:], 1e-4)
+        found = []
+        for k in sizes:
+            layer = moved(q, k * size[0] / q.shape[0], 0, 0, size)
+            layer = np.pad(layer, ((0, paper.shape[0] - size[0]), (0, paper.shape[1] - size[1]), (0, 0)))
+            score, down, right, meets = paper.best(layer)
+            found.append((score - 0.5 * abs(np.log(k)), k, down * small, right * small, meets))
+        return max(found)
 
-    def paper(k):
-        return max(at(q * whole / small, grey, shape) for q in k)
+    k = tried(max(tall / 320, 1.0), np.linspace(0.76, 1.16, 21))[1]
+    k = tried(max(tall / 480, 1.0), k + np.linspace(-0.015, 0.015, 7))[1]
+    _, k, down, right, meets = tried(max(tall / 900, 1.0), (k - 0.0025, k, k + 0.0025))
+    down, right = round(down), round(right)
+    return moved(rgba, k * whole, down, right, (tall, wide)), k, down, right, meets
 
-    best = paper(np.linspace(0.9, 1.1, 21))
-    best = paper(best[3] * small / whole + np.linspace(-0.008, 0.008, 9))
-    fine = max(tall / 900, 1.0)
-    large = _edges(shrunk(sheet.mean(2), fine))
-    k = best[3] * small / fine
-    best = max(at(k * q, large, large.shape) for q in (0.997, 1.0, 1.003))
-    score, down, right, k = best
-    k, down, right = k * fine, round(down * fine), round(right * fine)
-    return moved(rgba, k, down, right, (tall, wide)), k / whole, down, right, score
+
+def window(picture, box, long):
+    """What a box shows, beyond the border the paper goes on, so large that its longest side has `long`
+    pixels."""
+    left, top, right, low = box
+    size = low - top, right - left
+    tall, wide = picture.shape[:2]
+    ground = np.median(np.concatenate([picture[0], picture[-1], picture[:, 0], picture[:, -1]]), 0)
+    out = np.empty((*size, picture.shape[2]))
+    out[:] = ground
+    y0, x0, y1, x1 = max(top, 0), max(left, 0), min(low, tall), min(right, wide)
+    if y0 >= y1 or x0 >= x1:
+        raise ValueError(f"框 {list(box)} 在图外面")
+    out[y0 - top : y1 - top, x0 - left : x1 - left] = picture[y0:y1, x0:x1]
+    k = long / max(size)
+    solid = np.dstack([out[..., :3], np.ones(size)])
+    return moved(solid, k, 0, 0, tuple(round(k * n) for n in size))[..., :3]
+
+
+def out_of(rgba, box, shape):
+    """A layer that fills a box, on a canvas of the whole picture."""
+    left, top, right, low = box
+    tall, wide = low - top, right - left
+    q = np.dstack([rgba[..., :3] * rgba[..., 3:], rgba[..., 3]])
+    q = np.dstack([shrunk(q[..., c], rgba.shape[0] / tall) for c in range(4)])
+    q[..., :3] /= np.maximum(q[..., 3:], 1e-4)
+    q = q[:tall, :wide]
+    out = np.zeros((*shape, 4))
+    y0, x0 = max(top, 0), max(left, 0)
+    y1, x1 = min(top + q.shape[0], shape[0]), min(left + q.shape[1], shape[1])
+    out[y0:y1, x0:x1] = q[y0 - top : y1 - top, x0 - left : x1 - left]
+    return out
 
 
 def stacked(layers, sheet):
@@ -113,6 +194,7 @@ def stacked(layers, sheet):
         a = q[..., 3]
         seen = a * open_
         clear_ = (seen > 0.9) & (a > 0.9)
+        core = pixels.shrunk(clear_, max(max(sheet.shape) // 600, 1))  # a rim is never drawn twice the same
         # how far from the drawing round here, asking only pixels that are this layer's alone
         off = _soft(np.abs(q[..., :3] - sheet).max(2) * clear_) / np.maximum(_soft(clear_ * 1.0), 1e-6)
         wrong = clear_ & (off > NEAR)
@@ -121,7 +203,7 @@ def stacked(layers, sheet):
         out[name] = np.dstack([rgb, a])
         told[name] = {
             "seen": float(clear_.sum() / max((a > 0.9).sum(), 1)),
-            "wrong": float(wrong.sum() / max(clear_.sum(), 1)),
+            "wrong": float((wrong & core).sum() / max(core.sum(), 1)),
             "where": wrong,
         }
         open_ = open_ * (1 - a)

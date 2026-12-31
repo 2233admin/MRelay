@@ -80,3 +80,34 @@ def test_a_picture_that_is_no_layer_is_refused(bad):
 def test_another_shape_is_refused():
     with pytest.raises(ValueError):
         stack.laid(np.dstack([np.ones((100, 180, 3)), np.eye(100, 180)]), drawing(FRONT))
+
+
+def test_a_part_taken_out_of_a_window_lands_where_the_window_was():
+    y, x = np.mgrid[:300, :200]
+    sheet = np.ones((300, 200, 3))
+    ball = np.hypot(x - 150, y - 60) < 22
+    sheet[ball] = np.dstack([0.2 + x / 400, 0.3 + y / 400, 0.8 + 0 * x])[ball]
+    box = [110, -10, 210, 140]  # over the border on two sides
+    near = stack.window(sheet, box, 600)
+    assert near.shape == (600, 400, 3)
+    layer = np.dstack([near, (abs(near - 1).max(2) > 0.1).astype(float)])
+    back = stack.out_of(layer, box, (300, 200))
+    assert back.shape == (300, 200, 4)
+    assert ((back[..., 3] > 0.5) == ball).mean() > 0.998
+    inner = np.hypot(x - 150, y - 60) < 19
+    assert abs(back[..., :3] - sheet)[inner].max() < 0.02
+    with pytest.raises(ValueError, match="外面"):
+        stack.window(sheet, [300, 0, 400, 100], 600)
+
+
+def test_a_small_part_goes_to_its_own_colours_and_not_to_lines_elsewhere():
+    """A plain red patch: the strongest lines of the drawing are somewhere else altogether."""
+    y, x = np.mgrid[:400, :300]
+    sheet = np.ones((400, 300, 3))
+    sheet[200:380, 40:260] = np.where((x // 9 % 2 == 0)[200:380, 40:260, None], 0.1, 0.9)
+    red = (abs(x - 150) < 16) & (abs(y - 60) < 9)
+    sheet[red] = [0.8, 0.2, 0.2]
+    large = (abs(x - 156) < 19) & (abs(y - 84) < 11)  # drawn a fifth too large and too low
+    layer = np.dstack([np.full((400, 300, 3), [0.8, 0.2, 0.2]), large.astype(float)])
+    got = stack.laid(layer, sheet)[0][..., 3] > 0.5
+    assert (got & red).sum() / (got | red).sum() > 0.8

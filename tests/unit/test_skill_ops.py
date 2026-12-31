@@ -16,6 +16,7 @@ EXPECTED = {
     "ai-studio-asset-loader",
     "animation-keyframes",
     "blender-scripting-guidelines",
+    "character-assets",
     "character-modeling",
     "hair-modeling",
     "hair-four-view",

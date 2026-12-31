@@ -68,6 +68,8 @@ def part(name):
     for ident, label in PARTS.items():
         if name in (ident, label):
             return ident
+    if name[-2:] in ("_L", "_R") and part(name[:-2]) in PAIRS:
+        return part(name[:-2]) + name[-2:]
     if name.split("_")[0] in PARTS and name.isascii() and name.replace("_", "").isalnum() and name.islower():
         return name
     known = "、".join(f"{v}={k}" for k, v in PARTS.items())
@@ -117,7 +119,7 @@ def placed(where, at):
 def sides(name, layer, seen, middle):
     """{name: layer}, a pair apart into the character's left and right one. What hangs together across the
     middle stays one piece."""
-    if name not in PAIRS:
+    if name not in PAIRS:  # one side alone among them
         return {name: layer}
     if seen in ("left", "right"):  # the near one
         return {f"{name}_{'L' if seen == 'left' else 'R'}": layer}

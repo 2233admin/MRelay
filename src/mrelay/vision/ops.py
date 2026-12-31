@@ -358,19 +358,38 @@ def _worst(mask):
 def _stack(context, p, stem=""):
     try:
         given = json.loads(p["layers"])
-        if not isinstance(given, dict) or not given or not all(isinstance(v, str) for v in given.values()):
+        given = {n: q if isinstance(q, dict) else {"file": q} for n, q in given.items()}
+        if not given or not all(isinstance(q["file"], str) for q in given.values()):
             raise ValueError
-    except ValueError:
-        raise ValueError('layers 写成 {"名字": "图片", …}，最前面的写在最前') from None
+        for q in given.values():
+            if "box" in q:
+                q["box"] = [round(v) for v in q["box"]]
+                left, top, right, low = q["box"]
+                if right <= left or low <= top:
+                    raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise ValueError(
+            'layers 写成 {"名字": "图片", …}，最前面的写在最前；从 vision.window 的小图里拆出来的写 '
+            '{"名字": {"file": "图片", "box": [左, 上, 右, 下]}}'
+        ) from None
     sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
     laid, rows = {}, {}
-    for name, path in given.items():
+    for i, (name, q) in enumerate(given.items()):
+        near = stack.window(sheet, q["box"], WINDOW) if "box" in q else sheet
         try:
-            layer = stack.clear(photo.load(prefs.project_file(path)))
-            laid[name], larger, down, right, meets = stack.laid(layer, sheet)
+            layer = stack.clear(photo.load(prefs.project_file(q["file"])))
+            laid[name], larger, down, right, meets = stack.laid(layer, near)
         except ValueError as error:
             raise ValueError(f"{name}：{error}") from None
-        rows[name] = {"larger": round(float(larger), 4), "moved": [right, down], "meets": round(meets, 3)}
+        if "box" in q:
+            file = _written(laid[name], f"large-{stem or Path(p['picture']).stem}-{i}.png")
+            rows[name] = {"large": file, "large_box": q["box"]}
+            laid[name] = stack.out_of(laid[name], q["box"], sheet.shape[:2])
+        rows[name] = rows.get(name, {}) | {
+            "larger": round(float(larger), 4),
+            "moved": [right, down],
+            "meets": round(meets, 3),
+        }
     done, told, whole, left = stack.stacked(laid, sheet)
     stem, channels, bad = stem or Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
@@ -394,6 +413,25 @@ def _stack(context, p, stem=""):
     out["picture"] = _written(np.concatenate(shown, 1), f"layers-{stem}.png")
     said = "；".join(bad) if bad else "每层都和原画对得上"
     return Result(True, f"{len(done)} 层放回原位，看得见的地方换回了原画。{said}", out)
+
+
+def _window(context, p):
+    try:
+        left, top, right, low = (float(v) for v in json.loads(p["box"]))
+        if right - left < 8 or low - top < 8:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("box 写成 [左, 上, 右, 下]，像素") from None
+    sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
+    ratio = min((1.0, 1.5, 1 / 1.5), key=lambda q: abs(np.log((right - left) / (low - top) / q)))
+    wide = max(right - left, (low - top) * ratio)
+    tall = wide / ratio
+    x, y = (left + right) / 2, (top + low) / 2
+    box = [round(x - wide / 2), round(y - tall / 2), round(x + wide / 2), round(y + tall / 2)]
+    near = stack.window(sheet, box, WINDOW)
+    file = _written(near, f"window-{Path(p['picture']).stem}-{'-'.join(map(str, box))}.png")
+    said = f"裁出 {box}，放大到 {near.shape[1]}x{near.shape[0]}。从这张里拆出的层，交回去时带上这个 box"
+    return Result(True, said, {"picture": file, "box": box, "larger": round(WINDOW / max(wide, tall), 4)})
 
 
 def _hair_box(layer):
@@ -587,7 +625,13 @@ def _pack(context, p):
             if not maps.get("colours") or not maps.get("depth"):
                 redo.append(f"{view_}的{kind}还没分束，缺深度图或色图")
                 continue
-            asked = {"layer": got["layers"][name]["file"], "colours": maps["colours"], "depth": maps["depth"]}
+            layer = got["layers"][name]
+            box = layer.get("large_box")
+            asked = {
+                "layer": layer.get("large", layer["file"]),
+                "colours": maps["colours"],
+                "depth": maps["depth"],
+            }
             split = _locks(context, asked).outputs
             home = place / "locks" / f"{told['id']}_{side}_{name}"
             shown.append(photo.load(_kept(split["picture"], home / "check.png"))[..., :3])
@@ -596,7 +640,15 @@ def _pack(context, p):
                 _kept(prefs.project_file(maps[q]), home / f"{q}.png")
             for lock in split["locks"]:
                 x, y = lock["at"]
+                if box:
+                    k = max(box[2] - box[0], box[3] - box[1]) / WINDOW
+                    x, y = box[0] + x * k, box[1] + y * k
+                    lock["at"] = [round(x, 1), round(y, 1)]
                 lock["at_in_figure"] = parcel.placed([x, y, x, y], at)[:2]
+            if box:
+                k = max(box[2] - box[0], box[3] - box[1]) / WINDOW
+                split["box"] = [round(v * k + d, 1) for v, d in zip(split["box"], box[:2] * 2, strict=True)]
+                split["larger"] = round(split["larger"] / k, 4)
             facts = {k: split[k] for k in ("box", "larger", "locks", "borders", "unsure")}
             (home / "locks.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
             row["locks"][name] = {"count": len(split["locks"]), "unsure": split["unsure"]}
@@ -641,6 +693,7 @@ FRAME = (
 BY = ("原画", "补画")
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
+WINDOW = 1254  # pixels along the longest side of a window: what picture models like to be given
 HAIR_SIDE = 1152  # a layer of hair is enlarged to this before anyone tells its locks apart
 LAYERS = ("前", "中", "后")
 
@@ -1105,6 +1158,14 @@ _add(
     "这时用 box 框出要的那个。要先有模型：vision.fetch name=抠图",
     (PICTURE, Param("box", "str", "只看这一块 [左, 上, 右, 下]，像素；空着看整张", default="")),
     _figure,
+)
+_add(
+    "vision.window",
+    "裁一块放大",
+    "从大图里裁一块放大，拿去拆件。头、手、领结这些在全身图里太小的，先裁再拆：直接从全身图里要，"
+    "出图模型会把它们画大、挪位。框会补成 1:1、3:2 或 2:3；记住返回的 box，交给 vision.layers 时带上",
+    (PICTURE, Param("box", "str", "裁哪一块 [左, 上, 右, 下]，像素", required=True)),
+    _window,
 )
 _add(
     "vision.layers",

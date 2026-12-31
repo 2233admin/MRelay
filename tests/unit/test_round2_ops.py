@@ -34,6 +34,7 @@ BUNDLED = {
     "scene-replication",
     "ai-studio-asset-loader",
     "blender-scripting-guidelines",
+    "character-assets",
     "character-modeling",
     "hair-modeling",
     "hair-four-view",

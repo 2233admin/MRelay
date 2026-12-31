@@ -418,6 +418,17 @@ def test_layers_are_laid_back_and_what_is_missing_is_named(folder):
     assert out["passed"], out
     assert set(out["layers"]) == {"帽子", "前", "后"} and Path(out["exr"]).exists()
     assert photo.load(out["layers"]["前"]["file"]).shape == (tall, wide, 4)
+    near = ok("vision.window", picture=files["sheet"], box="[60, 0, 100, 40]").outputs
+    assert near["box"] == [60, 0, 100, 40]
+    shown = photo.load(near["picture"])[..., :3]
+    v, u = np.mgrid[: shown.shape[0], : shown.shape[1]] * 40 / shown.shape[0]
+    shown = np.dstack([shown, (np.hypot(u + 60 - 80, v - 20) < 12).astype(float)])
+    path = folder / "near.png"
+    path.write_bytes(photo.encode_png(shown, color=True))
+    four = {"帽子": {"file": str(path), "box": near["box"]}, "前": files["front"], "后": files["back"]}
+    small = ok("vision.layers", picture=files["sheet"], layers=json.dumps(four)).outputs
+    assert small["passed"], small
+    assert photo.load(small["layers"]["帽子"]["large"]).shape[0] == shown.shape[0]
     two = json.dumps({"前": files["front"], "后": files["back"]})
     out = ok("vision.layers", picture=files["sheet"], layers=two).outputs
     assert not out["passed"]

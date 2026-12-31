@@ -65,7 +65,8 @@ def test_everything_goes_back_to_where_it_was():
 def test_names_are_one_set_and_views_that_disagree_are_named():
     assert parcel.part("前发") == parcel.part("hair_front") == "hair_front"
     assert parcel.part("ornament_star") == "ornament_star" and parcel.view("背面") == "back"
-    for wrong in ("刘海儿", "Shoe", "../x", "foo_bar"):
+    assert parcel.part("hand_L") == "hand_L" and parcel.label("hand_L") == "左手"
+    for wrong in ("skirt_L", "刘海儿", "Shoe", "../x", "foo_bar"):
         with pytest.raises(ValueError, match="没有叫"):
             parcel.part(wrong)
     places = {
