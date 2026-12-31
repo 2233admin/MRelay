@@ -1,0 +1,7 @@
+region,pc_tris,pc_tri_share_pct,pc_area_cm2,pc_tris_per_cm2,pc_med_edge_mm,mobile_tris,mobile_tri_share_pct,mobile_area_cm2,mobile_tris_per_cm2,mobile_med_edge_mm,mobile_over_pc_tri_ratio
+Head_Neck,174,1.04,110.4,1.577,12.26,42,1.2,112.1,0.375,30.56,0.241
+Torso_Breast,4118,24.65,1831.5,2.248,9.13,848,24.23,1814.4,0.467,22.84,0.206
+Arms,1466,8.78,1138.5,1.288,11.22,420,12.0,1114.8,0.377,23.22,0.286
+Hands_Fingers,3754,22.47,322.7,11.632,3.68,1062,30.34,332.2,3.197,7.55,0.283
+Legs,3220,19.28,2981.6,1.08,14.11,604,17.26,2955.8,0.204,31.75,0.188
+Feet_Toes,3972,23.78,504.3,7.876,3.4,524,14.97,503.2,1.041,12.32,0.132

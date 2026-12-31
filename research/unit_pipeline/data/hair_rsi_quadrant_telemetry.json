@@ -1,0 +1,248 @@
+{
+  "Crown_AntiHelmet": {
+    "ai_hit_rate": 1.0,
+    "n_passed": 6,
+    "n_total": 6,
+    "rsi_quadrant": "Q1_HighAI_LowHuman",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "top1_pct": 2.6
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": true,
+        "top1_pct": 11.7
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "top1_pct": 2.5
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "top1_pct": 10.8
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": true,
+        "top1_pct": 8.5
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "top1_pct": 5.4
+      }
+    ]
+  },
+  "Front_Bangs": {
+    "ai_hit_rate": 0.667,
+    "n_passed": 4,
+    "n_total": 6,
+    "rsi_quadrant": "Q2_ActivationNeeded",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "gt_bangs_r": 0.893,
+        "obs_bangs_r": 0.793
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": false,
+        "gt_bangs_r": 0.013,
+        "obs_bangs_r": 0.189
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "gt_bangs_r": 0.636,
+        "obs_bangs_r": 0.662
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "gt_bangs_r": 0.127,
+        "obs_bangs_r": 0.735
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": false,
+        "gt_bangs_r": -0.359,
+        "obs_bangs_r": 0.305
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "gt_bangs_r": 0.529,
+        "obs_bangs_r": 0.664
+      }
+    ]
+  },
+  "MultiScale_Topology": {
+    "ai_hit_rate": 1.0,
+    "n_passed": 6,
+    "n_total": 6,
+    "rsi_quadrant": "Q1_HighAI_LowHuman",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "n_cards": 94,
+        "n_fine": 16
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": true,
+        "n_cards": 98,
+        "n_fine": 17
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "n_cards": 94,
+        "n_fine": 16
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "n_cards": 84,
+        "n_fine": 16
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": true,
+        "n_cards": 85,
+        "n_fine": 15
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "n_cards": 91,
+        "n_fine": 13
+      }
+    ]
+  },
+  "Silhouette_5View": {
+    "ai_hit_rate": 0.667,
+    "n_passed": 4,
+    "n_total": 6,
+    "rsi_quadrant": "Q2_ActivationNeeded",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "head_iou": 0.825,
+        "full_iou": 0.86
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": false,
+        "head_iou": 0.615,
+        "full_iou": 0.588
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "head_iou": 0.832,
+        "full_iou": 0.847
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "head_iou": 0.823,
+        "full_iou": 0.821
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": false,
+        "head_iou": 0.719,
+        "full_iou": 0.724
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "head_iou": 0.822,
+        "full_iou": 0.814
+      }
+    ]
+  },
+  "Orientation_2D": {
+    "ai_hit_rate": 0.833,
+    "n_passed": 5,
+    "n_total": 6,
+    "rsi_quadrant": "Q1_HighAI_LowHuman",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "orient_err_deg": 21.17
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": false,
+        "orient_err_deg": 29.34
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "orient_err_deg": 18.3
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "orient_err_deg": 14.54
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": true,
+        "orient_err_deg": 21.63
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "orient_err_deg": 18.22
+      }
+    ]
+  },
+  "Skull_Clearance": {
+    "ai_hit_rate": 1.0,
+    "n_passed": 6,
+    "n_total": 6,
+    "rsi_quadrant": "Q1_HighAI_LowHuman",
+    "per_character": [
+      {
+        "cid": "Anima_SampleA",
+        "pass": true,
+        "pen_pct": 0.0
+      },
+      {
+        "cid": "Anima_SampleB",
+        "pass": true,
+        "pen_pct": 0.0
+      },
+      {
+        "cid": "Anima_SampleC",
+        "pass": true,
+        "pen_pct": 0.0
+      },
+      {
+        "cid": "SeedSan_VRM1",
+        "pass": true,
+        "pen_pct": 0.0
+      },
+      {
+        "cid": "Sharp_Moonlight",
+        "pass": true,
+        "pen_pct": 0.0
+      },
+      {
+        "cid": "TwistSample_VRM1",
+        "pass": true,
+        "pen_pct": 0.0
+      }
+    ]
+  }
+}

@@ -1,0 +1,556 @@
+{
+  "pc": {
+    "file": "SiroinoSotai_PC.fbx",
+    "mesh_name": "SiroinoSotai_PC_Mesh",
+    "fbx_version": 7400,
+    "has_head_mesh": false,
+    "mesh_role": "Headless_Base_Body_Sotai",
+    "n_vertices": 8421,
+    "n_polygons_raw": 16704,
+    "poly_size_dist": {
+      "3": 16704
+    },
+    "n_triangles": 16704,
+    "n_connected_components": 1,
+    "n_boundary_loops": 11,
+    "boundary_loops": [
+      {
+        "n_verts": 12,
+        "center_m": [
+          0.0,
+          -0.0121,
+          1.0972
+        ],
+        "mean_xy_radius_mm": 23.53,
+        "z_min_m": 1.086,
+        "z_max_m": 1.1073
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          0.5871,
+          0.0047,
+          0.9813
+        ],
+        "mean_xy_radius_mm": 2.25,
+        "z_min_m": 0.9801,
+        "z_max_m": 0.9822
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          -0.5871,
+          0.0047,
+          0.9813
+        ],
+        "mean_xy_radius_mm": 2.25,
+        "z_min_m": 0.9801,
+        "z_max_m": 0.9822
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          0.5607,
+          0.0283,
+          0.9793
+        ],
+        "mean_xy_radius_mm": 1.62,
+        "z_min_m": 0.9782,
+        "z_max_m": 0.98
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          -0.5607,
+          0.0283,
+          0.9793
+        ],
+        "mean_xy_radius_mm": 1.62,
+        "z_min_m": 0.9782,
+        "z_max_m": 0.98
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          0.5794,
+          0.0158,
+          0.9792
+        ],
+        "mean_xy_radius_mm": 2.28,
+        "z_min_m": 0.9781,
+        "z_max_m": 0.9801
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          -0.5794,
+          0.0158,
+          0.9792
+        ],
+        "mean_xy_radius_mm": 2.28,
+        "z_min_m": 0.9781,
+        "z_max_m": 0.9801
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          0.5803,
+          -0.0084,
+          0.9781
+        ],
+        "mean_xy_radius_mm": 2.07,
+        "z_min_m": 0.9763,
+        "z_max_m": 0.979
+      },
+      {
+        "n_verts": 14,
+        "center_m": [
+          -0.5803,
+          -0.0084,
+          0.9781
+        ],
+        "mean_xy_radius_mm": 2.07,
+        "z_min_m": 0.9763,
+        "z_max_m": 0.979
+      },
+      {
+        "n_verts": 16,
+        "center_m": [
+          0.5288,
+          -0.045,
+          0.9501
+        ],
+        "mean_xy_radius_mm": 1.2,
+        "z_min_m": 0.9463,
+        "z_max_m": 0.9542
+      },
+      {
+        "n_verts": 16,
+        "center_m": [
+          -0.5288,
+          -0.045,
+          0.9501
+        ],
+        "mean_xy_radius_mm": 1.2,
+        "z_min_m": 0.9463,
+        "z_max_m": 0.9542
+      }
+    ],
+    "n_non_manifold_edges": 0,
+    "n_winding_conflicts": 0,
+    "n_degenerate_tris": 0,
+    "n_bones_models": 62,
+    "n_skin_clusters": 60,
+    "n_uv_sets": 4,
+    "uv_sets": [
+      "UV0",
+      "Nail_Round_UV1",
+      "Nail_Square_UV2",
+      "Nail_LongAlmond_UV3"
+    ],
+    "total_surface_area_cm2": 6889.0,
+    "signed_volume_L": 13.577,
+    "bbox_min_m": [
+      -0.5884,
+      -0.1278,
+      0.0
+    ],
+    "bbox_max_m": [
+      0.5884,
+      0.06,
+      1.1073
+    ],
+    "mesh_height_cm": 110.73,
+    "arm_span_cm": 117.68,
+    "body_depth_cm": 18.78,
+    "bone_heights_cm": {
+      "hips_z_cm": 70.43,
+      "chest_z_cm": 85.36,
+      "neck_z_cm": 99.98,
+      "head_bone_z_cm": 106.9
+    },
+    "proportions_cm": {
+      "shoulder_joint_span_cm": 17.04,
+      "bust_width_cm": 15.53,
+      "bust_depth_cm": 12.01,
+      "waist_width_cm": 17.29,
+      "waist_depth_cm": 10.47,
+      "hip_width_cm": 24.67,
+      "hip_depth_cm": 13.47,
+      "neck_width_cm": 4.2,
+      "neck_depth_cm": 5.05,
+      "waist_to_hip_width_ratio": 0.701,
+      "hips_to_neck_height_ratio": 0.704
+    },
+    "edge_length_mm": {
+      "p05": 1.35,
+      "median": 6.51,
+      "mean": 8.93,
+      "p95": 23.18
+    },
+    "dihedral_deg": {
+      "median": 6.27,
+      "mean": 10.75,
+      "p90": 27.24,
+      "sharp_gt_30deg_pct": 7.87
+    },
+    "x_symmetry_err_mm": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "custom_normal_stats": {
+      "mean_dev_from_smooth_deg": 2.588,
+      "median_dev_from_smooth_deg": 1.443,
+      "p90_dev_from_smooth_deg": 6.04,
+      "p95_dev_from_smooth_deg": 8.505,
+      "frac_verts_custom_gt_10deg_pct": 3.52,
+      "frac_corners_split_gt_15deg_pct": 0.29
+    },
+    "regions": {
+      "Head_Neck": {
+        "n_verts": 93,
+        "n_tris": 174,
+        "tri_share_pct": 1.04,
+        "area_cm2": 110.4,
+        "area_share_pct": 1.6,
+        "tris_per_cm2": 1.577,
+        "median_edge_mm": 12.26
+      },
+      "Torso_Breast": {
+        "n_verts": 2056,
+        "n_tris": 4118,
+        "tri_share_pct": 24.65,
+        "area_cm2": 1831.5,
+        "area_share_pct": 26.59,
+        "tris_per_cm2": 2.248,
+        "median_edge_mm": 9.13
+      },
+      "Arms": {
+        "n_verts": 733,
+        "n_tris": 1466,
+        "tri_share_pct": 8.78,
+        "area_cm2": 1138.5,
+        "area_share_pct": 16.53,
+        "tris_per_cm2": 1.288,
+        "median_edge_mm": 11.22
+      },
+      "Hands_Fingers": {
+        "n_verts": 1941,
+        "n_tris": 3754,
+        "tri_share_pct": 22.47,
+        "area_cm2": 322.7,
+        "area_share_pct": 4.68,
+        "tris_per_cm2": 11.632,
+        "median_edge_mm": 3.68
+      },
+      "Legs": {
+        "n_verts": 1610,
+        "n_tris": 3220,
+        "tri_share_pct": 19.28,
+        "area_cm2": 2981.6,
+        "area_share_pct": 43.28,
+        "tris_per_cm2": 1.08,
+        "median_edge_mm": 14.11
+      },
+      "Feet_Toes": {
+        "n_verts": 1988,
+        "n_tris": 3972,
+        "tri_share_pct": 23.78,
+        "area_cm2": 504.3,
+        "area_share_pct": 7.32,
+        "tris_per_cm2": 7.876,
+        "median_edge_mm": 3.4
+      },
+      "Other": {
+        "n_verts": 0,
+        "n_tris": 0,
+        "tri_share_pct": 0.0,
+        "area_cm2": 0.0,
+        "area_share_pct": 0.0,
+        "tris_per_cm2": 0.0,
+        "median_edge_mm": 0.0
+      }
+    }
+  },
+  "mobile": {
+    "file": "SiroinoSotai_Mobile.fbx",
+    "mesh_name": "SiroinoSotai_Mobile_Mesh",
+    "fbx_version": 7400,
+    "has_head_mesh": false,
+    "mesh_role": "Headless_Base_Body_Sotai",
+    "n_vertices": 1790,
+    "n_polygons_raw": 3500,
+    "poly_size_dist": {
+      "3": 3500
+    },
+    "n_triangles": 3500,
+    "n_connected_components": 1,
+    "n_boundary_loops": 11,
+    "boundary_loops": [
+      {
+        "n_verts": 8,
+        "center_m": [
+          0.0,
+          -0.0127,
+          1.0975
+        ],
+        "mean_xy_radius_mm": 23.61,
+        "z_min_m": 1.0867,
+        "z_max_m": 1.1079
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          0.5871,
+          0.0046,
+          0.9818
+        ],
+        "mean_xy_radius_mm": 2.28,
+        "z_min_m": 0.9807,
+        "z_max_m": 0.9826
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          -0.5871,
+          0.0046,
+          0.9818
+        ],
+        "mean_xy_radius_mm": 2.28,
+        "z_min_m": 0.9807,
+        "z_max_m": 0.9826
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          0.5606,
+          0.0282,
+          0.9799
+        ],
+        "mean_xy_radius_mm": 1.74,
+        "z_min_m": 0.9788,
+        "z_max_m": 0.9805
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          -0.5606,
+          0.0282,
+          0.9799
+        ],
+        "mean_xy_radius_mm": 1.74,
+        "z_min_m": 0.9788,
+        "z_max_m": 0.9805
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          0.5792,
+          0.0158,
+          0.9798
+        ],
+        "mean_xy_radius_mm": 2.46,
+        "z_min_m": 0.9787,
+        "z_max_m": 0.9807
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          -0.5792,
+          0.0158,
+          0.9798
+        ],
+        "mean_xy_radius_mm": 2.46,
+        "z_min_m": 0.9787,
+        "z_max_m": 0.9807
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          0.5804,
+          -0.0083,
+          0.9786
+        ],
+        "mean_xy_radius_mm": 2.01,
+        "z_min_m": 0.9767,
+        "z_max_m": 0.9795
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          -0.5804,
+          -0.0083,
+          0.9786
+        ],
+        "mean_xy_radius_mm": 2.01,
+        "z_min_m": 0.9767,
+        "z_max_m": 0.9795
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          0.5289,
+          -0.0448,
+          0.9507
+        ],
+        "mean_xy_radius_mm": 1.2,
+        "z_min_m": 0.947,
+        "z_max_m": 0.955
+      },
+      {
+        "n_verts": 9,
+        "center_m": [
+          -0.5289,
+          -0.0448,
+          0.9507
+        ],
+        "mean_xy_radius_mm": 1.2,
+        "z_min_m": 0.947,
+        "z_max_m": 0.955
+      }
+    ],
+    "n_non_manifold_edges": 0,
+    "n_winding_conflicts": 0,
+    "n_degenerate_tris": 0,
+    "n_bones_models": 62,
+    "n_skin_clusters": 60,
+    "n_uv_sets": 4,
+    "uv_sets": [
+      "UVMap",
+      "UV_1/2",
+      "UV_1/3",
+      "UV_1/4"
+    ],
+    "total_surface_area_cm2": 6832.6,
+    "signed_volume_L": 13.099,
+    "bbox_min_m": [
+      -0.5884,
+      -0.1286,
+      0.0
+    ],
+    "bbox_max_m": [
+      0.5884,
+      0.0588,
+      1.1079
+    ],
+    "mesh_height_cm": 110.79,
+    "arm_span_cm": 117.68,
+    "body_depth_cm": 18.73,
+    "bone_heights_cm": {
+      "hips_z_cm": 70.49,
+      "chest_z_cm": 85.43,
+      "neck_z_cm": 100.05,
+      "head_bone_z_cm": 106.96
+    },
+    "proportions_cm": {
+      "shoulder_joint_span_cm": 17.04,
+      "bust_width_cm": 15.43,
+      "bust_depth_cm": 11.66,
+      "waist_width_cm": 17.04,
+      "waist_depth_cm": 10.21,
+      "hip_width_cm": 24.54,
+      "hip_depth_cm": 13.4,
+      "neck_width_cm": 4.62,
+      "neck_depth_cm": 4.86,
+      "waist_to_hip_width_ratio": 0.694,
+      "hips_to_neck_height_ratio": 0.705
+    },
+    "edge_length_mm": {
+      "p05": 3.4,
+      "median": 16.57,
+      "mean": 20.33,
+      "p95": 50.59
+    },
+    "dihedral_deg": {
+      "median": 11.69,
+      "mean": 20.1,
+      "p90": 50.7,
+      "sharp_gt_30deg_pct": 24.42
+    },
+    "x_symmetry_err_mm": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "custom_normal_stats": {
+      "mean_dev_from_smooth_deg": 5.197,
+      "median_dev_from_smooth_deg": 3.121,
+      "p90_dev_from_smooth_deg": 11.426,
+      "p95_dev_from_smooth_deg": 16.11,
+      "frac_verts_custom_gt_10deg_pct": 13.63,
+      "frac_corners_split_gt_15deg_pct": 0.0
+    },
+    "regions": {
+      "Head_Neck": {
+        "n_verts": 25,
+        "n_tris": 42,
+        "tri_share_pct": 1.2,
+        "area_cm2": 112.1,
+        "area_share_pct": 1.64,
+        "tris_per_cm2": 0.375,
+        "median_edge_mm": 30.56
+      },
+      "Torso_Breast": {
+        "n_verts": 421,
+        "n_tris": 848,
+        "tri_share_pct": 24.23,
+        "area_cm2": 1814.4,
+        "area_share_pct": 26.56,
+        "tris_per_cm2": 0.467,
+        "median_edge_mm": 22.84
+      },
+      "Arms": {
+        "n_verts": 210,
+        "n_tris": 420,
+        "tri_share_pct": 12.0,
+        "area_cm2": 1114.8,
+        "area_share_pct": 16.32,
+        "tris_per_cm2": 0.377,
+        "median_edge_mm": 23.22
+      },
+      "Hands_Fingers": {
+        "n_verts": 568,
+        "n_tris": 1062,
+        "tri_share_pct": 30.34,
+        "area_cm2": 332.2,
+        "area_share_pct": 4.86,
+        "tris_per_cm2": 3.197,
+        "median_edge_mm": 7.55
+      },
+      "Legs": {
+        "n_verts": 302,
+        "n_tris": 604,
+        "tri_share_pct": 17.26,
+        "area_cm2": 2955.8,
+        "area_share_pct": 43.26,
+        "tris_per_cm2": 0.204,
+        "median_edge_mm": 31.75
+      },
+      "Feet_Toes": {
+        "n_verts": 264,
+        "n_tris": 524,
+        "tri_share_pct": 14.97,
+        "area_cm2": 503.2,
+        "area_share_pct": 7.37,
+        "tris_per_cm2": 1.041,
+        "median_edge_mm": 12.32
+      },
+      "Other": {
+        "n_verts": 0,
+        "n_tris": 0,
+        "tri_share_pct": 0.0,
+        "area_cm2": 0.0,
+        "area_share_pct": 0.0,
+        "tris_per_cm2": 0.0,
+        "median_edge_mm": 0.0
+      }
+    }
+  },
+  "pc_vs_mobile_lod": {
+    "tri_ratio_mobile_over_pc": 0.2095,
+    "vert_ratio_mobile_over_pc": 0.2126,
+    "vertex_chamfer_sym_mm": 4.911,
+    "vertex_chamfer_p95_mm": 13.572
+  }
+}
