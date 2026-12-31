@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import pixels, stack
+from .same import shrunk
 
 VIEWS = {"front": "正面", "front45": "45度", "left": "左侧", "back": "背面", "right": "右侧"}
 PARTS = {
@@ -59,6 +60,8 @@ PAIRS = {
     "wing",
 }
 HIGH = 1600  # pixels from the ground to the top of the figure in every normalised picture
+CLOSE = 1024  # pixels along each side of a close-up: every part fills one, however small it is drawn
+RIM = 0.03  # of a close-up stays free on every side
 SPECK = 0.01  # of a layer: smaller loose bits go with the side they are on
 LEVEL = 0.03  # of the height of the figure: views that differ by more than this do not show the same thing
 
@@ -156,6 +159,34 @@ def normal(layer, at):
     cut = layer[top:low, left:right]
     cut = np.pad(cut, ((1, 1), (1, 1), (0, 0)))  # so that even one row can be enlarged
     return stack.moved(cut, k, 0, 0, size), where, placed(where, at)
+
+
+def close(layer):
+    """The part alone, as large as a square of CLOSE pixels lets its outline be: (picture, the box of the
+    layer the whole square covers, times larger). Scaled to that box it is back in its place."""
+    left, top, right, low = box(layer[..., 3] > 0.02)
+    k = CLOSE * (1 - 2 * RIM) / max(right - left, low - top)
+    cut = np.pad(layer[top:low, left:right], ((1, 1), (1, 1), (0, 0)))
+    half, x, y = CLOSE / k / 2, (left + right) / 2, (top + low) / 2
+    square = [round(float(v), 3) for v in (x - half, y - half, x + half, y + half)]
+    return stack.moved(cut, k, 0, 0, (CLOSE, CLOSE)), square, round(float(k), 3)
+
+
+def board(pictures, cell=320, across=6):
+    """Close-ups side by side on grey, which shows white parts and dark ones alike: (picture, the upper left
+    corner of every cell)."""
+    down = -(-len(pictures) // across)
+    out = np.full((down * cell, min(across, len(pictures)) * cell, 3), 0.62)
+    corners = []
+    for i, q in enumerate(pictures):
+        y, x = i // across * cell, i % across * cell
+        k = cell / q.shape[0]
+        q = np.dstack([q[..., :3] * q[..., 3:], q[..., 3]])
+        q = np.dstack([shrunk(q[..., c], 1 / k) for c in range(4)])
+        out[y : y + cell, x : x + cell] = q[..., :3] + out[y : y + cell, x : x + cell] * (1 - q[..., 3:])
+        out[y, x : x + cell] = out[y : y + cell, x] = 0.45
+        corners.append((y, x))
+    return out, corners
 
 
 def put_back(parts, shape):

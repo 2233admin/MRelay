@@ -521,7 +521,17 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     assert row["box_in_figure"] == pytest.approx([-0.366, 0.37, 0.366, 1], abs=0.02)
     part = photo.load(root / "front/parts" / row["file"])
     assert part.shape[0] / facts["high"] == pytest.approx((low - top) / view_["frame"]["high"], abs=0.002)
-    for name in ("check.png", "front/picture.png", "front/locks/test_front_hair_front/locks.exr"):
+    near = photo.load(root / "front/close" / row["file"])
+    assert near.shape[:2] == (1024, 1024) and row["larger"] == pytest.approx(
+        1024 * 0.94 / (right - left), abs=0.01
+    )
+    for name in (
+        "check.png",
+        "front/picture.png",
+        "front/close.png",
+        "right/close.png",
+        "front/locks/test_front_hair_front/locks.exr",
+    ):
         assert (root / name).exists()
 
     front["hair"]["前发"] = {}

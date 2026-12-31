@@ -551,14 +551,27 @@ def _parts_out(told, side, given, done, place):
     layers = {n: photo.load(q["file"]) for n, q in done["layers"].items()}
     head = layers["head"][..., 3] > 0.5 if "head" in layers else None
     at = parcel.frame(see.thing(sheet)[0], side, head)
-    rows, pieces = {}, []
+    rows, pieces, near = {}, [], {}
     for part, whole in layers.items():
+        fine, window = done["layers"][part].get("large"), done["layers"][part].get("large_box")
+        if fine:  # taken out of a window: there is more to see in it than in the whole picture
+            k = max(window[2] - window[0], window[3] - window[1]) / WINDOW
+            closer = parcel.sides(part, photo.load(fine), side, (at["middle"] - window[0]) / k)
         for name, layer in parcel.sides(part, whole, side, at["middle"]).items():
             picture, box, where = parcel.normal(layer, at)
             file = place / "parts" / f"{told['id']}_{side}_{name}.png"
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(photo.encode_png(picture, color=True))
             pieces.append((picture, box))
+            if fine and name in closer:
+                shot, square, larger = parcel.close(closer[name])
+                square = [round(v * k + d, 2) for v, d in zip(square, window[:2] * 2, strict=True)]
+            else:
+                shot, square, larger = parcel.close(layer)
+            near[name] = shot
+            path = place / "close" / file.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(photo.encode_png(shot, color=True))
             rows[name] = {
                 "label": parcel.label(name),
                 "file": file.name,
@@ -566,8 +579,14 @@ def _parts_out(told, side, given, done, place):
                 "box_in_picture": box,
                 "box_in_sheet": _in_sheet(box, given.get("cut_from")),
                 "box_in_figure": where,
+                "close_in_picture": square,
+                "larger": larger,
                 "wrong": done["layers"][part]["wrong"],
             }
+    spread, corners = parcel.board(list(near.values()))
+    for name, (top, left) in zip(near, corners, strict=True):
+        photo.write(spread, left + 6, top + 6, name.replace("_", "-"))
+    (place / "close.png").write_bytes(photo.encode_png(spread, color=True))
     again = photo.on_paper(parcel.put_back(pieces, sheet.shape[:2]))
     (place / "put_back.png").write_bytes(photo.encode_png(again, color=True))
     return rows, at, round(float(abs(again - sheet).mean()), 4)
@@ -619,6 +638,10 @@ def _pack(context, p):
             if layer["wrong"] > WRONG:
                 redo.append(f"{view_}的{parcel.label(name)}有 {layer['wrong']:.0%} 和原图不同，要重出")
         row["parts"], at, row["put_back"] = _parts_out(told, side, given, got, place)
+        if small := [parcel.label(n) for n, q in row["parts"].items() if q["larger"] > BLURRED]:
+            look.append(
+                f"{view_}的{'、'.join(small)}在图里太小，放大后会糊；用 vision.window 裁一块再拆就清楚"
+            )
         row["frame"] = {k: round(v, 2) for k, v in at.items()}
         for name, maps in given["hair"].items():
             kind = parcel.label(name)
@@ -688,9 +711,12 @@ FRAME = (
     "身高为 1。box_in_figure 是 [左, 下, 右, 上]：左右从身体中线量，往图的右边为正；上下从地面量。"
     "box_in_picture、box_in_sheet 是在原图、整张图里的像素 [左, 上, 右, 下]，"
     "把 parts 里的图缩放到这个框就回到原位。"
+    "close 里是同一件按轮廓裁紧、放到最大的图，每张一样大，看细节、发给别人用这些；"
+    "缩放到 close_in_picture 这个框也回到原位，larger 是比来源图放大了几倍。"
     "名字里的 L、R 是角色自己的左右。in_front 越小越靠前"
 )
 BY = ("原画", "补画")
+BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
 WINDOW = 1254  # pixels along the longest side of a window: what picture models like to be given
@@ -1201,7 +1227,7 @@ _add(
     "vision.pack",
     "打素材包",
     "建模之前的最后一步：把一个角色各个视图的拆件、发束、深度整理进一个文件夹。每件用统一的名字，成对的分左右，"
-    "缩放到同一个身高，记住在原图里的位置；写清单，查还缺什么、各个视图高低对不对得上。"
+    "缩放到同一个身高，记住在原图里的位置，另存一份按轮廓裁紧、放到最大的（close）；写清单，查还缺什么、各个视图高低对不对得上。"
     "ready 是真的才开始建模；redo 里的要重出，look 里的要自己看一眼或问用户",
     (Param("table", "str", "一个 JSON 文件，写着这个角色有哪些图", required=True),),
     _pack,

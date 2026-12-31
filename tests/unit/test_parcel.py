@@ -74,3 +74,20 @@ def test_names_are_one_set_and_views_that_disagree_are_named():
         "back": {"skirt": [0, 0.3, 1, 0.6]},
     }
     assert parcel.unlevel(places) == [("skirt", "front", "back", 0.1)]
+
+
+def test_every_part_fills_its_close_up_and_finds_its_way_back():
+    y, x = np.mgrid[:300, :200]
+    sizes = []
+    for there in ((abs(x - 30) < 4) & (abs(y - 250) < 9), (abs(x - 100) < 90) & (abs(y - 80) < 12)):
+        layer = np.dstack([np.full((300, 200, 3), 0.4), there.astype(float)])
+        near, (left, top, right, _), larger = parcel.close(layer)
+        assert near.shape == (parcel.CLOSE, parcel.CLOSE, 4)
+        row, column = np.nonzero(near[..., 3] > 0.5)
+        sizes.append(max(np.ptp(row), np.ptp(column)) / parcel.CLOSE)
+        centre = left + (column.mean() + 0.5) / larger, top + (row.mean() + 0.5) / larger
+        assert centre == pytest.approx((x[there].mean() + 0.5, y[there].mean() + 0.5), abs=0.1)
+        assert (right - left) * larger == pytest.approx(parcel.CLOSE, rel=1e-3)
+    assert sizes == pytest.approx([0.94, 0.94], abs=0.01)
+    board, corners = parcel.board([near] * 7, cell=64, across=3)
+    assert board.shape == (192, 192, 3) and corners[4] == (64, 64)
