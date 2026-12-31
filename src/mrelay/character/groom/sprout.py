@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .guide import catmull, unit
+from .guide import catmull, tree_of, unit
 from .sheet import EDGE, Line, _smooth, _thick, lock_of, small
 from .strand import _frames, _places
 
@@ -144,6 +144,83 @@ def grow(guide, x, name, points, hair, under=None, source=""):
     return grow_line(x, name, Line(guide, name, points, hair, under), source)
 
 
+def _turned(v, a, b):
+    """`v` turned the way that takes direction `a` to `b`."""
+    axis, c = np.cross(a, b), float(a @ b)
+    if c < -0.999:
+        return v
+    return v * c + np.cross(axis, v) + axis * (axis @ v) / (1 + c)
+
+
+def _rooted(mouth, rows, down, lead, out, tree, part=0.3):
+    """The rows from the opening to the drawn line. They leave along `lead`, turn into the line in one curve and roll
+    evenly from the lie of the mouth to that of the line, so nothing is hooked or wrung; over the hair they come out
+    of they keep above it. Rows further down than `part` stay where they were drawn."""
+    rows = np.array(rows)
+    m = int(np.clip(np.searchsorted(down, part), 2, len(rows) - 3))
+    middle = lambda r: (r[:3] + r[:2:-1]).mean(0) / 2  # noqa: E731
+    first, last = middle(mouth), middle(rows[m])
+    end = unit(middle(rows[m + 1]) - middle(rows[m - 1]))
+    out, lead, long = unit(np.asarray(out, float)), unit(lead), np.linalg.norm(last - first)
+    # the first row lies past the lower edge of the opening, or the underside would have to turn back
+    begin = float(np.clip(1.3 * np.linalg.norm(mouth[4] - mouth[1]) / max(long, 1e-9), 0.1, 0.6))
+    share = np.linspace(0, 1, m + 1)
+    u = (begin + (1 - begin) * share)[:, None]
+    way = (2 * u**3 - 3 * u**2 + 1) * first + (u**3 - 2 * u**2 + u) * long * lead
+    way += (3 * u**2 - 2 * u**3) * last + (u**3 - u**2) * long * end
+    run = unit(np.gradient(np.concatenate([first[None], way]), np.r_[0, u[:, 0]], axis=0))
+
+    def frame(across, along):
+        a = unit(across - (across @ along) * along)
+        return a, np.cross(a, along)
+
+    across = [frame(mouth[2] - mouth[0], lead)[0]]
+    before = lead
+    for r in run[1:]:
+        across.append(frame(_turned(across[-1], before, r), r)[0])
+        before = r
+
+    def hand(ring, along):
+        return np.cross(ring[2] - ring[0], along) @ (ring[1] - ring[4])
+
+    if (
+        hand(mouth, lead) * hand(rows[m], end) < 0
+    ):  # wound the other way round, it would have to pass through itself
+        rows = rows[:, [2, 1, 0, 5, 4, 3]]
+    a, n = frame(across[-1], run[-1])
+    own = rows[m][2] - rows[m][0]
+    if own @ a < 0:  # the lie of the line is the other way up: half a turn less to go
+        rows = rows[:, [3, 4, 5, 0, 1, 2]]
+        own = rows[m][2] - rows[m][0]
+    roll = float(np.arctan2(own @ n, own @ a))
+    ends = []
+    for ring, c, side, along in ((mouth, first, across[0], lead), (rows[m], last, unit(own), end)):
+        a, n = frame(side, along)
+        ends.append(np.stack([(ring - c) @ a, (ring - c) @ n, (ring - c) @ along], 1))
+    made, lift = [], []
+    for k in range(m):
+        t = float(_smooth(share[k]))  # the first row still lies as the mouth does
+        a, n = frame(across[k + 1], run[k + 1])
+        a, n = a * np.cos(roll * t) + n * np.sin(roll * t), n * np.cos(roll * t) - a * np.sin(roll * t)
+        flat = ends[0] * (1 - t) + ends[1] * t
+        made.append(way[k] + flat[:, :1] * a + flat[:, 1:2] * n + flat[:, 2:] * run[k + 1])
+        need = 0.5 * np.ptp(flat[:, 1]) * min(1.0, (k + 1) / 2)
+        # only what it lies on: hair that hangs over the opening is further off
+        hit = tree.ray_cast((way[k] + 0.08 * out).tolist(), (-out).tolist(), 0.16)
+        lies = hit[0] is not None and hit[1].dot(out.tolist()) > 0.3
+        lift.append((max(need - 0.08 + hit[3], 0) if lies else 0) * out)
+    lift = np.array([np.zeros(3), *lift, np.zeros(3)])
+    for _ in range(2):
+        lift[1:-1] = np.where(
+            np.linalg.norm(lift[1:-1], axis=1)[:, None]
+            >= np.linalg.norm(lift[:-2] + lift[2:], axis=1)[:, None] / 2,
+            lift[1:-1],
+            (lift[:-2] + lift[2:]) / 2,
+        )
+    rows[:m] = np.array(made) + lift[1:-1, None]
+    return rows
+
+
 def grow_line(x, name, line, source, *, clear=None):
     """Lift the same two-face lip for a line on the guide or a free curve in space."""
     s0 = line.middle(np.array([0.0]))[0]
@@ -190,8 +267,7 @@ def grow_line(x, name, line, source, *, clear=None):
         # Carry all six edges out of the lip before turning into the drawing's frame.
         forward = unit(lower[1] - x[0][strip[1][-2]])
         lead = unit(forward + 0.3 * unit(upper[1] - lower[1]))
-        straight = v[ring] + s[:, None, None] * lead
-        rows = np.asarray(rows) + ease[:, None, None] * (straight - rows)
+        rows = _rooted(v[ring], rows, s / line.long, lead, out, tree_of(v, x[1]))
     if clear is not None:
         rows = clear(np.asarray(rows))
 

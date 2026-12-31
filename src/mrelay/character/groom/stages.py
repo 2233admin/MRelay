@@ -15,13 +15,14 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
-from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Result
-from . import block, even, live, store
+from . import block, even, live, store, strata, under
 
 _FILE = Path(__file__).parents[2] / "agent/skills/bundled/hair-modeling/references/kensyouen-steps.json"
 _CHIN = store.MIDDLE[2] - store.HEAD / 2
+
+BLUNT = 0.55  # a lock still this share of its full width a tenth before its end ends like a finger
 
 
 @cache
@@ -50,6 +51,19 @@ class _Lock:
         self.round = float(np.degrees(np.arctan2(half[0], -half[1])))
         self.fringe = abs(self.round) < 60 and self.tip[2] > _CHIN + 0.1 * store.HEAD
         self.thick = net.thick
+
+    def end(self):
+        """A place near the tip and the way out from the head there, as lists of one."""
+        p = self.line[int(np.searchsorted(self.down, 0.92).clip(0, len(self.line) - 1))]
+        out = np.array([*(p - store.MIDDLE)[:2], 0.0])
+        return [p], [out / max(np.linalg.norm(out), 1e-9)]
+
+    def sharper(self, now):
+        """What to write for `sharp` so that the lock comes to a point; `now` as it is written."""
+        now = 0.0 if now is None else float(now)
+        v = max((0.9 - self.down[self.fork]) / max(self.free, 1e-9), 0) ** 2.2
+        ratio = float(np.interp(0.9, self.down, self.wide) / self.wide.max())
+        return round(float(np.clip((1 - (1 - now * v) * 0.42 / ratio) / max(v, 1e-6), now, 0.95)), 2)
 
     def bends(self):
         """How many arcs the middle line has: a turn the other way begins a new one."""
@@ -82,19 +96,6 @@ def _bald(hair, skin):
     return len(bare) / max(seen, 1), bare
 
 
-def _layers(pieces):
-    """How many locks lie over one another at the back of the head: the middle of many places."""
-    found = []
-    for high in np.radians((-10, 0, 10, 20)):
-        for side in np.radians(np.arange(130, 235, 10)):
-            way = np.array([np.sin(side) * np.cos(high), -np.cos(side) * np.cos(high), np.sin(high)])
-            start = (store.MIDDLE + way * 3 * store.HEAD).tolist()
-            found.append(
-                sum(t.ray_cast(start, (-way).tolist(), 2.8 * store.HEAD)[0] is not None for t in pieces)
-            )
-    return float(np.median(found)) if found else 0.0
-
-
 def _within(value, span, slack=0.0):
     return span[0] - slack <= value <= span[1] + slack
 
@@ -109,13 +110,30 @@ def _steps(context, values):
     pieces = [o for o in live.hair(context.scene) if block.KEY in o and o.visible_get()]
     if not pieces:
         raise ValueError("没有分步做的头发；从 groom.cap 或 groom.hood 开始")
-    want, locks, opens, shells, seams = _numbers(), [], {}, [], []
-    points, faces = [], []
-    for obj in pieces:
-        net = block._read(obj, where)
-        shaped = net._shaped()[0]
-        locks += [_Lock(net, shaped, i, obj.name) for i in range(len(net.lines))]
-        mine = locks[-len(net.lines) :]
+    want, locks, inner, seams, opens = _numbers(), [], [], [], {}
+    every, skin = strata.Locks(), block._skin(head)
+    shown = [(o, store.read(o)) for o in live.hair(context.scene) if o.visible_get()]
+    first, loose, nets = {}, [], {}
+    for obj, x in shown:
+        at = where.into(obj, x[0])
+        first[obj.name] = every.add(obj.name, x[5]["name"], at, x[1], x[5]["face"], under.MARK in obj)
+    every.done()
+    points, faces = np.concatenate(every.points), every.faces
+    square = np.array([(*f, f[-1])[:4] for f in faces])
+    owner, pairs = np.array(every.owner), np.asarray(even.crossing(points, square)).reshape(-1, 2)
+    crossed = len(pairs)
+    for obj, x in shown:
+        if obj not in pieces:
+            continue
+        net = nets[obj.name] = block._read(obj, where)
+        shaped = where.into(obj, x[0])[: len(net.points)]  # as it is now, with everything stacked on it
+        mine = [_Lock(net, shaped, i, obj.name) for i in range(len(net.lines))]
+        for i, k in enumerate(mine):
+            k.at = first[obj.name] + i
+        if under.MARK in obj:
+            inner += mine
+            continue
+        locks += mine
         for i, k in enumerate(mine):
             after, row = net.beside(i)[1], net.joined(i)[1]
             if row > 0 and after != i and row < len(k.down) - 1:
@@ -123,18 +141,19 @@ def _steps(context, values):
                 small = "." in k.name and k.name.rpartition(".")[0] == other.rpartition(".")[0]
                 seams.append((obj.name, f"{k.name}|{other}", 1 - k.down[row], k.line[row][2], small))
         opens |= {n: s.get("from") for n, s in net.open.items()}
-        x = store.read(obj)
-        at, owner = where.into(obj, x[0]), np.asarray(x[5]["face"])
-        for i in np.unique(owner):
-            shells.append(
-                BVHTree.FromPolygons(at.tolist(), [f for f, k in zip(x[1], owner, strict=True) if k == i])
-            )
-        start = sum(map(len, points))
-        points.append(at)
-        faces += [[v + start for v in f] for f in x[1]]
-    square = np.array([(*f, f[-1])[:4] for f in faces])
-    crossed = len(even.crossing(np.concatenate(points), square))
-    hair = BVHTree.FromPolygons(np.concatenate(points).tolist(), faces)
+        at, wide = where.into(obj, x[0]), {k.name: float(k.wide.max()) for k in mine}
+        for n, name in enumerate(x[5]["name"]):
+            q = np.asarray(x[5]["lines"][n])
+            if name in net.open and "weave" not in net.open[name] and q.ndim == 2 and len(q) == 3:
+                q = q[:, (q >= 0).all(0)]  # rows are padded to the longest lock of the piece
+                source = net.open[name].get("from") or ""
+                wrong = strata.strand(every, first[obj.name] + n, at[q.T], wide.get(source), skin)
+                own = owner == first[obj.name] + n
+                through = int((own[pairs[:, 0]] & own[pairs[:, 1]]).sum())
+                if through > 4:
+                    wrong.append(f"自己穿过自己 {through} 处")
+                loose.append((name, wrong))
+    over = strata.layers(every, skin)
     fringe = [k for k in locks if k.fringe]
     front = {(k.piece, k.name) for k in fringe}
     seams = [m for m in seams if (m[0], m[1].split("|")[0]) in front]
@@ -154,7 +173,7 @@ def _steps(context, values):
             }
         )
 
-    bare, spots = _bald(hair, head.tree)
+    bare, spots = _bald(every.tree, head.tree)
     step(
         1,
         "头皮罩",
@@ -163,14 +182,14 @@ def _steps(context, values):
         f"groom.cap 或 groom.hood 补一层里层；露在 {spots[:3]}（绕头度数，高度）",
     )
 
-    loose = [k.name for k in fringe if not k.hung]
+    apart = [k.name for k in fringe if not k.hung]
     step(
         2,
         "刘海大形",
-        fringe and not loose,
-        f"前面 {len(fringe)} 束，{len(loose)} 束没和旁边连成一张",
+        fringe and not apart,
+        f"前面 {len(fringe)} 束，{len(apart)} 束没和旁边连成一张",
         "重做成一张网：groom.hood 的 join，或 groom.cap",
-        loose,
+        apart,
     )
 
     low, high = want[3]["cut_height"][0], want[3]["cut_height_centre"]
@@ -191,6 +210,12 @@ def _steps(context, values):
     span = want[4]["widest_at"]
     fat = [k.name for k in hanging if not _within(k.down[int(np.argmax(k.wide))], span, 0.1)]
     wavy = [k.name for k in hanging if k.bends() > want[4]["bends"][1]]
+    blunt = [
+        k.name
+        for k in hanging
+        if np.interp(0.9, k.down, k.wide) > BLUNT * k.wide.max() and not strata.covered(every, k.at, *k.end())
+    ]
+    sharper = {k.name: k.sharper(nets[k.piece].sharp.get(k.name)) for k in hanging if k.name in blunt}
     ends = sorted(fringe, key=lambda k: k.round)
     even_ends = [
         f"{a.name}/{b.name}"
@@ -201,10 +226,11 @@ def _steps(context, values):
     step(
         4,
         "收尖和弯",
-        len(fat) <= 0.3 * many and len(wavy) <= 0.2 * many and len(even_ends) <= 1,
-        f"最宽处不在 {span[0]}–{span[1]} 的 {len(fat)} 束；弯超过两次的 {len(wavy)} 束；相邻尖一样高的 {len(even_ends)} 对",
-        "groom.bend 改弯和宽窄，groom.cut 的 long 错开长短，整组胖瘦用 groom.add WIDTH",
-        [*dict.fromkeys(fat + wavy), *even_ends],
+        len(fat) <= 0.3 * many and len(wavy) <= 0.2 * many and len(even_ends) <= 1 and not blunt,
+        f"最宽处不在 {span[0]}–{span[1]} 的 {len(fat)} 束；弯超过两次的 {len(wavy)} 束；相邻尖一样高的 {len(even_ends)} 对；尖是钝的 {len(blunt)} 束",
+        (f"钝的用 groom.cut 收尖，sharp 写 {json.dumps(sharper, ensure_ascii=False)}；" if blunt else "")
+        + "弯得太碎用 groom.add SMOOTH，groom.bend 改弯和宽窄，groom.cut 的 long 错开长短，整组胖瘦用 groom.add WIDTH",
+        [*dict.fromkeys(blunt + fat + wavy), *even_ends],
     )
 
     tips, span, branch = len(fringe), want[5]["tips_fringe"], want[5]["fork_length"]
@@ -236,35 +262,43 @@ def _steps(context, values):
     step(
         7,
         "压边和厚度",
-        not flat and share < 0.08,
-        f"厚是宽的 {np.median(ratio):.2f}（见过 {span[0]}–{span[1]}）；互相穿过的面 {crossed} 对",
+        not flat and share < 0.08 and not over["both"],
+        f"厚是宽的 {np.median(ratio):.2f}（见过 {span[0]}–{span[1]}）；互相穿过的面 {crossed} 对；"
+        f"前后片有时你压我、有时我压你的 {len(over['both'])} 对",
         "groom.finish thick= 加厚，再 groom.apart 把束分开"
         if flat
-        else "groom.apart 把束分开；还多就用 groom.sight 看是哪两束",
-        flat,
+        else "两件之间用 groom.layer 定好谁在上，再 groom.apart 把束分开；用 groom.sight 看是哪两束",
+        flat + over["both"],
     )
 
-    deep, span = _layers(shells), want[8]["layers"]
+    deep, span = over["layers_behind"], want[8]["layers"]
     back = [k for k in locks if abs(k.round) > 100]
     whole = [k.name for k in back if k.whole or k.free < 0.15]
+    holes, poke = over["holes"], over["poke"]
+    lined = "" if inner else "groom.under 垫里层；"
     step(
         8,
         "后脑和长发",
-        deep >= span[0] and len(back) - len(whole) >= 3,
-        f"后脑叠了 {deep:.0f} 层（见过 {span[0]}–{span[1]}）；后面 {len(back)} 束，{len(whole)} 束没剪开",
-        "里层一整团先补上，外层 groom.cut 剪开；画里不分开的走向用 groom.groove 压沟",
-        whole,
+        deep >= span[0] and len(back) - len(whole) >= 3 and len(holes) <= 2 and not poke,
+        f"后脑叠了 {deep:.0f} 层（见过 {span[0]}–{span[1]}），{over['single_behind']:.0%} 的地方只有一层；"
+        f"后面 {len(back)} 束，{len(whole)} 束没剪开；侧面和后面夹在头发中间露空 {len(holes)} 处；里层戳出来 {len(poke)} 对",
+        f"{lined}外层 groom.cut 剪开，画里不分开的走向用 groom.groove 压沟"
+        + (f"；露空在 {holes[:4]}（绕头度数，离头中心几个头高）" if holes else "")
+        + ("；里层戳出来就把 groom.under 的 gap 加大" if poke else ""),
+        whole + poke,
     )
 
     span = want[9]["loose_strands"]
     lost = [n for n, k in opens.items() if not k]
+    bad = {n: w for n, w in loose if w}
     step(
         9,
         "碎发",
-        len(opens) >= want[9]["openings"][0] and not lost,
-        f"从发面开口长出 {len(opens)} 缕（见过 {span[0]}–{span[1]}）",
-        "groom.open 从大束下沿长出；最后才做",
-        lost,
+        len(opens) >= want[9]["openings"][0] and not lost and not bad,
+        f"从发面开口长出 {len(opens)} 缕（见过 {span[0]}–{span[1]}），没接上的 {len(lost)} 缕，有毛病的 {len(bad)} 缕",
+        "groom.open 从大束下沿长出，最后才做"
+        + ("；" + "；".join(f"{n} {'、'.join(w)}" for n, w in bad.items())),
+        lost + list(bad),
     )
 
     left = [r for r in rows if not r["ok"]]
@@ -277,7 +311,11 @@ def _steps(context, values):
     said = f"{len(rows) - len(left)}/{len(rows)} 步做到了。" + (
         f"还差：{told}" if left else "接着看灰模，正、侧、后和四分之三"
     )
-    return Result(True, said + "。范围是录像里见过的，画里不一样就照画", {"steps": rows, "done": not left})
+    return Result(
+        True,
+        said + "。范围是录像里见过的，画里不一样就照画",
+        {"steps": rows, "done": not left, "layers": over, "strands": dict(loose)},
+    )
 
 
 REGISTRY.add(

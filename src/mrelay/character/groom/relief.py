@@ -158,8 +158,11 @@ def _groove(context, values):
             if near.any()
             else np.full(40, np.inf)
         )
-        if np.mean(gap < wide / 2) < 0.7:
-            thin.append(f"第 {i} 条（最近的点平均隔 {np.median(gap):.0f} 像素，沟半宽 {wide:.0f}）")
+        covered = np.mean(gap < wide / 2)
+        if covered < 0.7:
+            need = 2 * np.quantile(gap, 0.7, method="inverted_cdf")
+            hint = f"半宽至少试 {int(need) + 1} 像素" if np.isfinite(need) else "图里看不到正面"
+            thin.append(f"第 {i} 条（{covered:.0%} 的线旁有点，要到 70%，{hint}）")
             continue
         fall = valley(pixels, line, wide, float(one.get("start", 0)))
         moved -= normal * (np.where(near, fall, 0) * deep / view.scale)[:, None]
