@@ -167,9 +167,10 @@ def _joined(lines, gap, turn=0.7):
         lines = [q for n, q in enumerate(lines) if n not in (i, j)] + [whole]
 
 
-def drawn(rgb, there, fine=0.5):
-    """[(strength, points)] of the dark lines in a picture (0 to 1) inside `there`, the strongest first."""
-    size = max(there.shape)
+def drawn(rgb, there, fine=0.5, size=None):
+    """[(strength, points)] of the dark lines in a picture (0 to 1) inside `there`, the strongest first.
+    `size`: how large what is looked at is in it, when that is not the whole picture."""
+    size = size or max(there.shape)
     grey = 255 * rgb @ [0.35, 0.5, 0.15]
     v, way = ridges(grey)
     v = (
