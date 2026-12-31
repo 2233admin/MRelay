@@ -142,9 +142,10 @@ def sides(name, layer, seen, middle):
     if not first.any() or not (there & ~first).any():
         only = first.any()
         return {f"{name}_{'R' if only == (seen != 'back') else 'L'}": layer}
-    near = pixels.grown(first, 2)  # the soft rim goes along with its side
+    rim = 2 + max(there.shape) // 400  # the soft rim goes along with its side, and nothing else does
+    near = pixels.grown(first, rim)
     out = {}
-    for side, own in ((True, near), (False, ~near)):
+    for side, own in ((True, near), (False, pixels.grown(there & ~first, rim) & ~near)):
         q = layer.copy()
         q[~own, 3] = 0
         out[f"{name}_{'R' if side == (seen != 'back') else 'L'}"] = q

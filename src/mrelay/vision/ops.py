@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -345,6 +347,12 @@ def _figure(context, p):
     return Result(True, said, out)
 
 
+def _at_once(work, things):
+    """[work(thing)], some at the same time: only for what is numbers and files, never for Blender's data."""
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+        return list(pool.map(work, things))
+
+
 def _worst(mask):
     """Where the largest piece of it is; the thin rims that every edge has are left out."""
     core = pixels.shrunk(mask, max(max(mask.shape) // 400, 1))
@@ -374,13 +382,22 @@ def _stack(context, p, stem=""):
         ) from None
     sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
     laid, rows, bare = {}, {}, ~see.thing(sheet)[0]
-    for i, (name, q) in enumerate(given.items()):
-        near = stack.window(sheet, q["box"], WINDOW) if "box" in q else sheet
+    raw = {name: photo.load(prefs.project_file(q["file"])) for name, q in given.items()}
+    windows = {tuple(q["box"]) for q in given.values() if "box" in q}
+    windows = {box: stack.window(sheet, box, WINDOW) for box in windows}
+    windows = {box: (near, ~see.thing(near)[0]) for box, near in windows.items()}
+
+    def put(name):
         try:
-            layer = stack.clear(photo.load(prefs.project_file(q["file"])))
-            laid[name], larger, down, right, meets = stack.laid(layer, near, None if "box" in q else bare)
+            return stack.laid(
+                stack.clear(raw[name]), *windows.get(tuple(given[name].get("box", ())), (sheet, bare))
+            )
         except ValueError as error:
             raise ValueError(f"{name}：{error}") from None
+
+    for i, (name, got) in enumerate(zip(given, _at_once(put, given), strict=True)):
+        q = given[name]
+        laid[name], larger, down, right, meets = got
         if "box" in q:
             file = _written(laid[name], f"large-{stem or Path(p['picture']).stem}-{i}.png")
             rows[name] = {"large": file, "large_box": q["box"]}
@@ -551,31 +568,31 @@ def _parts_out(told, side, given, done, place):
     layers = {n: photo.load(q["file"]) for n, q in done["layers"].items()}
     head = layers["head"][..., 3] > 0.5 if "head" in layers else None
     at = parcel.frame(see.thing(sheet)[0], side, head)
-    rows, pieces, near = {}, [], {}
-    for part, whole in layers.items():
-        fine, window = done["layers"][part].get("large"), done["layers"][part].get("large_box")
-        if fine:  # taken out of a window: there is more to see in it than in the whole picture
-            k = max(window[2] - window[0], window[3] - window[1]) / WINDOW
-            closer = parcel.sides(part, photo.load(fine), side, (at["middle"] - window[0]) / k)
-        for name, layer in parcel.sides(part, whole, side, at["middle"]).items():
+    large = {n: photo.load(q["large"]) for n, q in done["layers"].items() if q.get("large")}
+    (place / "parts").mkdir(parents=True, exist_ok=True)
+    (place / "close").mkdir(parents=True, exist_ok=True)
+
+    def written(part):
+        """The part, or its left and right one, at the common size and as a close-up, each in its file."""
+        out, closer = [], {}
+        if part in large:  # taken out of a window: there is more to see in it than in the whole picture
+            left, top, right, low = done["layers"][part]["large_box"]
+            k = max(right - left, low - top) / WINDOW
+            closer = parcel.sides(part, large[part], side, (at["middle"] - left) / k)
+        for name, layer in parcel.sides(part, layers[part], side, at["middle"]).items():
             picture, box, where = parcel.normal(layer, at)
-            file = place / "parts" / f"{told['id']}_{side}_{name}.png"
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(photo.encode_png(picture, color=True))
-            pieces.append((picture, box))
-            if fine and name in closer:
+            if name in closer:
                 shot, square, larger = parcel.close(closer[name])
-                square = [round(v * k + d, 2) for v, d in zip(square, window[:2] * 2, strict=True)]
+                square = [round(v * k + d, 2) for v, d in zip(square, (left, top) * 2, strict=True)]
             else:
                 shot, square, larger = parcel.close(layer)
-            near[name] = shot
-            path = place / "close" / file.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(photo.encode_png(shot, color=True))
-            rows[name] = {
+            file = f"{told['id']}_{side}_{name}.png"
+            (place / "parts" / file).write_bytes(photo.encode_png(picture, color=True))
+            (place / "close" / file).write_bytes(photo.encode_png(shot, color=True))
+            row = {
                 "label": parcel.label(name),
-                "file": file.name,
-                "in_front": len(rows),
+                "file": file,
+                "in_front": 0,
                 "box_in_picture": box,
                 "box_in_sheet": _in_sheet(box, given.get("cut_from")),
                 "box_in_figure": where,
@@ -583,6 +600,14 @@ def _parts_out(told, side, given, done, place):
                 "larger": larger,
                 "wrong": done["layers"][part]["wrong"],
             }
+            out.append((name, row, (picture, box), shot))
+        return out
+
+    rows, pieces, near = {}, [], {}
+    for name, row, piece, shot in itertools.chain(*_at_once(written, layers)):
+        rows[name] = row | {"in_front": len(rows)}
+        pieces.append(piece)
+        near[name] = shot
     spread, corners = parcel.board(list(near.values()))
     for name, (top, left) in zip(near, corners, strict=True):
         photo.write(spread, left + 6, top + 6, name.replace("_", "-"))

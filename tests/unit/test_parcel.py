@@ -91,3 +91,13 @@ def test_every_part_fills_its_close_up_and_finds_its_way_back():
     assert sizes == pytest.approx([0.94, 0.94], abs=0.01)
     board, corners = parcel.board([near] * 7, cell=64, across=3)
     assert board.shape == (192, 192, 3) and corners[4] == (64, 64)
+
+
+def test_a_side_keeps_no_trace_of_the_other_one():
+    y, x = np.mgrid[:800, :800]
+    alpha = ((abs(x - 200) < 40) | (abs(x - 600) < 40)).astype(float) * (abs(y - 400) < 90)
+    alpha[380:420, 246:250] = 0.1  # a veil a little way off
+    layer = np.dstack([np.full((800, 800, 3), 0.5), alpha])
+    for q in parcel.sides("shoe", layer, "front", 400).values():
+        left, _, right, _ = parcel.box(q[..., 3] > 0.02)
+        assert right - left < 100
