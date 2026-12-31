@@ -392,3 +392,40 @@ def test_eyes_are_measured_from_where_they_are_pointed_at(folder):
     assert "eyes" in call("vision.eyes", picture=str(path), eyes="65, 80").message
     assert "wide" in call("vision.eyes", picture=str(path), eyes="[[65, 80]]").message
     assert ok("vision.eyes", picture=str(path), eyes="[[65, 80]]", wide=25).outputs["eyes"][0]["eye"] == "眼"
+
+
+def test_layers_are_laid_back_and_what_is_missing_is_named(folder):
+    tall, wide = 200, 160
+    y, x = np.mgrid[:tall, :wide]
+    grain = 1 - 0.4 * (np.sin(x / 4 + y / 23) > 0.9)[..., None]
+
+    def piece(at, colour):
+        return np.dstack([np.array(colour)[None, None] * grain, at.astype(float)])
+
+    front = piece(np.hypot(x - 80, y - 70) < 35, (0.2, 0.4, 0.8))
+    back = piece(np.hypot(x - 80, y - 100) < 62, (0.8, 0.5, 0.2))
+    hat = piece(np.hypot(x - 80, y - 20) < 12, (0.1, 0.6, 0.2))
+    sheet = np.ones((tall, wide, 3))
+    for q in (back, front, hat):
+        sheet = sheet * (1 - q[..., 3:]) + q[..., :3] * q[..., 3:]
+    files = {}
+    for name, q in {"sheet": sheet, "front": front, "back": back, "hat": hat}.items():
+        path = folder / f"{name}.png"
+        path.write_bytes(photo.encode_png(q, color=True))
+        files[name] = str(path)
+    three = json.dumps({"帽子": files["hat"], "前": files["front"], "后": files["back"]})
+    out = ok("vision.layers", picture=files["sheet"], layers=three).outputs
+    assert out["passed"], out
+    assert set(out["layers"]) == {"帽子", "前", "后"} and Path(out["exr"]).exists()
+    assert photo.load(out["layers"]["前"]["file"]).shape == (tall, wide, 4)
+    two = json.dumps({"前": files["front"], "后": files["back"]})
+    out = ok("vision.layers", picture=files["sheet"], layers=two).outputs
+    assert not out["passed"]
+    left, top, right, low = out["missing_at"]
+    assert left < 80 < right and top < 20 < low
+    assert (
+        "透明"
+        in call(
+            "vision.layers", picture=files["sheet"], layers=f'{{"a": "{Path(files["sheet"]).as_posix()}"}}'
+        ).message
+    )

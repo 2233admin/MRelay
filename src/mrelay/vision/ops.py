@@ -14,7 +14,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import exr, eye, iris, photo, pixels, relief, see, strokes, touch, twins, view
+from . import exr, eye, iris, photo, pixels, relief, see, stack, strokes, touch, twins, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -341,6 +341,57 @@ def _figure(context, p):
     out["picture"] = _written(np.concatenate([small[..., :3], shown], 1), f"cut-{stem}-shown.png")
     said = f"主体占画面 {there.mean():.0%}。outputs.cut 是透明底的图，可以直接交给别的 vision 命令"
     return Result(True, said, out)
+
+
+def _worst(mask):
+    """Where the largest piece of it is; the thin rims that every edge has are left out."""
+    core = pixels.shrunk(mask, max(max(mask.shape) // 400, 1))
+    found = pixels.parts(core, least=max(mask.size // 20000, 4))
+    if not found:
+        return None
+    y, x = found[0]
+    return [int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1]
+
+
+def _stack(context, p):
+    try:
+        given = json.loads(p["layers"])
+        if not isinstance(given, dict) or not given or not all(isinstance(v, str) for v in given.values()):
+            raise ValueError
+    except ValueError:
+        raise ValueError('layers 写成 {"名字": "图片", …}，最前面的写在最前') from None
+    sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
+    laid, rows = {}, {}
+    for name, path in given.items():
+        try:
+            layer = stack.clear(photo.load(prefs.project_file(path)))
+            laid[name], larger, down, right, meets = stack.laid(layer, sheet)
+        except ValueError as error:
+            raise ValueError(f"{name}：{error}") from None
+        rows[name] = {"larger": round(larger, 4), "moved": [right, down], "meets": round(meets, 3)}
+    done, told, whole, left = stack.stacked(laid, sheet)
+    stem, channels, bad = Path(p["picture"]).stem, {}, []
+    marked = sheet * 0.45 + 0.55
+    marked[left] = [1.0, 0.6, 0.0]
+    for i, (name, layer) in enumerate(done.items()):
+        row, wrong = rows[name], told[name]["where"]
+        marked[wrong] = INK
+        row |= {k: round(told[name][k], 4) for k in ("seen", "wrong")} | {"wrong_at": _worst(wrong)}
+        row["file"] = _written(layer, f"layer-{stem}-{i}.png")
+        light = exr.linear(layer[..., :3])
+        channels |= {f"{name}.{c}": light[..., k] for k, c in enumerate("RGB")}
+        channels[f"{name}.A"] = layer[..., 3].astype(np.float16)
+        if row["wrong_at"]:
+            bad.append(f"{name} 有 {row['wrong']:.0%} 和原画不同，最大一处 {row['wrong_at']}")
+    gap = _worst(left)
+    if gap:
+        bad.append(f"还有没拆出来的东西，最大一处 {gap}")
+    out = {"passed": not bad, "layers": rows, "missing": round(float(left.mean()), 4), "missing_at": gap}
+    out["exr"] = _numbers(channels, f"layers-{stem}.exr")
+    shown = [_small(q)[0] for q in (sheet, whole, marked)]
+    out["picture"] = _written(np.concatenate(shown, 1), f"layers-{stem}.png")
+    said = "；".join(bad) if bad else "每层都和原画对得上"
+    return Result(True, f"{len(done)} 层放回原位，看得见的地方换回了原画。{said}", out)
 
 
 LAYERS = ("前", "中", "后")
@@ -806,6 +857,23 @@ _add(
     "这时用 box 框出要的那个。要先有模型：vision.fetch name=抠图",
     (PICTURE, Param("box", "str", "只看这一块 [左, 上, 右, 下]，像素；空着看整张", default="")),
     _figure,
+)
+_add(
+    "vision.layers",
+    "收拆件",
+    "把出图模型拆出来的透明层收好：去掉底上的灰雾，放回原位，看得见的地方换回原画，只留下补画的被挡部分；"
+    "再查哪层和原画不同、还有什么没拆出来。要层的时候一次要一件：留在原位、大小不变、别的全透明、"
+    "被挡住的补画完整。不接受画上去的棋盘格",
+    (
+        PICTURE,
+        Param(
+            "layers",
+            "str",
+            '拆出的层，最前面的写在最前，如 {"前发": "a.png", "后发": "b.png"}',
+            required=True,
+        ),
+    ),
+    _stack,
 )
 _add(
     "vision.parts",
