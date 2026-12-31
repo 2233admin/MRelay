@@ -56,7 +56,7 @@ def _soft(t):
 class Net:
     """The outside of the hood: for every lock its lines of points from the crown down, from its left edge to its right one
     as seen from outside. Locks lie in order round the head; two neighbours share the points of their edge down to where
-    they are cut apart."""
+    they are cut apart. It need not go all the way round: a fringe is a net whose last lock never met its first one."""
 
     def __init__(self, names, lines, points, **more):
         self.names, self.points = list(names), np.asarray(points, float).reshape(-1, 3)
@@ -65,6 +65,10 @@ class Net:
         self.thick, self.round = float(more.get("thick", 0)), float(more.get("round", 0.5))
         self.form = dict(more.get("form") or {})  # lock -> one of FORMS, where it is not round
         self.open = dict(more.get("open") or {})  # small locks: name -> how they were drawn
+        self.swell = dict(
+            more.get("swell") or {}
+        )  # lock -> how high its middle rises, as a share of its width
+        self.layer = dict(more.get("layer") or {})  # lock -> how far it stands out where it hangs free
 
     def dump(self):
         return json.dumps(
@@ -77,6 +81,8 @@ class Net:
                 "round": self.round,
                 "form": self.form,
                 "open": self.open,
+                "swell": self.swell,
+                "layer": self.layer,
             },
             ensure_ascii=False,
         )
@@ -173,10 +179,11 @@ class Net:
         at = np.linspace(0, len(q) - 1, many + 1).round().astype(int)
         self.names[i : i + 1] = names
         self.lines[i : i + 1] = [q[a : b + 1].copy() for a, b in pairwise(at)]
-        for n in names:
-            self.sharp[n] = self.sharp.get(old, 1.0)
-        if old not in names:
-            self.sharp.pop(old, None)
+        for told, usual in ((self.sharp, 1.0), (self.swell, 0.0), (self.layer, 0.0)):
+            for n in names:
+                told[n] = told.get(old, usual)
+            if old not in names:
+                told.pop(old, None)
         for k in range(many - 1):
             self.cut(i + k, row)
 
@@ -369,14 +376,18 @@ class Net:
         normal = self._normals(p)
         full, rings = np.ones(len(p)), {}
         for i, q in enumerate(self.lines):
-            end, sharp = q.shape[1] - 1, self.sharp.get(self.names[i], 1.0)
+            end, name = q.shape[1] - 1, self.names[i]
+            sharp = self.sharp.get(name, 1.0)
             left, right = self.joined(i)
             place = self.points[q]
             x = np.linspace(0, 1, len(q))
             rows = np.arange(end + 1)
             middle = (place[(len(q) - 1) // 2] + place[len(q) // 2]) / 2
             far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(middle, axis=0), axis=1))]
-            free = [np.clip((far - far[j]) / max(far[-1] - far[j], 1e-9), 0, 1) for j in (left, right)]
+            free = [
+                np.clip((far - far[max(j, 0)]) / max(far[-1] - far[max(j, 0)], 1e-9), 0, 1)
+                for j in (left, right)
+            ]
             hangs = min(free[0][-1], free[1][-1]) > 0  # both sides are free: only then can it come to a point
             w = [1 - (sharp if hangs else 0.6 * sharp) * v**2.2 for v in free]
             side = np.where(x < 0.5, 0, 1)
@@ -386,9 +397,13 @@ class Net:
                 min(left, right), 0
             )  # between the cuts it swells, up at the crown it is still one surface
             grown = _soft(rows / max(near, 1)) if near else np.ones(end + 1)
-            high = FORMS[self.form.get(self.names[i], "圆")](x)
+            high = FORMS[self.form.get(name, "圆")](x)
             slim = np.minimum(*w)
             swell = self.round * max(self.thick, 0.03) * high[:, None] * grown * slim
+            if name in self.swell or name in self.layer:
+                broad = np.linalg.norm(place[-1] - place[0], axis=1)
+                swell = swell + self.swell.get(name, 0.0) * broad * high[:, None] * grown * slim
+                swell = swell + self.layer.get(name, 0.0) * _soft((far - far[near]) / (0.2 * store.HEAD))
             made = made + normal[q] * swell[..., None]
             if hangs and sharp > 0.95:
                 across = unit(place[-1, -1] - place[0, -1])
@@ -412,7 +427,9 @@ class Net:
         return unit(n)
 
     def lid(self):
-        """The small hole at the crown is filled with a ladder of faces."""
+        """The small hole at the crown is filled with a ladder of faces; a net that does not go round has none."""
+        if any(q[-1, 0] != self.lines[self.beside(i)[1]][0, 0] for i, q in enumerate(self.lines)):
+            return []
         round_ = np.concatenate([q[:-1, 0] for q in self.lines]).tolist()
         n = len(round_)
         if n % 2:
@@ -433,7 +450,7 @@ class Net:
             made = [cells]
             if solid:
                 made.append(cells[:, ::-1] + many)
-                left, right = self.joined(i)
+                left, right = (max(j, 0) for j in self.joined(i))
                 a, b = q[0, left:], q[-1, right:]
                 made.append(np.stack([a[:-1] + many, a[1:] + many, a[1:], a[:-1]], -1))
                 made.append(np.stack([b[:-1], b[1:], b[1:] + many, b[:-1] + many], -1))
