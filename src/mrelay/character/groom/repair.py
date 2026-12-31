@@ -14,7 +14,7 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import author, check, live, mend, ops, over, sew, solver, sprout, store, style, words
+from . import author, check, edges, live, mend, ops, over, sew, solver, sprout, store, style, views, words
 from .sheet import lock_of
 
 # how bad one of a kind is, for telling whether a stage made things better
@@ -46,6 +46,7 @@ def _do(kind, lock, other, drawn):
         "三个面共一条边": "在编辑模式里删掉多出来的那个面",
         "三角面": "手动加一条线，或把两个三角面并掉",
         "散着的发束": f"离得太远缝不上：把 {lock} 的根挪到旁边那束上，或重画时写 from",
+        "粗细位置不对": f"照那张图重描 {lock} 的两条边，再 groom.edges；或 groom.add 收窄、挪开",
         "露头皮": 'groom.add_group 加一层 part="底发"，或把旁边的发束画宽',
     }.get(kind, "groom.repair")
 
@@ -127,6 +128,9 @@ def survey(context, tried=False):
         for row in mend.mend(o, _unit(o, where)):
             row["at"] = where.into(o, np.array([row["at"]]))[0].tolist()
             found.append(row)
+    seen, _ = views.load(scene.get(live.VIEWS, ""))
+    for o in objects:
+        found += edges.problems(o, meshes[o.name], meshes[o.name][0], seen)
     broken = {r["kind"] for r in found}
     found += [r for r in check.inspect(meshes, bodies, None, layers, told) if r["kind"] not in broken]
     found += _loose(scene, meshes)
@@ -383,12 +387,20 @@ def _over(context, values):
     pairs = over.parse(values["pairs"]) if values.get("pairs") else []
     if values.get("remove", False):
         over.drop(scene, pairs)
+    elif pairs and values.get("rows"):
+        seen, _ = views.load(scene.get(live.VIEWS, ""))
+        rows = author._json(values["rows"], "rows", list)
+        if values["view"] not in seen or len(rows) != 2 or not all(map(views._number, rows)):
+            raise ValueError("rows 写 [上面那行, 下面那行]，view 写是哪张标定过的图")
+        low, high = sorted(seen[values["view"]].plane(np.array([[0.0, r] for r in rows]))[:, 2].tolist())
+        over.add_span(scene, pairs, round(low, 4), round(high, 4))
     elif pairs:
         over.add(scene, pairs)
         if values.get("tuck", 0) > 0:
             _tuck(context, {b for _, b in pairs}, values["tuck"])
-    now = over.load(scene.mrelay_groom)
-    text = "、".join(f"{a}>{b}" for a, b in now) or "还没说过谁压谁"
+    now = over.everything(scene.mrelay_groom)
+    said = [f"{a}>{b}" + ("（高度 {:.2f} 到 {:.2f}）".format(*span) if span else "") for a, b, *span in now]
+    text = "、".join(said) or "还没说过谁压谁"
     return Result(
         True, text + ("；用 groom.repair 按这个分开" if pairs else ""), {"over": [list(q) for q in now]}
     )
@@ -456,6 +468,13 @@ for operation in (
                 min=0.0,
                 max=1.0,
             ),
+            Param(
+                "rows",
+                "str",
+                "只在这一段高度算数：[上面那行, 下面那行]。上半段压着、下半段钻到下面，就分两次说；空着是从头到尾",
+                default="",
+            ),
+            Param("view", "str", "rows 是哪张图上的行", default="front"),
             Param("remove", "bool", "不要这几对了", default=False),
         ),
         run=_over,

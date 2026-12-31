@@ -41,9 +41,8 @@ class Settings:
     steps: int = 40
     middle: tuple[float, float, float] = tuple(MIDDLE.tolist())  # of the head, for the way out
     layers: tuple[tuple[str, int], ...] = tuple(LAYER.items())
-    over: tuple[
-        tuple[str, str], ...
-    ] = ()  # (this lock, lies over that one): read off the drawing, beats every guess
+    # (this lock, lies over that one): read off the drawing, beats every guess; with two heights only between them
+    over: tuple[tuple, ...] = ()
 
 
 def way_out(points, middle):
@@ -150,6 +149,10 @@ class Whole:
         self.layers = LAYER if layers is None else dict(layers)
         self.first = {}
         self.names, self.group, self.parts, self.axis = [], [], [], []
+        self.usual, self.spans = (
+            set(),
+            {},
+        )  # pairs told for a span of heights, and how they lie everywhere else
         self.piece = []  # what was sewn on is still a sheet of its own when it comes to who lies over whom
         rows, cols, weights, edges, bend, across, quads = [], [], [], [], [], [], []
         n = m = 0
@@ -217,6 +220,24 @@ class Whole:
             at = np.repeat(begin[ids] - np.cumsum(many) + many, many) + np.arange(many.sum())
             hangs[i, self.cols[order[at]]] = True
         self.hangs = hangs
+
+    def ranged(self, u, v):
+        return (u, v) in self.spans or (v, u) in self.spans
+
+    def holds(self, u, v, z, edge=0.02):
+        """At which of these heights does `u` lie over `v`? Where the two change places neither does: they pass there."""
+        z = np.asarray(z, float)
+        if not self.ranged(u, v):
+            return np.ones(z.shape, bool)
+
+        def over(z):
+            on = np.full(z.shape, (u, v) in self.usual)
+            for pair, value in (((v, u), False), ((u, v), True)):
+                for low, high in self.spans.get(pair, ()):
+                    on[(z >= low) & (z <= high)] = value
+            return on
+
+        return over(z) & over(z - edge) & over(z + edge) if edge else over(z)
 
     def up(self, moves):
         """Cage moves -> the moves of all fine points, then the cage points again (the twist rows sit on these)."""
@@ -342,16 +363,22 @@ def told(whole, over, guess=True):
     for i, name in enumerate(whole.names):
         for key in {name, lock_of(name)}:
             at.setdefault(key, []).append(i)
-    out = set()
+    out, whole.spans, whole.usual = set(), {}, set()
     level = [whole.layers.get(g, 2) for g in whole.group]
     net = np.repeat(range(len(whole.meshes)), [len(x[5]["name"]) for x in whole.meshes.values()])
     for i, a in enumerate(level) if guess else ():
         out |= {(i, j) for j, b in enumerate(level) if net[i] == net[j] and a > b > 0}
-    for a, b in over:
+    for a, b, *span in sorted(over, key=len):
         for i in at.get(a, ()):
             for j in at.get(b, ()):
+                if span:
+                    whole.spans.setdefault((i, j), []).append(span)
+                    out |= set() if guess else {(i, j)}
+                    continue
                 out.discard((j, i))
                 out.add((i, j))
+                whole.usual.discard((j, i))
+                whole.usual.add((i, j))
     return out
 
 
@@ -428,6 +455,9 @@ def order(whole, parts, settings):
         if (a, b) in whole.told or (b, a) in whole.told:
             over = (a, b) in whole.told
         out.append((a, b) if over else (b, a))
+        if (a, b) in whole.spans or (b, a) in whole.spans:  # the other way round at some heights
+            whole.usual.add(out[-1])
+            out.append(out[-1][::-1])
     return out, share
 
 
@@ -453,7 +483,7 @@ CONTACT, SKIN, TWIST = 0, 1, 2
 
 
 def apart_by_layer(whole, u, v):
-    if (u, v) in whole.told:
+    if (u, v) in whole.told or whole.ranged(u, v):
         return True
     x, y = (whole.layers.get(whole.group[q], 2) for q in (u, v))
     return x != y and min(x, y) > 0
@@ -467,7 +497,7 @@ def contacts(whole, parts, pairs, share, close, under, boost, tight, bodies, set
         if (u, v) not in close:
             continue
         same = share[u, v]
-        said = (u, v) in whole.told
+        said = (u, v) in whole.told or whole.ranged(u, v)
         if same and not said and (u, v) not in through and (v, u) not in through:
             continue
         fork = whole.now[whole.hangs[u] & whole.hangs[v]] if same else None
@@ -505,6 +535,7 @@ def contacts(whole, parts, pairs, share, close, under, boost, tight, bodies, set
                 known[i[new]] = lies[new]
                 hidden = root[j] & (known[i[j]] == 1)
             fine = (hit[:, 2] <= REACH + gap[j]) & a.beside(b, i[j], hit[:, 1].astype(int))
+            fine &= whole.holds(u, v, a.points[i[j], 2])
             hit, where, j, hidden = hit[fine], where[fine], j[fine], hidden[fine]
             if not len(j):
                 continue
@@ -557,24 +588,36 @@ def contacts(whole, parts, pairs, share, close, under, boost, tight, bodies, set
 
 def apart(whole, parts, pairs, crossed, fine, rows, more):
     """Faces that cross edge against edge: no point of the one looks at the other, so the faces themselves are told to part."""
-    from .check import _through
-
     order_of = set(pairs)
     for i, j, mine, theirs in crossed:
+        if whole.ranged(i, j):
+            first = whole.holds(i, j, fine[mine][..., 2].mean(1), edge=0)
+            for (upper, under, a, b), on in zip(
+                ((i, j, mine, theirs), (j, i, theirs, mine)), (first, ~first), strict=True
+            ):
+                if on.any():
+                    _part(parts, whole, fine, rows, upper, under, a[on], b[on], more)
+            continue
         upper, under, a, b = (i, j, mine, theirs) if (i, j) in order_of else (j, i, theirs, mine)
-        way = np.zeros((whole.fine, 3))
-        way[parts[upper].ids] = parts[upper].way(parts[under])
-        way = way[a].mean(1)
-        way /= np.linalg.norm(way, axis=1, keepdims=True) + 1e-12
-        need = _through(fine[a], fine[b]) + more
-        rows.add(
-            a.ravel(),
-            np.repeat(b, 4, 0),
-            np.full((4 * len(b), 4), 0.25),
-            np.repeat(way, 4, 0),
-            np.repeat(need, 4),
-            CONTACT,
-        )
+        _part(parts, whole, fine, rows, upper, under, a, b, more)
+
+
+def _part(parts, whole, fine, rows, upper, under, a, b, more):
+    from .check import _through
+
+    way = np.zeros((whole.fine, 3))
+    way[parts[upper].ids] = parts[upper].way(parts[under])
+    way = way[a].mean(1)
+    way /= np.linalg.norm(way, axis=1, keepdims=True) + 1e-12
+    need = _through(fine[a], fine[b]) + more
+    rows.add(
+        a.ravel(),
+        np.repeat(b, 4, 0),
+        np.full((4 * len(b), 4), 0.25),
+        np.repeat(way, 4, 0),
+        np.repeat(need, 4),
+        CONTACT,
+    )
 
 
 def press(whole, points, watch, rows, settings):

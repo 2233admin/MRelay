@@ -6,6 +6,9 @@ top, and that the lower one goes on underneath. Both are kept here, on the scene
   - the pair (upper, lower) goes to the solver, which otherwise guesses the order from how the hair happens to lie;
   - the lower lock gets `tuck`, the length it goes on for past the end of its drawn line. That part is left out when the
     lock is compared with the picture.
+
+A lock may lie over its neighbour high up and go under it lower down, so a pair can also be told for a span of heights
+only: (upper, lower, low, high). This way of telling the order follows WaifuInTheLoop (azunyaa-factory, MIT).
 """
 
 from __future__ import annotations
@@ -22,12 +25,23 @@ TUCK = 0.18  # how far a point goes on under what covers it when nobody says how
 WRONG = 0.15  # so much of the part they share may lie the wrong way round before it counts
 
 
-def load(state):
+def everything(state):
+    """Whole pairs and the ones told for a span of heights."""
     return [tuple(q) for q in json.loads(state.over)] if state.over else []
 
 
-def save(state, pairs):
-    state.over = json.dumps([list(q) for q in pairs], ensure_ascii=False)
+def load(state):
+    """The pairs that hold all the way down."""
+    return [q for q in everything(state) if len(q) == 2]
+
+
+def spans(state):
+    return [q for q in everything(state) if len(q) == 4]
+
+
+def save(state, pairs, told=None):
+    told = spans(state) if told is None else told
+    state.over = json.dumps([list(q) for q in [*pairs, *told]], ensure_ascii=False)
 
 
 def parse(text):
@@ -77,7 +91,26 @@ def circle(pairs):
 def add(scene, pairs):
     """Later words win: the same two locks the other way round are taken out."""
     known = names(scene)
-    save(scene.mrelay_groom, joined(scene.mrelay_groom, pairs, known))
+    state, new = scene.mrelay_groom, {frozenset(q) for q in pairs}
+    save(state, joined(state, pairs, known), [q for q in spans(state) if frozenset(q[:2]) not in new])
+
+
+def add_span(scene, pairs, low, high):
+    """The pairs hold between two heights. What was said before about the same two locks gives way there and stays
+    everywhere else."""
+    state = scene.mrelay_groom
+    joined(state, pairs, names(scene))  # says so if there is no such lock
+    if high - low < 0.01:
+        raise ValueError("两个高度离得太近，写成从上到下的一段")
+    new, kept = {frozenset(q) for q in pairs}, []
+    for a, b, lo, hi in spans(state):
+        if frozenset((a, b)) not in new:
+            kept.append((a, b, lo, hi))
+            continue
+        kept += [
+            (a, b, *part) for part in ((lo, min(hi, low)), (max(lo, high), hi)) if part[1] - part[0] > 0.01
+        ]
+    save(state, load(state), [*kept, *((a, b, low, high) for a, b in pairs)])
 
 
 def joined(state, pairs, known):
@@ -97,7 +130,12 @@ def joined(state, pairs, known):
 
 def drop(scene, pairs):
     gone = {frozenset(q) for q in pairs}
-    save(scene.mrelay_groom, [q for q in load(scene.mrelay_groom) if frozenset(q) not in gone])
+    state = scene.mrelay_groom
+    save(
+        state,
+        [q for q in load(state) if frozenset(q) not in gone],
+        [q for q in spans(state) if frozenset(q[:2]) not in gone],
+    )
 
 
 def upside_down(whole, fine, over, middle=solver.Settings.middle):
@@ -110,6 +148,7 @@ def upside_down(whole, fine, over, middle=solver.Settings.middle):
         me, other = parts[a], parts[b]
         pick = me.near(other, 0.05)
         pick = pick[me.down[pick] > solver.ROOT]
+        pick = pick[whole.holds(a, b, me.points[pick, 2])]
         if len(pick) < 4:
             continue
         way = me.way(other)[pick]

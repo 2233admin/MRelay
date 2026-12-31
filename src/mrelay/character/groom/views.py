@@ -27,13 +27,19 @@ FINE = 96  # steps a line is compared in
 
 # ---------------------------------------------------------------- views
 class View:
-    """`x`, `y`: the pixel the middle of the head falls on; `scale`: pixels to a head unit."""
+    """`x`, `y`: the pixel the middle of the head falls on; `scale`: pixels to a head unit. `nod`: degrees the eye is
+    above the head, `lean`: degrees the head is tilted in the picture, clockwise."""
 
-    def __init__(self, turn=0.0, x=0.0, y=0.0, scale=1.0, path=""):
-        a = np.radians(turn)
+    def __init__(self, turn=0.0, x=0.0, y=0.0, scale=1.0, path="", nod=0.0, lean=0.0):
+        a, b, c = np.radians([turn, nod, lean])
         self.turn, self.x, self.y, self.scale, self.path = float(turn), float(x), float(y), float(scale), path
-        self.right = np.array([np.cos(a), np.sin(a), 0.0])
-        self.eye = np.array([np.sin(a), -np.cos(a), 0.0])  # the way from the head to who looks at it
+        self.nod, self.lean = float(nod), float(lean)
+        flat, level = np.array([np.cos(a), np.sin(a), 0.0]), np.array([np.sin(a), -np.cos(a), 0.0])
+        high = np.array([0, 0, 1.0])
+        self.eye = np.cos(b) * level + np.sin(b) * high  # the way from the head to who looks at it
+        rise = np.cos(b) * high - np.sin(b) * level
+        self.right = np.cos(c) * flat + np.sin(c) * rise
+        self.up = np.cos(c) * rise - np.sin(c) * flat
 
     def data(self):
         return {
@@ -42,23 +48,25 @@ class View:
             "y": round(self.y, 3),
             "scale": round(self.scale, 5),
             "path": self.path,
+            **({"nod": round(self.nod, 3), "lean": round(self.lean, 3)} if self.nod or self.lean else {}),
         }
 
     def pixels(self, points):
         p = np.asarray(points, float) - MIDDLE
-        return np.stack([self.x + p @ self.right * self.scale, self.y - p[..., 2] * self.scale], -1)
+        return np.stack([self.x + p @ self.right * self.scale, self.y - p @ self.up * self.scale], -1)
 
     def mirrored(self):
         """The same drawing held for the other side of the head."""
-        other, flip = View(self.turn, self.x, self.y, self.scale, self.path), np.array([-1.0, 1, 1])
-        other.right, other.eye = self.right * flip, self.eye * flip
+        other, flip = View(**self.data()), np.array([-1.0, 1, 1])
+        other.x, other.y, other.scale = self.x, self.y, self.scale
+        other.right, other.eye, other.up = self.right * flip, self.eye * flip, self.up * flip
         return other
 
     def plane(self, pixels):
         """Pixels -> places in the plane through the middle of the head that faces the eye."""
         q = np.asarray(pixels, float)
         across, up = (q[..., 0] - self.x) / self.scale, (self.y - q[..., 1]) / self.scale
-        return MIDDLE + across[..., None] * self.right + up[..., None] * np.array([0, 0, 1.0])
+        return MIDDLE + across[..., None] * self.right + up[..., None] * self.up
 
 
 def pair(seen, names):
@@ -111,8 +119,13 @@ def calibrate(spots, columns, rows, frame, path=""):
         raise ValueError('views 写成 {"front": 中线那一列, "right": 鼻尖那一列, ...}')
     out, said = {}, []
     for name, told in columns.items():
-        turn = turn_of(name)
         told = told if isinstance(told, dict) else {"x": told}
+        if "points" in told:
+            out[name], off = _tilted(told["points"], frame, told.get("path") or path)
+            if off > 0.03:
+                said.append(f"{name}的点最多差 {off:.0%} 头高：看看是不是点错了")
+            continue
+        turn = turn_of(name)
         x, at = told.get("x"), None
         if isinstance(x, list | tuple) and len(x) == 2:
             x, at = x
@@ -153,6 +166,51 @@ def calibrate(spots, columns, rows, frame, path=""):
         view.x = float(x) - float((place - MIDDLE) @ view.right) * view.scale
         out[name] = view
     return out, said
+
+
+def _tilted(points, frame, path):
+    """The view of a picture in which the head is turned, nods and leans, from places of the model found in it:
+    [[[x, y, z] in the scene, [column, row]], ..]. Gives the view and the worst miss in heights of a head."""
+    try:
+        place = (np.array([p for p, _ in points], float) - frame.middle) * frame.scale + MIDDLE
+        pixel = np.array([q for _, q in points], float)
+    except (TypeError, ValueError):
+        place = pixel = np.zeros((0, 2))
+    if place.shape != (len(pixel), 3) or pixel.shape != (len(place), 2) or len(place) < 4:
+        raise ValueError(
+            "points 写成 [[[x,y,z],[列,行]], ...]，场景里的点对图上的点，至少四个，不要在一条线上"
+        )
+    if np.linalg.svd(place - place.mean(0), compute_uv=False)[1] < 0.05 * HEAD:
+        raise ValueError("这几个点差不多在一条线上，量不出头怎么歪")
+    size = np.ptp(pixel, axis=0).max() / np.ptp(place, axis=0).max()
+
+    def view(a):
+        return View(a[0], a[3] * size, a[4] * size, a[5] * size, path, a[1], a[2])
+
+    def miss(a):  # of two poses that fit as well the one that turns less
+        return np.r_[(view(a).pixels(place) - pixel).ravel() / size, a[:3] * 1e-4]
+
+    best = None
+    for turn in (-50, 0, 50, 130, 180, 230):
+        a = np.array([turn, 0, 0, *(pixel.mean(0) / size), 1.0])
+        damp = 1e-2
+        for _ in range(60):
+            e = miss(a)
+            step = np.array([1e-3, 1e-3, 1e-3, 1e-5, 1e-5, 1e-5])
+            slope = np.stack([(miss(a + d) - e) / d.sum() for d in np.diag(step)], 1)
+            square = slope.T @ slope
+            more = np.linalg.solve(square + damp * np.diag(np.diag(square) + 1e-12), -slope.T @ e)
+            if (miss(a + more) ** 2).sum() < (e**2).sum():
+                a, damp = a + more, damp * 0.4
+            else:
+                damp *= 4
+        if a[5] > 0 and (best is None or (miss(a) ** 2).sum() < best[0]):
+            best = (miss(a) ** 2).sum(), a
+    if best is None:
+        raise ValueError("这几个点摆不出一个头来，看看列和行有没有写反")
+    out = view(best[1])
+    out.turn = (out.turn + 180) % 360 - 180
+    return out, float(np.linalg.norm(out.pixels(place) - pixel, axis=1).max() / out.scale / HEAD)
 
 
 def _number(v):
@@ -227,23 +285,26 @@ def in_space(net, views, lines, behind=False):
         start = view.plane(line[:, :2])
         return np.array([net.meet(p, view.eye, behind) for p in start]), (0.0, 0.0)
     first = names[0]
-    high = {k: views[k].plane(fine[k][:, :2])[:, 2] for k in names}
-    rows, values, heights = [], [], []
+    place = {k: views[k].plane(fine[k][:, :2]) - MIDDLE for k in names}
+    rows, values, heights, tips = [], [], [], [0.0]
     for k in names:
-        at = np.arange(FINE) if k == first else _partner(high[first], high[k])
-        across = (fine[k][at, 0] - views[k].x) / views[k].scale
-        rows.append(views[k].right[:2])
-        values.append(across)
-        heights.append(high[k][at])
-    flat = np.linalg.lstsq(np.array(rows), np.array(values), rcond=None)[0].T
-    heights = np.array(heights)
-    line = np.c_[flat + MIDDLE[:2], heights.mean(0)]
+        at = np.arange(FINE)
+        # two eyes agree on how far a place is along the way that lies across both of them: the height, if both are level
+        axis = np.cross(views[first].eye, views[k].eye)
+        if k != first and np.linalg.norm(axis) > 0.05:
+            axis = unit(axis)
+            one, two = place[first] @ axis, place[k] @ axis
+            at = _partner(one, two)
+            heights.append(np.abs(one - two[at]))
+            tips.append(abs(one[-1] - two[-1]))
+        rows += [views[k].right, views[k].up]
+        values += [place[k][at] @ views[k].right, place[k][at] @ views[k].up]
+    line = np.linalg.lstsq(np.array(rows), np.array(values), rcond=None)[0].T + MIDDLE
     row = np.exp(-((np.arange(-6, 7) / 3.0) ** 2))
     # what is odd about the ends stays, so that the line does not get shorter
     pad = np.concatenate([2 * line[:1] - line[6:0:-1], line, 2 * line[-1:] - line[-2:-8:-1]])
     line = np.stack([np.convolve(pad[:, k], row / row.sum(), "valid") for k in range(3)], 1)
-    tip = np.ptp([high[k][-1] for k in names])
-    return line, (float(np.ptp(heights, axis=0).max()), float(tip))
+    return line, (float(np.max(heights, initial=0)), float(max(tips)))
 
 
 def width_of(net, views, lines, line):
@@ -347,7 +408,9 @@ def render(points, triangles, owner, view, box, size, *, smooth=False):
         return np.full((tall, wide), -1), np.full((tall, wide), -np.inf), np.zeros((tall, wide, 3))
     points = np.asarray(points, float)
     p = points - MIDDLE
-    at = np.stack([(p @ view.right - box[0]) * scale, (box[3] - p[:, 2]) * scale, p @ view.eye * -scale], 1)
+    at = np.stack(
+        [(p @ view.right - box[0]) * scale, (box[3] - p @ view.up) * scale, p @ view.eye * -scale], 1
+    )
     face, far = raster.frontmost(at[t], tall, wide)
     if smooth:
         return (

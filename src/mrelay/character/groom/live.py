@@ -80,7 +80,7 @@ def around(scene, where):
     for o in _skin(state):
         p, faces = store.skin(o)
         bodies.append(((p - where.middle) * where.scale + store.MIDDLE, faces))
-    return bodies, {**solver.LAYER, **{g.name: g.layer for g in state.groups}}, over.load(state)
+    return bodies, {**solver.LAYER, **{g.name: g.layer for g in state.groups}}, over.everything(state)
 
 
 def listed(scene, found, where):

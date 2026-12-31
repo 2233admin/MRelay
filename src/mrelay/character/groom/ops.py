@@ -403,6 +403,7 @@ from . import (  # noqa: E402  their operations stand on the ones above
     author,
     block,
     depth,
+    edges,
     fall,
     hood,
     locks,

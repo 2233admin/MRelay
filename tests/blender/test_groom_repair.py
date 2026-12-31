@@ -356,3 +356,35 @@ def test_hair_drawn_here_comes_out_clean(head, name):
     ok("groom.load_preset", name=name)
     out = ok("groom.repair")
     assert not {"发束互穿", "穿身体", "散着的发束"} & set(kinds(out.outputs["problems"])), out.message
+
+
+def test_a_lock_may_lie_over_its_neighbour_above_and_go_under_it_below(empty):
+    """The same two locks, told one way for the upper half and the other way for the lower."""
+    from mrelay.character.groom import live, over, solver, store
+
+    skull()
+    for name, x in (("宽", 0), ("窄", 0.45)):
+        o = tube(name, x, -2.0, 1, 6, 0.5, 13)
+        bpy.ops.object.select_all(action="DESELECT")
+        o.select_set(True)
+        bpy.context.view_layer.objects.active = o
+        ok("groom.adopt")
+    scene = bpy.context.scene
+    middle = 3.6
+    over.add_span(scene, [("宽1", "窄1")], middle, 9.0)
+    over.add_span(scene, [("窄1", "宽1")], 0.0, middle)
+    assert over.load(state()) == [] and len(over.spans(state())) == 2
+    ok("groom.solve")
+    where = live.frame(scene, live.hair(scene))
+    found = {}
+    for o in live.hair(scene):
+        p = where.into(o, np.array([v.co[:] for v in o.data.vertices]))
+        found[json.loads(o[store.KEY])["name"][0]] = p
+    out = {}
+    for half, (low, high) in {"上": (middle + 0.4, 5.2), "下": (2.2, middle - 0.4)}.items():
+        y = {n: p[(p[:, 2] > low) & (p[:, 2] < high), 1].mean() for n, p in found.items()}
+        out[half] = y["宽1"] - y["窄1"]
+    assert out["上"] < -0.03 and out["下"] > 0.03, out  # further out is -Y
+    # said again for all of it, the spans are gone
+    ok("groom.over", pairs="宽1>窄1")
+    assert over.spans(state()) == [] and solver.Settings().over == ()
