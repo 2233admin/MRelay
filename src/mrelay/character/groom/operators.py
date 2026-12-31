@@ -101,12 +101,13 @@ OPS = {
     },
     "绕头滑": {
         "id": "SLIDE",
-        "like": "Move Strands（绕着头，离头的远近不变）",
-        "text": "整束绕着头往左右滑，不会推进头里",
+        "like": "Move Strands（绕着头）",
+        "text": "整束绕头滑，保住正面时要再查和脸的间距",
         "params": {
             "root": _p("上段几度", -60, 60, 0, 1),
             "mid": _p("中段几度", -60, 60, 5, 1),
             "tip": _p("下段几度，正数往她的左手边", -60, 60, 10, 1),
+            "front": _p("保住正面轮廓", 0, 1, 0),
         },
     },
 }
@@ -313,7 +314,10 @@ def run(meshes, op, points=None):
             for r in range(k.free, len(k.ids)):
                 a = np.radians(np.interp(t[r], [0, 0.15, 0.5, 1], [0, g["root"], g["mid"], g["tip"]]))
                 turn = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
-                out[k.key][k.ids[r]] = (out[k.key][k.ids[r]] - AXIS) @ turn.T + AXIS
+                ring = out[k.key][k.ids[r]]
+                turned = (ring - AXIS) @ turn.T + AXIS
+                turned[:, 0] = (1 - g["front"]) * turned[:, 0] + g["front"] * ring[:, 0]
+                out[k.key][k.ids[r]] = turned
             continue
         elif kind == "对称":
             middle, found = _mirror(k, every, w, g)

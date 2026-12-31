@@ -696,10 +696,11 @@ def fit(net, head, seen, sheets):
     return said
 
 
-def _cells(net):
+def _cells(net, locks=None):
+    lines = net.lines if locks is None else [net.lines[i] for i in locks]
     return np.concatenate(
-        [np.stack([q[:-1, :-1], q[:-1, 1:], q[1:, 1:], q[1:, :-1]], -1).reshape(-1, 4) for q in net.lines]
-        + [np.array(net.lid(), int).reshape(-1, 4)]
+        [np.stack([q[:-1, :-1], q[:-1, 1:], q[1:, 1:], q[1:, :-1]], -1).reshape(-1, 4) for q in lines]
+        + ([np.array(net.lid(), int).reshape(-1, 4)] if locks is None else [])
     )
 
 
