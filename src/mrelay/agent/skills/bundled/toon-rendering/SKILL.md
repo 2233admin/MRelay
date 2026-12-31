@@ -50,6 +50,7 @@ metadata:
    - `lookdev.toon_metal_kind`：换一种真实金属（金、银、铜、镀铬、拉丝钢、黑铁、旧青铜、烧蓝钛、金属漆），道具、场景里的物体也能用。`real` 为 1 是完全真实，角色身上想留一点画出来的感觉就写 0.3 到 0.6。
    - `lookdev.toon_pack`：用户有整套贴图（遮蔽图、高光法线、色带、配色表）时，写一份 **pack.json** 放进贴图文件夹，一次换好，格式见下面“材质包”。
    - `lookdev.toon_ramp`：明暗交界处的颜色和暗部配色。`pbr` 的皮肤、头发、布料已自带色带；有自己的色带图就填 `ramp`（左暗右亮），头发高光的色带填 `shine`，每种底色配一种暗部颜色的表填 `table`（横排方块，比如 1024×32）。`keep_hue` 让鲜艳的颜色在暗部保留自己的色相。
+   - `lookdev.shade_table`：没有现成的配色表，或一张不够用时用它。`kind` 选 skin、cloth、hair、leather 直接生成，也可以在 `curves` 里自己写参数，或在 `tables` 里给条状图和 `.cube`。能叠多层，`along` 决定层由什么驱动，默认越背光越深；一个材质里有几种料子就写几个区，`across` 填 `attribute:属性名`。
    - `lookdev.toon_tool`：画花纹、贴花、磨损、水面。`kind` 选类，`mode` 选样式。`into` 写卡通材质的输入名就当蒙版叠上去，要同时写 `objects`，例如 `objects=外套`、`kind=curvature`、`into=Base Color`、`color=#FFF2D0` 提亮棱边，加 `output=Concave`、换深色就是缝里积灰；同一个输入再叠一次会换掉上次的，`objects=外套`、`into=Base Color`、`remove=true` 拿掉。曲率的 `Distance` 按模型大小调，EEVEE 里只算画面内看得见的面。色带和坐标变换不能当蒙版，放进材质后自己接线。
    - `lookdev.shader_nodes`：用户给了 GLSL 或 HLSL 源代码（文件或一段函数），把它变成节点组；写 `objects` 就直接做成材质。看返回的 `unconnected`，把空着的输入接上。`language` 不写时按文件后缀和用词判断；HLSL 代码片段看不出来时要写 `hlsl`。`textureLod(图, uv, 层级)` 要改成 `texture(图, uv)`，层级参数一起去掉，由 Blender 自己选。编译过的着色器读不了；数组、struct、条件编译不支持，报错会说第几行。
    - `lookdev.toon_shadows`：鼻子在脸上投出大块脏影时，对脸写 `self_shadow=0`，头发投在脸上的影子保留；但同一处若既被脸自己挡住、又被头发挡住，EEVEE 分不开，会一起变淡，Cycles 能分开。眼皮、刘海、领口边缘缺一道窄阴影时加 `near`。近处阴影只算画面里看得见的东西。

@@ -1104,7 +1104,19 @@ def _strip(image):
     return high, bool(pixels[high // 2 :].mean() >= pixels[: high // 2].mean())
 
 
-def _feed_table(mat, image):
+def _table_setup(core):
+    """How a table of several layers is laid out; None for a plain one."""
+    from . import shade_table
+
+    return shade_table.setup_of(core)
+
+
+def _feed_table(mat, image, setup=None):
+    if image is not None and setup:
+        from . import shade_table
+
+        shade_table.feed(mat, image, setup)
+        return
     tree, core = mat.node_tree, npr_node(mat)
     socket = core.inputs["Shade Table"]
     if socket.is_linked:
@@ -2048,15 +2060,14 @@ def _save_image(image, folder, done):
         return done[image.name]
     path = Path(bpy.path.abspath(image.filepath_raw, library=image.library))
     disk = image.source == "FILE" and not image.packed_file and not image.is_dirty and path.is_file()
-    name = (
-        f"{len(done):02d}_{toon_mtlx.ident(Path(image.name).stem)}{path.suffix.lower() if disk else '.png'}"
-    )
+    suffix = path.suffix.lower() if disk else ".exr" if image.is_float else ".png"
+    name = f"{len(done):02d}_{toon_mtlx.ident(Path(image.name).stem)}{suffix}"
     (folder / "textures").mkdir(exist_ok=True)
     if disk:
         shutil.copyfile(path, folder / "textures" / name)
     else:
         copy = image.copy()
-        copy.file_format = "PNG"
+        copy.file_format = "OPEN_EXR" if image.is_float else "PNG"
         copy.save(filepath=str(folder / "textures" / name), save_copy=True)
         bpy.data.images.remove(copy)
     done[image.name] = f"textures/{name}"
@@ -2122,6 +2133,8 @@ def _export_material(mat, name, folder, images, lost):
             lost.append(f"{mat.name}：{socket}")
     if table := _table_image(core):
         ramps["Shade Table"] = _save_image(table, folder, images)
+        if setup := _table_setup(core):
+            ramps["Shade Table"] = {"file": ramps["Shade Table"], "setup": setup}
     return {
         "name": name,
         "values": values,
@@ -2429,7 +2442,7 @@ def _read_look(path, scene):
                     file = source if isinstance(source, str) else source["file"]
                     if not inside(folder / file, folder).is_file():
                         raise ValueError(f"缺少贴图 {file}")
-                    if name == "Shade Table":
+                    if name == "Shade Table" and isinstance(source, str):
                         _strip(_pack_image(inside(folder / file, folder), False))
                 elif not 1 <= len(source) <= 32:  # Blender's own limit
                     raise ValueError(f"{name} 的色标数不对：{len(source)}")
@@ -2499,7 +2512,9 @@ def _restore_material(current, slot, surface, procedural, extra, ramps, folder):
                 source = _pack_image(inside(folder / file, folder), linear)
             toon_nodes.feed_ramp(mat.node_tree, core.inputs[name], source)
     table = ramps.get("Shade Table")
-    _feed_table(mat, _pack_image(inside(folder / table, folder), False) if table else None)
+    setup = table["setup"] if isinstance(table, dict) else None
+    table = table["file"] if isinstance(table, dict) else table
+    _feed_table(mat, _pack_image(inside(folder / table, folder), False) if table else None, setup)
     if slot["part"] == "hair" or slot.get("bare"):
         _bare_color(mat)
     return mat

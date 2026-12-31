@@ -60,6 +60,7 @@ from .lookdev import photo_ops as _photo_ops  # noqa: F401  registers operations
 from .lookdev import picture_ops as _picture_ops  # noqa: F401  registers operations
 from .lookdev import prints as _prints  # noqa: F401  registers operations
 from .lookdev import real_size as _real_size  # noqa: F401  registers operations
+from .lookdev import shade_table as _shade_table  # noqa: F401  registers operations
 from .lookdev import shader_ops as _shader_ops  # noqa: F401  registers operations
 from .lookdev import sheer as _sheer  # noqa: F401  registers operations
 from .lookdev import shelf as _shelf

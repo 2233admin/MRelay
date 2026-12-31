@@ -542,7 +542,7 @@ def _wear(mat, look):
                 if given.is_linked:
                     skipped.append(name)
         elif name == "Shade Table":
-            toon_ops._feed_table(mat, toon_ops._table_image(model))
+            toon_ops._feed_table(mat, toon_ops._table_image(model), toon_ops._table_setup(model))
         elif name == "Matcap":
             node = toon_ops._image_node(given)
             toon_ops._feed_map(mat, name, node.image if node else None)

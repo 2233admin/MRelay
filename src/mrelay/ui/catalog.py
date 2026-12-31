@@ -229,6 +229,7 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("lookdev.toon_maps", "贴脸部阴影图和反射图", "TEXTURE"),
         _e("lookdev.toon_pack", "换上材质包", "PACKAGE"),
         _e("lookdev.toon_ramp", "色带和阴影配色", "COLORSET_02_VEC"),
+        _e("lookdev.shade_table", "暗部色表", "COLOR"),
         _e("lookdev.toon_metal", "按颜色认金属", "EYEDROPPER"),
         _e("lookdev.toon_metal_kind", "换一种金属", "SHADING_RENDERED"),
         _e("lookdev.toon_shadows", "自身阴影和近处阴影", "MOD_OPACITY"),
