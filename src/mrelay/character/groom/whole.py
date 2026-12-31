@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -89,6 +90,10 @@ class _Pictures:
             if "root" not in spec:
                 raise ValueError(f'{name} 圈了范围，还要给发根点 "root": [x, y]')
             rgb, eye = self.sheet(name), self.eye(name)
+            if part.get("lines"):  # the locks are told, only the outline is read
+                zone = SimpleNamespace(eye=eye, start=eye.place(np.asarray(spec["root"], float)))
+                out[name] = (zone, *picked.outline(rgb, spec["zone"], eye, self.hair, self.other))
+                continue
             fine = {
                 k: float(spec[k])
                 for k in ("gap", "short", "reach", "tie", "broad", "loose", "hook")
@@ -115,13 +120,19 @@ def _side(part, what):
     raise ValueError(f"{what} 要在一张侧面图（right 或 left）上写")
 
 
+def _back(pictures, part):
+    """The line of the back of the head, [(up, back)], if it was told."""
+    if not (told := part.get("back_of_head")):
+        return None
+    name = _side(told, "back_of_head")
+    return [(z, y) for y, z in pictures.line(name, told[name])]
+
+
 def _falls(pictures, part):
     zones = pictures.zones(part, gap=0.022, reach=0.022, broad=0.16, loose=0.3, few=True)
-    back = part.get("back_of_head")
-    if back:
-        name = _side(back, "back_of_head")
-        back = [(z, y) for y, z in pictures.line(name, back[name])]
-    sheet, said = picked.hanging(zones, back)
+    if part.get("lines"):
+        return _combed(pictures, part, zones, back=_back(pictures, part), front=True)
+    sheet, said = picked.hanging(zones, _back(pictures, part))
     return [sheet], said
 
 
@@ -164,8 +175,33 @@ def _drawn(pictures, part):
     }
 
 
+def _told(pictures, lines):
+    """[(view, across, up, wide)] of locks told in pixels: {view: [[[x, y, width], ...], ...]}."""
+    out = []
+    for name, many in (lines or {}).items():
+        for i, points in enumerate(many):
+            points = np.asarray(points, float)
+            if points.ndim != 2 or points.shape[1] != 3 or len(points) < 3:
+                raise ValueError(f"{name} 的第 {i + 1} 束要写至少三个 [x, y, 宽]")
+            u, z = pictures.line(name, points).T
+            out.append((name, u, z, points[:, 2] / pictures.eye(name).px))
+    return out
+
+
+def _combed(pictures, part, zones, **more):
+    """Locks told one by one: `lines`, `strays`, and `apart`, {view: [x, y]}, down to where they hang together."""
+    apart = part.get("apart")
+    if apart is not None:
+        ((view, spot),) = apart.items()
+        apart = float(pictures.line(view, [spot])[0, 1])
+    return picked.combed(zones, *(_told(pictures, part.get(k)) for k in ("lines", "strays")), apart, **more)
+
+
 def _loose(pictures, part):
-    return picked.falling(pictures.zones(part, gap=0.05, tie=0.16, broad=0.3, loose=0.65, few=True))
+    zones = pictures.zones(part, gap=0.05, tie=0.16, broad=0.3, loose=0.65, few=True)
+    if part.get("lines"):
+        return _combed(pictures, part, zones)
+    return picked.falling(zones)
 
 
 def _tail(pictures, part):

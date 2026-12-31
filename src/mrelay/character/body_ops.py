@@ -11,7 +11,7 @@ import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from . import anatomy, basefit, bodyread
-from .figure_ops import _need, _read
+from .figure_ops import _need, _read, seated
 from .ops import ASSETS
 from .ops import _drawing as drawing
 
@@ -58,6 +58,12 @@ def _report(p, faces):
 
 def _gauge(ctx, v):
     _, p, faces = _mesh(v["object"])
+    ends = np.sort(np.stack([faces, np.roll(faces, -1, 1)], -1).reshape(-1, 2), 1)
+    ends, times = np.unique(ends, axis=0, return_counts=True)
+    if int(p[:, 2].argmax()) in ends[times == 1]:
+        raise ValueError(
+            "这具身体没有头，身高量不出来，比例会错；量 character.body_fit 报出的结果，或者量带头的"
+        )
     told = _report(p, faces)
     text = "全部在真人范围内" if not told["odd"] else "超出真人范围：" + "、".join(told["odd"])
     return Result(True, f"量了 {len(told['ratios'])} 个比例，{text}", told)
@@ -96,7 +102,17 @@ def _open_neck(obj):
 
 def _fit(ctx, v):
     told = _read(v["reading"])
-    sheet, front, side, crown, height = _need(told, ("sheet", "front", "side", "crown", "height"), "reading")
+    sheet, front, side = _need(told, ("sheet", "front", "side"), "reading")
+    if told.get("seat"):
+        unit, ground = _need(told, ("unit", "ground"), "reading")
+        face = _need(told, ("face",), "reading")[0]
+        seat = seated(
+            _read(face) if isinstance(face, str) else face, {"sheet": sheet, "front": front} | told["seat"]
+        )
+        crown, height = seat["crown"], (ground - seat["crown"]) * unit
+        told["head_half"] = seat["half"] * unit
+    else:
+        crown, height = _need(told, ("crown", "height"), "reading")
     base, p, faces = _mesh(v["object"])
     if faces.shape[1] != 4:
         raise ValueError("素体要全是四边面")

@@ -138,7 +138,7 @@ def landmarks(p, faces):
     bend = np.linalg.norm(lines - shoulder - along[:, None] * (wrist - shoulder), axis=1)
     mid = (along > 0.45) & (along < 0.62)
     e = np.flatnonzero(mid)[np.argmax(bend[mid])]
-    e = e if bend[e] > 0.03 * whole else np.argmin(np.abs(along - 0.54))
+    e = e if bend[e] > 0.045 * whole else np.argmin(np.abs(along - 0.54))  # a straight arm shows no elbow
     elbow = lines[e]
 
     # The leg, by heights.

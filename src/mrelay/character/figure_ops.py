@@ -12,6 +12,7 @@ from mathutils import Matrix
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
+from ..vision import same
 from . import expression, figure, portrait, recognise, trace, tresses
 from . import head as heads
 from .ops import ASSETS, _shade
@@ -111,6 +112,21 @@ def _face(told, rounds):
     return numbers, off, place | {"ears": told.get("ears", True)}, seen
 
 
+def seated(face, seat):
+    """Where the face of its own sheet lies in the picture of the whole figure: {"half", "chin", "crown", "middle"} in
+    pixels there. Measured, not told, so the head is as large as it is drawn. seat: {"sheet", "front", "like"}, `like`
+    the same face as on its sheet, with the hair, if that sheet shows it bare."""
+    sheet, front = _need(seat, ("sheet", "front"), "seat")
+    marks, views = _need(face, ("marks", "views"), "face")
+    like, middle = seat.get("like") or _need(face, ("sheet",), "face")[0], views["front"]
+    chin, crown, half = _need(marks, ("chin", "crown", "half"), "face.marks")
+    high = chin - crown
+    box = (middle - 0.85 * half, crown + 0.4 * high, middle + 0.85 * half, chin + 0.015 * high)
+    k, x, y, score = same.found(drawing(like), box, drawing(sheet), front)
+    at = {"half": half / k, "chin": y + chin / k, "crown": y + crown / k, "middle": x + middle / k}
+    return {name: round(float(q), 2) for name, q in at.items()} | {"score": round(score, 3)}
+
+
 def _sheet_read(ctx, v):
     told = _read(v["boxes"])
     sheet, unit, ground, _, front, _ = _need(
@@ -161,6 +177,9 @@ def _make(ctx, v):
     if f"{start}Doll.Body" in bpy.data.objects:
         raise ValueError(f"已有 {start}Doll.Body；换一个 label，或者先删掉旧的")
     numbers, off, place, seen = _face(*_need(told, ("face",), v["reading"]), v["rounds"])
+    if told.get("seat"):
+        seat = seated(_read(told["face"]["lines"]) | told["face"], told["seat"])
+        place |= {"size": seat["half"] * unit, "chin": (ground - seat["chin"]) * unit}
     size, chin = place["size"], place["chin"] - told.get("lower", 0.0)
     body = figure.read(told, unit, ground, middle, told.get("side"))
     # The neck of the head is the end of the neck of the body.

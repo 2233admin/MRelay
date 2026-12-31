@@ -598,6 +598,23 @@ def body(front, side, back=None, n=2.3, **more):
 
 
 # ---------------------------------------------------------------- locks in space
+def spline(c, s, want):
+    """A smooth curve through every point: a natural cubic spline over the way `s`."""
+    c, s = np.asarray(c, float), np.asarray(s, float)
+    n, h = len(c), np.diff(s)
+    if n < 3:
+        return along(c, s, want)
+    a, r = np.eye(n), np.zeros_like(c)
+    for i in range(1, n - 1):
+        a[i, i - 1 : i + 2] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
+        r[i] = 6 * ((c[i + 1] - c[i]) / h[i] - (c[i] - c[i - 1]) / h[i - 1])
+    m = np.linalg.solve(a, r)
+    i = np.clip(np.searchsorted(s, want, "right") - 1, 0, n - 2)
+    g, d = h[i][:, None], (np.asarray(want) - s[i])[:, None]
+    slope = (c[i + 1] - c[i]) / g - g * (2 * m[i] + m[i + 1]) / 6
+    return c[i] + d * (slope + d * (m[i] / 2 + d * (m[i + 1] - m[i]) / (6 * g)))
+
+
 class Lock:
     """The middle of a lock from its root to its tip, how wide it is along it, and how far round it hangs."""
 
@@ -794,11 +811,13 @@ def weave(locks, form, **more):
         "seam": -180.0,
         "shut": 9.0,
         "full": 0.0,
+        "told": None,  # the locks lie in order already, and hang together down to that height
     } | more
     if len(locks) < 3:
         raise ValueError(f"只读出 {len(locks)} 束，连不成一片；看看圈的范围和发根点对了没有")
-    locks, step, closed = _in_order(locks, form, opt["seam"]), opt["step"], opt["closed"]
-    n, fused = len(locks), opt["cling"] > 5
+    step, closed, told_at = opt["step"], opt["closed"], opt["told"]
+    locks = locks if told_at is not None else _in_order(locks, form, opt["seam"])
+    n, fused = len(locks), opt["cling"] > 5 and told_at is None
     levels = np.arange(int(max(k.long for k in locks) / step) + 2) * step + 0.012
     middle = np.array([along(k.line, k.far, levels) for k in locks])
     wide = np.array([np.clip(np.interp(levels, k.far, k.wide), opt["least"], opt["widest"]) for k in locks])
@@ -815,6 +834,9 @@ def weave(locks, form, **more):
         parts[e] = _part(
             locks[a], locks[b], off, told, step, opt["hold"], opt["widest"], opt["cling"], opt["keep"], held
         )
+        if told_at is not None:
+            above = np.nonzero(np.minimum(middle[a][:, 2], middle[b][:, 2]) > told_at)[0]
+            parts[e] = max(int(above[-1]) if len(above) else 1, 1)
     if closed:
         edge[n], parts[n] = edge[0], parts[0]
     else:
@@ -1004,10 +1026,8 @@ def tail(zones, sign=1):
     return out, said | {"locks": len(locks), "strays": len(stray)}
 
 
-def falling(zones, back=(90.0, 270.0)):
-    """Long hair that falls loose behind: from the crown round the back from one side of the face to the other, one sheet
-    above, wide locks below, stray hairs over them, and an inner layer that is the dark hair one sees beside the neck.
-    `back`: from where to where round the head it lies, in degrees from the face; at its front edge, 90, it is widest."""
+def _loose_form(zones):
+    """The body of hair that falls loose behind, from its outlines, and what was read from the side."""
     if "back" not in zones or not {"left", "right"} & set(zones):
         raise ValueError("披发要背面图和至少一张侧面图")
     side = zones.get("right") or zones["left"]
@@ -1023,6 +1043,14 @@ def falling(zones, back=(90.0, 270.0)):
     ]  # on the head it goes as far forward as at the crown, whatever
     front += (head - front) * ease((form.z - 0.05) / 0.25)  # an ornament or an ear hides of it
     form.y0 = 2 * front - form.y1
+    return form, side
+
+
+def falling(zones, back=(90.0, 270.0)):
+    """Long hair that falls loose behind: from the crown round the back from one side of the face to the other, one sheet
+    above, wide locks below, stray hairs over them, and an inner layer that is the dark hair one sees beside the neck.
+    `back`: from where to where round the head it lies, in degrees from the face; at its front edge, 90, it is widest."""
+    form, side = _loose_form(zones)
     seen, said = [], {}
     for name, (zone, *_) in zones.items():
         if name == "front":
@@ -1079,6 +1107,65 @@ def falling(zones, back=(90.0, 270.0)):
     return out, said | {"locks": len(locks), "strays": len(stray)}
 
 
+FULL = 1.4  # the net draws a free lock together towards its tip; told is how wide it looks
+
+
+def combed(zones, drawn, strays=(), apart=None, back=None, front=False):
+    """Hair whose locks were told in the pictures, for hair that waves and crosses itself so that no reader of lines
+    keeps the locks apart. One sheet from the crown down to the height `apart`; below it every lock swings as drawn, its
+    depth from the outlines. drawn, strays: [(view, across, up, wide)], lowest first; what was drawn from one side only
+    lies mirrored on the other. `front`: it hangs round the face, `back`: the line of the back of the head."""
+    if front:
+        if "front" not in zones or not {"left", "right"} & set(zones):
+            raise ValueError("脸前的头发要正面图和至少一张侧面图的范围，深浅才有依据")
+        side = zones.get("right") or zones["left"]
+        form, seam = (
+            body((zones["front"][0].eye, *zones["front"][1:]), (side[0].eye, *side[1:]), back),
+            -180.0,
+        )
+        form.open = None
+    else:
+        (form, _), seam = _loose_form(zones), 0.0
+    apart = float(np.quantile(form.z, 0.45)) if apart is None else apart
+
+    def laid(told):
+        out = []
+        for view, u, z, wide in told:
+            eye = zones[view][0].eye
+            points = np.stack([u, z, wide], 1)
+            s = run(points[:, :2])
+            fine = spline(points, s, np.linspace(0, s[-1], 90))
+            line = form.put(eye.turn, fine[:, 0], fine[:, 1], 0.95 if eye.turn in (0, 180) else 0.75)
+            k = Lock(line, np.maximum(FULL * fine[:, 2], 0.004), view=view)
+            level = np.argmin(np.abs(k.line[:, 2] - apart))
+            k.turn = (form.round(k.line[max(level - 3, 0) : level + 4]) - seam) % 360 + seam
+            out.append(k)
+            if view in ("left", "right") and not {"left", "right"} <= set(zones):
+                x0, x1, _, _ = form.at(line[:, 2])
+                other = Lock(np.stack([x0 + x1 - line[:, 0], line[:, 1], line[:, 2]], 1), k.wide, view=view)
+                other.turn = (-k.turn - seam) % 360 + seam
+                out.append(other)
+        return out
+
+    locks = laid(drawn)
+    if len(locks) < 3:
+        raise ValueError("至少要画三束")
+    for i, k in enumerate(locks):  # those told later lie over the others
+        free = ease((apart - k.line[:, 2]) / 0.25)
+        k.line = k.line + form.way(k.line) * (0.012 * (i % 4) * free)[:, None]
+    locks.sort(key=lambda k: k.turn)
+    outer = weave(
+        locks, form, step=0.05, widest=0.6, least=0.02, columns=4, thick=0.03, swell=0.12, layer=0.0, told=apart,
+        shut=0.1, lift=0.012 if front else 0.0,
+    )  # fmt: skip
+    out = [outer, _lining(form, locks[0].turn, locks[-1].turn, locks, 13, 0.9, step=0.08, columns=3)]
+    if loose := laid(strays):
+        for k in loose:
+            k.line = k.line + form.way(k.line) * (0.03 * ease(k.far / k.long / 0.3))[:, None]
+        out.append(tufts(loose, form.way, 18, 0.12, 0.015))
+    return out, {"locks": len(locks), "strays": len(loose)}
+
+
 def _outer(form, turn):
     return lambda u, z: form.put(turn, u, z, 0.95 if turn == 180 else 0.75)
 
@@ -1119,7 +1206,7 @@ def _turned(lock, form, turn):
     return out
 
 
-def _lining(form, low, high, over, many=9, shrink=0.86):
+def _lining(form, low, high, over, many=9, shrink=0.86, **more):
     """The inner layer of loose hair: a plain sheet a size smaller, everywhere a little shorter than what lies over it."""
     turns = np.linspace(low, high, many)
     deep = np.interp(turns, [k.turn for k in over], [k.line[0, 2] - k.line[:, 2].min() for k in over])
@@ -1132,9 +1219,16 @@ def _lining(form, low, high, over, many=9, shrink=0.86):
         k = Lock(np.stack([x, (y0 + y1) / 2 - np.cos(turn) * (y1 - y0) * small, z], 1), 0.2)
         k.turn = float(turns[i])
         locks.append(k)
-    return weave(
-        locks, form, step=0.16, columns=2, swell=0.08, layer=0.0, hold=0.5, widest=0.4, seam=0.0, shut=0.0
-    )
+    opt = {
+        "step": 0.16,
+        "columns": 2,
+        "swell": 0.08,
+        "layer": 0.0,
+        "hold": 0.5,
+        "widest": 0.4,
+        "shut": 0.0,
+    } | more
+    return weave(locks, form, seam=low - 5.0, **opt)
 
 
 def sorted_out(locks, stray=0.06):
