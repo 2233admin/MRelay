@@ -1,0 +1,77 @@
+{
+ "source": "Ratios measured by anatomy.build on five bodies in an A pose, all CC0: female and male, realistic and stylized, of the Blender Studio Human Base Meshes 1.4.1, and the MakeHuman woman. Only these numbers are kept.",
+ "ranges": {
+  "elbow / upper arm": [
+   0.82,
+   0.921
+  ],
+  "forearm / elbow": [
+   0.79,
+   1.043
+  ],
+  "wrist / forearm": [
+   0.438,
+   0.688
+  ],
+  "wrist wide / deep": [
+   1.187,
+   1.336
+  ],
+  "wrist / length of forearm": [
+   0.136,
+   0.233
+  ],
+  "elbow / length of forearm": [
+   0.318,
+   0.392
+  ],
+  "forearm / upper arm, length": [
+   0.65,
+   0.928
+  ],
+  "hand / forearm, length": [
+   0.654,
+   1.012
+  ],
+  "palm / hand, width to length": [
+   0.585,
+   0.817
+  ],
+  "knee / thigh": [
+   0.549,
+   0.652
+  ],
+  "calf / knee": [
+   1.021,
+   1.342
+  ],
+  "ankle / calf": [
+   0.452,
+   0.591
+  ],
+  "knee / length of shin": [
+   0.241,
+   0.35
+  ],
+  "ankle / length of shin": [
+   0.135,
+   0.222
+  ],
+  "shin / thigh, length": [
+   0.67,
+   0.845
+  ],
+  "foot / shin, length": [
+   0.591,
+   0.817
+  ],
+  "arm hangs to": [
+   0.861,
+   1.033
+  ],
+  "wrist / ankle": [
+   0.504,
+   0.879
+  ]
+ }
+}

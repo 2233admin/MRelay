@@ -19,6 +19,7 @@ from .asset import ops as _asset_ops  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
+from .character import body_ops as _body_ops  # noqa: F401  registers operations
 from .character import deliver as _deliver_ops  # noqa: F401  registers operations
 from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
 from .character import figure_ops as _figure_ops  # noqa: F401  registers operations

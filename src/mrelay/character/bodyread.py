@@ -7,6 +7,8 @@ above the armpit. What the drawing cannot tell is left out and said, never guess
 
 import numpy as np
 
+from . import pose
+
 
 def _runs(row, least=3):
     """[(first, after the last)] of the stretches that are true."""
@@ -56,6 +58,43 @@ def _curve(levels, values, wide=2):
     return _smooth(np.median(near, 1), wide), seen
 
 
+def let_down(rgb, front):
+    """(picture, degrees): a figure drawn in a T with its arms let down to an A, so that it can be read like one; the
+    degrees tell how the arms were drawn. One that stands in an A already comes back as it is."""
+    drawn = _figure(rgb, front)[1]
+    x0, y0 = int(front[0]), int(front[1])
+    row, col = np.nonzero(drawn)
+    middle = (col.min() + col.max()) / 2
+    q = np.stack([col - middle, -row.astype(float)], 1)
+    angle = pose.slant(q)
+    if angle < 70:
+        return rgb, angle
+    shoulder, pit = pose.arm_line(q)
+    parts = [(a, b) for a in (-0.33, 0, 0.33) for b in (-0.33, 0, 0.33)]
+    out = np.array(rgb, float)
+    paper = np.median(out[y0 : y0 + 8, x0 : int(front[2])].reshape(-1, out.shape[2]), axis=0)
+    out[y0 + row, x0 + col] = paper
+    full = np.zeros(out.shape[:2], bool)
+    for a, b in parts:
+        part = q + np.array([a, b])
+        part = pose.swing(part, shoulder, pose.REST - angle, pose.flat_shares(part, shoulder, pit))
+        at = (y0 - np.round(part[:, 1]).astype(int), x0 + np.round(part[:, 0] + middle).astype(int))
+        ok = (at[0] >= 0) & (at[0] < out.shape[0]) & (at[1] >= 0) & (at[1] < out.shape[1])
+        at = at[0][ok], at[1][ok]
+        out[at] = np.asarray(rgb, float)[y0 + row[ok], x0 + col[ok]]
+        full[at] = True
+    for _ in range(3):  # where the skin was stretched, pixels are missing
+        near = [np.roll(full, d, (0, 1)) for d in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        colours = [np.roll(out, d, (0, 1)) for d in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        gap = ~full & (sum(near) > 2)
+        out[gap] = (
+            sum(c * n[..., None] for c, n in zip(colours, near, strict=True))
+            / np.maximum(sum(near), 1)[..., None]
+        )[gap]
+        full |= gap
+    return out.astype(np.asarray(rgb).dtype), angle
+
+
 def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
     """The contours of a figure as curves over its height, and its joints, in metres.
 
@@ -100,10 +139,12 @@ def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
             arm[y] = last
             y += step
 
-    first = crotch - int(0.07 * tall)
-    away = [r for r in _runs(suit[first], 5) if r[0] > m + 0.1 * tall]
+    first, away = crotch - int(0.07 * tall), []
+    while not away and first > ground - 0.85 * tall:  # short arms end higher
+        away = [r for r in _runs(suit[first], 5) if r[0] > m + 0.1 * tall]
+        first -= 0 if away else 2
     if not away:
-        raise ValueError("正面图上手臂没有离开身体；要双臂斜放的 A pose")
+        raise ValueError("正面图上手臂没有离开身体；要双臂张开的 A 或 T 站姿")
     clear = follow(first, -1, away[-1])
     tip_y = follow(first, 1, away[-1])
     for y in range(clear - int(0.12 * tall), crotch):
@@ -170,10 +211,13 @@ def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
     high = up(ly) / metres
     zone = np.flatnonzero((high > 0.045) & (high < 0.125))
     ankle = zone[np.argmin(solid[zone])]
-    calf = np.flatnonzero((high > 0.15) & (high < 0.33))
+    leg = up(crotch) / metres
+    calf = np.flatnonzero((high > 0.3 * leg) & (high < 0.52 * leg))
     calf = calf[np.argmax(solid[calf])]
-    zone = np.flatnonzero((ly < ly[calf] - 0.03 * tall) & (high < 0.36))
-    knee = zone[np.argmin((outside - inside)[zone] + 0.15 * (at(behind, ly) - at(ahead, ly))[zone])]
+    zone = np.flatnonzero((high > high[calf] + 0.06 * leg) & (high < 0.66 * leg))
+    knee = zone[np.argmin(solid[zone])]
+    if solid[knee] > 0.995 * solid[zone[-1]] or solid[knee] > 0.995 * solid[zone[0]]:  # no waist at the knee
+        knee = int(np.argmin(np.abs(high - 0.59 * leg)))
     stand = float((at(ahead, ly[ankle]) + at(behind, ly[ankle])) / 2)
     deep = lambda y: float((at(ahead, y) + at(behind, y)) / 2 - stand) * unit  # noqa: E731
     hip = crotch - 0.055 * tall
@@ -205,7 +249,7 @@ def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
             "shoulder": spot(*shoulder, 0.0), "elbow": spot(*elbow, 0.0), "wrist": spot(*wrist, 0.0),
             "tip": spot(*tip, 0.0), 
         },
-        "neck": float(thin / 2 * unit), "top": float(up(top)),
+        "neck": float(thin / 2 * unit), "top": float(up(top)), "height": float(metres),
         "hand": [None if v is None else (v - stand) * unit for v in held], "crotch": float(up(crotch)), "clear": float(up(clear)), "foot": float(foot * unit),
         "trunk": np.stack([up(ty), trunk_wide * unit], 1),
         "leg": np.stack([up(ly), (inside - middle) * unit, (outside - middle) * unit], 1),

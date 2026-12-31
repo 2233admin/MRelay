@@ -8,6 +8,8 @@ of its left half, in metres, facing -y, standing on z = 0. The drawing is what `
 import numpy as np
 
 ARM = ("shoulder", "elbow", "wrist")
+HEIGHTS = ("脚背", "脚踝", "小腿肚", "膝", "胯", "臀", "腰", "胸下沿", "胸", "肩关节", "肩头", "脖子")
+FOLD = 7  # its place among the heights of `structure`
 NECK = (0.44, 0.42)  # of the width and the depth of the head: the slimmest among the bodies measured
 
 
@@ -129,19 +131,29 @@ def _steady(x, y):
     return value
 
 
+def skin_over(p, tri, x, z):
+    """How high the skin goes at `x` beside the middle, on the outline that passes the height `z`: over the armpit that
+    is the top of the shoulder, never the ear."""
+    rings = outlines(p, tri, np.array([x, 0, 0]), np.eye(3)[0])
+    rings = [r for r in rings if r[:, 2].max() > z]
+    return float(min(rings, key=lambda r: r[:, 2].min())[:, 2].max()) if rings else np.inf
+
+
 def structure(levels, lines, joints, crotch):
-    """The heights that make a figure: calf, seat, waist and bust, found on its contours."""
+    """The heights that make a figure: calf, seat, waist, bust and the fold under it, found on its contours."""
     _, outer, front, back = np.asarray(lines).T
     tall = joints["neck"][2]
 
     def pick(low, high, v):
         k = np.flatnonzero((levels > low) & (levels < high) & np.isfinite(v))
-        return levels[k[np.argmax(v[k])]]
+        return levels[k[np.argmax(v[k])]] if len(k) else (low + high) / 2
 
     calf = pick(joints["ankle"][2] + 0.04 * tall, joints["knee"][2] - 0.04 * tall, back)
     seat = pick(crotch + 0.005 * tall, crotch + 0.12 * tall, back)
     waist = pick(crotch + 0.14 * tall, crotch + 0.28 * tall, -outer)
     bust = pick(waist + 0.04 * tall, joints["shoulder"][2] + 0.01 * tall, -front)
+    chord = np.interp(levels, [waist, bust], np.interp([waist, bust], levels, front))
+    fold = pick(waist + 0.02 * tall, bust - 0.02 * tall, front - chord)  # where the breast leaves the ribs
     return [
         0.45 * joints["ankle"][2],
         joints["ankle"][2],
@@ -150,10 +162,18 @@ def structure(levels, lines, joints, crotch):
         crotch,
         seat,
         waist,
+        fold,
         bust,
         joints["shoulder"][2],
         joints["neck"][2],
     ]
+
+
+def _ribs(levels, front, fold, shoulder):
+    """(the front of the chest without the breasts, how far these stand out before it) at every level."""
+    wall = np.interp(levels, [fold, shoulder], np.interp([fold, shoulder], levels, front))
+    wall = np.where((levels > fold) & (levels < shoulder), np.maximum(wall, front), front)
+    return wall, wall - front
 
 
 def _smooth(keys, rows, at):
@@ -244,7 +264,7 @@ def settle(drawn, base, arm, keys, foot, head=None):
     said = []
     thick = np.interp(keys, *np.asarray(drawn["arm"], float).T)
     size = thick / arm[:, 1]
-    free = np.clip(size, 0.92 * np.median(size), 1.08 * np.median(size))
+    free = np.clip(size, 0.96 * np.median(size), 1.04 * np.median(size))
     if (np.abs(size / free - 1) > 0.02).any():
         k = int(np.argmax(np.abs(size / free - 1)))
         said.append(f"arm at {keys[k]:.2f}: drawn {size[k] / np.median(size):.2f} of its surroundings")
@@ -279,9 +299,7 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
     have = contours(p, trunk, levels, crotch)
     want = {k: list(v) for k, v in drawn["joints"].items()}
     # The neck begins as far over the shoulders as it does on the base; hair hides it in most drawings.
-    near = np.abs(q[:, 0] - base["shoulder"][0]) < 0.08 * base["shoulder"][0]
-    near &= q[:, 2] < base["neck"][2]  # big ears stand out as far as the shoulders
-    top = float(q[near, 2].max())
+    top = skin_over(p, tri, base["shoulder"][0], base["armpit"][2])
     size = (drawn["top"] - want["shoulder"][2]) / (top - base["shoulder"][2])
     want["neck"] = [0.0, 0.0, drawn["top"] + float(np.clip(size, 0.7, 1.3)) * (base["neck"][2] - top)]
 
@@ -320,6 +338,12 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
     zt[0] = zs[0] * length
     zs.insert(-1, top)
     zt.insert(-1, drawn["top"])
+    for whose, z in (("素体", zs), ("图", zt)):
+        if (np.diff(z) <= 0).any():
+            k = int(np.argmax(np.diff(z) <= 0))
+            raise ValueError(
+                f"{whose}上{HEIGHTS[k + 1]}（{z[k + 1]:.3f} 米）不比{HEIGHTS[k]}（{z[k]:.3f} 米）高，认错了"
+            )
     lift, drop = _steady(zs, zt), _steady(zt, zs)
     heights = np.linspace(want["ankle"][2], want["neck"][2], 90)
     goal = np.stack(
@@ -346,13 +370,19 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
 
     aim = np.stack([0 * keys, thick, arm[:, 2] * scale, arm[:, 3] * thick / arm[:, 1]], 1)
     ask, ask_arm = goal.copy(), aim.copy()
+    ribs, out_was = _ribs(heights, met[:, 2], zt[FOLD], want["shoulder"][2])
     said = {}
     for _ in range(rounds):
         level = lift(q[:, 2])
         near = np.clip(level, heights[0], heights[-1])
         a, b = _smooth(heights, met, near), _smooth(heights, ask, near)
         x = b[:, 0] + (q[:, 0] - a[:, 0]) * (b[:, 1] - b[:, 0]) / (a[:, 1] - a[:, 0])
-        y = b[:, 2] + (q[:, 1] - a[:, 2]) * (b[:, 3] - b[:, 2]) / (a[:, 3] - a[:, 2])
+        # The ribs go from the back to where the breasts begin; only what stands before them grows as breasts do.
+        ribs_now, out_now = _ribs(heights, ask[:, 2], zt[FOLD], want["shoulder"][2])
+        more = np.clip((out_now + 0.002) / (out_was + 0.002), 0.2, 5)
+        wall, wall_now, more = _smooth(heights, np.stack([ribs, ribs_now, more], 1), near).T
+        y = wall_now + (q[:, 1] - wall) * (b[:, 3] - wall_now) / (a[:, 3] - wall)
+        y = np.where(q[:, 1] < wall, wall_now + (q[:, 1] - wall) * more, y)
         new = np.stack([x, y, level], 1)
         # The foot keeps its form and gets its length.
         foot = _ease((1.0 * base["ankle"][2] - q[:, 2]) / (0.45 * base["ankle"][2]))[:, None]
@@ -365,6 +395,10 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
             1,
         )
         new = new * (1 - foot) + stood * foot
+        # So does the head, as large as the drawing leaves room for.
+        size = (drawn["height"] - want["neck"][2]) / (base["crown"][2] - base["neck"][2])
+        up = _ease((q[:, 2] - base["neck"][2]) / (0.35 * (base["chin"][2] - base["neck"][2])))[:, None]
+        new = new * (1 - up) + (np.asarray(want["neck"]) + size * (q - np.asarray(base["neck"]))) * up
         wing = _limb(q, base, want, keys, arm, ask_arm)
         new = new * (1 - share[:, None]) + wing * share[:, None]
         new[:, 0] = np.where(np.abs(p[:, 0]) < 1e-6, 0, np.maximum(new[:, 0], 5e-4))

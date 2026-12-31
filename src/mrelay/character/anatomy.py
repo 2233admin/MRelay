@@ -9,7 +9,8 @@ import heapq
 
 import numpy as np
 
-from . import basefit
+from ..tailor import tape
+from . import basefit, pose
 
 LEG = ("hip", "knee", "ankle")
 
@@ -65,6 +66,12 @@ def _nearest(p, tri, at, normal):
     return min(rings, key=lambda r: np.linalg.norm((r.max(0) + r.min(0)) / 2 - at))
 
 
+def _first(found, what):
+    for x in found:
+        return x
+    raise ValueError(f"找不到{what}：身体要是一整张网，站 A 字，两腿分开，手臂不贴身，脸朝 -Y")
+
+
 def landmarks(p, faces):
     """{joint: [x, y, z]} of the left half, with chin and crown, in the units of the body."""
     tri = basefit.triangles(faces)
@@ -72,7 +79,9 @@ def landmarks(p, faces):
     level = lambda z: [r for r in basefit.outlines(p, tri, np.array([0, 0, z]), up) if len(r) > 5]  # noqa: E731
     legs = lambda z: [r for r in level(z) if 0.0 < (r[:, 0].max() + r[:, 0].min()) / 2 < 0.2 * tall]  # noqa: E731
     over = lambda r: r[:, 0].min() < -1e-3 * tall and r[:, 0].max() > 1e-3 * tall  # noqa: E731
-    crotch = next(z for z in np.linspace(0.62, 0.3, 129) * tall if not any(over(r) for r in level(z)))
+    crotch = _first(
+        (z for z in np.linspace(0.62, 0.3, 129) * tall if not any(over(r) for r in level(z))), "胯"
+    )
 
     # The arm, by how far each place is from the finger tips.
     hand = np.flatnonzero((p[:, 0] > 0.12 * tall) & (p[:, 2] > 0.25 * tall))
@@ -84,7 +93,7 @@ def landmarks(p, faces):
         for r in level(z)
         if r[:, 0].min() > 0.03 * tall and any(over(q) and q[:, 0].max() < r[:, 0].min() for q in level(z))
     ]
-    pit = next(z for z in np.linspace(0.8, 0.6, 101) * tall if arms(z))
+    pit = _first((z for z in np.linspace(0.8, 0.6, 101) * tall if arms(z)), "腋下")
     ring = max(arms(pit), key=len)
     pit = np.array([ring[:, 0].min(), ring[np.argmin(ring[:, 0]), 1], pit])
     lines, thick, run, flat = [], [], [], []
@@ -111,9 +120,19 @@ def landmarks(p, faces):
     )
     after = (np.arange(len(run)) > end) & (run < run[end] + 0.035)
     w = np.flatnonzero(after)[np.argmin(thick[after])]
-    wrist = lines[w]
+    # Once more on a straight way from the palm into the forearm: at a bent wrist the slices above are askew.
+    ahead, behind = lines[end], lines[min(w + 7, len(lines) - 1)]
+    way = basefit._unit(behind - ahead)
+    cuts = [_girth(_nearest(p, tri, ahead + (behind - ahead) * t, way), way) for t in np.linspace(0, 1, 41)]
+    wrist = min((c for c in cuts if c[2] < 1.6), key=lambda c: c[1], default=(lines[w],))[0]
     way = basefit._unit(lines[-3] - lines[-14])  # the joint lies in line with the arm, above the armpit
     shoulder = lines[-3] + way * ((pit - lines[-3]) @ way + 0.8 * thick[-3])
+    # The joint lies under the skin of the shoulder, half an arm deep, never outside of it.
+    for _ in range(40):
+        skin = basefit.skin_over(p, tri, shoulder[0], pit[2])
+        if shoulder[2] <= skin - 0.45 * thick[-3]:
+            break
+        shoulder = shoulder - way * 0.05 * thick[-3]
     whole = np.linalg.norm(shoulder - wrist)
     along = (lines - shoulder) @ (wrist - shoulder) / whole**2
     bend = np.linalg.norm(lines - shoulder - along[:, None] * (wrist - shoulder), axis=1)
@@ -135,7 +154,7 @@ def landmarks(p, faces):
     bulge = bulge[np.argmax(wide[bulge])]
     slim = np.flatnonzero((z > z[bulge] + 0.06 * crotch) & (z < 0.66 * crotch))
     k = slim[np.argmin(wide[slim])]
-    if wide[k] > 0.995 * wide[slim[0]]:  # no waist at the knee: where it is on people
+    if wide[k] > 0.995 * min(wide[slim[0]], wide[slim[-1]]):  # no waist at the knee: where it is on people
         k = int(np.argmin(np.abs(z - 0.59 * crotch)))
     hip = at[-1] * [1, 1, 0] + [0, 0, crotch + 0.055 * tall]
     # The neck and the head.
@@ -157,7 +176,7 @@ def landmarks(p, faces):
     return {
         k: np.round(np.asarray(v, float), 4).tolist()
         for k, v in {
-            "neck": centre(found[root][1]), "shoulder": shoulder, "elbow": elbow, "wrist": wrist, "tip": p[tip],
+            "neck": centre(found[root][1]), "armpit": pit, "shoulder": shoulder, "elbow": elbow, "wrist": wrist, "tip": p[tip],
             "hip": hip, "knee": at[k], "ankle": at[a], "crotch": [0, 0, crotch], "chin": [0, out[j], fine[j]],
             "crown": [0, 0, p[:, 2].max()],
         }.items()
@@ -185,9 +204,12 @@ def build(p, faces, joints=None):
     face = float(j["crown"][2] - j["chin"][2])
     lower = p[(p[:, 0] > 0) & (np.linalg.norm(p - j["tip"], axis=1) < 1.02 * gap("wrist", "tip"))]
     way = basefit._unit(j["wrist"] - j["elbow"])
-    palm = lower[np.abs((lower - j["wrist"]) @ way - 0.45 * gap("wrist", "tip")) < 0.12 * gap("wrist", "tip")]
-    spread = np.linalg.svd(palm - palm.mean(0), full_matrices=False)[2]
-    axes = sorted(np.ptp(palm @ v) for v in spread)
+    hand = basefit._unit(j["tip"] - j["wrist"])  # the palm is cut across the hand, before the fingers part
+    palm = lower[
+        np.abs((lower - j["wrist"]) @ hand - 0.42 * gap("wrist", "tip")) < 0.08 * gap("wrist", "tip")
+    ]
+    palm = palm - np.outer(palm @ hand, hand)
+    broad = np.ptp(palm @ np.linalg.svd(palm - palm.mean(0), full_matrices=False)[2][0])
     people = {
         "elbow / upper arm": mean(arm[1.0]) / mean(arm[0.55]),
         "forearm / elbow": mean(arm[1.25]) / mean(arm[1.0]),
@@ -197,7 +219,7 @@ def build(p, faces, joints=None):
         "elbow / length of forearm": mean(arm[1.0]) / fore,
         "forearm / upper arm, length": fore / gap("shoulder", "elbow"),
         "hand / forearm, length": gap("wrist", "tip") / fore,
-        "palm / hand, width to length": axes[-1] / gap("wrist", "tip"),
+        "palm / hand, width to length": broad / gap("wrist", "tip"),
         "knee / thigh": mean(leg[1.0]) / mean(leg[0.4]),
         "calf / knee": calf / mean(leg[1.0]),
         "ankle / calf": mean(leg[2.0]) / calf,
@@ -219,3 +241,61 @@ def build(p, faces, joints=None):
         "arm turned forward": float(np.degrees(np.arcsin(-down[1]))),
     }  # fmt: skip
     return people, style, {k: v.tolist() for k, v in j.items()}
+
+
+def lifted(p, faces, joints, angle):
+    """(points, joints) of a body with the arms lifted until they stand `angle` degrees from straight down: 90 is a T."""
+    p, j = np.asarray(p, float), {k: np.asarray(v, float) for k, v in joints.items()}
+    tips = [int(np.argmin(np.linalg.norm(p - j["tip"] * [s, 1, 1], axis=1))) for s in (1, -1)]
+    far = np.where(p[:, 0] >= 0, *(_reach(p, faces, t) for t in tips))
+    joint = j["shoulder"]
+    now = float(np.degrees(np.arccos(-basefit._unit((j["wrist"] - joint) * [1, 0, 1])[2])))
+    at, more = joint[[0, 2]], angle - now
+    share = pose.shares(p, faces, far, at, j["armpit"][[0, 2]], now)
+    out = pose.swing(p, at, more, share)
+    moved = {k: v.copy() for k, v in j.items()}
+    names = ("elbow", "wrist", "tip")
+    full = pose.swing(np.array([j[k] for k in names]), at, more, (np.ones(3), np.ones(3)))
+    moved |= dict(zip(names, full, strict=True))
+    moved["shoulder"][[0, 2]] = pose.carried(at, more)
+    return out, {k: v.tolist() for k, v in moved.items()}
+
+
+def standing(p, faces):
+    """(points, joints, degrees) of a body with its arms in an A; those of a T are let down first. The degrees tell how
+    the arms stood."""
+    q = pose.filled(p, basefit.triangles(faces))
+    angle = pose.slant(q)
+    if angle < 70:
+        return p, landmarks(p, faces), angle
+    shoulder, pit = pose.arm_line(q)
+    far = _reach(p, faces, int(np.argmax(p[:, 0])))
+    far = np.where(p[:, 0] >= 0, far, _reach(p, faces, int(np.argmin(p[:, 0]))))
+    share = pose.shares(p, faces, far, shoulder, pit, angle)
+    p = pose.swing(p, shoulder, pose.REST - angle, share)
+    return p, landmarks(p, faces), angle
+
+
+def odd(people, ranges, slack=0.1):
+    """{ratio: [value, low, high]} of those outside of what bodies have, give or take `slack`."""
+    return {
+        k: [round(float(people[k]), 3), *ranges[k]]
+        for k in people
+        if k in ranges and not ranges[k][0] * (1 - slack) <= people[k] <= ranges[k][1] * (1 + slack)
+    }
+
+
+def card(p, faces, joints):
+    """The sizes a tailor takes, in cm, with the tape on the surface."""
+    j = {k: np.asarray(v, float) for k, v in joints.items()}
+    tri = basefit.triangles(faces)
+    guides = {
+        "body": [[0, 0, 0], [0, 0, 1]],
+        "neck": [[0, float(j["neck"][1]), 0], [0, 0, 1]],
+        "arm L": [j["shoulder"].tolist(), basefit._unit(j["wrist"] - j["shoulder"]).tolist()],
+        "leg L": [[float(j["knee"][0]), float(j["knee"][1]), 0], [0, 0, 1]],
+    }
+    guides = tape.bends(p, tri, guides)
+    got = tape.measure(p, tri, guides)
+    sizes = {**tape.sizes(p, tri, guides, got), "height": got["height"]}
+    return {k: round(100 * float(v), 1) for k, v in sizes.items() if np.isfinite(v)}
