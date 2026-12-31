@@ -1,0 +1,1010 @@
+[
+  {
+    "summary": {
+      "character_id": "Anima_SampleA",
+      "runtime_s": 20.29,
+      "all_units_passed": false,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "straight_skirt",
+      "u0_bangs_clumps": 7,
+      "u0_occ_skin_px": 367,
+      "u1_passed": true,
+      "u1_search_iters": 122,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.359,
+      "u1_body_h_err_pct": 3.38,
+      "u1_head_w_err_pct": 18.1,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 6,
+      "u2_ix_before_total": 139,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": 3.71,
+      "u2_l2_clr_after_mm": 3.43,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.386,
+      "u3_passed": false,
+      "u3_repair_iters": 4,
+      "u3_exposed_scalp_before_px": 91,
+      "u3_exposed_scalp_after_px": 4,
+      "u3_head_ix_before": 0,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.448,
+      "u3_raw_normal_jump_deg": 50.85,
+      "u3_proxy_normal_jump_deg": 13.48,
+      "u3_normal_jump_red_pct": 73.5,
+      "u3_raw_outward_pct": 67.5,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 0,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.627,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 5547
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.0,
+        "visible_skin_boundary_px": 685,
+        "occluded_skin_boundary_px": 367,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 8,
+        "n_edges": 7,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 20.246303843240394,
+        "face_visible_iou": 0.35942760942760943,
+        "body_inside_fg_ratio": 0.957221350078493,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999953,
+          1.0000000000000042
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.3592171717171717,
+        "body_inside_fg_ratio": 0.9573093116616077,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999953,
+          1.0000000000000042
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.490142453679864,
+      "gt_body_height_m": 1.54223,
+      "body_height_err_pct": 3.377417526577489,
+      "pred_head_width_m": 0.14,
+      "gt_head_width_m": 0.17095,
+      "head_width_err_pct": 18.10470897923368,
+      "pred_skull_height_m": 0.21435934486814348,
+      "gt_skull_height_m": 0.22279,
+      "skull_height_err_pct": 3.7841263664690996
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 139,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -8.155521295986224,
+        "l2_min_clearance_mm": -17.350575997457344,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 16142
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": 3.7132565506999873,
+        "l2_min_clearance_mm": 3.431153034783376,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 18542,
+        "masked_skin_faces": 22,
+        "openings_l1": 2,
+        "openings_l2": 2,
+        "cloth_front_iou": 0.38598290598290597,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 91,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0
+    },
+    "u3_after": {
+      "exposed_scalp_px": 4,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.1999999999999278,
+      "mean_5view_hair_iou": 0.4478370449872588,
+      "front_hair_iou": 0.4182927531226616,
+      "back_hair_iou": 0.5526330090755938,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 50.85360287262711,
+      "proxy_mean_edge_normal_jump_deg": 13.481524281497979,
+      "normal_jump_reduction_pct": 73.48953954105252,
+      "raw_outward_facing_pct": 67.50572082379863,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/Anima_SampleA_layered.obj",
+      "file_bytes": 361991,
+      "expected_vertices": 2932,
+      "reopened_vertices": 2932,
+      "reopened_normals": 2932,
+      "expected_faces": 5547,
+      "reopened_faces": 5547,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  },
+  {
+    "summary": {
+      "character_id": "Anima_SampleB",
+      "runtime_s": 16.22,
+      "all_units_passed": true,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "straight_skirt",
+      "u0_bangs_clumps": 5,
+      "u0_occ_skin_px": 411,
+      "u1_passed": true,
+      "u1_search_iters": 86,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.393,
+      "u1_body_h_err_pct": 3.43,
+      "u1_head_w_err_pct": 38.16,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 6,
+      "u2_ix_before_total": 88,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": 2.71,
+      "u2_l2_clr_after_mm": 3.08,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.359,
+      "u3_passed": true,
+      "u3_repair_iters": 4,
+      "u3_exposed_scalp_before_px": 65,
+      "u3_exposed_scalp_after_px": 0,
+      "u3_head_ix_before": 86,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.381,
+      "u3_raw_normal_jump_deg": 50.8,
+      "u3_proxy_normal_jump_deg": 12.47,
+      "u3_normal_jump_red_pct": 75.4,
+      "u3_raw_outward_pct": 66.6,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 47,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.594,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 5426
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.2906976744186129,
+        "visible_skin_boundary_px": 538,
+        "occluded_skin_boundary_px": 411,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 8,
+        "n_edges": 7,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 18.918246621567384,
+        "face_visible_iou": 0.3938298385153049,
+        "body_inside_fg_ratio": 0.962838451753589,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999937,
+          1.000000000000006
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.3925997116770783,
+        "body_inside_fg_ratio": 0.9628755559589725,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999937,
+          1.000000000000006
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.4516380377424676,
+      "gt_body_height_m": 1.50319,
+      "body_height_err_pct": 3.429504071842711,
+      "pred_head_width_m": 0.22554553471133632,
+      "gt_head_width_m": 0.16325,
+      "head_width_err_pct": 38.15959247248779,
+      "pred_skull_height_m": 0.18,
+      "gt_skull_height_m": 0.21505,
+      "skull_height_err_pct": 16.298535224366425
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 88,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -10.429711047160138,
+        "l2_min_clearance_mm": -20.900852275671028,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 15688
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": 2.7085676805501486,
+        "l2_min_clearance_mm": 3.0799654277841784,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 18530,
+        "masked_skin_faces": 22,
+        "openings_l1": 2,
+        "openings_l2": 2,
+        "cloth_front_iou": 0.3594152338234073,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 65,
+      "hair_vs_face_intersections": 20,
+      "hair_vs_ear_intersections": 66
+    },
+    "u3_after": {
+      "exposed_scalp_px": 0,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.199999999999939,
+      "mean_5view_hair_iou": 0.380787834220415,
+      "front_hair_iou": 0.33726429967837546,
+      "back_hair_iou": 0.4494708559521851,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 50.79977345452263,
+      "proxy_mean_edge_normal_jump_deg": 12.471419013285871,
+      "normal_jump_reduction_pct": 75.4498530895012,
+      "raw_outward_facing_pct": 66.62546353522868,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/Anima_SampleB_layered.obj",
+      "file_bytes": 353676,
+      "expected_vertices": 2867,
+      "reopened_vertices": 2867,
+      "reopened_normals": 2867,
+      "expected_faces": 5426,
+      "reopened_faces": 5426,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  },
+  {
+    "summary": {
+      "character_id": "Anima_SampleC",
+      "runtime_s": 26.56,
+      "all_units_passed": false,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "trousers_or_shorts",
+      "u0_bangs_clumps": 9,
+      "u0_occ_skin_px": 190,
+      "u1_passed": true,
+      "u1_search_iters": 103,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.281,
+      "u1_body_h_err_pct": 6.52,
+      "u1_head_w_err_pct": 16.69,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 35,
+      "u2_ix_before_total": 26,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": -239.33,
+      "u2_l2_clr_after_mm": -8.81,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.43,
+      "u3_passed": false,
+      "u3_repair_iters": 4,
+      "u3_exposed_scalp_before_px": 132,
+      "u3_exposed_scalp_after_px": 4,
+      "u3_head_ix_before": 0,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.327,
+      "u3_raw_normal_jump_deg": 51.91,
+      "u3_proxy_normal_jump_deg": 13.23,
+      "u3_normal_jump_red_pct": 74.5,
+      "u3_raw_outward_pct": 64.9,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 0,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.625,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 6036
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.0,
+        "visible_skin_boundary_px": 66,
+        "occluded_skin_boundary_px": 190,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 8,
+        "n_edges": 7,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 19.627516240911035,
+        "face_visible_iou": 0.2864086408640864,
+        "body_inside_fg_ratio": 0.9934478308349052,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999931,
+          1.000000000000008
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.28069862769559795,
+        "body_inside_fg_ratio": 0.9925654242664552,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999931,
+          1.000000000000008
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.6305751493005058,
+      "gt_body_height_m": 1.74426,
+      "body_height_err_pct": 6.5176550915284475,
+      "pred_head_width_m": 0.14,
+      "gt_head_width_m": 0.16805,
+      "head_width_err_pct": 16.691460874739654,
+      "pred_skull_height_m": 0.1990866094401159,
+      "gt_skull_height_m": 0.22723,
+      "skull_height_err_pct": 12.385420305366402
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 26,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -90.75788601674586,
+        "l2_min_clearance_mm": -16.728720553272034,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 13415
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -239.33274942838858,
+        "l2_min_clearance_mm": -8.80540693364051,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 15508,
+        "masked_skin_faces": 18,
+        "openings_l1": 2,
+        "openings_l2": 6,
+        "cloth_front_iou": 0.4295664830023911,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 132,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0
+    },
+    "u3_after": {
+      "exposed_scalp_px": 4,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.1999999999999231,
+      "mean_5view_hair_iou": 0.3267646025643715,
+      "front_hair_iou": 0.2956680902989628,
+      "back_hair_iou": 0.39363667860030027,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 51.914402936022164,
+      "proxy_mean_edge_normal_jump_deg": 13.231578579681273,
+      "normal_jump_reduction_pct": 74.51270200297306,
+      "raw_outward_facing_pct": 64.87964989059081,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/Anima_SampleC_layered.obj",
+      "file_bytes": 396711,
+      "expected_vertices": 3216,
+      "reopened_vertices": 3216,
+      "reopened_normals": 3216,
+      "expected_faces": 6036,
+      "reopened_faces": 6036,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  },
+  {
+    "summary": {
+      "character_id": "SeedSan_VRM1",
+      "runtime_s": 27.53,
+      "all_units_passed": false,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "trousers_or_shorts",
+      "u0_bangs_clumps": 8,
+      "u0_occ_skin_px": 429,
+      "u1_passed": true,
+      "u1_search_iters": 103,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.344,
+      "u1_body_h_err_pct": 1.07,
+      "u1_head_w_err_pct": 17.56,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 22,
+      "u2_ix_before_total": 61,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": 3.15,
+      "u2_l2_clr_after_mm": 1.0,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.443,
+      "u3_passed": false,
+      "u3_repair_iters": 5,
+      "u3_exposed_scalp_before_px": 67,
+      "u3_exposed_scalp_after_px": 1,
+      "u3_head_ix_before": 54,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.43,
+      "u3_raw_normal_jump_deg": 51.63,
+      "u3_proxy_normal_jump_deg": 12.51,
+      "u3_normal_jump_red_pct": 75.8,
+      "u3_raw_outward_pct": 66.5,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 78,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.516,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 6015
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.0,
+        "visible_skin_boundary_px": 804,
+        "occluded_skin_boundary_px": 429,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 9,
+        "n_edges": 8,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 20.386577808936853,
+        "face_visible_iou": 0.3440691280439906,
+        "body_inside_fg_ratio": 0.8489287676249772,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999923,
+          1.0000000000000069
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.3440691280439906,
+        "body_inside_fg_ratio": 0.8491635432854923,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999923,
+          1.0000000000000069
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.536639089748572,
+      "gt_body_height_m": 1.55322,
+      "body_height_err_pct": 1.0675184617393574,
+      "pred_head_width_m": 0.1754468431865563,
+      "gt_head_width_m": 0.21283,
+      "head_width_err_pct": 17.56479669851229,
+      "pred_skull_height_m": 0.21751321230001563,
+      "gt_skull_height_m": 0.25235,
+      "skull_height_err_pct": 13.804948563496882
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 61,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -17.820038119202113,
+        "l2_min_clearance_mm": -22.12455246351027,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 17235
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": 3.1548188659962713,
+        "l2_min_clearance_mm": 1.0000000000000009,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 28361,
+        "masked_skin_faces": 48,
+        "openings_l1": 2,
+        "openings_l2": 6,
+        "cloth_front_iou": 0.4433745695702079,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 67,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 54
+    },
+    "u3_after": {
+      "exposed_scalp_px": 1,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.1999999999999342,
+      "mean_5view_hair_iou": 0.42963224042554804,
+      "front_hair_iou": 0.38857242501743783,
+      "back_hair_iou": 0.5110265740434446,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 51.62863793457229,
+      "proxy_mean_edge_normal_jump_deg": 12.507047963014196,
+      "normal_jump_reduction_pct": 75.77497981088699,
+      "raw_outward_facing_pct": 66.51884700665188,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/SeedSan_VRM1_layered.obj",
+      "file_bytes": 395611,
+      "expected_vertices": 3204,
+      "reopened_vertices": 3204,
+      "reopened_normals": 3204,
+      "expected_faces": 6015,
+      "reopened_faces": 6015,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  },
+  {
+    "summary": {
+      "character_id": "Sharp_Moonlight",
+      "runtime_s": 14.44,
+      "all_units_passed": true,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "straight_skirt",
+      "u0_bangs_clumps": 8,
+      "u0_occ_skin_px": 289,
+      "u1_passed": true,
+      "u1_search_iters": 105,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.347,
+      "u1_body_h_err_pct": 7.08,
+      "u1_head_w_err_pct": 22.17,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 10,
+      "u2_ix_before_total": 205,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": 2.8,
+      "u2_l2_clr_after_mm": 2.68,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.414,
+      "u3_passed": true,
+      "u3_repair_iters": 1,
+      "u3_exposed_scalp_before_px": 143,
+      "u3_exposed_scalp_after_px": 0,
+      "u3_head_ix_before": 0,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.299,
+      "u3_raw_normal_jump_deg": 52.26,
+      "u3_proxy_normal_jump_deg": 12.25,
+      "u3_normal_jump_red_pct": 76.6,
+      "u3_raw_outward_pct": 66.4,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 68,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.598,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 5492
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.0,
+        "visible_skin_boundary_px": 201,
+        "occluded_skin_boundary_px": 289,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 8,
+        "n_edges": 7,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 18.893572878810005,
+        "face_visible_iou": 0.3508684034736139,
+        "body_inside_fg_ratio": 0.9890297906602254,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999946,
+          1.000000000000006
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.3469694439806312,
+        "body_inside_fg_ratio": 0.9889369405611989,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999946,
+          1.000000000000006
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.539225078691212,
+      "gt_body_height_m": 1.65657,
+      "body_height_err_pct": 7.083607774424746,
+      "pred_head_width_m": 0.14,
+      "gt_head_width_m": 0.17989,
+      "head_width_err_pct": 22.17466229362387,
+      "pred_skull_height_m": 0.18,
+      "gt_skull_height_m": 0.23253,
+      "skull_height_err_pct": 22.59063346664946
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 205,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -18.88236719694692,
+        "l2_min_clearance_mm": -26.45495722658506,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 17255
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": 2.8030014463140995,
+        "l2_min_clearance_mm": 2.6776358120149895,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 27308,
+        "masked_skin_faces": 56,
+        "openings_l1": 2,
+        "openings_l2": 2,
+        "cloth_front_iou": 0.4144904028115707,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 143,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0
+    },
+    "u3_after": {
+      "exposed_scalp_px": 0,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.1999999999999211,
+      "mean_5view_hair_iou": 0.29941510271180066,
+      "front_hair_iou": 0.2600561741398335,
+      "back_hair_iou": 0.47687532785452,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 52.26030615405466,
+      "proxy_mean_edge_normal_jump_deg": 12.24923601989216,
+      "normal_jump_reduction_pct": 76.561109336437,
+      "raw_outward_facing_pct": 66.43109540636041,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/Sharp_Moonlight_layered.obj",
+      "file_bytes": 358549,
+      "expected_vertices": 2907,
+      "reopened_vertices": 2907,
+      "reopened_normals": 2907,
+      "expected_faces": 5492,
+      "reopened_faces": 5492,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  },
+  {
+    "summary": {
+      "character_id": "TwistSample_VRM1",
+      "runtime_s": 12.64,
+      "all_units_passed": true,
+      "u0_passed": true,
+      "u0_cov_iou": 1.0,
+      "u0_l2_style": "straight_skirt",
+      "u0_bangs_clumps": 5,
+      "u0_occ_skin_px": 317,
+      "u1_passed": true,
+      "u1_search_iters": 109,
+      "u1_repair_iters": 1,
+      "u1_neck_gap_mm": 0.0,
+      "u1_ear_gap_mm": 0.0,
+      "u1_face_vis_iou": 0.305,
+      "u1_body_h_err_pct": 2.63,
+      "u1_head_w_err_pct": 17.25,
+      "u1_pose_ok": true,
+      "u2_passed": true,
+      "u2_repair_iters": 6,
+      "u2_ix_before_total": 118,
+      "u2_ix_after_total": 0,
+      "u2_l1_clr_after_mm": 3.79,
+      "u2_l2_clr_after_mm": 3.38,
+      "u2_312dir_leaked_before": 240,
+      "u2_312dir_leaked_after": 0,
+      "u2_cloth_front_iou": 0.471,
+      "u3_passed": true,
+      "u3_repair_iters": 3,
+      "u3_exposed_scalp_before_px": 70,
+      "u3_exposed_scalp_after_px": 0,
+      "u3_head_ix_before": 55,
+      "u3_head_ix_after": 0,
+      "u3_hair_5view_iou": 0.502,
+      "u3_raw_normal_jump_deg": 51.37,
+      "u3_proxy_normal_jump_deg": 13.14,
+      "u3_normal_jump_red_pct": 74.4,
+      "u3_raw_outward_pct": 66.3,
+      "u3_proxy_outward_pct": 100.0,
+      "u4_passed": true,
+      "u4_hair_cloth_ix_before": 52,
+      "u4_hair_cloth_ix_after": 0,
+      "u4_full_5view_iou": 0.643,
+      "u4_export_reopen_ok": true,
+      "u4_total_tris": 5356
+    },
+    "u0_checks": [
+      {
+        "iteration": 1,
+        "min_foreground_coverage_iou": 1.0,
+        "dag_acyclic": true,
+        "cross_view_height_diff_pct": 0.0,
+        "visible_skin_boundary_px": 854,
+        "occluded_skin_boundary_px": 317,
+        "occluded_boundary_isolated": true,
+        "n_nodes": 8,
+        "n_edges": 7,
+        "passed": true
+      }
+    ],
+    "u1_checks": [
+      {
+        "round": 1,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 18.662715728536366,
+        "face_visible_iou": 0.30594105722750664,
+        "body_inside_fg_ratio": 0.9164605137963844,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999948,
+          1.0000000000000036
+        ],
+        "passed": false
+      },
+      {
+        "round": 2,
+        "head_topo_passed": true,
+        "body_topo_passed": true,
+        "neck_seam_gap_mm": 0.0,
+        "ear_root_gap_mm": 0.0,
+        "face_visible_iou": 0.3049898958495259,
+        "body_inside_fg_ratio": 0.9162074862245867,
+        "pose_probe_passed": true,
+        "foot_edge_ratio_range": [
+          0.9999999999999948,
+          1.0000000000000036
+        ],
+        "passed": true
+      }
+    ],
+    "u1_gt_audit": {
+      "pred_body_height_m": 1.5452831822370021,
+      "gt_body_height_m": 1.58697,
+      "body_height_err_pct": 2.626818261403673,
+      "pred_head_width_m": 0.21308257204115436,
+      "gt_head_width_m": 0.18174,
+      "head_width_err_pct": 17.245830329676647,
+      "pred_skull_height_m": 0.2365398916013149,
+      "gt_skull_height_m": 0.23413,
+      "skull_height_err_pct": 1.0292963743710264
+    },
+    "u2_checks": [
+      {
+        "stage": "before_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 118,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": -8.611108035053844,
+        "l2_min_clearance_mm": -17.904524186515427,
+        "sweep312_leaked_samples": 240,
+        "sweep312_leaked_rays": 16861
+      },
+      {
+        "stage": "after_repair",
+        "l1_vs_l0_intersections": 0,
+        "l2_vs_l0_intersections": 0,
+        "l2_vs_l1_intersections": 0,
+        "l1_min_clearance_mm": 3.7864214681408175,
+        "l2_min_clearance_mm": 3.3817590377969156,
+        "sweep312_leaked_samples": 0,
+        "sweep312_leaked_rays": 0,
+        "sweep312_tested_rays": 13927,
+        "masked_skin_faces": 16,
+        "openings_l1": 2,
+        "openings_l2": 2,
+        "cloth_front_iou": 0.4709124311083895,
+        "l0_intact_on_remove": true,
+        "passed": true
+      }
+    ],
+    "u3_before": {
+      "exposed_scalp_px": 70,
+      "hair_vs_face_intersections": 3,
+      "hair_vs_ear_intersections": 52
+    },
+    "u3_after": {
+      "exposed_scalp_px": 0,
+      "hair_vs_face_intersections": 0,
+      "hair_vs_ear_intersections": 0,
+      "scalp_root_min_clearance_mm": 1.1999999999999298,
+      "mean_5view_hair_iou": 0.5017670896971289,
+      "front_hair_iou": 0.42763240004992303,
+      "back_hair_iou": 0.6443194925028836,
+      "topo_ok": true
+    },
+    "u3_normal_ablation": {
+      "raw_mean_edge_normal_jump_deg": 51.36742127152801,
+      "proxy_mean_edge_normal_jump_deg": 13.135444135595629,
+      "normal_jump_reduction_pct": 74.42845326775951,
+      "raw_outward_facing_pct": 66.32522407170295,
+      "proxy_outward_facing_pct": 100.0
+    },
+    "u4_export": {
+      "obj_path": "/home/sandbox/workspace/mrelay_research/assets/unit_pipeline_meshes/TwistSample_VRM1_layered.obj",
+      "file_bytes": 349479,
+      "expected_vertices": 2839,
+      "reopened_vertices": 2839,
+      "reopened_normals": 2839,
+      "expected_faces": 5356,
+      "reopened_faces": 5356,
+      "groups_match": true,
+      "n_groups": 10,
+      "passed": true
+    }
+  }
+]
