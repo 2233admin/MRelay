@@ -38,7 +38,9 @@ def drawn(head, folder):
 
 
 def make(edges, locks, **more):
-    return ok("groom.edges", edges=json.dumps(edges), locks=json.dumps(locks), look=False, **more)
+    return ok(
+        "groom.edges", edges=json.dumps(edges), locks=json.dumps(locks), look=False, **{"reach": 0, **more}
+    )
 
 
 def grids():

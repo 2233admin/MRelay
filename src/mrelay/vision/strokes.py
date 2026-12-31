@@ -213,3 +213,58 @@ def over(near, ring, own, other):
     if len(all_) < 9:
         return None
     return float((all_ > 0).mean()), float(np.median(all_)), len(all_)
+
+
+class Pull:
+    """Draws rough lines onto what the picture shows. A line read off by eye is a few pixels out; the
+    drawn one beside it is the way of least cost through a strip along it: on dark strokes and
+    borders, without jumps."""
+
+    def __init__(self, rgb):
+        self.grey = blur(255 * rgb @ [0.35, 0.5, 0.15], 0.6)
+        self.light = np.maximum(blur(self.grey, 14), 30) / 80
+        soft = np.stack([blur(rgb[..., k] * 255, 1.0) for k in range(3)], -1)
+        down, right = np.gradient(soft, axis=(0, 1))
+        self.slope = (right / 40, down / 40)
+
+    def __call__(self, line, reach, stiff=0.25):
+        """(the line on the drawing, how sure every point of it is 0..1). Where nothing is drawn it stays."""
+        p = even(np.asarray(line, float), 1.5)
+        t = np.gradient(even(p, 1.5) if len(p) > 6 else p, axis=0)
+        t = t[np.linspace(0, len(t) - 1, len(p)).round().astype(int)]
+        t /= np.hypot(*t.T)[:, None] + 1e-9
+        side = np.stack([-t[:, 1], t[:, 0]], 1)
+        off = np.arange(-round(reach * 2), round(reach * 2) + 1) / 2.0
+        x, y = np.moveaxis(p[:, None] + off[None, :, None] * side[:, None], 2, 0)
+        inside = (x >= 0) & (y >= 0) & (x <= self.grey.shape[1] - 1) & (y <= self.grey.shape[0] - 1)
+        # a stroke is darker than both its sides; a border, or a stroke that crosses this one, is not
+        grey = lambda d: _at(self.grey, x + d * side[:, :1], y + d * side[:, 1:])  # noqa: E731
+        ink = max((np.minimum(grey(d), grey(-d)) for d in (1.5, 3.0)), key=np.sum) - grey(0)
+        ink = np.maximum(ink, 0) / _at(self.light, x, y) / 12
+        across = sum(
+            (_at(self.slope[0][..., k], x, y) * side[:, :1] + _at(self.slope[1][..., k], x, y) * side[:, 1:])
+            ** 2
+            for k in range(3)
+        )
+        sign = np.where(inside, np.maximum(ink, 0.6 * np.sqrt(across)), 0)
+        sign = 1.5 * sign / (1 + sign)  # more is always better, but never without end
+        cost = -sign + 0.12 * (off / max(reach, 1)) ** 2
+        jump = stiff * (off[:, None] - off[None]) ** 2
+        best, came = cost[0], []
+        for row in cost[1:]:
+            all_ = best[None] + jump
+            came.append(all_.argmin(1))
+            best = row + all_.min(1)
+        at = [int(best.argmin())]
+        for row in came[::-1]:
+            at.append(int(row[at[-1]]))
+        at = np.array(at[::-1])
+        i = np.arange(len(p))
+        a, b, c = (sign[i, np.clip(at + d, 0, len(off) - 1)] for d in (-1, 0, 1))
+        bend = a - 2 * b + c
+        fine = np.where(bend < -1e-6, np.clip((a - c) / (2 * np.minimum(bend, -1e-6)), -0.5, 0.5), 0) / 2
+        move, sure = off[at] + fine, np.clip(sign[i, at], 0, 1)
+        weight = sure + 0.02
+        k = np.exp(-((np.arange(-4, 5) / 1.5) ** 2) / 2)
+        soft = lambda v: np.convolve(np.pad(v, 4, "edge"), k / k.sum(), "valid")  # noqa: E731
+        return p + (soft(move * weight) / soft(weight))[:, None] * side, sure

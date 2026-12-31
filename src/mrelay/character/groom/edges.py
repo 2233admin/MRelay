@@ -18,7 +18,8 @@ import json
 import numpy as np
 
 from ...core.ops import REGISTRY, Operation, Param
-from . import author, block, locks, store, views
+from ...vision import strokes
+from . import author, block, locks, look, store, views
 from .guide import Guide, unit
 
 KEY = "mrelay_edges"  # what was marked, kept on the hair made from it
@@ -81,6 +82,25 @@ def in_space(told, seen, head):
             depths[name] = Depth(head, seen[name], known)
         out[n] = locks._ease(depths[name](views.even(line)), 6)
     return out, apart
+
+
+def onto(told, seen, sheets, reach):
+    """The marked edges drawn onto the lines of the pictures: ({edge: {view: line}}, {edge: {view: (moved, on a line)}}).
+    `reach` in heights of a head; both numbers in pixels and as a share."""
+    out, said, pulls = {}, {}, {}
+    for n, lines in told.items():
+        out[n], said[n] = {}, {}
+        for v, line in views.told_lines(lines, seen).items():
+            path = seen[v].path
+            if path not in pulls:
+                pulls[path] = strokes.Pull(sheets[path])
+            far = reach * store.HEAD * seen[v].scale
+            new, sure = pulls[path](line[:, :2], max(far, 1.5))
+            old = views.even(line[:, :2], len(new))
+            out[n][v] = new.round(2).tolist()
+            moved = np.linalg.norm(new - old, axis=1)
+            said[n][v] = {"moved": round(float(moved.mean()), 1), "on": round(float((sure > 0.3).mean()), 2)}
+    return out, said
 
 
 def _grid(left, right, rows, bulge, lift, middle):
@@ -205,6 +225,10 @@ def _edges(context, values):
             raise ValueError(f'{n} 写成 {{"left":"边1","right":"边2"}}，还可以写 level、bulge')
         if lost := [spec[k] for k in ("left", "right") if spec[k] not in told]:
             raise ValueError(f"{n} 用到的边线 {'、'.join(lost)} 没有画")
+    pulled = {}
+    if values.get("reach", 0) > 0:
+        paths = {seen[v].path for lines in told.values() for v in views.told_lines(lines, seen)}
+        told, pulled = onto(told, seen, {p: look._sheet(p) for p in paths}, values["reach"])
     lines, apart = in_space(told, seen, head)
     grids, height = [], head.top - head.bottom
     for spec in wanted.values():
@@ -240,6 +264,8 @@ def _edges(context, values):
     obj[KEY] = json.dumps({"edges": told, "locks": wanted}, ensure_ascii=False)
     x = store.read(obj)
     rows = off(obj, x, where.into(obj, x[0]), seen)
+    if lost := [f"{n}（{v}）" for n, each in pulled.items() for v, r in each.items() if r["on"] < 0.4]:
+        said = [*said, f"这几条边大半不在画的线上：{'、'.join(lost)}，放大再看一遍描在哪"]
     both = sum(len(q) > 1 for q in told.values())
     text = f"{len(wanted)} 束，{len(told)} 条边，其中 {both} 条在两张图上都画了"
     if bad := [
@@ -249,6 +275,7 @@ def _edges(context, values):
     if bad := [f"{r['lock']}在{r['text']}" for r in rows if r["text"]]:
         text += "；" + "；".join(bad)
     out = block._shown(context, values, text, obj, net, said, seen)
+    out.outputs["pulled"] = pulled
     out.outputs["widths"] = [{k: v for k, v in r.items() if k != "text"} for r in rows]
     return out
 
@@ -269,6 +296,14 @@ REGISTRY.add(
                 "locks",
                 "str",
                 '{"刘海1":{"left":"边1","right":"边2","level":1,"bulge":0.22}}。level 大的压在外面；bulge 是鼓起多高，按宽度算',
+            ),
+            Param(
+                "reach",
+                "float",
+                "描的线最多往旁边挪多远去贴原画的线，按头高算；0 是一点不挪。返回里 pulled 写每条边挪了几个像素、有多少落在线上",
+                default=0.02,
+                min=0.0,
+                max=0.1,
             ),
             Param("name", "str", "这组头发的名字", default=""),
             block._LOOK,
