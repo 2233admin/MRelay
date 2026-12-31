@@ -30,6 +30,7 @@ from . import (
     pixels,
     relief,
     see,
+    sheaf,
     stack,
     strokes,
     touch,
@@ -682,6 +683,7 @@ def _pack(context, p):
     names = itertools.chain([base], (base.with_name(f"{base.name}-{n}") for n in itertools.count(2)))
     root = next(q for q in names if not q.exists())  # an older one stays as it is
     redo, look, views, shown, done, things, shots = [], [], {}, [], {}, [], {}
+    ids = {}  # one number for a part in every view
     for side, given in told["views"].items():
         place, view_ = root / side, parcel.VIEWS[side]
         source = prefs.project_file(given["picture"])
@@ -730,6 +732,7 @@ def _pack(context, p):
                 f"{view_}的{'、'.join(small)}在图里太小，放大后会糊；用 vision.window 裁一块再拆就清楚"
             )
         row["frame"] = {k: round(v, 2) for k, v in at.items()}
+        hair = {}
         for name, maps in given["hair"].items():
             kind = parcel.label(name)
             if not maps.get("colours") or not maps.get("depth"):
@@ -764,6 +767,26 @@ def _pack(context, p):
             row["locks"][name] = {"count": len(split["locks"]), "unsure": split["unsure"]}
             if split["unsure"]:
                 look.append(f"{view_}的{kind}有 {len(split['unsure'])} 处谁压着谁说不准")
+            planes = exr.decode((home / "locks.exr").read_bytes())
+            for own in {name, f"{name}_L", f"{name}_R"} & set(row["parts"]):
+                hair[own] = planes["lock"], planes["near"], split["box"]
+        whole = {}
+        for name, layer in got["layers"].items():
+            whole |= parcel.sides(name, photo.load(layer["file"]), side, at["middle"])
+        whole = {n: whole[n] for n in row["parts"] if n in whole}
+        for name in whole:
+            ids.setdefault(name, len(ids) + 1)
+        sheet = photo.on_paper(photo.load(source))
+        raw = sheaf.bound(sheet, see.thing(sheet)[0], whole, list(whole), ids, at, side, hair)
+        (place / f"{side}.exr").write_bytes(raw)
+        asked = sheaf.Sheaf(raw)
+        (place / "at_once.png").write_bytes(photo.encode_png(asked.seen_at_once(), color=True))
+        if (large := asked.hair_at_once()) is not None:
+            (place / "hair_at_once.png").write_bytes(photo.encode_png(large, color=True))
+            row["hair_at_once"] = str((place / "hair_at_once.png").relative_to(root))
+        row["exr"], row["at_once"] = (
+            str((place / q).relative_to(root)) for q in (f"{side}.exr", "at_once.png")
+        )
     if "front" not in views:
         redo.append("缺正面")
     look += [f"缺{parcel.VIEWS[q]}" for q in ("left", "back") if q not in views]
@@ -785,6 +808,7 @@ def _pack(context, p):
         )
     facts = {"id": told["id"], "name": told.get("name", ""), "source": told.get("source", "")}
     facts |= {"ready": not redo, "redo": redo, "look": look}
+    facts["ids"] = ids
     facts |= {"high": parcel.HIGH, "frame": FRAME, "views": views}
     root.mkdir(parents=True, exist_ok=True)
     (root / "manifest.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
@@ -841,8 +865,41 @@ FRAME = (
     "“盒子”里按五官、头发、身体、衣服、鞋袜、道具分格，是同一件按轮廓裁紧、放到最大的图，每张一样大，看细节、发给别人用这些；"
     "缩放到 close_in_picture 这个框也回到原位，larger 是比来源图放大了几倍。"
     "带 inside 的件是画完整的，摆回去时只露出那一件范围里的部分，比如虹膜只在眼白里。"
-    "名字里的 L、R 是角色自己的左右。in_front 越小越靠前"
+    "名字里的 L、R 是角色自己的左右。in_front 越小越靠前。"
+    "每个视图的 exr 把这些全叠在同一张图的像素上：原图、每个像素在身体上的坐标（P）、"
+    "最上面是哪件（id.part，编号见 ids）、"
+    "每件完整的颜色和范围、每束头发的编号和远近；用 vision.ask 查，at_once 是同一处的六张图并排"
 )
+
+
+def _ask(context, p):
+    asked = sheaf.Sheaf(prefs.project_file(p["exr"]).read_bytes())
+    out = {"order": asked.order}
+    try:
+        points = [[float(v) for v in q.split(",")] for q in p["points"].split(";") if q.strip()]
+        assert all(len(q) == 2 for q in points)
+    except (ValueError, AssertionError):
+        raise ValueError("points 写成 x,y; x,y，是图上的像素") from None
+    if points:
+        out["points"] = [asked.at(*q) for q in points]
+    names = [q.strip() for q in p["parts"].split(",") if q.strip()]
+    if names:
+        out["outlines"] = {n: asked.outline(n, p["rows"]) for n in names}
+    if not points and not names:
+        out["channels"] = sorted(asked.channels)
+    said = f"{parcel.VIEWS[asked.told['side']]}，{len(asked.order)} 件"
+    if points:
+        said += "；" + "；".join(
+            f"({q['pixel'][0]}, {q['pixel'][1]}) 从前到后 "
+            + (
+                "、".join(r["label"] + (f" {r['lock']} 号" if "lock" in r else "") for r in q["through"])
+                or "没有东西"
+            )
+            for q in out["points"][:8]
+        )
+    return Result(True, said, out)
+
+
 BY = ("原画", "补画")
 BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
 PLACES = 2  # goes up when layers are laid another way, so that no old place is taken again
@@ -1361,6 +1418,21 @@ _add(
     "ready 是真的才开始建模；redo 里的要重出，look 里的要自己看一眼或问用户",
     (Param("table", "str", "一个 JSON 文件，写着这个角色有哪些图", required=True),),
     _pack,
+)
+_add(
+    "vision.ask",
+    "问素材图",
+    "问素材包里的多通道图（每个视图一张 exr）：给几个点，报每个点在身体上的坐标、"
+    "从前到后有哪几件（被挡住的也算）、"
+    "各是什么颜色、第几束头发、多靠前；给零件名，报它在各个高度从哪到哪，单位是身高，可以直接照着建网格。"
+    "都不给就列出有哪些通道",
+    (
+        Param("exr", "path", "素材包里 <视图>/<视图>.exr", required=True),
+        Param("points", "str", "图上的像素，x,y; x,y", default=""),
+        Param("parts", "str", "零件名，逗号分隔", default=""),
+        Param("rows", "int", "每件量几个高度", default=12, min=2, max=200),
+    ),
+    _ask,
 )
 _add(
     "vision.parts",

@@ -548,6 +548,10 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     told_ = (Path(more["folder"]) / "建模清单.md").read_text("utf-8")
     assert "| 前发 | hair_front | 正面、右侧 |" in told_ and "一束一个" in told_
     assert "## 色表" in told_ and Path(more["colours"]).exists()
+    first = Path(good["folder"])
+    said = ok("vision.ask", exr=str(first / view_["exr"]), points="60,80", parts="head", rows=4).outputs
+    assert said["points"][0]["top"] == "hair_front" and said["points"][0]["through"][0]["lock"] >= 1
+    assert len(said["outlines"]["head"]) == 4 and (first / view_["at_once"]).exists()
     assert (Path(more["folder"]) / "三视/五官/test_iris_L.png").exists()
     assert more["box"] == {"五官": 3, "头发": 1, "身体": 1, "道具": 1}
     assert (Path(more["folder"]) / "盒子/五官/test_face_iris_L.png").exists()

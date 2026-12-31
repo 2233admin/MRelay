@@ -31,8 +31,9 @@ def _packed(raw):
     return out if len(out) < len(raw) else raw
 
 
-def encode(channels):
-    """{name: (rows, columns)} as the bytes of a file. Halves stay halves, everything else is a float."""
+def encode(channels, comments=""):
+    """{name: (rows, columns)} as the bytes of a file. Halves stay halves, everything else is a float.
+    `comments` go into its head, where every reader of the format shows them."""
     names = sorted(channels)
     if not names:
         raise ValueError("没有通道")
@@ -55,6 +56,7 @@ def encode(channels):
         + b"".join(
             (
                 _attribute("channels", "chlist", told + b"\0"),
+                *([_attribute("comments", "string", comments.encode())] if comments else []),
                 _attribute("compression", "compression", b"\3"),
                 _attribute("dataWindow", "box2i", box),
                 _attribute("displayWindow", "box2i", box),
@@ -78,17 +80,28 @@ def encode(channels):
     return head + struct.pack(f"<{len(table)}Q", *table) + b"".join(blocks)
 
 
-def decode(raw):
-    """What `encode` wrote, and other plain files of the kind (scan lines, one part, ZIP or not packed)."""
-    if raw[:4] != b"\x76\x2f\x31\x01" or struct.unpack("<i", raw[4:8])[0] & ~0x400 != 2:
-        raise ValueError("只读单个部分、按行存的 OpenEXR")
+def _head(raw):
+    """({name: value} of the head, where it ends)."""
     at, told = 8, {}
     while raw[at]:
-        name, kind = raw.index(b"\0", at), None
+        name = raw.index(b"\0", at)
         kind = raw.index(b"\0", name + 1)
         size = struct.unpack("<i", raw[kind + 1 : kind + 5])[0]
         told[raw[at:name].decode()] = raw[kind + 5 : kind + 5 + size]
         at = kind + 5 + size
+    return told, at
+
+
+def notes(raw):
+    """The comments in the head of a file."""
+    return _head(raw)[0].get("comments", b"").decode()
+
+
+def decode(raw):
+    """What `encode` wrote, and other plain files of the kind (scan lines, one part, ZIP or not packed)."""
+    if raw[:4] != b"\x76\x2f\x31\x01" or struct.unpack("<i", raw[4:8])[0] & ~0x400 != 2:
+        raise ValueError("只读单个部分、按行存的 OpenEXR")
+    told, at = _head(raw)
     rows = {0: 1, 2: 1, 3: ROWS}.get(told["compression"][0])
     if rows is None:
         raise ValueError("只读没压缩或 ZIP 压缩的 OpenEXR")
