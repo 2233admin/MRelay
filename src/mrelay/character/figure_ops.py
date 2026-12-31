@@ -89,7 +89,7 @@ def _mouth(head, inside, color):
     head.data.materials.append(material)
     inside = set(inside)
     for face in head.data.polygons:
-        if inside & set(face.vertices):
+        if inside.issuperset(face.vertices):
             face.material_index = 1
 
 
@@ -206,7 +206,7 @@ def _make(ctx, v):
     return Result(True, f"从零生成 {len(made)} 件；脸和原图最多差：{text}", {"objects": made, "off_mm": far})
 
 
-def _strands(tones, wide=512, tall=256, seed=3):
+def _strands(tones, dip=None, wide=512, tall=256, seed=3):
     """Painted hair: soft streaks in the colours read off the sheet, darker where it starts, a light band above the middle."""
     rng, x = np.random.default_rng(seed), np.linspace(0, 1, wide, endpoint=False)
     line = np.zeros(wide)
@@ -216,10 +216,55 @@ def _strands(tones, wide=512, tall=256, seed=3):
     v = np.linspace(0, 1, tall)[:, None]  # from the tip up
     level = 0.18 + 0.62 * line[None] + 0.22 * np.exp(-(((v - 0.62) / 0.1) ** 2)) - 0.35 * np.clip((v - 0.86) / 0.14, 0, 1)
     share = np.cumsum([t["share"] for t in tones]) - np.array([t["share"] for t in tones]) / 2
-    return np.stack([np.interp(level, share, [t["rgb"][c] for t in tones]) for c in range(3)], 2)
+    rgb = np.stack([np.interp(level, share, [t["rgb"][c] for t in tones]) for c in range(3)], 2)
+    if dip:  # hair of another colour towards the tips, with the same light and dark in it
+        other = np.asarray(dip["rgb"]) * (rgb.mean(2) / rgb.mean())[..., None]
+        k = np.clip((dip["from"] - v) / max(dip["from"] - dip.get("to", 0), 1e-6), 0, 1)[..., None]
+        rgb = np.clip(rgb + (other - rgb) * k, 0, 1)
+    return rgb
 
 
-def _hair_groups(ctx, v):
+COLOURS = ((0.85, 0.2, 0.1), (0.1, 0.55, 0.2), (0.15, 0.3, 0.9), (0.75, 0.1, 0.7), (0.8, 0.5, 0.0), (0.0, 0.55, 0.6))
+CLEAR = 1.3  # below this a line is hardly stronger than what lies around it
+
+
+def _hair_borders(ctx, v):
+    told = _read(v["groups"])
+    sheet, groups = _need(told, ("sheet", "groups"), v["groups"])
+    for name, group in groups.items():
+        _need(group, ("cuts", "tips"), name)
+    rgb = drawing(sheet)
+    found, seen = recognise.locks(rgb, groups)
+    out = project_path(v["out"], prefs.project_root())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(told | {"groups": found}, ensure_ascii=False, indent=1), encoding="utf-8")
+    lines, colors, weak = [], {}, []
+    for k, (name, group) in enumerate(found.items()):
+        colors[name] = COLOURS[k % len(COLOURS)]
+        for i, (cut, (_, clear)) in enumerate(zip(group["cuts"], seen[name], strict=True)):
+            if clear < CLEAR:
+                weak.append(f"{name} 第 {i + 1} 条")
+            lines.append({"points": cut, "color": colors[name] if clear >= CLEAR else (0.3, 0.3, 0.3)})
+        for i, tip in enumerate(group["tips"]):
+            a, b = group["cuts"][i][-1], group["cuts"][i + 1][-1]
+            lines.append({"points": [a, tip[-1], b], "color": colors[name]})
+    drawn, corner = trace.overlay(rgb, lines)
+    count = sum(len(s) for s in seen.values())
+    most = max(m for s in seen.values() for m, _ in s)
+    text = f"{len(found)} 组 {count} 条分界线贴到图上，最多挪了 {most} 像素"
+    if weak:
+        text += f"；图上看不清、要人看的（灰线）：{'、'.join(weak)}"
+    return Result(
+        True,
+        text,
+        {
+            "out": v["out"], "lines": seen, "weak": weak, "colors": colors, "picture": picture(drawn),
+            "picture_corner": list(corner),
+        },
+    )  # fmt: skip
+
+
+def _hair_sheets(ctx, v):
     told = _read(v["groups"])
     unit, ground, views, groups = _need(told, ("unit", "ground", "views", "groups"), v["groups"])
     start = f"{v['label']}." if v["label"] else ""
@@ -262,8 +307,15 @@ def _hair_groups(ctx, v):
         bpy.data.objects.remove(old)
     made = {}
 
-    def add(name, points, quads, uv, body, mirrored):
-        obj = _object(collection, f"{start}Hair.{name}", points, quads, color, image, uv)
+    def add(name, points, quads, uv, body, mirrored, dip=None):
+        paint = image
+        if dip:
+            _need(dip, ("rgb", "from"), f"{name}.dip")
+            title = f"{start}Hair.Paint.{name}"
+            if title in bpy.data.images:
+                bpy.data.images.remove(bpy.data.images[title])
+            paint = _painted(title, _strands(tones, dip))
+        obj = _object(collection, f"{start}Hair.{name}", points, quads, color, paint, uv)
         obj["mrelay_tress"] = True
         obj.modifiers.remove(obj.modifiers["Mirror"])
         if not body:  # a sheet gets its thickness inwards, before it is rounded
@@ -301,10 +353,25 @@ def _hair_groups(ctx, v):
             points, quads, uv, _ = tresses.build(ready, skull)
         except ValueError as e:
             raise ValueError(f"{name}：{e}") from None
-        add(name, points, quads, uv, "near" in group, bool(group.get("mirror")))
+        add(name, points, quads, uv, "near" in group, bool(group.get("mirror")), group.get("dip"))
     return Result(True, f"{len(made)} 组头发，{sum(made.values())} 个面", {"objects": list(made)})
 
 
+REGISTRY.add(
+    Operation(
+        id="character.hair_borders",
+        label="头发分界线贴图",
+        description="Lay the lines between locks, drawn by eye in a groups file for character.hair_sheets (which also "
+        "names its sheet), on the lines of the drawing. Writes the groups with the moved lines, tells how far each moved "
+        "and which ones the drawing does not show, and returns the picture with every group in its own colour.",
+        params=(
+            Param("groups", "path", "目测的分组 JSON", required=True),
+            Param("out", "path", "写到哪个 JSON", required=True),
+        ),
+        run=_hair_borders,
+        effect="writes_files",
+    )
+)
 REGISTRY.add(
     Operation(
         id="character.hair_sheets",
@@ -314,12 +381,13 @@ REGISTRY.add(
         "back: column of the middle}, tones (the file character.sheet_read wrote), hairline [[degrees from the face, row], "
         "...], groups {name: {view, cuts: [[[x, y], ...], ...] from the root to each notch, first and last are the outline, "
         "tips: [[[x, y], ...], ...] one fewer, each the way to a tip, seen: the second view, line: [[x, y], ...] its front "
-        "there, or near and far: both sides of a full tail there, ends: the column of each tip there or null, lift, arch, mirror}}. Run again to replace it.",
+        "there, or near and far: both sides of a full tail there, ends: the column of each tip there or null, lift, arch, mirror, "
+        "dip: {rgb, from, to} another colour from this height of the lock (1 root, 0 tip) down}}. Run again to replace it.",
         params=(
             Param("groups", "path", "分组 JSON", required=True),
             Param("label", "str", "人物的名字前缀", default=""),
         ),
-        run=_hair_groups,
+        run=_hair_sheets,
         effect="undoable",
     )
 )

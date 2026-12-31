@@ -231,7 +231,7 @@ def dense(points, closed=False, step=1.0):
 
 
 def overlay(rgb, lines, crop=True):
-    """The picture in pale gray, enlarged, with the lines on it; returns it and its top left corner."""
+    """The picture in pale gray, enlarged, with the lines on it, each in its "color"; and its top left corner."""
     lines = list(lines)
     x0 = y0 = 0
     if crop:
@@ -246,7 +246,7 @@ def overlay(rgb, lines, crop=True):
         for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
             x, y = (np.round(spots) + np.array([dx, dy])).astype(int).T
             ok = (x >= 0) & (y >= 0) & (x < out.shape[1]) & (y < out.shape[0])
-            out[y[ok], x[ok]] = (0.85, 0.2, 0.1)
+            out[y[ok], x[ok]] = line.get("color", (0.85, 0.2, 0.1))
     return out, (int(x0), int(y0))
 
 

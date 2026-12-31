@@ -336,3 +336,35 @@ def apart(points, other):
     t = np.clip(((a[:, None] - b[:-1]) * d).sum(2) / np.maximum((d**2).sum(1), 1e-9), 0, 1)
     far = np.linalg.norm(a[:, None] - (b[:-1] + t[..., None] * d), axis=2).min(1)
     return float(np.median(far)), float(far.max())
+
+
+def locks(rgb, groups, reach=5):
+    """Lay the hand-drawn lines between locks on the lines of the drawing. {name: group} with `cuts` moved, and
+    {name: [(pixels moved, how clearly the drawing shows a line there, 1 = like its surroundings), ...]}."""
+    grey = rgb.mean(-1)
+    strength = _norm(edge(rgb)) + _norm(_blur(grey, 4) - _blur(grey, 0.7))  # colour borders, and dark strokes
+    tall, wide = grey.shape
+    out, seen = {}, {}
+    for name, group in groups.items():
+        lines, seen[name] = [], []
+        for cut in group["cuts"]:
+            way = np.asarray(cut, float)
+            knots = np.r_[0, np.cumsum(np.linalg.norm(np.diff(way, axis=0), axis=1))]
+            n = max(int(knots[-1]), 8)
+            at = np.linspace(0, knots[-1], n)
+            line = np.stack([np.interp(at, knots, way[:, k]) for k in (0, 1)], 1)
+            run = np.gradient(line, axis=0)
+            side = np.stack([-run[:, 1], run[:, 0]], 1) / np.maximum(np.linalg.norm(run, axis=1), 1e-9)[:, None]
+            off = np.arange(-2 * reach, 2 * reach + 1)
+            spots = line[None] + side[None] * off[:, None, None]
+            x = np.clip(np.round(spots[..., 0]).astype(int), 0, wide - 1)
+            y = np.clip(np.round(spots[..., 1]).astype(int), 0, tall - 1)
+            flat = strength[y, x]
+            row = ride(flat, np.full(n, 2.0 * reach), reach, slack=1, stiff=1.0) - 2 * reach
+            row *= np.clip(np.minimum(np.arange(n), 6) / 6, 0, 1)  # all start from the root they share
+            clear = flat[np.round(row + 2 * reach).astype(int), np.arange(n)].mean() / max(flat.mean(), 1e-9)
+            keep = np.unique(np.round(np.interp(knots, at, np.arange(n))).astype(int))
+            lines.append(np.round((line + side * row[:, None])[keep], 1).tolist())
+            seen[name].append((round(float(np.abs(row).mean()), 1), round(float(clear), 2)))
+        out[name] = group | {"cuts": lines}
+    return out, seen
