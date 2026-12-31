@@ -282,6 +282,10 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("memory.reject", "拒绝候选", "X"),
         _e("memory.export", "导出记忆", "EXPORT"),
     ),
+    "loop": (
+        _e("loop.judge", "判这一轮", "CHECKMARK"),
+        _e("loop.judge_rule", "定这条规则", "CHECKMARK"),
+    ),
     "approvals": (
         _e("approval.approve", "批准并执行", "CHECKMARK"),
         _e("approval.reject", "拒绝", "X"),
@@ -398,6 +402,8 @@ PASSED: dict[str, tuple[str, ...]] = {
     "memory.delete": ("entry",),
     "memory.approve": ("entry",),
     "memory.reject": ("entry",),
+    "loop.judge": ("goal", "round", "said"),
+    "loop.judge_rule": ("goal", "rule", "said"),
     "approval.approve": ("ref",),
     "approval.reject": ("ref",),
     "conversation.regenerate": ("index",),
@@ -443,6 +449,7 @@ MODULE_OF_PREFIX = {
     "question": "agent",
     "approval": "agent",
     "memory": "memory",
+    "loop": "loop",
     "conversation": "conversation",
     "skills": "agent",
     "scheduling": "scheduling",

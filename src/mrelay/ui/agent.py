@@ -6,6 +6,7 @@ from ..agent import approvals, instructions, questions
 from ..blender.operators import redraw_sidebars
 from ..conversation import logic as conv_logic
 from ..conversation import ops as conv_ops
+from ..loop import logic as loop_logic
 from ..memory import logic as memory_logic
 from ..notify import logic as notify_logic
 from . import logic
@@ -374,6 +375,47 @@ class MRELAY_PT_agent_memory(Child, bpy.types.Panel):
         result_line(layout, "memory")
 
 
+class MRELAY_PT_agent_loop(Child, bpy.types.Panel):
+    """Rounds the ruler calls better and rules agents proposed, waiting for a yes or a no."""
+
+    bl_label = "迭代"
+
+    def draw(self, context):
+        layout = self.layout
+        if pending(layout, "loop"):
+            return
+        root = log_dir().parent
+        goals = loop_logic.names(root)
+        if not goals:
+            layout.label(text="还没有定目标")
+        for goal in goals[:MAX_CARDS]:
+            try:
+                book = loop_logic.load(root, goal)
+                now = loop_logic.state(book)
+            except (ValueError, KeyError) as error:
+                layout.label(text=f"{goal}：{error}", icon="ERROR")
+                continue
+            box = layout.box()
+            box.label(text=f"{goal}  {now['whole']:.0%}")
+            for name, part in now["systems"].items():
+                far = "还没量" if part["score"] is None else format(part["score"], ".0%")
+                text = f"{name}：{far}  {part['next']}"
+                box.label(text=text, icon="CHECKMARK" if part["accepted"] else "NONE")
+            for one in [r for r in book["rounds"] if r["n"] in now["waiting"]["rounds"]][-MAX_CARDS:]:
+                box.label_multiline(text=f"第 {one['n']} 轮 {one['system']}：{one['changed']}", max_lines=3)
+                line = box.row(align=True)
+                if one["picture"]:
+                    line.operator("wm.path_open", text="看图", icon="IMAGE_DATA").filepath = one["picture"]
+                op(line, "loop.judge", text="可以", goal=goal, round=one["n"], said="可以")
+                op(line, "loop.judge", text="不行…", icon="X", goal=goal, round=one["n"], said="不行")
+            for rule in [r for r in book["rules"] if r["id"] in now["waiting"]["rules"]][:MAX_CARDS]:
+                box.label_multiline(text=f"规则：{rule['text']}", max_lines=3)
+                line = box.row(align=True)
+                op(line, "loop.judge_rule", text="要", goal=goal, rule=rule["id"], said="可以")
+                op(line, "loop.judge_rule", text="不要", icon="X", goal=goal, rule=rule["id"], said="不行")
+        result_line(layout, "loop")
+
+
 class MRELAY_PT_agent_approvals(Child, bpy.types.Panel):
     bl_label = "审批"
 
@@ -426,4 +468,5 @@ classes = (
     MRELAY_PT_agent_notes,
     MRELAY_PT_agent_approvals,
     MRELAY_PT_agent_memory,
+    MRELAY_PT_agent_loop,
 )

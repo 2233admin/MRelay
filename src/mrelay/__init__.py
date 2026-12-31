@@ -76,6 +76,7 @@ from .lookdev import tool_ops as _tool_ops  # noqa: F401  registers operations
 from .lookdev import toon_ops as _toon_ops  # noqa: F401  registers operations
 from .lookdev import wet as _wet  # noqa: F401  registers operations
 from .lookdev import zone_ops as _zone_ops  # noqa: F401  registers operations
+from .loop import ops as _loop_ops  # noqa: F401  registers operations
 from .memory import ops as _memory_ops  # noqa: F401  registers operations
 from .modeling import ops as _modeling_ops  # noqa: F401  registers operations
 from .notify import ops as _notify_ops  # noqa: F401  registers operations
