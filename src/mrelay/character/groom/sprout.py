@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .guide import catmull
 from .sheet import EDGE, Line, _smooth, _thick, lock_of, small
 from .strand import _frames, _places
 
@@ -114,9 +115,33 @@ def _lift(line, v, strip, out, own):
     return np.concatenate([v, new, raised[None]]), ring, changed, extra
 
 
+class FreeLine:
+    """A lock off the guide. Follow its measured centre and half-width by arc length, even past a turn."""
+
+    def __init__(self, points, half, out, hair):
+        self.points, self.half, self.out, self.hair = points, half, out, hair
+        self.t = np.linspace(0, 1, 16 * len(points))
+        steps = np.diff(catmull(points, self.t), axis=0)
+        self.s = np.r_[0, np.cumsum(np.linalg.norm(steps, axis=1))]
+        self.long = float(self.s[-1])
+
+    def middle(self, s):
+        return catmull(self.points, np.interp(s, self.s, self.t))
+
+    def own(self, s):
+        return np.maximum(0, catmull(self.half, np.interp(s, self.s, self.t)))
+
+    def frame(self, s):
+        return None, np.broadcast_to(self.out, (len(s), 3))
+
+
 def grow(guide, x, name, points, hair, under=None, source=""):
     """The mesh `x` with one more lock, drawn on the guide like any other, coming out of an opening where it begins."""
-    line = Line(guide, name, points, hair, under)
+    return grow_line(x, name, Line(guide, name, points, hair, under), source)
+
+
+def grow_line(x, name, line, source, *, clear=None):
+    """Lift the same two-face lip for a line on the guide or a free curve in space."""
     s0 = line.middle(np.array([0.0]))[0]
     out = line.frame(np.array([0.0]))[1][0]
     (n, other), _, faces = _opening(x, s0, out, source, name)
@@ -128,7 +153,7 @@ def grow(guide, x, name, points, hair, under=None, source=""):
     v, ring, changed, extra = _lift(line, v, strip, out, float(line.own(np.array([0.3 * line.long]))[0]))
     upper, lower = v[ring[:3]], v[ring[:2:-1]]
 
-    many = max(4, round(hair["smoothness"]))
+    many = max(4, round(line.hair["smoothness"]))
     # the first ring lies past the lower edge of the hole, or the underside would have to turn back
     first = min(1.2 * float(np.linalg.norm(lower[1] - upper[1])), 0.35 * line.long)
     fine = np.linspace(first, line.long, 97)
@@ -157,6 +182,8 @@ def grow(guide, x, name, points, hair, under=None, source=""):
             at.append(m + a * side * wide[k] - w * high * inner[k] * shape[k])
         rows.append(np.array(at))
     rows[-1] = small(rows)
+    if clear is not None:
+        rows = clear(np.asarray(rows))
 
     begin, net = len(v), np.array([ring] + [[len(v) + 6 * k + c for c in range(6)] for k in range(many)])
     kept, owner = list(x[1]), list(x[5]["face"])

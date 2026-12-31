@@ -186,6 +186,10 @@ def _aside(ruler):
 
 
 def _hood(context, values):
+    if values.get("panels"):
+        from . import panels
+
+        return panels.draw(context, values)
     data = author.read(context.scene)
     seen, _ = look._calibrated(context.scene)
     drawn = author._json(values.get("locks") or "{}", "locks", dict)
@@ -263,7 +267,7 @@ def _hood(context, values):
     if covered:
         over.joined(context.scene.mrelay_groom, covered, here)
     with _aside(ruler):
-        said += author._make(context, data, [name])
+        said += author._make(context, data, [name], redraw=values.get("fresh", False))
     if covered:
         over.add(context.scene, covered)
         said.append("压在上面的：" + "、".join(f"{a}>{b}" for a, b in covered) + "，用 groom.repair 分开")
@@ -316,6 +320,16 @@ REGISTRY.add(
                 'JSON：{"刘海1": {"front": [[x, y, 宽], ...], "tips": 2}, "鬓角": {"right": [...], "mirror": true}, '
                 '"碎发1": {"from": "刘海1", "front": [...]}}。点从发根到发梢，原图像素；mirror 另一边照样来一束；'
                 'from 空着就在最近的地方开口；尖被别的束盖住就写 "under": "盖住它的那束"，它会接着往下藏；别的键是发束参数',
+            ),
+            Param(
+                "panels",
+                "str",
+                '双图描边，整张重画。{"views":["front","right"],"locks":{"束名":{"body":[[左前列,左侧列,左前行,右前列,右侧列,右前行],...],"columns":2}}}。'
+                "也可把 body 换成 stations，每排写 [前列,侧列,前行,前宽,侧宽]，宽度从左边量到右边，可为负数，可再写两边的行差。末排可只写尖上一点。"
+                "join 跟上一束共边到第几排（从 0 数，默认 -1 分开）；bow 每排鼓起的像素；branches 各股接下来的排，split 分界占宽度的比例。"
+                '整张写 "mirror":{"suffix":"镜","join":3} 左右翻一份，join 可省；protect 指定沿哪个视图的视线避开皮肤，保住那张图的轮廓。'
+                "shoulder 选 front 或 back，让长发绕开身体落在肩前或背后。"
+                "之后直接用 cut、finish、open；form 只收起指定的旧发",
             ),
             Param("group", "str", "哪一张罩子；空着是“罩子”"),
             Param("values", "str", '整张的参数，JSON，如 {"thickness": 0.12, "guide.flare": 0.1}'),

@@ -15,14 +15,31 @@ points, thickness and openings are put on it anew every time, so no step has to 
 from __future__ import annotations
 
 import json
+from functools import partial
 from itertools import pairwise
 
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import author, braid, hood, live, look, marks, mend, ops, over, sprout, store, strand, views
-from .guide import Guide, catmull, polar, unit
+from . import (
+    author,
+    braid,
+    even,
+    hood,
+    live,
+    look,
+    marks,
+    mend,
+    ops,
+    over,
+    sprout,
+    store,
+    strand,
+    style,
+    views,
+)
+from .guide import Guide, catmull, polar, tree_of, unit
 from .sheet import lock_of
 
 KEY = "mrelay_block"
@@ -61,6 +78,9 @@ class Net:
     def __init__(self, names, lines, points, **more):
         self.names, self.points = list(names), np.asarray(points, float).reshape(-1, 3)
         self.lines = [np.asarray(q, int) for q in lines]
+        self.eye = more.get("eye")
+        self.shoulder = more.get("shoulder")
+        self.outlined = bool(more.get("outlined", False))
         self.sharp = dict(more.get("sharp") or {})  # lock -> 0 blunt .. 1 a point; as soon as it is cut free
         self.thick, self.round = float(more.get("thick", 0)), float(more.get("round", 0.5))
         self.form = dict(more.get("form") or {})  # lock -> one of FORMS, where it is not round
@@ -77,6 +97,9 @@ class Net:
                 "lines": [q.tolist() for q in self.lines],
                 "points": self.points.round(5).tolist(),
                 "sharp": self.sharp,
+                "outlined": self.outlined,
+                "eye": self.eye,
+                "shoulder": self.shoulder,
                 "thick": self.thick,
                 "round": self.round,
                 "form": self.form,
@@ -181,7 +204,7 @@ class Net:
         self.lines[i : i + 1] = [q[a : b + 1].copy() for a, b in pairwise(at)]
         for told, usual in ((self.sharp, 1.0), (self.swell, 0.0), (self.layer, 0.0)):
             for n in names:
-                told[n] = told.get(old, usual)
+                told[n] = told.get(old, 0 if self.outlined else usual)
             if old not in names:
                 told.pop(old, None)
         for k in range(many - 1):
@@ -264,6 +287,21 @@ class Net:
                 lines[i][1::2, r] = np.arange(len(mid)) + len(points)
                 points.extend(mid)
         self.points, self.lines = np.array(points), lines
+
+    def even(self, strength=1.0, most=0.02):
+        """Let the surface run evenly: points move a little, roots, tips and the ends of the cuts stay.
+        Returns how bumpy it was and is."""
+
+        runs = even._runs(self.lines)
+        held = [v for q in self.lines for v in (*q[:, 0], *q[:, -1])]
+        for i, q in enumerate(self.lines):
+            row = self.joined(i)[1]
+            if 0 < row < q.shape[1] - 1:
+                held.append(q[-1, row])
+        before = even.bumps(self.points, runs)
+        edges = [v for q in self.lines for v in (*q[0], *q[-1])]  # these were drawn after the picture
+        self.points = even.even(self.points, runs, 10.0 * strength, held, most, edges)
+        return before, even.bumps(self.points, runs)
 
     def bent(self, i, line, half=None):
         """Where the points of lock `i` belong if its middle runs along `line` (from somewhere under the crown to the
@@ -377,7 +415,7 @@ class Net:
         full, rings = np.ones(len(p)), {}
         for i, q in enumerate(self.lines):
             end, name = q.shape[1] - 1, self.names[i]
-            sharp = self.sharp.get(name, 1.0)
+            sharp = self.sharp.get(name, 0 if self.outlined else 1.0)
             left, right = self.joined(i)
             place = self.points[q]
             x = np.linspace(0, 1, len(q))
@@ -399,13 +437,18 @@ class Net:
             grown = _soft(rows / max(near, 1)) if near else np.ones(end + 1)
             high = FORMS[self.form.get(name, "圆")](x)
             slim = np.minimum(*w)
+            pointed = sharp > 0.95
+            if self.outlined:
+                span = np.linalg.norm(place[-1] - place[0], axis=1)
+                slim *= np.minimum(1, span / max(2 * self.thick, 0.03))
+                pointed |= span[-1] <= TIP * 2.1
             swell = self.round * max(self.thick, 0.03) * high[:, None] * grown * slim
             if name in self.swell or name in self.layer:
                 broad = np.linalg.norm(place[-1] - place[0], axis=1)
                 swell = swell + self.swell.get(name, 0.0) * broad * high[:, None] * grown * slim
                 swell = swell + self.layer.get(name, 0.0) * _soft((far - far[near]) / (0.2 * store.HEAD))
             made = made + normal[q] * swell[..., None]
-            if hangs and sharp > 0.95:
+            if hangs and pointed:
                 across = unit(place[-1, -1] - place[0, -1])
                 n = unit(normal[q[:, -1]].mean(0))
                 a = np.pi * (1 - (np.arange(len(q)) + 0.5) / len(q))[:, None]
@@ -444,6 +487,7 @@ class Net:
         ring = np.zeros(many, int)
         whose = np.zeros(many, int)
         solid = self.thick > 0
+        lid = self.lid()
         for i, q in enumerate(self.lines):
             ring[q], whose[q] = np.arange(q.shape[1])[None], i
             cells = np.stack([q[:-1, :-1], q[:-1, 1:], q[1:, 1:], q[1:, :-1]], -1).reshape(-1, 4)
@@ -454,6 +498,9 @@ class Net:
                 a, b = q[0, left:], q[-1, right:]
                 made.append(np.stack([a[:-1] + many, a[1:] + many, a[1:], a[:-1]], -1))
                 made.append(np.stack([b[:-1], b[1:], b[1:] + many, b[:-1] + many], -1))
+                if not lid and self.outlined:
+                    top = q[:, 0]
+                    made.append(np.stack([top[:-1], top[1:], top[1:] + many, top[:-1] + many], -1))
                 end = q[:, -1]
                 if i in rings:
                     tips += [*end.tolist(), *(end + many).tolist()]
@@ -462,7 +509,7 @@ class Net:
             made = np.concatenate([m.reshape(-1, 4) for m in made])
             faces += made.tolist()
             owner += [i] * len(made)
-        if lid := self.lid():
+        if lid:
             faces += lid
             owner += [int(whose[f[0]]) for f in lid]
             if solid:
@@ -640,26 +687,55 @@ def fit(net, head, seen, sheets):
     return said
 
 
-def _outwards(net, head, gap):
-    """What brings the net out of the head, `gap` above the skin. A low net has large flat faces: it is not enough that
-    their corners lie outside, so the middles of the faces and of their edges are looked at as well."""
-    skin = Guide(head, {"offset": gap, "fit_x": 1, "fit_y": 1, "clear": 0})
-    p = net.points.copy()
-    cells = np.concatenate(
+def _cells(net):
+    return np.concatenate(
         [np.stack([q[:-1, :-1], q[:-1, 1:], q[1:, 1:], q[1:, :-1]], -1).reshape(-1, 4) for q in net.lines]
         + [np.array(net.lid(), int).reshape(-1, 4)]
     )
+
+
+def _clearance(p, cells, depth):
+    """A corner answers for itself, its two edges and the face. A coarse face may cut through skin in the middle."""
+    corner = p[cells]
+    spots = np.concatenate([corner, (corner + np.roll(corner, 1, 1)) / 2, corner.mean(1, keepdims=True)], 1)
+    deep = depth(spots.reshape(-1, 3)).reshape(spots.shape[:2])
+    need = np.zeros(len(p))
+    for k in range(4):
+        np.maximum.at(need, cells[:, k], deep[:, [k, 4 + k, 4 + (k + 1) % 4, 8]].max(1))
+    return need
+
+
+def _toward(p, cells, tree, eye, gap, spread=False):
+    """Clear the visible surface along the eye only. At the shoulder ease the change over nearby rows."""
+    travel = 3 * store.HEAD
+    direction = (-eye).tolist()
+
+    def depth(a):
+        hit = tree.ray_cast((a + eye * travel).tolist(), direction)
+        return travel - hit[3] + gap if hit[0] is not None else 0
+
+    need = _clearance(p, cells, lambda a: np.array([depth(v) for v in a]))
+    if spread and np.any(need):
+        i, j = cells.ravel(), np.roll(cells, 1, 1).ravel()
+        edge = p[i] - p[j]
+        run = np.linalg.norm(edge - np.outer(edge @ eye, eye), axis=1)
+        for _ in range(6):
+            np.maximum.at(need, i, need[j] - 0.55 * run)
+            np.maximum.at(need, j, need[i] - 0.55 * run)
+    return need[:, None] * eye
+
+
+def _outwards(net, head, gap):
+    """What brings the net out of the head, `gap` above the skin."""
+    cells = _cells(net)
+    if net.eye is not None:
+        return _toward(net.points, cells, head.tree, np.asarray(net.eye), gap)
+    skin = Guide(head, {"offset": gap, "fit_x": 1, "fit_y": 1, "clear": 0})
+    p = net.points.copy()
     for _ in range(4):
-        corner = p[cells]
-        spots = np.concatenate(
-            [corner, (corner + np.roll(corner, 1, 1)) / 2, corner.mean(1, keepdims=True)], 1
-        )
-        deep = np.maximum(-skin.locate(spots.reshape(-1, 3))[1], 0).reshape(spots.shape[:2])
-        if deep.max() < 1e-3:
+        need = _clearance(p, cells, lambda a: -skin.locate(a)[1])
+        if need.max() < 1e-3:
             break
-        need = np.zeros(len(p))
-        for k in range(4):  # a corner answers for itself, for its two edges and for the face
-            np.maximum.at(need, cells[:, k], deep[:, [k, 4 + k, 4 + (k + 1) % 4, 8]].max(1))
         p += skin.locate(p)[2] * need[:, None]
     return p - net.points
 
@@ -668,8 +744,14 @@ def _kept_out(net, head, was=None):
     """A line drawn a little wrong must not take a lock through the head. Under the chin there is no head any more.
     Gives how far every lock had to come out. Points that still lie where they `was` are left alone."""
     chin = store.MIDDLE[2] - store.HEAD / 2
-    push = _outwards(net, head, max(net.thick, 0.04) + 0.02)
+    push = _outwards(net, head, max(net.thick, 0.04) + (0.035 if net.eye is not None else 0.02))
     push *= _soft((net.points[:, 2] - chin + 0.4) / 0.4)[:, None]
+    if net.shoulder:
+        if head.body is None:
+            raise ValueError("要绕开肩膀，先在头发面板里指定身体的网格")
+        eye = views.View(views.TURN[net.shoulder]).eye
+        gap = max(net.thick, 0.045) + 0.05
+        push += _toward(net.points + push, _cells(net), head.body, eye, gap, spread=True)
     if was is not None:
         push[np.abs(net.points - was).max(1) < 1e-6] = 0
     net.points += push
@@ -678,18 +760,44 @@ def _kept_out(net, head, was=None):
 
 
 # ---------------------------------------------------------------- on the object
+DRAWN = "mrelay_drawn_sheet"
+
+
+def remember(obj, group, x):
+    """Keep the outside vertex indices before the lips obscure some of them in store.read.
+    Until the first cut the stroke editor still owns the mesh, including mirrored strokes."""
+    small = {s["name"]: s for s in group["strands"] if "from" in s and s.get("show", True)}
+    lines = {n: q for n, q in zip(x[5]["name"], x[5]["lines"], strict=True) if n not in small}
+    if not lines or any(not q or min(map(min, q)) < 0 for q in lines.values()):
+        return
+    hair = strand.settings(group["hair"])
+    openings = {
+        n: {
+            "points": s["points"],
+            "hair": strand.settings(group["hair"], {"smoothness": 7, "root_in": 0}, s["hair"]),
+            "from": s["from"],
+            "guide": group["guide"],
+        }
+        for n, s in small.items()
+    }
+    obj[DRAWN] = json.dumps(
+        {"lines": lines, "thick": hair["thickness"] * hair["thickness_ratio"], "open": openings},
+        ensure_ascii=False,
+    )
+    obj["mrelay_block_points"] = len(x[0])
+
+
 def _have(context, name=""):
-    found = [o for o in context.scene.objects if KEY in o and store.is_hair(o)]
+    found = [o for o in live.hair(context.scene) if KEY in o or DRAWN in o]
     if name:
         found = [o for o in found if o.name == name]
     if not found:
-        raise ValueError("还没有罩子，先用 groom.cap")
+        raise ValueError("还没有罩子，先用 groom.cap 或 groom.hood")
     return found[0]
 
 
 def _read(obj, where):
     """The net of an object, with what was dragged by hand since the last step."""
-    net = Net.load(obj[KEY])
     mesh = obj.data
     many = obj.get("mrelay_block_points", 0)
     if "hair_made" not in mesh.attributes or len(mesh.vertices) != many:
@@ -698,6 +806,13 @@ def _read(obj, where):
             "用 groom.versus back=true 退回，或者用 groom.cap 重新罩一张"
         )
     now = store.rest_points(obj, store.read(obj)[0])
+    if KEY not in obj:
+        drawing = json.loads(obj[DRAWN])
+        lines = drawing.pop("lines")
+        net = Net(list(lines), list(lines.values()), where.into(obj, now), outlined=True, round=0, **drawing)
+        net.tidy()
+        return net
+    net = Net.load(obj[KEY])
     made = store._get(mesh, "hair_made", "vector", 3)
     away = where.into(obj, now) - where.into(obj, made)
     n = len(net.points)
@@ -713,13 +828,80 @@ def _form(net, x, head):
     return Guide(head, params, Guide(head, params).fitted(tree)), tree
 
 
+def _free_line(seen, spec):
+    first, second = views.pair(seen, spec.get("views"))
+    if "gap" in spec and (not views._number(spec["gap"]) or spec["gap"] < 0):
+        raise ValueError("小束和下面发面的间距 gap 写零或正数，单位和厚度一样")
+    rows = spec["stations"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) < 2
+        or any(
+            not isinstance(row, list) or len(row) != 4 or not all(views._number(x) for x in row)
+            for row in rows
+        )
+    ):
+        raise ValueError("小束的 stations 至少两排，每排写两张图的列、第一张的行和宽度")
+    rows = np.asarray(rows, float)
+    points = views.paired(first, second, rows[:, :3])
+    if np.any(np.linalg.norm(np.diff(points, axis=0), axis=1) < 1e-6):
+        raise ValueError("小束相邻两排重合了，去掉重复的点")
+    width = rows[:, 3] / first.scale
+    if np.any(width < 0) or np.any(width[1:-1] == 0) or not width.any():
+        raise ValueError("宽度要为正，只有根和尖可以写零")
+    told = spec.get("hair", {})
+    if not isinstance(told, dict) or set(told) - {"thickness", "thickness_ratio", "ridge", "smoothness"}:
+        raise ValueError("沿 stations 开口，hair 可写 thickness、thickness_ratio、ridge 和 smoothness")
+    hair = strand.settings(hood.HAIR, {"thickness": 0.55 * width.max()})
+    hair.update({k: style.checked("hair", k, v) for k, v in told.items()})
+    if hair["thickness"] * hair["thickness_ratio"] <= 0:
+        raise ValueError("从开口长出的小束要有厚度")
+    return sprout.FreeLine(points, width / 2, first.eye, hair)
+
+
+def _clear_rings(rings, *, tree, eye, gap):
+    """Bring each whole cross section over the hair below, easing out of the opening."""
+    many, around, _ = rings.shape
+    q = np.arange(many * around).reshape(many, around)
+    side = np.roll(q, 1, axis=1)
+    cells = np.stack([q[:-1], q[1:], side[1:], side[:-1]], -1).reshape(-1, 4)
+    need = _toward(rings.reshape(-1, 3), cells, tree, eye, gap, spread=True) @ eye
+    depth = rings.mean(axis=1) @ eye
+    outer = depth + need.reshape(many, around).max(axis=1)
+    for _ in range(5):
+        average = (outer[2:] + 2 * outer[1:-1] + outer[:-2]) * 0.25
+        outer[1:-1] = np.maximum(outer[1:-1], average)
+    rise = (outer - depth) * store.ease(np.arange(1, many + 1) / (sprout.EASE * many))
+    return rings + rise[:, None, None] * eye
+
+
 def _grown(context, net, head, seen):
     """The mesh of the net with its small locks; what has to be said about them."""
     x, said = net.build(), []
     if not net.open:
         return x, said
-    guide, tree = _form(net, x, head)
+    guide = None
     for name, spec in net.open.items():
+        if "stations" in spec:
+            line = _free_line(seen, spec)
+            clear = None
+            if "gap" in spec:
+                clear = partial(_clear_rings, tree=tree_of(x[0], x[1]), eye=line.out, gap=spec["gap"])
+            x = sprout.grow_line(x, name, line, spec["from"], clear=clear)
+            continue
+        if "points" in spec:
+            x = sprout.grow(
+                style.guide_of(spec, head),
+                x,
+                name,
+                spec["points"],
+                spec["hair"],
+                style.below([x]),
+                spec["from"],
+            )
+            continue
+        if guide is None:
+            guide, tree = _form(net, x, head)
         lines = views.told_lines(spec["seen"], seen)
         if spec.get("weave"):
             x = _braided(guide, x, name, spec, lines, seen, tree)
@@ -775,11 +957,13 @@ def _write(context, obj, net, head, where, seen):
     store._put(mesh, "crease_vert", "FLOAT", "POINT", "value", sharp)
     store.write(obj, made, made)
     store._put(mesh, "hair_made", "FLOAT_VECTOR", "POINT", "vector", np.asarray(made, np.float32))
+    obj.pop(DRAWN, None)
     obj[KEY] = net.dump()
     obj["mrelay_block_points"] = len(made)
     obj[mend.SHEET] = net.thick <= 0
     ops._refill(context)
     live.run(context.scene)
+    even.shade(obj.data)
     return said
 
 
@@ -907,7 +1091,15 @@ def _cut(context, values):
         net.fork(i, names, max(_row(net, i, depth, seen), 1))
         for small in net.open.values():
             if small.get("from") == name:  # it grows on from the strand that lies where it begins
-                small["from"] = _nearest(net, range(i, i + len(names)), small["seen"], seen)
+                parts = range(i, i + len(names))
+                if "stations" in small:
+                    small["from"] = _closest(net, parts, _free_line(seen, small).points[0])
+                elif "points" in small:
+                    a = np.array(small["points"][0])
+                    root = style.guide_of(small, head).put(a[None, :2], a[2])[0]
+                    small["from"] = _closest(net, parts, root)
+                else:
+                    small["from"] = _nearest(net, parts, small["seen"], seen)
         said.append(f"{name}分成 {'、'.join(names)}")
     for name, share in long.items():
         if not 0.2 <= float(share) <= 4:
@@ -1059,9 +1251,9 @@ def _apart(net, told, seen):
 
 
 def _finish(context, values):
-    asked = any(float(values.get(k, -1)) >= 0 for k in ("bends", "tips", "thick", "round"))
+    asked = any(float(values.get(k, -1)) >= 0 for k in ("bends", "tips", "thick", "round", "even"))
     if not (asked or int(values.get("denser") or 0) > 0 or values.get("form")):
-        raise ValueError("写 denser、bends、tips、thick、round、form 里至少一样，例如 denser=1")
+        raise ValueError("写 denser、even、bends、tips、thick、round、form 里至少一样，例如 denser=1")
     head, where, seen = _start(context)
     obj = _have(context, values.get("name") or "")
     net = _read(obj, where)
@@ -1072,6 +1264,10 @@ def _finish(context, values):
     bends, tips = float(values.get("bends", -1)), float(values.get("tips", -1))
     if bends >= 0 or tips >= 0:
         net.gather(min(max(bends, 0), 1), max(tips, 0))
+    smooth = float(values.get("even", -1))
+    if smooth < 0:
+        smooth = 0.3 if int(values.get("denser") or 0) > 0 else 0.0
+    evened = net.even(min(smooth, 1.0)) if smooth > 0 else None
     thicker = (thick := float(values.get("thick", -1))) > net.thick
     if thick >= 0:
         net.thick = thick
@@ -1089,9 +1285,11 @@ def _finish(context, values):
             net.form |= {net.names[i]: kind for i in net.parts(n)}
             if any(len(net.lines[i]) < 5 for i in net.parts(n)):
                 raise ValueError(f"{n} 横着不到四格，分不出截面；加 denser=1 一起写")
-    if thicker:
+    if thicker or (net.shoulder and values.get("denser")):
         _kept_out(net, head)  # the thickness goes inwards, so the outside has to make room for it
     said = _write(context, obj, net, head, where, seen)
+    if evened:
+        said = [*said, f"面理顺了：起伏最大的那些地方从 {evened[0][1]:.0f} 度降到 {evened[1][1]:.0f} 度"]
     return _shown(context, values, "加密、加厚好了", obj, net, said, seen)
 
 
@@ -1112,6 +1310,14 @@ def _open(context, values):
         if not isinstance(spec, dict):
             raise ValueError('写成 {"碎发1": {"from": "刘海中", "front": [[x, y, 宽], ...]}}')
         source = str(spec.get("from") or "")
+        if "stations" in spec:
+            if set(spec) - {"from", "views", "stations", "hair", "gap"}:
+                raise ValueError("stations 和单图画线、编辫子分开写")
+            line = _free_line(seen, spec)
+            if source:
+                source = _closest(net, net.parts(source), line.points[0])
+            net.open[name] = {**spec, "from": source}
+            continue
         lines = {k: v for k, v in spec.items() if k in views_of(seen, spec)}
         if source:
             source = _nearest(net, net.parts(source), lines, seen)
@@ -1124,6 +1330,11 @@ def _open(context, values):
         net.thick = 0.06
     said = _write(context, obj, net, head, where, seen)
     return _shown(context, values, f"开了 {len(net.open)} 个口", obj, net, said, seen)
+
+
+def _closest(net, parts, root):
+    near = min(parts, key=lambda j: np.linalg.norm(net.points[net.lines[j]] - root, axis=2).min())
+    return net.names[near]
 
 
 def _nearest(net, parts, lines, seen):
@@ -1228,9 +1439,15 @@ REGISTRY.add(
     Operation(
         id="groom.finish",
         label="第四步：加密加厚",
-        description="大形对了以后再做：每个面分成四个（旧点不动），给整张网加厚度，每束中间鼓起。可以随时改回去",
+        description="大形对了以后再做：每个面分成四个，再把面理顺（根、尖和分叉口不动，别处最多挪 0.02 头单位），给整张网加厚度，每束中间鼓起。可以随时改回去",
         params=(
             Param("denser", "int", "加密几次，一次面数变四倍", default=0),
+            Param(
+                "even",
+                "float",
+                "把面理顺多少，去掉鼓包和折角：0 不动，1 最顺；-1 是加密时用 0.3，不加密就不动",
+                default=-1,
+            ),
             Param(
                 "bends",
                 "float",
@@ -1259,6 +1476,8 @@ REGISTRY.add(
                 "locks",
                 "str",
                 'JSON：{"碎发1": {"from": "刘海中", "front": [[x, y, 宽], ...]}}，点从根到尖，原图像素；from 空着就近开口。'
+                '离开头皮的弯发可改用 "views":["front","right"], "stations":[[正面列,侧面列,正面行,正面宽], ...]。'
+                "配合 stations 写 gap 时，按第一张图的视线避开本物体已有的头发，离开根部后留出这段间距，单位同厚度。"
                 '编辫子加 "weave"：三股、反三股、鱼骨、麻花，可再写 strands 几股、turns 绕几个来回。读过标注就写 marks',
             ),
             Param("remove", "str", "去掉哪几束小的，逗号隔开"),

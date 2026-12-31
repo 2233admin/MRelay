@@ -87,7 +87,7 @@ def test_a_cut_parts_two_locks_and_makes_points(cap):
 def test_more_faces_leave_the_old_points_alone(cap):
     ok("groom.cut", cuts=json.dumps({"后中右|后中左": 0.5}), look=False)
     old = net()
-    ok("groom.finish", denser=1, look=False)
+    ok("groom.finish", denser=1, even=0, look=False)
     new = net()
     for a, b in zip(old.lines, new.lines, strict=True):
         assert np.abs(new.points[b[::2, ::2]] - old.points[a]).max() < 1e-4
@@ -235,7 +235,7 @@ def test_parting_two_locks_leaves_alone_what_hangs_together(cap, monkeypatch, re
 
     monkeypatch.setattr(block.Net, "edge_to_edge", lambda *a: None)
     ok("groom.cut", cuts=json.dumps({"后中右|后中左": 0.5}), look=False)
-    ok("groom.finish", denser=1, look=False)
+    ok("groom.finish", denser=1, even=0, look=False)
     ok("groom.bend", lines=across("后中右", 0.3, 2.0), look=False)
     ok("groom.finish", thick=0.06, look=False)
 

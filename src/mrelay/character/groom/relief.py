@@ -16,7 +16,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import live, look, store
+from . import even, live, look, store
 from .guide import unit
 
 
@@ -106,6 +106,7 @@ def _groove(context, values):
     m = np.array(obj.matrix_world)
     local = (world + moved / where.scale - m[:3, 3]) @ np.linalg.inv(m[:3, :3]).T
     store.put(obj.data, local)
+    even.shade(obj.data)
     obj.data.update()
     most = float(np.linalg.norm(moved, axis=1).max())
     return Result(True, f"{name} 上压了 {len(told)} 条沟，最深 {most:.3f} 头单位", {"most": most})
@@ -218,6 +219,7 @@ def _layer(context, values):
             m = np.array(obj.matrix_world)
             world = (points - store.MIDDLE) / where.scale + where.middle
             store.put(obj.data, (world - m[:3, 3]) @ np.linalg.inv(m[:3, :3]).T)
+            even.shade(obj.data)
             obj.data.update()
         below.append((points, tri))
     said = "；".join(

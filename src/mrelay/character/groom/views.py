@@ -55,6 +55,27 @@ class View:
         return MIDDLE + across[..., None] * self.right + up[..., None] * np.array([0, 0, 1.0])
 
 
+def pair(seen, names):
+    if (
+        not isinstance(names, list)
+        or len(names) != 2
+        or not all(isinstance(n, str) and n in seen for n in names)
+    ):
+        raise ValueError('views 写标定过的两个视图，如 ["front", "right"]')
+    first, second = (seen[n] for n in names)
+    if abs(first.eye @ second.right) < 0.05:
+        raise ValueError("两张图的视线平行，量不出深度，换一张侧面图")
+    return first, second
+
+
+def paired(first, second, points):
+    """Two columns and the row in the first view, including when their scales and origins differ."""
+    q = np.asarray(points, float)
+    p = first.plane(q[..., [0, 2]])
+    depth = ((q[..., 1] - second.x) / second.scale - (p - MIDDLE) @ second.right) / (first.eye @ second.right)
+    return p + depth[..., None] * first.eye
+
+
 def turn_of(name):
     """A named view or degrees: 0 the face, 90 the side of the character's left hand."""
     if name in TURN:
@@ -310,7 +331,7 @@ def colour_of(i, part=0):
     return (0.38 + 0.55 * np.clip(np.abs((k % 1) * 6 - 3) - 1, 0, 1)) * (1 if i % 2 else 0.9)
 
 
-def render(points, triangles, owner, view, box, size):
+def render(points, triangles, owner, view, box, size, *, smooth=False):
     """What the eye sees in `box` (left, low, right, high; head units from the middle of the head), `size` pixels wide:
     (owner of every pixel or -1, depth, normal)."""
     scale = size / (box[2] - box[0])
@@ -322,9 +343,68 @@ def render(points, triangles, owner, view, box, size):
     p = points - MIDDLE
     at = np.stack([(p @ view.right - box[0]) * scale, (box[3] - p[:, 2]) * scale, p @ view.eye * -scale], 1)
     face, far = raster.frontmost(at[t], tall, wide)
+    if smooth:
+        return (
+            np.where(face >= 0, np.asarray(owner)[face], -1),
+            -far,
+            _interpolated(points, t, at, face, view),
+        )
     normal = unit(np.cross(points[t[:, 1]] - points[t[:, 0]], points[t[:, 2]] - points[t[:, 0]]))
     normal = np.where((normal @ view.eye)[:, None] < 0, -normal, normal)
     return np.where(face >= 0, np.asarray(owner)[face], -1), -far, normal[face]
+
+
+def _interpolated(points, tri, at, face, view):
+    """Smooth vertex normals at the visible samples. Faces sharing a vertex contribute by corner angle."""
+    normals = np.zeros_like(points)
+    for a, b, c in (tri.T, tri.T[[1, 2, 0]], tri.T[[2, 0, 1]]):
+        n = np.cross(unit(points[b] - points[a]), unit(points[c] - points[a]))
+        np.add.at(normals, a, n)
+
+    def area(a, b):
+        return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+
+    y, x = np.nonzero(face >= 0)
+    hit = tri[face[y, x]]
+    a, b, c = at[hit, :2].transpose(1, 0, 2)
+    q = np.c_[x, y] - a
+    den = area(b - a, c - a)
+    u = area(q, c - a) / den
+    v = area(b - a, q) / den
+    normal = unit((unit(normals)[hit] * np.stack([1 - u - v, u, v], 1)[..., None]).sum(1))
+    normal[normal @ view.eye < 0] *= -1
+    result = np.zeros((*face.shape, 3))
+    result[y, x] = normal
+    return result
+
+
+def clay(cells, depth, normal, view, hair):
+    """A light from above and soft shadows from nearer surfaces, with a second copy showing polygon edges."""
+    tall, size = cells.shape
+    y, x = np.nonzero(cells >= 0)
+    normal = normal[y, x]
+    light = -0.46 * view.right + 0.57 * view.eye + np.array([0, 0, 0.68])
+    diffuse = normal @ light
+    facing = normal @ view.eye
+    value = (
+        0.42
+        + 0.38 * np.clip(diffuse, -0.55, 1)
+        + 0.14 * np.maximum(normal @ unit(light + view.eye), 0) ** 18
+        + 0.13 * (1 - facing) ** 3
+    )
+    shadow = np.zeros(len(x))
+    for k in range(24):
+        angle = k * 2.4
+        r = (0.007 + 0.052 * (k / 24) ** 2) * size
+        dx, dy = round(r * np.sin(angle)), round(r * np.cos(angle))
+        diff = depth[(y + dy).clip(0, tall - 1), (x + dx).clip(0, size - 1)] - depth[y, x]
+        shadow += np.clip(diff / r - 0.36, 0, 1)
+    gray = np.full(cells.shape, 0.945)
+    gray[y, x] = value * np.exp(-1.4 * shadow / 24)
+    line = (cells != np.roll(cells, 1, axis=0)) | (cells != np.roll(cells, 1, axis=1))
+    wired = gray.copy()
+    wired[line & hair] *= 0.32
+    return np.repeat(gray[..., None], 3, 2), np.repeat(wired[..., None], 3, 2)
 
 
 def edges(who, depth, jump=14.0):

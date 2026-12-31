@@ -358,6 +358,36 @@ def _clean(rows):
     ]
 
 
+def _clay(names, seen, things, owns, size, values):
+    points, tri, _, _, _, cell = things
+    pictures, drawings, sheets = [], [], {}
+    for name in names:
+        view = seen.get(name) or views.View(views.turn_of(name))
+        box = _boxed(values.get("box"), view, things)
+        if margin := values.get("margin"):
+            extra = margin * store.HEAD
+            box = (box[0] - extra, box[1] - extra, box[2] + extra, box[3] + extra)
+        if size**2 * (box[3] - box[1]) / (box[2] - box[0]) > MOST:
+            raise ValueError("灰模图太大，把框画宽一点，或把 size 写小")
+        cells, depth, normal = views.render(points, tri, cell, view, box, size, smooth=True)
+        hair = (cells >= 0) & (owns[cells] >= HAIR)
+        pictures.append(views.clay(cells, depth, normal, view, hair))
+        if view.path and len(drawings) < 2:
+            if view.path not in sheets:
+                sheets[view.path] = _sheet(view.path)
+            drawings.append(
+                views.crop(sheets[view.path], view, box, size, views.between(view, seen.values()))
+            )
+    if drawings:
+        pictures.insert(0, (drawings[0], drawings[-1]))
+    image = np.concatenate([_row(row) for row in zip(*pictures, strict=True)])
+    return Result(
+        True,
+        "上排灰模，下排同角度布线" + ("，左边是原图" if drawings else ""),
+        {"picture": _picture(image), "views": names},
+    )
+
+
 def _look(context, values):
     seen, colours = _calibrated(context.scene, need=False)
     asked = author._names(values.get("views") or "")
@@ -383,6 +413,8 @@ def _look(context, values):
         raise ValueError("box 是原图像素，这个视图没有标定")
     if len(names) > 8 or len(names) * size > 4000:
         raise ValueError("一次看的太多，减少视图或 size")
+    if what == "CLAY":
+        return _clay(names, seen, things, owns, size, values)
     if group := values.get("group"):
         keep = {r.name for r in context.scene.mrelay_groom.locks if r.group in author._names(group)}
         if not keep:
@@ -732,12 +764,13 @@ for operation in (
             Param(
                 "what",
                 "enum",
-                "看什么：DRAWING 原图，OVER 叠图，MODEL 模型，ALL 三排都要",
+                "看什么：DRAWING 原图，OVER 叠图，MODEL 模型，ALL 三排都要，CLAY 灰模和布线，左边附前两张原图",
                 default="ALL",
-                choices=("ALL", "DRAWING", "OVER", "MODEL"),
+                choices=("ALL", "DRAWING", "OVER", "MODEL", "CLAY"),
             ),
             Param("box", "str", "放大看一块 [左, 上, 右, 下]，原图像素，只能配一个视图"),
             Param("size", "int", "每个视图多宽，像素", default=420, min=100, max=1600),
+            Param("margin", "float", "灰模四周多留多少个头高", default=0, min=0, max=2),
             Param("grid", "bool", "画上带像素数的格子，读点用", default=False),
             Param("group", "str", "只给这几组上颜色，别的变灰"),
             Param("hide", "str", "先掀开哪几束或哪几组，看它们盖住的头发；逗号隔开"),

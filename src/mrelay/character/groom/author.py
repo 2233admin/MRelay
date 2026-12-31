@@ -128,12 +128,14 @@ def _as_made(obj, where):
     ]
 
 
-def _make(context, data, names=None):
+def _make(context, data, names=None, *, redraw=False):
     """Build the groups in `names` (all if none are given) and run the stack. Gives what has to be said about it."""
     scene, state = context.scene, context.scene.mrelay_groom
     _leave_edit(context)
     head, where = _place(context)
     live.runnable(scene)
+    from . import block
+
     have, said = _objects(scene), []
     ids = {g["id"] for g in data["groups"]}
     for key in [k for k in have if k not in ids]:
@@ -145,6 +147,10 @@ def _make(context, data, names=None):
             if g["show"] and obj is not None and "hair_made" in obj.data.attributes:
                 inner.append(_as_made(obj, where))
             continue
+        if obj is not None and block.KEY in obj and not redraw:
+            raise ValueError(
+                f"{g['name']} 已经分步修改，用 groom.cut、bend、finish 或 open 接着改；整张重画用 groom.hood fresh=true"
+            )
         x = style.build_group(g, head, style.below(inner)) if g["show"] else None
         if x is None:
             if obj is not None:
@@ -170,6 +176,9 @@ def _make(context, data, names=None):
         store._put(mesh, "crease_vert", "FLOAT", "POINT", "value", sharp)
         store.write(obj, made + away, made + away)
         store._put(mesh, "hair_made", "FLOAT_VECTOR", "POINT", "vector", np.asarray(made, np.float32))
+        if "form" in g and g["kind"] == "draw":
+            obj.pop(block.KEY, None)
+            block.remember(obj, g, x)
         fresh[g["name"]] = style.PARTS[g["part"]]
     known = {g.name for g in state.groups}
     ops._refill(context)
