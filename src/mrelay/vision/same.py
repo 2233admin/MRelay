@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The same thing drawn in two pictures at two sizes: how much larger is one, and where does it lie in the other?
+"""The same thing drawn in two pictures at two sizes: how much larger is one, and where does
+it lie in the other?
 
-A face drawn large and the whole figure drawn small only fit together when this is known. Read off by hand it was
-wrong by a sixth, and the head came out that much too small."""
+A face drawn large and the whole figure drawn small only fit together when this is known. Read off by hand it
+was wrong by a sixth, and the head came out that much too small."""
 
 from __future__ import annotations
 
@@ -56,9 +57,9 @@ def _best(patch, sheet, ratios):
 
 
 def found(large, box, sheet, within, least=0.04, most=0.3):
-    """The piece `box` (left, top, right, bottom) of the picture `large` looked for in the box `within` of `sheet`.
-    `least`, `most`: how tall it may be there, of the height of `within`.
-    Gives (how many times smaller it is there, column and row where the left top of `large` would lie, score)."""
+    """The piece `box` (left, top, right, bottom) of the picture `large` looked for in the box `within` of
+    `sheet`. `least`, `most`: how tall it may be there, of the height of `within`.
+    Gives (how many times smaller it is there, column and row of the left top of `large`, score)."""
     x0, y0, x1, y1 = (round(float(q)) for q in box)
     a, b, c, d = (round(float(q)) for q in within)
     patch = _grey(large)[max(y0, 0) : y1, max(x0, 0) : x1]

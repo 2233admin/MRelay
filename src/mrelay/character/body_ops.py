@@ -57,12 +57,10 @@ def _report(p, faces):
 
 
 def _gauge(ctx, v):
-    _, p, faces = _mesh(v["object"])
-    ends = np.sort(np.stack([faces, np.roll(faces, -1, 1)], -1).reshape(-1, 2), 1)
-    ends, times = np.unique(ends, axis=0, return_counts=True)
-    if int(p[:, 2].argmax()) in ends[times == 1]:
+    obj, p, faces = _mesh(v["object"])
+    if obj.get("mrelay_headless"):
         raise ValueError(
-            "这具身体没有头，身高量不出来，比例会错；量 character.body_fit 报出的结果，或者量带头的"
+            "这具身体没有头，身高量不出来，比例会错；看 character.body_fit 报出的结果，或者量带头的"
         )
     told = _report(p, faces)
     text = "全部在真人范围内" if not told["odd"] else "超出真人范围：" + "、".join(told["odd"])
@@ -128,6 +126,7 @@ def _fit(ctx, v):
         head = [told.get("head_half", wide), deep]
     points, want, off = basefit.fit(p, faces, joints, seen, head=head)
     report = _report(points, faces)
+    broken = basefit.harmed(p, points, faces, joints)
     if v["pose"] == "T":
         points, want = anatomy.lifted(points, faces, want | {"armpit": report["joints"]["armpit"]}, 90)
     if rim is not None:
@@ -157,13 +156,20 @@ def _fit(ctx, v):
     if rim is not None:
         want["neck"] = [0.0, want["neck"][1], want["neck"][2]]
     body["mrelay_joints"] = json.dumps(want)
+    body["mrelay_headless"] = rim is not None
     base.hide_render = True
     base.hide_set(True)
     changed = off.pop("changed")
     text = f"正面平均差 {off['front view'][0]} mm，侧面 {off['side view'][0]} mm"
     if changed:
         text += f"；{len(changed)} 处画得不合人体，按人体改了"
-    return Result(True, text, {"object": body.name, "off_mm": off, "changed": changed, **report})
+    if sum(broken.values()) > 40:
+        text += (
+            "；网格折坏了：" + "、".join(f"{k} {n} 处" for k, n in broken.items()) + "，先看关节认得对不对"
+        )
+    return Result(
+        True, text, {"object": body.name, "off_mm": off, "changed": changed, "folded": broken, **report}
+    )
 
 
 REGISTRY.add(

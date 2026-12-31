@@ -102,7 +102,7 @@ def bow(centre, right, up, wide, high, tails=0.0, spread=0.35, knot=0.17):
         y = tall * np.sign(np.sin(a)) * np.abs(np.sin(a)) ** 0.8 * crease + 0.1 * high * u**2
         z = deep * np.cos(a) * crease
         p = centre + sign * x[..., None] * right + y[..., None] * up + z[..., None] * out
-        q, f, c = grid(p, 0, True)
+        q, f, _ = grid(p, 0, True)
         end = [np.arange(24 * k, 24 * (k + 1)) for k in (0, 14)]
         caps = np.array([[e[i], e[i + 1], e[22 - i], e[23 - i]] for e in end for i in range(11)])
         f = np.concatenate([f, caps[:, ::-1] if sign > 0 else caps])

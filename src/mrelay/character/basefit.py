@@ -319,8 +319,9 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
     seen[fine > drawn["clear"], 1] = np.nan  # the arm lies before it
     # On the base the arm lies where the shoulder lets it; the drawing has no depth for it.
     scale = want["neck"][2] / base["neck"][2]
-    shift = np.interp(want["shoulder"][2], fine, (seen[:, 2] + seen[:, 3]) / 2) - scale * np.interp(
-        base["shoulder"][2], levels, np.nanmean(have[:, 2:], 1)
+    # Shoulders hang on the back: measured from the middle of the trunk they went forward with the chest.
+    shift = np.interp(want["shoulder"][2], fine, seen[:, 3]) - scale * np.interp(
+        base["shoulder"][2], levels, have[:, 3]
     )
     for k in (*ARM, "tip"):
         want[k][1] = float(scale * base[k][1] + shift)
@@ -329,6 +330,10 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
         want["elbow"][1] = float(want["shoulder"][1] + 0.35 * (wrist - want["shoulder"][1]))
         want["wrist"][1], want["tip"][1] = wrist, wrist + 1.7 * (palm - wrist)
 
+    if head is None:  # it keeps its own
+        own = q[q[:, 2] > base["chin"][2]]
+        size = (drawn["height"] - want["neck"][2]) / (base["crown"][2] - base["neck"][2])
+        head = [size * float(own[:, 0].max()), size * float(np.ptp(own[:, 1]))]
     foot_was = np.ptp(q[q[:, 2] < 0.6 * base["ankle"][2]][:, 1])
     keys = np.array([0.55, 0.7, 0.85, 1.0, 1.15, 1.3, 1.5, 1.7, 1.85, 2.0])
     arm = rounds_of(p, arms, base, keys)
@@ -371,6 +376,9 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
     aim = np.stack([0 * keys, thick, arm[:, 2] * scale, arm[:, 3] * thick / arm[:, 1]], 1)
     ask, ask_arm = goal.copy(), aim.copy()
     ribs, out_was = _ribs(heights, met[:, 2], zt[FOLD], want["shoulder"][2])
+    # The fold before the armpit stands in front of the ribs too, but it goes with the arm.
+    pit = np.asarray(base["armpit"], float)
+    chest = _ease(np.hypot(q[:, 0] - pit[0], q[:, 2] - pit[2]) / (0.6 * pit[0]))
     said = {}
     for _ in range(rounds):
         level = lift(q[:, 2])
@@ -382,6 +390,7 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
         more = np.clip((out_now + 0.002) / (out_was + 0.002), 0.2, 5)
         wall, wall_now, more = _smooth(heights, np.stack([ribs, ribs_now, more], 1), near).T
         y = wall_now + (q[:, 1] - wall) * (b[:, 3] - wall_now) / (a[:, 3] - wall)
+        more = 1 + (more - 1) * chest
         y = np.where(q[:, 1] < wall, wall_now + (q[:, 1] - wall) * more, y)
         new = np.stack([x, y, level], 1)
         # The foot keeps its form and gets its length.
@@ -422,6 +431,33 @@ def fit(p, faces, base, drawn, head=None, rounds=4):
             )
         }
     return out, want, said | {"changed": changed}
+
+
+def harmed(p, q, faces, joints, most=25.0):
+    """{part: how many edges} that the fit folded by more than `most` degrees over what they were on the base: a contour
+    can be met to a tenth of a millimetre by a surface that is crushed between its lines."""
+
+    def fold(p):
+        a, b, c, d = (p[faces[:, i]] for i in range(4))
+        n = _unit(np.cross(c - a, d - b))
+        ends = np.sort(np.stack([faces, np.roll(faces, -1, 1)], -1).reshape(-1, 2), 1)
+        order = np.lexsort(ends.T)
+        ends, own = ends[order], np.repeat(np.arange(len(faces)), 4)[order]
+        two = np.flatnonzero((ends[1:] == ends[:-1]).all(1))
+        turn = (n[own[two]] * n[own[two + 1]]).sum(1)
+        return ends[two], np.degrees(np.arccos(np.clip(turn, -1, 1)))
+
+    ends, before = fold(np.asarray(p, float))
+    worse = fold(np.asarray(q, float))[1] - before > most
+    high = np.asarray(p, float)[ends[worse], 2].mean(1)
+    parts = (("legs", "crotch"), ("trunk", "armpit"), ("shoulders", "neck"), ("head", "crown"))
+    out, low = {}, -np.inf
+    for name, top in parts:
+        level = joints[top][2] if name != "head" else np.inf
+        if many := int(((high > low) & (high <= level)).sum()):
+            out[name] = many
+        low = level
+    return out
 
 
 def headless(p, faces, base, fitted, rim, front, back, rows=4):

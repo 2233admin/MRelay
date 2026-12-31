@@ -95,12 +95,12 @@ def let_down(rgb, front):
     return out.astype(np.asarray(rgb).dtype), angle
 
 
-def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
+def read(rgb, front, side, crown, metres, fore=0.54):
     """The contours of a figure as curves over its height, and its joints, in metres.
 
     `front`, `side`: boxes [x0, y0, x1, y1] of the two views, in the side view the figure faces left. `crown`: the row
-    of the top of the skull without hair, `metres`: how high that is. `cap`: how far below the top of the shoulder its
-    joint lies, in thicknesses of the arm, `fore`: how far down the arm the elbow is; both as measured on the base."""
+    of the top of the skull without hair, `metres`: how high that is. `fore`: how far down the arm the elbow is, as
+    measured on the base."""
     suit, drawn = _figure(rgb, front)
     s_suit, s_drawn = _figure(rgb, side)
     ground = int(np.flatnonzero(drawn.any(1))[-1]) + 1
@@ -164,23 +164,25 @@ def read(rgb, front, side, crown, metres, cap=0.9, fore=0.54):
     palm = palm[np.argmax(wide[palm])]
     zone = np.flatnonzero((np.arange(len(ys)) < palm) & (off < 1.5 * hand))
     w = zone[np.argmin(wide[zone])]
-    # The shoulder lies on the line of the upper arm, below the round of the shoulder.
-    upper = slice(0, max(6, (w * 45) // 100))
-    a, b = np.polyfit(ys[upper], centre[upper], 1)
-    thick = float(wide[upper].mean())
     outer = {}
     for y in range(clear - int(0.12 * tall), clear):
         ends = [q[1] for q in _runs(suit[y]) if q[0] < m + 0.16 * tall]
         if ends:
             outer[y] = max(ends)
-    joint = clear
-    for y in range(clear, clear - int(0.12 * tall), -1):
-        x = a * y + b
-        top = next((k for k in sorted(outer) if outer[k] >= x), None)
-        if top is not None and y - top <= cap * thick:
-            joint = y
+    # On people the joint lies 0.71 of the way from the middle to the outside of the shoulder (0.68 to 0.77 on five
+    # bodies), 0.034 of the height under the skin (0.023 to 0.046). The armpit does not serve, a chest hides it, nor does
+    # the line of the arm: on a sloping shoulder it leads to the neck.
+    rows = np.array(sorted(outer))
+    edge = np.array(
+        [np.median([outer[k] for k in rows if abs(k - y) <= 6]) for y in rows]
+    )  # no strands of hair
+    joint, x = clear, middle + 0.71 * (float(edge[-1]) - middle)
+    for y, far in zip(rows[::-1], edge[::-1], strict=True):
+        joint, x = int(y), middle + 0.71 * (far - middle)
+        if y - rows[np.argmax(edge >= x)] <= 0.034 * tall:
             break
-    shoulder, wrist = np.array([a * joint + b, joint]), np.array([centre[w], ys[w]])
+    shoulder = np.array([x, joint])
+    wrist = np.array([centre[w], ys[w]])
     elbow = shoulder + (wrist - shoulder) * fore
     along = np.linalg.norm(np.stack([centre, ys], 1) - shoulder, axis=1)
     e, r = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
