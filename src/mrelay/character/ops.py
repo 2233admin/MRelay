@@ -408,9 +408,10 @@ def _standard(ctx, v):
 
 
 def _library(ctx, v):
-    """The user's own .blend files, kept on this machine only."""
+    """The eight standard bodies that ship here, and the user's own .blend files, kept on this machine only."""
     folder = prefs.project_root() / "references"
-    files = {p.stem: p for p in sorted(folder.rglob("*.blend"))} if folder.is_dir() else {}
+    files = {p.stem: p for p in sorted((ASSETS / "figures").glob("*.blend"))}
+    files |= {p.stem: p for p in sorted(folder.rglob("*.blend"))} if folder.is_dir() else {}
     if not v["name"]:
         return Result(True, f"{len(files)} 个本地资产", {"assets": sorted(files), "folder": str(folder)})
     if v["name"] not in files:
@@ -3787,8 +3788,9 @@ REGISTRY.add(
     Operation(
         id="character.library",
         label="本地资产库",
-        description="List or load .blend assets from the project's references/ folder: finished bodies, clothes, hair. They stay on "
-        "this machine and are never committed.",
+        description="List or load finished .blend assets. Built in: eight rigged standard bodies with faces (kid, girl, boy, lad, lady, "
+        "maid, male, miss; metres, T pose, 57-63 bones). Plus the project's references/ folder (bodies, clothes, hair), which stays on "
+        "this machine and is never committed.",
         params=(Param("name", "str", "资产名，空则列出", default=""),),
         run=_library,
     )

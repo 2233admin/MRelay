@@ -11,5 +11,6 @@ BRAND.txt
 !src/mrelay/infheart/**/*.blend
 !research/**/*.blend
 !src/mrelay/character/assets/*.blend
+!src/mrelay/character/assets/figures/*.blend
 imgui.ini
 rust/target/
