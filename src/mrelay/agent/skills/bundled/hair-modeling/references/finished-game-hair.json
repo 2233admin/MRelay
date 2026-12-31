@@ -1,0 +1,31 @@
+{
+  "what": "39 finished hair models of one current anime-style game, measured on the mesh alone. Numbers only, no meshes. Each range is the 10th, 50th and 90th percentile over the 39 heads.",
+  "how": "Vertices at the same place joined, then connected pieces counted. A tip is a vertex whose faces add up to less than 110 degrees. Pieces under 20 triangles are left out. The fringe is every piece a front camera sees between the nose and the hairline.",
+  "whole_head": {
+    "triangles": [9190, 15576, 21139],
+    "pieces": [54, 94, 135],
+    "pieces_making_half_the_area": [4, 14, 26],
+    "area_of_largest_piece": [0.05, 0.09, 0.27],
+    "area_closed_all_round": [0.17, 0.40, 0.79],
+    "triangles_per_tip": [36, 62, 131]
+  },
+  "fringe_and_front": {
+    "pieces_seen": [15, 23, 36],
+    "tips_per_piece": [1, 2, 3],
+    "triangles_per_piece": [77, 126, 199],
+    "length_over_face_height": [0.74, 0.85, 1.05],
+    "width_over_face_width_at_20_50_80_percent_of_length": [[0.05, 0.10, 0.18], [0.06, 0.10, 0.16], [0.03, 0.08, 0.13]],
+    "thickness_over_width": [0.2, 0.27, 0.4]
+  },
+  "seen_in_the_pictures": [
+    "Tied hair: the back of the head is one shell that runs to the tie, with shallow grooves. The fringe and the tail are separate pieces.",
+    "Loose hair: broad locks run from the crown to the tips in one go. They lie beside and over each other.",
+    "Fringe locks begin together at the parting or the crown, not at the hairline.",
+    "Locks are rounded across, never flat. A few thin strands lie on top."
+  ],
+  "use": [
+    "Block the back and the lowest layer as one shell, then lay the front locks over it as rounded pieces with their roots tucked in at the parting.",
+    "Do not press the whole fringe into one net. Join two locks only where the drawing shows a true fork, 1 to 3 tips to a piece.",
+    "These are ranges to notice an odd result by, not targets. The drawing decides."
+  ]
+}
