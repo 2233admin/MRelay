@@ -211,7 +211,7 @@ def read(rgb, at, turn, apart, iris=0.3, outer=0):
     # lashes: the ink that hangs together over the iris
     ink = (light < dark + 0.42 * (skin[0] - dark)) & ~pixels.shrunk(body, 2)
     ink &= (
-        (np.abs(x - middle[0]) < 1.25 * wide) & (y > top - 0.55 * wide) & (y < ring[:, 1].max() + 0.2 * wide)
+        (np.abs(x - middle[0]) < 1.65 * wide) & (y > top - 0.55 * wide) & (y < ring[:, 1].max() + 0.2 * wide)
     )
     number = pixels.labels(ink)[0]
     over = number[

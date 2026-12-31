@@ -214,3 +214,20 @@ def test_a_lid_is_one_swing_whatever_strays():
     assert np.abs(line[:, 1] - 40 * (1 - (line[:, 0] / 50 - 1) ** 2)).max() < 1.5
     turns = np.diff(np.unwrap(np.arctan2(*np.diff(line, axis=0).T[::-1])))
     assert (turns < 1e-6).all()  # it bends one way only: no spike
+
+
+def test_a_brow_with_an_outline_and_a_paler_middle_is_measured_across_all_of_it():
+    from mrelay.vision import lids
+
+    y, x = np.indices((240, 400)).astype(float)
+    off = np.abs(y - 100 - 0.0009 * (x - 200) ** 2)
+    there = (x > 60) & (x < 340)
+    light = np.full(off.shape, 0.94)
+    light[there & (off < 9)] = 0.3
+    light[there & (off < 6)] = 0.55  # what the outline is filled with
+    low, high = np.full(400, 200.0), np.full(400, 20.0)
+    brow = lids.across(light, low, high, 130, (0.035 * 130, 0.06 * 130), 0.02)
+    inner = slice(1, -1)
+    assert np.abs(brow["thick"][inner] - 18).max() < 4
+    line = brow["line"][inner]
+    assert np.abs(line[:, 1] - 100 - 0.0009 * (line[:, 0] - 200) ** 2).max() < 3

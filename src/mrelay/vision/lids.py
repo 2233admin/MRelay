@@ -260,9 +260,12 @@ def across(light, low, high, unit, wides, least, only=True):
         mid = min(int(v), reach)
         inner = c[max(mid - 2, 0) : mid + 3].min()
         half = (inner + min(c[:mid].max(initial=inner), c[mid:].max(initial=inner))) / 2
+        dark = np.flatnonzero(c <= half)
+        if len(dark):  # the path may run along the rim of a broad or outlined stroke: step into it
+            v, mid = v + dark[np.abs(dark - mid).argmin()] - mid, int(dark[np.abs(dark - mid).argmin()])
         up = np.flatnonzero(c[: mid + 1][::-1] > half)
         down = np.flatnonzero(c[mid:] > half)
-        if len(up) and len(down):
+        if len(up) and len(down) and up[0] + down[0] > 1:
             thick.append((u, up[0] + down[0] - 1, int(v) + (down[0] - up[0]) / 2))
     if len(thick) < 5:
         return None
