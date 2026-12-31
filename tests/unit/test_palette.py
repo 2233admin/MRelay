@@ -68,3 +68,16 @@ def test_the_sheet_shows_every_colour_it_names():
     for colour in ("#20264A", "#D9A25C"):
         assert (np.abs(picture - rgb(colour)).max(2) < 0.01).sum() > 1000
         assert any(colour[1:] in q[0] for q in texts) and colour in palette.said(told)
+
+
+def test_a_white_frill_is_a_paint_of_its_own_and_skin_is_one_paint():
+    skirt = palette.read(painted([("#3D3E66", 0.8), ("#C9C2D7", 0.2)]))
+    assert len(skirt["paints"]) == 2 and "light" not in skirt["paints"][0] and "down" not in skirt
+    skin = palette.read(painted([("#FEEDE6", 0.7), ("#FBD8D0", 0.2), ("#EFC6C1", 0.1)]))
+    assert len(skin["paints"]) == 1 and near(skin["paints"][0]["shade"], "#FBD8D0")
+
+
+def test_the_soft_edge_between_two_paints_is_no_colour():
+    mixed = palette.hexed((rgb("#3D3E66") + rgb("#F7F2F8")) / 2)
+    got = palette.read(painted([("#3D3E66", 0.7), (mixed, 0.04), ("#F7F2F8", 0.26)]))
+    assert [set(q) for q in got["paints"]] == [{"share", "base"}] * 2

@@ -11,6 +11,7 @@ SAME = 0.045  # two colours this near in Oklab are one
 LEAST = 0.015  # of the part: a smaller spot is no paint of its own
 GREY = 0.035  # below this a colour has no hue to speak of
 TURN = np.radians(38)  # tones of one paint keep their hue within this
+FAR = 0.35  # and lie no further apart in lightness: a white frill is no light on a navy skirt
 STEP = 0.10  # from top to bottom, that is a gradient
 TONES = ("base", "shade", "deep", "light")
 CALLED = {"base": "底色", "shade": "一号影", "deep": "二号影", "light": "高光", "line": "线"}
@@ -81,12 +82,26 @@ def _kin(a, b):
     """Two tones of one paint: the same hue, or both without one."""
     a, b = lab(a), lab(b)
     rich = np.hypot(*a[1:]), np.hypot(*b[1:])
-    if max(rich) < GREY:
-        return abs(a[0] - b[0]) < 0.45
+    if abs(a[0] - b[0]) > FAR:
+        return False
+    if max(rich) < GREY or np.hypot(*(a - b)[1:]) < GREY:
+        return True
     if min(rich) < GREY * 0.6:
         return False
     turn = np.arctan2(a[2], a[1]) - np.arctan2(b[2], b[1])
     return abs((turn + np.pi) % (2 * np.pi) - np.pi) < TURN
+
+
+def _mixed(colour, base, bases):
+    """What the soft edge between two paints gives, which is a colour of neither."""
+    for other in bases:
+        way = other - base
+        long = way @ way
+        if long > 0.01:
+            t = (colour - base) @ way / long
+            if 0.12 < t < 0.88 and np.linalg.norm(lab(base + t * way) - lab(colour)) < 0.04:
+                return True
+    return False
 
 
 def read(layer):
@@ -109,6 +124,9 @@ def read(layer):
             own.append((colour, share))
         elif share >= LEAST:
             paints.append([(colour, share)])
+    bases = [q[0][0] for q in paints]
+    for tones in paints:
+        tones[1:] = [q for q in tones[1:] if q[1] > 0.1 or not _mixed(q[0], tones[0][0], bases)]
     out = {"paints": []}
     for tones in paints:
         base = tones[0][0]
@@ -132,11 +150,9 @@ def read(layer):
     down = [np.median(pixels[q], 0) for q in rows if len(q)]
     steps = np.array([lab(q) for q in down])
     run = np.diff(steps[:, 0])
-    if (
-        len(down) == 5
-        and np.linalg.norm(steps[-1] - steps[0]) > STEP
-        and (np.all(run > -0.02) or np.all(run < 0.02))
-    ):
+    one_way = np.all(run > -0.02) or np.all(run < 0.02)
+    far = np.linalg.norm(steps[-1] - steps[0]) > STEP
+    if len(down) == 5 and one_way and far and _kin(down[0], down[-1]):
         out["down"] = [hexed(q) for q in down]
     return out
 

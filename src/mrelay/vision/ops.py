@@ -794,8 +794,10 @@ def _pack(context, p):
         facts["cards"] = built = cards.gathered({v: q["parts"] for v, q in views.items()})
         rows = []
         for name in sorted(shots, key=lambda n: list(parcel.GROUPS).index(parcel.group(n))):
-            own = next((v for v in shots[name] if not told["views"][v].get("mirror_of")), None)
-            if own:
+            kind = name[:-2] if name[-2:] in ("_L", "_R") else name
+            seen = {v: done[v]["layers"] for v in shots[name] if not told["views"][v].get("mirror_of")}
+            if seen:  # where most of it shows, for what is hidden was only painted on
+                own = max(seen, key=lambda v: seen[v].get(name, seen[v].get(kind, {"seen": 0}))["seen"])
                 built[name]["colours"] = palette.read(shots[name][own][0])
                 rows.append((name, parcel.group(name), built[name]["colours"]))
         spread, texts = palette.sheet(rows)
