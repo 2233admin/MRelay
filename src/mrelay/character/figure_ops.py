@@ -147,6 +147,13 @@ def _sheet_read(ctx, v):
     )  # fmt: skip
 
 
+def _need_file(name):
+    path = project_path(name, prefs.project_root())
+    if not path.is_file():
+        raise ValueError(f"没有这个文件：{name}")
+    return path
+
+
 def _make(ctx, v):
     told = _read(v["reading"])
     unit, ground, middle = _need(told, ("unit", "ground", "middle"), v["reading"])
@@ -173,7 +180,7 @@ def _make(ctx, v):
         neck = numbers["neck"]
         points, faces, marks = heads.build(numbers)
     points = portrait.crisp(points, faces, place["drawn"])
-    if not place["ears"]:
+    if told.get("ear") or not place["ears"]:
         points = portrait.earless(numbers, points, faces)
     move = np.array([0, deep - size * neck["centre"][1], chin])
     edge = points[marks["neck"]] * size + move
@@ -192,6 +199,16 @@ def _make(ctx, v):
     made = [trunk.name]
     pieces = {"Head": (points, faces, skin), **heads.features(numbers, points, marks)}
     moves = expression.keys(numbers, points, marks, {k: x[0] for k, x in pieces.items()})
+    inside = marks["inside"]
+    if told.get("ear"):  # a finished ear, sewn into the head
+        with np.load(_need_file(told["ear"])) as cut:
+            keep, whole, polygons = portrait.graft(numbers, points, faces, cut["points"], cut["faces"])
+        pieces["Head"] = (whole, polygons, skin)
+        moves["Head"] = [
+            (k, whole + np.pad((m - points)[keep], ((0, len(whole) - len(keep)), (0, 0))))
+            for k, m in moves.get("Head", ())
+        ]
+        inside = np.flatnonzero(np.isin(keep, inside)).tolist()
     paint = {
         "Lash": "lash",
         "LashLow": "lash",
@@ -220,9 +237,7 @@ def _make(ctx, v):
         )
         made.append(obj.name)
         if title == "Head":
-            _mouth(
-                obj, marks["inside"], _linear(seen["mouth"]) if "mouth" in seen else skin * [0.4, 0.12, 0.12]
-            )
+            _mouth(obj, inside, _linear(seen["mouth"]) if "mouth" in seen else skin * [0.4, 0.12, 0.12])
     head = [0.0, deep, chin + 0.5 * numbers["high"] * size]
     ctx.scene["mrelay_figure"] = json.dumps({"head": head, "half": size, "high": numbers["high"] * size})
     far = {k: round(x * size * 1000, 2) for k, x in off.items()}

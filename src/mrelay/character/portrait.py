@@ -444,23 +444,149 @@ def crisp(points, faces, drawn, rounds=30):
     return p
 
 
+def _edges(faces):
+    """(pairs of points, how many faces each has)."""
+    sides = np.vstack([np.asarray(faces)[:, [k, (k + 1) % 4]] for k in range(4)])
+    return np.unique(np.sort(sides, 1), axis=0, return_counts=True)
+
+
 def earless(n, points, faces):
-    """The same head with the ears smoothed away, for characters that have none or wear others."""
-    p, on = points.copy(), np.isin(np.arange(len(points)), ears(n, points))
-    edges = np.unique(
-        np.sort(np.vstack([np.asarray(faces)[:, [k, (k + 1) % 4]] for k in range(4)]), 1), axis=0
-    )
+    """The same head with its ears replaced by the skin that would be there: it goes on bending as it does around them."""
+    edges = _edges(faces)[0]
+    on = np.isin(np.arange(len(points)), ears(n, points))
     for _ in range(2):  # the root of the ear goes along
-        near = np.zeros(len(p), bool)
+        near = np.zeros(len(points), bool)
         near[edges[on[edges].any(1)].ravel()] = True
         on = near
-    count = np.maximum(np.bincount(edges.ravel(), minlength=len(p)), 1)[:, None]
-    for _ in range(600):
-        total = np.zeros_like(p)
-        np.add.at(total, edges[:, 0], p[edges[:, 1]])
-        np.add.at(total, edges[:, 1], p[edges[:, 0]])
-        p[on] = (total / count)[on]
+    bend = np.zeros((len(points), len(points)))
+    bend[edges[:, 0], edges[:, 1]] = bend[edges[:, 1], edges[:, 0]] = 1
+    bend = bend / np.maximum(bend.sum(1, keepdims=True), 1) - np.eye(len(points))
+    p = points.copy()
+    p[on] = np.linalg.lstsq(bend[:, on], -bend[:, ~on] @ points[~on], rcond=None)[0]
     return p
+
+
+def _loop(pairs):
+    """The points of a closed edge in order."""
+    after = {}
+    for a, b in pairs:
+        after.setdefault(int(a), []).append(int(b))
+        after.setdefault(int(b), []).append(int(a))
+    if not after or any(len(v) != 2 for v in after.values()):
+        raise ValueError("耳朵四周的边不是一个圈，接不上")
+    ring, last = [min(after)], None
+    while True:
+        step = next(v for v in after[ring[-1]] if v != last)
+        if step == ring[0]:
+            break
+        last = ring[-1]
+        ring.append(step)
+    if len(ring) != len(after):
+        raise ValueError("耳朵四周的边不止一个圈，接不上")
+    return ring
+
+
+def _bowl(at, height):
+    """The smooth skin (a quadric) through heights over a plane."""
+    terms = lambda q: np.stack([np.ones(len(q)), *q.T, q[:, 0] ** 2, q[:, 0] * q[:, 1], q[:, 1] ** 2], 1)  # noqa: E731
+    w = np.linalg.lstsq(terms(at), height, rcond=None)[0]
+    return lambda q: terms(q) @ w
+
+
+def graft(n, points, faces, ear, sides):
+    """(which points of the head stay, all points, polygons): a finished ear sewn into the side of a
+    head without ears. `ear`, `sides`: a patch of a finished head around its left ear, cut out with some skin.
+
+    The patch is taken off the skin it grew on and laid on this one, so the ear stands out as it did before."""
+    outline = np.array(n["ear"]["outline"], float)
+    pairs, times = _edges(sides)
+    rim = _loop(pairs[times == 1])
+
+    def flat(out):
+        """Coordinates (forwards, up, out) of a side of the head."""
+        up = np.array([0, 0, 1.0]) - out[2] * out
+        up /= np.linalg.norm(up)
+        return np.stack([np.cross(up, out), up, out])
+
+    e = ear - ear[rim].mean(0)
+    out = np.linalg.svd(e[rim], full_matrices=False)[2][2]
+    e = e @ flat(out * np.sign(out[0])).T
+    e[:, 2] -= _bowl(e[rim, :2], e[rim, 2])(e[:, :2])
+    # Its outer skin lies flat on the head; inwards the ear rises as it did.
+    ways = _edges(sides)[0]
+    steps = np.full(len(e), 9)
+    steps[rim] = 0
+    for k in range(1, 4):
+        near = ways[(steps[ways] == k - 1).any(1)].ravel()
+        steps[near] = np.minimum(steps[near], k)
+    e[:, 2] *= np.array([0, 0.35, 0.8])[np.minimum(steps, 2)] * (steps < 3) + (steps >= 3)
+    proud = e[:, 2] > 0.15 * e[:, 2].max()
+    e *= np.ptp(outline[:, 2]) / np.ptp(e[proud, 1])
+    e[:, :2] -= (e[proud, :2].max(0) + e[proud, :2].min(0)) / 2
+
+    spot = np.array([0, outline[:, 1].mean(), outline[:, 2].mean()])
+    wide = 1.3 * np.abs(e[:, :2]).max()
+    side = points[:, 0] > 0.5 * WIDEST
+    near = side & (np.linalg.norm((points - spot)[:, 1:], axis=1) < wide)
+    spot[0] = points[near, 0].mean()
+    out = np.linalg.svd(points[near] - points[near].mean(0), full_matrices=False)[2][2]
+    turn = flat(out * np.sign(out[0]))
+    q = (points - spot) @ turn.T
+    skin = _bowl(q[near, :2], q[near, 2])
+    rest = q[near, 2] - skin(q[near, :2])  # what the quadric leaves out
+    w = 1 / (np.linalg.norm(e[:, None, :2] - q[None, near, :2], axis=2) ** 3 + 1e-5)
+    e[:, 2] += skin(e[:, :2]) + (w * rest).sum(1) / w.sum(1)
+
+    # The skin under the patch goes, and a little around it for the seam.
+    ring = e[rim, :2]
+    middle = ring.mean(0)
+    under = np.zeros(len(points), bool)
+    under[side] = _inside(q[side, :2], middle + 1.08 * (ring - middle))
+    faces = np.asarray(faces)
+    gone = under[faces].any(1)
+    pairs, times = _edges(faces[~gone])
+    old, was = _edges(faces)
+    known = {tuple(v) for v in old[was == 1]}
+    hole = _loop([v for v in pairs[times == 1] if tuple(v) not in known])
+
+    def around(at):
+        angle = np.unwrap(np.arctan2(*(at - middle).T[::-1]))
+        return angle, angle[-1] > angle[0]
+
+    keep = np.unique(faces[~gone])
+    place = np.full(len(points), -1)
+    place[keep] = np.arange(len(keep))
+    outer, inner = np.array(hole), np.array(rim)
+    if not around(q[outer, :2])[1]:
+        outer = outer[::-1]
+    if not around(e[inner, :2])[1]:
+        inner = inner[::-1]
+    start = np.argmin(np.linalg.norm(q[outer, :2] - e[inner[0], :2], axis=1))
+    outer = np.roll(outer, -start)
+    a, b = np.append(q[outer], q[outer[:1]], 0), np.append(e[inner], e[inner[:1]], 0)
+    far = lambda i, j: np.linalg.norm(a[i] - b[j])  # noqa: E731
+    outer, inner = place[outer], inner + len(keep)
+    seam, i, j = [], 0, 0
+    while i < len(outer) or j < len(inner):  # the shorter way across, step by step
+        m, k = outer[i % len(outer)], inner[j % len(inner)]
+        if j == len(inner) or (i < len(outer) and far(i + 1, j) < far(i, j + 1)):
+            seam.append([m, outer[(i + 1) % len(outer)], k])
+            i += 1
+        else:
+            seam.append([m, inner[(j + 1) % len(inner)], k])
+            j += 1
+    polygons = [*place[faces[~gone]].tolist(), *(np.asarray(sides) + len(keep)).tolist(), *seam]
+    polygons = [[int(v) for v in f] for f in polygons]
+    # Ease the two outer rows of the patch and the edge of the hole into each other.
+    p = np.vstack([points[keep], e @ turn + spot])
+    beside = [set() for _ in p]
+    for f in polygons:
+        for k, v in enumerate(f):
+            beside[v] |= {f[k - 1], f[(k + 1) % len(f)]}
+    loose = [*outer, *(np.flatnonzero(steps < 2) + len(keep))]
+    for _ in range(12):
+        p[loose] = [0.5 * p[v] + 0.5 * p[list(beside[v])].mean(0) for v in loose]
+    return keep, p, polygons
 
 
 def _ear(n, drawn):
