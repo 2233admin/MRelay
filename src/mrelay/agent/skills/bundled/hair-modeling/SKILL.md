@@ -37,6 +37,10 @@ metadata:
 - 弄不清哪一束在前、是谁挡住了眼睛、两层贴得多近：`groom.sight` 给几个原图上的点，它从眼睛往里报每一层是哪束、差多深。动前后关系以前先查，动完再查一次；`groom.finish` 加厚以后也查，里层加厚会往外顶。
 - 有两张图的边线：`groom.hood` 的 `panels` 直接照两面的边线搭低模，之后 `groom.cut`、`groom.finish`、`groom.open` 都在同一张网上接着改。`groom.trace` 只管 `groom.adopt` 认来的旧头发，罩子上的束用 `groom.bend`。离开头皮又折回来的细发用 `groom.open` 的 `stations`，离外层太近就写 `gap`。
 - 面不顺（细分以后一块亮一块暗、边上一节一节）：`groom.finish denser=1` 会顺手理顺，已经加密过的写 `even=0.3`。根、尖和分叉口不动，别处最多挪 0.02 头单位。理顺以后再看一次对线，太顺会丢画里的折。`groom.look` 的灰模看不出来时，套一级细分再看。
+- 几件粗网共用同一条轮廓，或两张图对不上时，在剪开后、加密前调用一次 `groom.outline`。把所有件一起给它。`lines` 每条写 `object`、`lock`、`view`、`column`（左 0，右 -1）、`row`（从 0 数），`points` 从这排起每排一个像素点。只贴这张图上能看见的边。`layers` 每条写 `view`、`over`、`under`（各为物体名开头、后接束名的数组）、`gap` 和 `reach`（头单位）。看每张图最远的那排和还差间距的地方，再用 `groom.sight` 查遮挡。
+- 没画背面的地方也能压沟。加密后、加厚前用 `groom.groove`，`lines` 每条写 `lock`、`column` 和 `rows`（从 0 数的起排、末排）。沿网格的半宽 `wide` 和深度 `deep` 用头单位，沿图画的沟仍用像素。`groom.look smooth=true` 会给没开细分的头发临时加一级。
+- 整体或整组的变化不要改线重画，用 `groom.add` 加一步操作，罩子上的束一样能用，随时能调（`groom.set`）、能撤（`groom.remove`），之后再加厚、开口也还在。`LENGTH` 长短，`GRAVITY` 垂多少，`CURL` 卷，`CLUMP` 往一起收或散开，`WIDTH` 宽窄（太鼓、太胖先用它），`TWIST` 绕自己扭，`NOISE` 各束不齐，`ALIGN` 顺着邻居走，`SMOOTH` 去疙瘩，`SYMMETRY` 照到另一边，`SLIDE` 绕头左右滑。用 `group`、`lock`、`side`、`start` 选哪几束、从多高开始（0 是根）。大形对了以后先试它们，再考虑一束一束 `groom.bend`。
+- 用 `groom.add` 或 `groom.set` 选分叉后的束，`lock` 要带编号。`groom.open` 里的 `from` 指从哪束开口。
 - 剪之前先分清每条线是什么。下端通到轮廓缺口、上端在头发里收住的是分叉，从缺口往上剪到线的上端停；上端撞在轮廓上、两边明暗不同的多半是一片压一片，暗的那边在下面；又细又淡、两头都悬空的是沟，不剪。分叉和压叠在一张图里常常分不清，要拿另一个视图对；还不行就问人。
 - 自己从图里读出发束时用 `groom.strands`，按它报的 `unread` 和 `astray` 改读法。
 

@@ -76,3 +76,23 @@ def test_what_lies_on_what(front):
     assert [s["object"] for s in stack[:2]] == ["外", "里"]
     assert stack[1]["behind"] == pytest.approx(0.1, abs=0.02)
     assert not call("groom.sight", view="nowhere", points="[[1, 1]]").ok
+
+
+def test_every_operator_of_the_stack_works_on_a_hood_and_comes_off_again(head, folder):
+    from mrelay.character.groom import live, operators, store
+
+    def points():
+        return store.world(live.hair(bpy.context.scene)[0])[0]
+
+    ok("groom.hood", locks=json.dumps(test_groom_hood.drawn(folder)), look=False)
+    ok("groom.cut", into=json.dumps({"后中": 2}), look=False)
+    ok("groom.finish", denser=1, look=False)
+    was = points()
+    for op in operators.OPS.values():
+        step = ok("groom.add", tool=op["id"]).outputs["index"]
+        now = points()
+        assert now.shape == was.shape and np.isfinite(now).all(), op["id"]
+        if op["id"] != "SYMMETRY":  # the drawn hood is the same on both sides already
+            assert np.abs(now - was).max() > 1e-4, op["id"]
+        ok("groom.remove", index=step)
+        assert np.allclose(points(), was, atol=1e-5), op["id"]

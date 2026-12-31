@@ -245,7 +245,7 @@ def test_parting_two_locks_leaves_alone_what_hangs_together(cap, monkeypatch, re
     before, now = points(), net()
     if "发束互穿" not in {q["kind"] for q in ok("groom.check").outputs["problems"]}:
         assert "tall" not in request.node.name
-        pytest.skip("on the wide head these two only touch")
+        assert "wide" in request.node.name
     out = ok("groom.repair")
     assert "发束互穿" not in {q["kind"] for q in out.outputs["problems"]}, out.message
     i = now.at("后中右")
@@ -302,3 +302,47 @@ def test_what_cannot_be_is_said(cap):
         told = {k: json.dumps(v) for k, v in values.items()}
         result = call(f"groom.{op}", **told, look=False)
         assert not result.ok and said in result.message, result.message
+
+
+def test_smooth_preview_subdivides_only_when_needed_and_restores_the_net(cap):
+    from mrelay.character.groom import live, look
+
+    where = live.frame(bpy.context.scene, [])
+    cap.modifiers.clear()
+
+    def count(smooth):
+        _, _, owners, *_ = look._preview(bpy.context, where, smooth)
+        return np.count_nonzero(owners >= look.HAIR)
+
+    low = count(False)
+    assert low and count(True) == 4 * low
+    assert not cap.modifiers and count(False) == low
+    existing = cap.modifiers.new("原来的细分", "SUBSURF")
+    existing.levels = 1
+    assert count(True) == 4 * low
+    assert list(cap.modifiers) == [existing]
+
+
+def test_stack_names_the_available_ends_of_a_fork(cap):
+    ok("groom.cut", into=json.dumps({"后中右": 2}), look=False)
+    failed = call("groom.add", tool="WIDTH", lock="后中右")
+    assert not failed.ok and "后中右.1" in failed.message and "后中右.2" in failed.message
+    ok("groom.add", tool="WIDTH", lock="后中右.1", start=0.4, values='{"mid": 1.1}')
+
+
+def test_a_free_lock_follows_its_opening_before_turning_to_the_drawing():
+    from mrelay.character.groom import block, sprout
+
+    x, z = np.mgrid[-1:2, 0:-6:-1]
+    sheet = np.stack([x, np.zeros_like(x), z], -1) * 0.12
+    net = block.Net(["片"], [np.arange(x.size).reshape(x.shape)], sheet, outlined=True, round=0, thick=0.04)
+    base = net.build()
+    path = np.array([[0, 0, -0.25], [0.24, -0.17, -0.54], [0.55, -0.2, -1.2]])
+    spec = dict(smoothness=16, thickness=0.04, thickness_ratio=1, ridge=0.7)
+    curve = sprout.FreeLine(path, np.array([0.01, 0.05, 0]), np.array([0.8, -0.6, 0]), spec)
+    points = sprout.grow_line(base, "弯", curve, "片")[0]
+    lip = len(base[0])
+    step = points[lip + 4 : lip + 7] - points[lip : lip + 3]
+    assert (step[:, 2] < 0).all()
+    assert np.linalg.norm(step - step.mean(0), axis=1).max() < 0.2 * np.linalg.norm(step.mean(0))
+    np.testing.assert_allclose(points[-6:].mean(0), path[-1], atol=1e-6)

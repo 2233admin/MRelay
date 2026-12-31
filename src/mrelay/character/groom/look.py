@@ -388,6 +388,24 @@ def _clay(names, seen, things, owns, size, values):
     )
 
 
+def _preview(context, where, smooth):
+    if not smooth:
+        return _things(context, where)
+    added = []
+    try:
+        for obj in live.hair(context.scene):
+            if obj.visible_get() and not any(
+                m.type == "SUBSURF" and m.show_viewport and m.levels for m in obj.modifiers
+            ):
+                mod = obj.modifiers.new("预览细分", "SUBSURF")
+                added.append((obj, mod))
+                mod.levels = 1
+        return _things(context, where, True)
+    finally:
+        for obj, mod in added:
+            obj.modifiers.remove(mod)
+
+
 def _look(context, values):
     seen, colours = _calibrated(context.scene, need=False)
     asked = author._names(values.get("views") or "")
@@ -400,7 +418,7 @@ def _look(context, values):
     author._place(context)
     where = live.frame(context.scene, [])
     smooth = values.get("smooth", False)
-    things = _things(context, where, smooth)
+    things = _preview(context, where, smooth)
     if values.get("hide"):
         things = without(things, author._names(values["hide"]), context.scene.mrelay_groom)
     points, tri, owner, locks, tint, cell = things
@@ -775,7 +793,7 @@ for operation in (
             Param("group", "str", "只给这几组上颜色，别的变灰"),
             Param("hide", "str", "先掀开哪几束或哪几组，看它们盖住的头发；逗号隔开"),
             Param("names", "bool", "在图上给每束写号，并列出号对应的名字", default=False),
-            Param("smooth", "bool", "看细分以后的样子。大形没定之前别开：毛病会被抹平", default=False),
+            Param("smooth", "bool", "看细分以后的样子。没开细分的头发临时细分一级，原网不变", default=False),
         ),
         run=_look,
         undo=False,

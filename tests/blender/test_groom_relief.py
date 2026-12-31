@@ -71,7 +71,38 @@ def test_a_sheet_with_too_few_points_is_refused_untouched(front):
     line = {"view": "front", "points": [[500, 445], [500, 555]], "wide": 6, "deep": 10}
     said = call("groom.groove", object="片", lines=json.dumps([line]))
     assert not said.ok and "加密" in said.message
+    assert "70%" in said.message and "半宽至少" in said.message
     assert np.allclose(units(obj), was)
+
+
+def test_a_groove_on_the_net_needs_no_drawing_and_stops_at_its_end(head):
+    from mrelay.character.groom import block
+
+    ok("groom.cap", fit=False, look=False)
+    obj = bpy.context.scene.objects["Hair.罩子"]
+    net = block.Net.load(obj[block.KEY])
+    was = units(obj)
+    line = dict(lock=net.names[0], column=-1, rows=[1, 3], wide=0.1, deep=0.04)
+    ok("groom.groove", object=obj.name, lines=json.dumps([line, line]))
+    distance = np.linalg.norm(units(obj) - was, axis=1)
+    path = distance[net.lines[0][-1]]
+    assert path[1] < 1e-5 < path[2] < path[3]
+    assert path[3] == pytest.approx(0.04, abs=1e-5)
+    assert path[-1] < 1e-5 and distance.max() < 0.041
+
+
+def test_a_bad_column_leaves_even_the_valid_groove_unapplied(head):
+    from mrelay.character.groom import block
+
+    ok("groom.cap", fit=False, look=False)
+    obj = bpy.context.scene.objects["Hair.罩子"]
+    net = block.Net.load(obj[block.KEY])
+    was = units(obj)
+    line = dict(lock=net.names[0], column=0, rows=[1, 3], wide=0.1, deep=0.04)
+    for bad in (dict(rows=[3, 1]), dict(column=75), dict(view="back"), dict(start=2), dict(deep=-1)):
+        said = call("groom.groove", object=obj.name, lines=json.dumps([line, line | bad]))
+        assert not said.ok and next(iter(bad)) in said.message
+        assert np.array_equal(units(obj), was)
 
 
 @pytest.mark.parametrize("deep", [0.05, 0.3])

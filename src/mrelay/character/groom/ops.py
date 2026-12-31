@@ -136,6 +136,13 @@ def _checked(state, tool, values):
         raise ValueError(why)
     lock, group = values.get("lock", ""), values.get("group", "")
     if lock and lock not in state.locks:
+        parts = [
+            row.name
+            for row in state.locks
+            if row.name.startswith(lock + ".") and row.name[len(lock) + 1 :].isdigit()
+        ]
+        if parts:
+            raise ValueError(f"{lock} 已分叉，lock 写其中一束的全名：{'、'.join(parts)}")
         raise ValueError(f"没有叫 {lock} 的发束")
     if group and group not in (ALL, *(g.name for g in state.groups)):
         raise ValueError(f"没有叫 {group} 的组，可用：{'、'.join(g.name for g in state.groups)}")
@@ -399,6 +406,7 @@ from . import (  # noqa: E402  their operations stand on the ones above
     hood,
     look,
     marks,
+    outline,
     outside,
     relief,
     repair,

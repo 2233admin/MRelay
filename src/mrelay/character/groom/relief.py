@@ -16,7 +16,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import even, live, look, store
+from . import block, even, live, look, sprout, store, views
 from .guide import unit
 
 
@@ -37,7 +37,7 @@ def _pairs(faces):
 
 
 # ---------------------------------------------------------------- valleys
-def valley(pixels, line, wide, start=0.0):
+def valley(pixels, line, wide, start=0.0, *, finite=False):
     """0 to 1 for every pixel: across, a smooth hollow `wide` to each side; along, nothing at the first point of the line
     (`start` there) and everything at its last. Beyond the last point it stays open: that is where the lock parts."""
     line = np.asarray(line, float)
@@ -49,7 +49,7 @@ def valley(pixels, line, wide, start=0.0):
     best, along = np.full(len(pixels), np.inf), np.zeros(len(pixels))
     for k in range(len(step)):
         raw = (pixels - line[k]) @ step[k] / size[k] ** 2
-        t = raw.clip(0, None if k == len(step) - 1 else 1)
+        t = raw.clip(0, 1 if finite or k < len(step) - 1 else None)
         far = np.linalg.norm(pixels - line[k] - t[:, None] * step[k], axis=1)
         closer = far < best
         best[closer], along[closer] = far[closer], (before[k] + t * size[k])[closer] / before[-1]
@@ -57,33 +57,64 @@ def valley(pixels, line, wide, start=0.0):
     return np.where(best < wide, (1 + np.cos(np.pi * (best / wide).clip(0, 1))) / 2, 0) * deep
 
 
+def _column(net, one):
+    """A path on the actual sheet, including the two named end rows."""
+    if "view" in one or "points" in one:
+        raise ValueError("沿网格压沟只写 lock、column 和 rows，去掉 view 和 points")
+    q = net.lines[net.at(one["lock"])]
+    column, rows = one.get("column"), one.get("rows")
+    if type(column) is not int or not -len(q) <= column < len(q):
+        raise ValueError(f"column 从 0 到 {len(q) - 1}，右边也可以写 -1")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 2
+        or not all(type(r) is int for r in rows)
+        or not 0 <= rows[0] < rows[1] < q.shape[1]
+    ):
+        raise ValueError(f"rows 写 [起排, 末排]，从第 0 到第 {q.shape[1] - 1} 排，末排要大于起排")
+    return q[column, rows[0] : rows[1] + 1]
+
+
 def _groove(context, values):
     scene, name = context.scene, values["object"]
     obj = scene.objects.get(name)
     if obj is None or obj.type != "MESH":
         raise ValueError(f"没有叫 {name} 的网格")
-    seen, _ = look._calibrated(scene)
     told = json.loads(values["lines"])
-    if not isinstance(told, list) or not told:
-        raise ValueError(
-            'lines 写 [{"view": "front", "points": [[列, 行], ...], "wide": 像素, "deep": 像素}]'
-        )
+    if not isinstance(told, list) or not told or not all(isinstance(one, dict) for one in told):
+        raise ValueError("lines 每条写 view 和 points，或 lock、column 和 rows，再写 wide 和 deep")
+    seen, _ = look._calibrated(scene, need=any("lock" not in one for one in told))
     live.leave_edit(scene)
     where = live.place(scene)[1]
     world, faces = store.world(obj)
     points = (world - where.middle) * where.scale + store.MIDDLE
     normal = _normals(points, _triangles(faces))
     moved, thin = np.zeros_like(points), []
+    along_net = any("lock" in one for one in told)
+    if along_net:
+        net = block._read(block._have(context, name), where)
+        if net.thick or net.open:
+            raise ValueError("沿网格压沟要在加厚和开口之前")
+        piece = sprout.bodies(faces, len(points))
+        depth = np.zeros(len(points))
     for i, one in enumerate(told, 1):
+        wide, deep, start = one.get("wide"), one.get("deep"), one.get("start", 0)
+        if not all(views._number(v) and v > 0 for v in (wide, deep)):
+            unit_name = "头单位" if "lock" in one else "像素"
+            raise ValueError(f"第 {i} 条线的 wide（半宽）和 deep（深度）要大于零，单位是{unit_name}")
+        if not views._number(start) or not 0 <= start <= 1:
+            raise ValueError(f"第 {i} 条线的 start 写 0 到 1，表示起头有多深")
+        if "lock" in one:
+            ids = _column(net, one)
+            fall = valley(points, points[ids], wide, start, finite=True)
+            depth = np.maximum(depth, np.where(piece == piece[ids[0]], fall, 0) * deep)
+            continue
         view = seen.get(one.get("view"))
         if view is None:
             raise ValueError(f"第 {i} 条线的 view 没标定过；有：{'、'.join(seen)}")
         line = np.asarray(one.get("points", []), float)
-        if line.ndim != 2 or line.shape[1] != 2 or len(line) < 2:
+        if line.ndim != 2 or line.shape[1] != 2 or len(line) < 2 or not np.isfinite(line).all():
             raise ValueError(f"第 {i} 条线至少写两个 [列, 行]，从发根写到分叉的地方")
-        wide, deep = float(one.get("wide", 0)), float(one.get("deep", 0))
-        if wide <= 0 or deep <= 0:
-            raise ValueError(f"第 {i} 条线要写 wide（沟的半宽）和 deep（最深处），都是像素")
         pixels, near = view.pixels(points), normal @ view.eye > 0.1
         # a valley needs a row of points at its bottom, or it cannot be seen
         u = np.linspace(0, len(line) - 1, 40)
@@ -94,15 +125,20 @@ def _groove(context, values):
             if near.any()
             else np.full(40, np.inf)
         )
-        if np.mean(gap < wide / 2) < 0.7:
-            thin.append(f"第 {i} 条（最近的点平均隔 {np.median(gap):.0f} 像素，沟半宽 {wide:.0f}）")
+        covered = np.mean(gap < wide / 2)
+        if covered < 0.7:
+            need = 2 * np.quantile(gap, 0.7, method="inverted_cdf")
+            hint = f"半宽至少试 {int(need) + 1} 像素" if np.isfinite(need) else "图里看不到正面"
+            thin.append(f"第 {i} 条（{covered:.0%} 的线旁有点，要到 70%，{hint}）")
             continue
-        fall = valley(pixels, line, wide, float(one.get("start", 0)))
+        fall = valley(pixels, line, wide, start)
         moved -= normal * (np.where(near, fall, 0) * deep / view.scale)[:, None]
     if thin:
         raise ValueError(
             "这里点太稀，压不出沟：" + "、".join(thin) + "。先加密，或把沟写宽；也查线是不是画在这件头发上"
         )
+    if along_net:
+        moved -= normal * depth[:, None]
     m = np.array(obj.matrix_world)
     local = (world + moved / where.scale - m[:3, 3]) @ np.linalg.inv(m[:3, :3]).T
     store.put(obj.data, local)
@@ -235,13 +271,15 @@ REGISTRY.add(
         description="Press the lines drawn inside a broad lock into it as valleys. A line runs from the root side to "
         "where the lock forks: shallow at first, deepest at its end. For lines that die inside a lock and for the run-up "
         "to a fork; a line between two locks is a cut or a layer. The mesh has to be dense enough, so press after "
-        "the shape is right. Needs groom.views.",
+        "the shape is right. With no drawing for this side, follow a column of a lock before thickening. "
+        "Use head units there. Overlapping column grooves keep the greater depth.",
         params=(
             Param("object", "str", "哪件头发"),
             Param(
                 "lines",
                 "str",
-                'JSON：[{"view": "front", "points": [[列, 行], ...], "wide": 半宽像素, "deep": 最深像素, "start": 起头占最深的几成，默认 0}]',
+                "JSON 数组。每条写 view、points（像素），或 lock、column、rows（[起排, 末排]，从 0 数）。"
+                "wide 是半宽，deep 是最深处，画线用像素，沿网格用头单位。start 是起头占最深的几成，默认 0",
             ),
         ),
         run=_groove,

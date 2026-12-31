@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .guide import catmull
+from .guide import catmull, unit
 from .sheet import EDGE, Line, _smooth, _thick, lock_of, small
 from .strand import _frames, _places
 
@@ -100,6 +100,10 @@ def _lift(line, v, strip, out, own):
     low = v[[left[-1], middle[-1], right[-1]]]
     before = low - v[[left[-2], middle[-2], right[-2]]]
     half = 0.5 * np.linalg.norm(low[2] - low[0])
+    if isinstance(line, FreeLine):
+        outward = unit(np.cross(before[1], low[2] - low[0]))
+        out = unit((outward if outward @ out >= 0 else -outward) + 0.2 * out)
+        high = min(high, 0.8 * half, 0.45 * np.linalg.norm(before[1]))
     size = np.clip(1.25 * own / max(half, 1e-9), 0.45, 1)
     new = low[1] + (low - low[1]) * size + 0.18 * before + np.outer([EDGE * high, high, EDGE * high], out)
     raised = low[1] + out * high * 0.85
@@ -182,6 +186,12 @@ def grow_line(x, name, line, source, *, clear=None):
             at.append(m + a * side * wide[k] - w * high * inner[k] * shape[k])
         rows.append(np.array(at))
     rows[-1] = small(rows)
+    if isinstance(line, FreeLine):
+        # Carry all six edges out of the lip before turning into the drawing's frame.
+        forward = unit(lower[1] - x[0][strip[1][-2]])
+        lead = unit(forward + 0.3 * unit(upper[1] - lower[1]))
+        straight = v[ring] + s[:, None, None] * lead
+        rows = np.asarray(rows) + ease[:, None, None] * (straight - rows)
     if clear is not None:
         rows = clear(np.asarray(rows))
 
