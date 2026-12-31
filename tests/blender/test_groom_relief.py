@@ -71,6 +71,7 @@ def test_a_sheet_with_too_few_points_is_refused_untouched(front):
     line = {"view": "front", "points": [[500, 445], [500, 555]], "wide": 6, "deep": 10}
     said = call("groom.groove", object="片", lines=json.dumps([line]))
     assert not said.ok and "加密" in said.message
+    assert "70%" in said.message and "半宽至少" in said.message
     assert np.allclose(units(obj), was)
 
 
