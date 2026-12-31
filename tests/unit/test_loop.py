@@ -141,3 +141,10 @@ def test_only_a_person_judges():
 
     assert not REGISTRY.get("loop.judge").agent and not REGISTRY.get("loop.judge_rule").agent
     assert REGISTRY.get("loop.round").agent
+
+
+def test_only_the_newest_better_round_of_a_part_waits(root):
+    turn(root, 0.4)
+    turn(root, 0.5)
+    turn(root, 0.6)
+    assert logic.state(logic.load(root, "头"))["waiting"]["rounds"] == [3]

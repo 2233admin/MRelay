@@ -336,6 +336,10 @@ def state(book) -> dict[str, Any]:
         w = float(system.get("weight", 1))
         weight += w
         left += w * (1 - (best["score"] if best else 0))
+    waiting = []  # of every part only the newest that got better: what it replaced needs no word any more
+    for name in book["systems"]:
+        good = [r for r in book["rounds"] if r["system"] == name and r["ruler"] in ("first", "better")]
+        waiting += [r["n"] for r in good[-1:] if not r.get("said")]
     worst = max(
         parts, key=lambda k: float(book["systems"][k].get("weight", 1)) * (1 - (parts[k]["score"] or 0))
     )
@@ -348,9 +352,7 @@ def state(book) -> dict[str, Any]:
         "systems": parts,
         "rules": [r for r in book["rules"] if r["state"] == "可以"],
         "waiting": {
-            "rounds": [
-                r["n"] for r in book["rounds"] if not r.get("said") and r["ruler"] in ("first", "better")
-            ],
+            "rounds": sorted(waiting),
             "rules": [r["id"] for r in book["rules"] if r["state"] == "待定"],
         },
     }
