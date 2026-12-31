@@ -215,7 +215,9 @@ def across(light, low, high, unit, wides, least, only=True):
     line[:, 1] += _even(off, 0.05 * unit)
     pick = np.linspace(0, len(line) - 1, STATIONS).round().astype(int)
     t = np.array([np.median(t[np.argsort(np.abs(u - line[i, 0]))[:7]]) for i in pick])
-    return {"line": line[pick], "thick": t, "seen": float(seen.mean())}
+    reach = max(round(0.06 * unit), 1)
+    clear = [bool(seen[max(i - reach, 0) : i + reach + 1].mean() > 0.6) for i in pick]
+    return {"line": line[pick], "thick": t, "seen": float(seen.mean()), "clear": clear}
 
 
 def read(up, far, lab, high, masks, skin, wide, middle):
@@ -274,6 +276,7 @@ def told(shape, up, outer):
     }
     if "seen" in shape:
         out["seen"] = round(shape["seen"], 2)
+        out["clear"] = shape["clear"][::way]  # at which places it was seen; elsewhere it is bridged
     if "tufts" in shape:
         out["tufts"] = [
             {
@@ -289,7 +292,7 @@ def told(shape, up, outer):
     return out
 
 
-def _stroke(p, line, tint, reach=1):
+def stroke(p, line, tint, reach=1):
     for a, b in pairwise(line):
         n = int(np.abs(b - a).max()) + 2
         q = np.round(a + (b - a) * np.linspace(0, 1, n)[:, None]).astype(int)
@@ -309,16 +312,16 @@ def shown(far, up, lashes, crease, brow):
 
     def ribs(line, thick, tint):
         for (u, v), t in zip(line, thick, strict=True):
-            _stroke(p, np.array([[u, v - t / 2], [u, v + t / 2]]), tint, 0)
+            stroke(p, np.array([[u, v - t / 2], [u, v + t / 2]]), tint, 0)
 
     if lashes:
-        _stroke(p, there(lashes["line"]), (1, 0, 0))
+        stroke(p, there(lashes["line"]), (1, 0, 0))
         ribs(there(lashes["line"]), lashes["thick"] * far.k / up.k, (1, 0, 0))
         for one in lashes["tufts"]:
-            _stroke(p, there([one["root"], one["tip"]]), (0, 0.85, 0))
+            stroke(p, there([one["root"], one["tip"]]), (0, 0.85, 0))
     if crease:
-        _stroke(p, there(crease["line"]), (1, 0.6, 0))
+        stroke(p, there(crease["line"]), (1, 0.6, 0))
     if brow:
-        _stroke(p, brow["line"], (1, 0, 1))
+        stroke(p, brow["line"], (1, 0, 1))
         ribs(brow["line"], brow["thick"], (1, 0, 1))
     return np.concatenate([far.rgb, p], 0)

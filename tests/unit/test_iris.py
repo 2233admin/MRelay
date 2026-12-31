@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from mrelay.vision import iris
+from mrelay.vision import iris, twins
 
 SKIN, WHITE, INK = (0.99, 0.88, 0.82), (0.98, 0.98, 0.99), (0.16, 0.08, 0.1)
 COLOURS = {
@@ -133,3 +133,54 @@ def test_a_face_without_brow_or_crease_says_so():
     rgb, at = face(COLOURS["blue"])
     got = iris.read(rgb, at[0], 0.0, 90.0)[0]
     assert got["brow"] is None and got["crease"] is None and got["lash"]["tufts"] == []
+
+
+def told(side, stretch=1.0, turn=0.0, brow_seen=(0, 12), bad=0.0):
+    """An eye as iris.read tells it, 25 pixels wide, `stretch` times as broad as the other one."""
+    axes = np.array([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+    spot = np.array([200.0 + 45 * side, 150.0])
+
+    def out(p):
+        p = np.asarray(p, float) * 90
+        return p * [side * stretch, 1] @ axes + spot
+
+    def band(f, reach, thick, clear=(0, 12), low=0.0):
+        a = np.linspace(-reach, reach, 12)
+        seen = [clear[0] <= i < clear[1] for i in range(12)]
+        y = f(a) + low + np.where(seen, 0, bad)
+        return {"line": out(np.stack([a, y], 1)).tolist(), "thick": [thick] * 12, "clear": seen}
+
+    lash = band(lambda a: -0.13 + 0.5 * a**2 + 0.8 * a**3, 0.26, 5.0)
+    lash["tufts"] = [
+        {"root": out(r).tolist(), "tip": out(t).tolist(), "long": 9.0, "wide": 2.0} for r, t in TUFTS
+    ]
+    return {
+        "iris": {"centre": spot.tolist(), "wide": 25.0 * stretch},
+        "lash": lash,
+        "crease": band(crease, 0.17, 1.4),
+        "brow": band(brow, 0.21, 4.0, brow_seen),
+    }
+
+
+@pytest.mark.parametrize(("stretch", "turn"), [(1.0, 0.0), (1.18, 0.0), (0.9, -0.3)])
+def test_one_eye_makes_up_for_what_the_other_does_not_show(stretch, turn):
+    # each has a different half of its brow behind hair, and what was guessed there is wrong
+    eyes = [told(-1, 1.0, turn, (0, 7), 0.06), told(1, stretch, turn, (5, 12), -0.06)]
+    eyes[1]["lash"]["tufts"].append({"root": [260, 130], "tip": [262, 100], "long": 9.0, "wide": 2.0})
+    out, drawn = twins.one_of(eyes, turn)
+    assert abs(out["narrower"] - stretch) < 0.02 and out["off"]["lash"] < 0.01
+    assert len(out["tufts"]) == 2 and [one["eye"] for one in out["lone"]] == ["右"]
+    axes = np.array([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+    for side, wide, shapes in zip((-1, 1), (1.0, stretch), drawn, strict=True):
+        for part, true in (("brow", brow), ("crease", crease)):
+            p = (shapes[part] - [200 + 45 * side, 150]) @ axes.T / [90 * side * wide, 90]
+            assert np.abs(p[:, 1] - true(p[:, 0])).max() * 90 < 0.7, part
+
+
+def test_a_wink_is_not_averaged_with_an_open_eye():
+    shut = told(1)
+    line = np.array(shut["lash"]["line"])
+    line[:, 1] = 2 * line[:, 1].max() - line[:, 1]  # the arc hangs the other way
+    shut["lash"]["line"] = line.tolist()
+    assert twins.one_of([told(-1), shut], 0.0) is None
+    assert twins.one_of([told(-1)], 0.0) is None

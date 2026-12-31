@@ -386,6 +386,8 @@ def test_eyes_are_measured_from_where_they_are_pointed_at(folder):
         assert abs(one["brow"]["from"][1] - 42) < 1 and one["lash"]["thick"] > 3 and one["crease"] is None
     assert "双眼皮" in ok("vision.eyes", picture=str(path), eyes="[[153, 81], [66, 78]]").message
     assert len(json.loads(Path(out["table"]).read_text("utf-8"))["eyes"][0]["brow"]["line"]) == 12
+    both = json.loads(Path(out["table"]).read_text("utf-8"))["both"]
+    assert both["off"]["lash"] < 0.05 and abs(both["narrower"] - 1) < 0.05 and len(both["brow"]["line"]) == 16
     assert "left.iris" in exr.decode(Path(out["exr"]).read_bytes())
     assert "eyes" in call("vision.eyes", picture=str(path), eyes="65, 80").message
     assert "wide" in call("vision.eyes", picture=str(path), eyes="[[65, 80]]").message

@@ -14,7 +14,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import exr, eye, iris, photo, pixels, relief, see, strokes, touch, view
+from . import exr, eye, iris, photo, pixels, relief, see, strokes, touch, twins, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -552,7 +552,12 @@ def _eyes(context, p):
         layers |= {f"{tag}.{c}": v for c, v in _layers(big, masks["iris"] | masks["white"]).items()}
         layers |= {f"{tag}.{part}": m.astype(np.float16) for part, m in masks.items()}
     out = {"eyes": found, "turn": round(float(np.degrees(turn)), 2), "apart": round(apart, 2)}
-    out["picture"] = _written(np.concatenate(sheets, 1), f"eyes-{path.stem}.png")
+    sheet = np.concatenate(sheets, 1)
+    same = twins.one_of(found, turn)
+    if same:
+        out["both"], drawn = same
+        sheet = np.concatenate([sheet, twins.shown(rgb, at, turn, apart, drawn)])
+    out["picture"] = _written(sheet, f"eyes-{path.stem}.png")
     out["exr"] = _numbers(layers, f"eyes-{path.stem}.exr")
     table = prefs.log_dir() / "vision" / f"eyes-{path.stem}.json"
     table.write_text(json.dumps(out, ensure_ascii=False), "utf-8")
@@ -578,6 +583,16 @@ def _eyes(context, p):
     for part, word in (("lash", "睫毛"), ("crease", "双眼皮"), ("brow", "眉毛")):
         if none := [one["eye"] for one in found if one[part] is None]:
             said += f"。{'、'.join(none)}没读到{word}"
+    if same:
+        both = out["both"]
+        said += f"。左右镜像叠上后睫毛差虹膜宽的 {both['off']['lash']:.1%}，合成的一只在 both"
+        if both["lone"]:
+            said += f"；{len(both['lone'])} 根尖只有一边有，可能是头发，看一眼"
+        out["both"] = {k: both[k] for k in ("unit", "narrower", "off", "lone")} | {
+            "tufts": len(both["tufts"])
+        }
+    elif len(found) == 2:
+        said += "。两只眼形状对不上（眨眼、侧得太多或被挡住），没有合成"
     if doubt:
         said += f"。{'、'.join(doubt)}的边界把握不大，对着图看一眼"
     return Result(True, said + "。眼皮挡住的那段虹膜量不出来", out)
@@ -871,6 +886,8 @@ _add(
     "把画里的眼睛单独放大、转正，分出虹膜、瞳孔、高光、眼白、上睫毛、双眼皮、眉毛，量成能照着建的数。"
     "睫毛是一条带（中线加十二处粗细）加一根根尖（根、尖、长、宽），还有整圈轮廓；"
     "眉毛和双眼皮是中线加粗细，被刘海挡住的一段顺着接上，seen 是真看见的比例。线都从鼻子往外排。"
+    "两只眼还会镜像叠合成一只（table 的 both，单位是虹膜宽，原点在虹膜中心，往外、往下为正）："
+    "一边被挡住的用另一边补，建模照它做一只再镜像。颜色和看的方向各算各的。"
     "不认颜色，两只眼颜色不同也行。先看图说出两只瞳孔的大概位置，差几个像素没关系；"
     "头歪多少、眼睛多大由这两点算出来。所有的点在 table，遮罩在 exr。做眼睛以原画量出来的为准",
     (
