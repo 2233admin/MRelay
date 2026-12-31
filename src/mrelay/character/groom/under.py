@@ -180,6 +180,10 @@ def _under(context, values):
         obj = max(hoods, key=lambda o: sum(_hangs(block._read(o, where))))
     else:
         raise ValueError("还没有外层，先用 groom.cap 或 groom.hood 做出来")
+    if block.LAID in obj:
+        raise ValueError(
+            "叠束已经垫了头皮底。长发有空隙，在 groom.plan 里写托住它的束，再用 groom.locks 重画"
+        )
     told = json.loads(values["locks"]) if values.get("locks") else []
     if not isinstance(told, list):
         raise ValueError('locks 写成列表，如 ["后左","后右"]')

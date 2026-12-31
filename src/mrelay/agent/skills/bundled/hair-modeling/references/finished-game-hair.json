@@ -130,10 +130,10 @@
     }
   ],
   "panels": {
-    "what": "Places where a level cut round the head goes from one lock onto another (front and back together, usual), width of a front lock over that of the face (usual), and the first divided by the second: usual, and the least let through. 36 of the 39 heads have 65 or more.",
+    "what": "Places where a level cut round the head goes from one lock onto another (front and back together, usual), width of a front lock over that of the face (usual), and the first divided by the second: usual, and the least let through: the lowest finished head. 36 of the 39 have 65 or more, but a head people liked has 47, so between the two the picture decides.",
     "over": 16,
     "wide": 0.09,
     "usual": 188,
-    "least": 64
+    "least": 20
   }
 }

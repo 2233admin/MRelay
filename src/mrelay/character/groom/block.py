@@ -773,6 +773,7 @@ def _kept_out(net, head, was=None):
 
 # ---------------------------------------------------------------- on the object
 DRAWN = "mrelay_drawn_sheet"
+LAID = "mrelay_laid_locks"
 
 
 def remember(obj, group, x):
@@ -932,7 +933,13 @@ def _braided(guide, x, name, spec, lines, seen, tree):
     points, wide, _ = hood._stroke(guide, seen, lines, tree, False, 9, 0.0)
     t = np.linspace(0, len(points) - 1, 60)
     q = np.stack([np.interp(t, np.arange(len(points)), points[:, k]) for k in range(3)], 1)
-    half = wide.get("width", 0.2) / 2
+    # A braid has a round section. A ribbon's foreshortening correction would inflate it at the temples.
+    widths = [
+        line[:, 2].max() / seen[k].scale
+        for k, line in lines.items()
+        if line.shape[1] == 3 and line[:, 2].any()
+    ]
+    half = max(widths, default=wide.get("width", 0.2)) / 2
     q[:, 2] += 0.6 * half * _soft(np.linspace(0, 6, 60))  # it lies on the hair, not in it
     middle = guide.put(q[:, :2], q[:, 2])
     out = guide.locate(middle)[2]
@@ -952,8 +959,15 @@ def _braided(guide, x, name, spec, lines, seen, tree):
         path = np.r_[[root, 0.45 * root + 0.55 * path[0]], path]
         at, off, _ = guide.locate(path)
         off[0] = 0
-        rings = {"width": round(2 * own, 4), "thickness": round(1.1 * own, 4), "curve": [0.9, 1, 1, 1, 0.6]}
-        hair = strand.settings(hood.HAIR, {**rings, "smoothness": len(path)}, spec.get("hair") or {})
+        rings = {
+            "width": round(1.6 * own, 4),
+            "thickness": round(0.65 * own, 4),
+            "ridge": 0.5,
+            "curve": [0.45, 1, 1, 1, 0.2],
+        }
+        hair = strand.settings(
+            hood.HAIR, {**rings, "smoothness": min(80, 2 * len(path))}, spec.get("hair") or {}
+        )
         x = sprout.grow(guide, x, f"{name}.{k + 1}", np.c_[at, off], hair, None, spec.get("from") or "")
     return x
 

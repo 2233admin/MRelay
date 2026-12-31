@@ -364,7 +364,12 @@ def _clean(rows):
 
 
 def _clay(names, seen, things, owns, size, values):
-    points, tri, _, _, _, cell = things
+    points, tri, owner, _, _, cell = things
+    if values.get("hair_only"):
+        keep = owner >= HAIR
+        if not keep.any():
+            raise ValueError("没有看得见的头发，先画出发束")
+        tri, cell = tri[keep], cell[keep]
     pictures, drawings, sheets = [], [], {}
     for name in names:
         view = seen.get(name) or views.View(views.turn_of(name))
@@ -438,6 +443,8 @@ def _look(context, values):
         raise ValueError("一次看的太多，减少视图或 size")
     if what == "CLAY":
         return _clay(names, seen, things, owns, size, values)
+    if values.get("hair_only"):
+        raise ValueError("只看头发要用灰模，写 what=CLAY")
     if group := values.get("group"):
         keep = {r.name for r in context.scene.mrelay_groom.locks if r.group in author._names(group)}
         if not keep:
@@ -797,6 +804,7 @@ for operation in (
             Param("grid", "bool", "画上带像素数的格子，读点用", default=False),
             Param("group", "str", "只给这几组上颜色，别的变灰"),
             Param("hide", "str", "先掀开哪几束或哪几组，看它们盖住的头发；逗号隔开"),
+            Param("hair_only", "bool", "灰模和布线只画头发，方便看里层和长发的空隙", default=False),
             Param("names", "bool", "在图上给每束写号，并列出号对应的名字", default=False),
             Param("smooth", "bool", "看细分以后的样子。没开细分的头发临时细分一级，原网不变", default=False),
         ),

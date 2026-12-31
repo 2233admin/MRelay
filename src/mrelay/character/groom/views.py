@@ -48,6 +48,12 @@ class View:
         p = np.asarray(points, float) - MIDDLE
         return np.stack([self.x + p @ self.right * self.scale, self.y - p[..., 2] * self.scale], -1)
 
+    def mirrored(self):
+        """The same drawing held for the other side of the head."""
+        other, flip = View(self.turn, self.x, self.y, self.scale, self.path), np.array([-1.0, 1, 1])
+        other.right, other.eye = self.right * flip, self.eye * flip
+        return other
+
     def plane(self, pixels):
         """Pixels -> places in the plane through the middle of the head that faces the eye."""
         q = np.asarray(pixels, float)

@@ -115,6 +115,7 @@ def _steps(context, values):
     every, skin = strata.Locks(), block._skin(head)
     shown = [(o, store.read(o)) for o in live.hair(context.scene) if o.visible_get()]
     first, loose, nets = {}, [], {}
+    laid = {o.name for o in pieces if block.LAID in o}
     for obj, x in shown:
         at = where.into(obj, x[0])
         first[obj.name] = every.add(obj.name, x[5]["name"], at, x[1], x[5]["face"], under.MARK in obj)
@@ -199,12 +200,14 @@ def _steps(context, values):
         f"groom.cap 或 groom.hood 补一层里层；露在 {spots[:3]}（绕头度数，高度）",
     )
 
-    apart = [k.name for k in fringe if not k.hung]
+    # Locks laid one by one over a lining (groom.locks) are apart by design: there is no net to join and nothing to cut.
+    netted = [k for k in fringe if k.piece not in laid]
+    apart = [k.name for k in netted if not k.hung]
     step(
         2,
         "刘海大形",
         fringe and not apart,
-        f"前面 {len(fringe)} 束，{len(apart)} 束没和旁边连成一张",
+        f"前面 {len(fringe)} 束，{len(fringe) - len(netted)} 束是单独叠上去的，其余 {len(apart)} 束没和旁边连成一张",
         "重做成一张网：groom.hood 的 join，或 groom.cap",
         apart,
     )
@@ -222,7 +225,7 @@ def _steps(context, values):
     step(
         3,
         "剪开",
-        cuts and len(odd) <= 0.25 * len(cuts) and not level,
+        (cuts and len(odd) <= 0.25 * len(cuts) and not level) or (fringe and not netted),
         f"前面 {len(cuts)} 条缝，高占束长 {min(shares):.2f}–{max(shares):.2f}，见过的是 {low}–{high}"
         + ("；缝都在一条线上" if level else ""),
         "groom.cut 的 cuts 改缝高，互相错开",
