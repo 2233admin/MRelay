@@ -9,7 +9,12 @@ as a number of its own.
 
 Every measure says what is worth nothing (`floor`: what luck or something unrelated gets) and what is
 worth everything (`good`: what finished work of a person gets), so that a share of 46 % where luck gives
-30 % is not read as half done."""
+30 % is not read as half done.
+
+Whoever works on one thing for long goes round in circles, so a part that is stuck is given to several
+fresh starts from the same round, and the best of them is carried on. And what was only ever measured on
+the subject it was tuned on may fit that subject alone, so a goal can name others that are `held` back:
+they are measured, never worked on."""
 
 from __future__ import annotations
 
@@ -27,6 +32,7 @@ KINDS = {
 SAID = ("可以", "不行")
 STUCK = 3  # so many rounds in a row that did not get better: another way, not another round
 TRUST = 0.8  # below this the ruler is not to be believed alone
+FRESH = 4  # new starts from the same round when one line of work is stuck
 FEW = 3  # rounds both have judged before that share means anything
 
 
@@ -80,7 +86,10 @@ def goal(root: str | Path, told: dict[str, Any]) -> dict[str, Any]:
     path = _file(root, told["goal"])
     old = load(root, told["goal"]) if path.is_file() else {"rounds": [], "rules": []}
     book = {k: told[k] for k in ("goal", "purpose", "subject", "systems")}
-    book |= {"rounds": old["rounds"], "rules": old["rules"]}
+    held = told.get("held") or []
+    if not isinstance(held, list) or told["subject"] in held:
+        raise ValueError("held 写一串没拿来调过的对象，不能有 subject 自己")
+    book |= {"held": held, "rounds": old["rounds"], "rules": old["rules"]}
     save(root, book)
     return book
 
@@ -96,14 +105,15 @@ def score(book: dict[str, Any], system: str, values: dict[str, float]) -> float 
     return round(min(got), 3) if got else None
 
 
+def _worked(book, system):
+    """The rounds of a part on the subject that is worked on, without the checks on others."""
+    return [r for r in book["rounds"] if r["system"] == system and not r.get("on")]
+
+
 def _best(book, system, arm=None):
     """The round to beat: the last one the person took; without one, the furthest by the ruler that nobody
     refused."""
-    mine = [
-        r
-        for r in book["rounds"]
-        if r["system"] == system and r.get("said") != "不行" and arm in (None, r.get("arm"))
-    ]
+    mine = [r for r in _worked(book, system) if r.get("said") != "不行" and arm in (None, r.get("arm"))]
     taken = [r for r in mine if r.get("said") == "可以"]
     if taken:
         return taken[-1]
@@ -151,7 +161,14 @@ def add_round(root: str | Path, name: str, told: dict[str, Any]) -> dict[str, An
     if set(values) != set(measures):
         raise ValueError(f"values 要量全：{'、'.join(measures)}；收到：{'、'.join(values) or '无'}")
     values = {k: float(v) for k, v in values.items()}
-    before = _best(book, system)
+    on = told.get("on") or ""
+    if on and on not in book.get("held", []):
+        raise ValueError(f"on 只能写目标里 held 的对象：{'、'.join(book.get('held', [])) or '还没有'}")
+    if on:
+        checks = [r for r in book["rounds"] if r["system"] == system and r.get("on") == on]
+        before = checks[-1] if checks else None
+    else:
+        before = _best(book, system)
     verdict, moved = compared(book, system, values, before["values"]) if before else ("first", {})
     broke = broken(book, values)
     one = {
@@ -162,6 +179,7 @@ def add_round(root: str | Path, name: str, told: dict[str, Any]) -> dict[str, An
         "changed": told["changed"],
         "why": told["why"],
         "arm": told.get("arm") or "",
+        "on": on,
         "picture": told.get("picture") or "",
         "values": values,
         "score": score(book, system, values),
@@ -253,7 +271,7 @@ def agreement(book, system=None) -> tuple[float | None, int]:
 def telling(book, system) -> str:
     """Whether the task can tell two ways of working apart. One that is too easy or too hard shows nothing
     about either."""
-    arms = sorted({r["arm"] for r in book["rounds"] if r["system"] == system and r["arm"]})
+    arms = sorted({r["arm"] for r in _worked(book, system) if r["arm"]})
     if len(arms) < 2:
         return ""
     best = {a: _best(book, system, a) for a in arms}
@@ -273,9 +291,26 @@ def telling(book, system) -> str:
     return f"两种做法差得比误差还小：{told}"
 
 
+def _unseen(book, system) -> tuple[str, str] | None:
+    """What the subjects that are held back ask for: a look at what the person took last, or a repair."""
+    taken = next((r for r in reversed(_worked(book, system)) if r.get("said") == "可以"), None)
+    for name in book.get("held", []) if taken else []:
+        check = next(
+            (r for r in reversed(book["rounds"]) if r["system"] == system and r.get("on") == name), None
+        )
+        if check is None or check["n"] < taken["n"]:
+            return "换对象验", f"第 {taken['n']} 轮定了。用同样的工具做一遍没调过的 {name}，on 写它，只量不调"
+        if check["ruler"] == "worse":
+            return (
+                "改工具",
+                f"{name} 反而变差（第 {check['n']} 轮）：找出只对 {book['subject']} 有用的改动，改成通用的",
+            )
+    return None
+
+
 def next_step(book, system) -> tuple[str, str]:
     """(what to do, why). Never more than one thing."""
-    rounds = [r for r in book["rounds"] if r["system"] == system]
+    rounds = _worked(book, system)
     if not rounds:
         return "量", "先把现在的样子量一次，当第一轮"
     last = rounds[-1]
@@ -291,13 +326,23 @@ def next_step(book, system) -> tuple[str, str]:
             "问人",
             f"第 {last['n']} 轮尺子说{'是起点' if last['ruler'] == 'first' else '变好了'}，等人看一眼",
         )
+    if unseen := _unseen(book, system):
+        return unseen
     if last["broke"]:
         return "退回", f"第 {last['n']} 轮违反了定下的规则：{'；'.join(last['broke'])}"
-    stale = 0
+    stale, tried = 0, set()
     for r in reversed(rounds):
         if r["ruler"] in ("better", "first") or r.get("said") == "可以" or r["kind"] != last["kind"]:
             break
         stale += 1
+        tried.add(r["arm"])
+    if stale >= STUCK and len(tried - {""}) < 2:
+        best = _best(book, system)
+        return (
+            "分头试",
+            f"连着 {stale} 轮没进步，同一个思路在打转。都从第 {best['n'] if best else 1} 轮起，"
+            f"开 {FRESH} 个新会话各改一版，arm 各写各的，留最好的那版接着做",
+        )
     if stale >= STUCK:
         way = {
             "激活": "模型大概真不会：给步骤和做好的例子，改成“示范”",
@@ -338,7 +383,7 @@ def state(book) -> dict[str, Any]:
         left += w * (1 - (best["score"] if best else 0))
     waiting = []  # of every part only the newest that got better: what it replaced needs no word any more
     for name in book["systems"]:
-        good = [r for r in book["rounds"] if r["system"] == name and r["ruler"] in ("first", "better")]
+        good = [r for r in _worked(book, name) if r["ruler"] in ("first", "better")]
         waiting += [r["n"] for r in good[-1:] if not r.get("said")]
     worst = max(
         parts, key=lambda k: float(book["systems"][k].get("weight", 1)) * (1 - (parts[k]["score"] or 0))

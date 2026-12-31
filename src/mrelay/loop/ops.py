@@ -81,6 +81,7 @@ for _op in (
                 "plan",
                 "str",
                 'JSON：{"goal": 名字, "purpose": 最后要达到什么, "subject": 拿谁做, '
+                '"held": [没调过的对象，只用来验], '
                 '"systems": {子系统: {"weight": 数, "measures": {量法: {"floor", "good", "noise", "how"}}}}}',
                 required=True,
             ),
@@ -102,7 +103,7 @@ for _op in (
                 "round",
                 "str",
                 'JSON：{"system", "changed": 改了什么, "why": 为什么会更好, "kind": 激活/示范/都难, '
-                '"values": {量法: 数}, "arm": 哪种做法, "picture": 图}',
+                '"values": {量法: 数}, "arm": 哪种做法, "on": 在哪个 held 对象上验, "picture": 图}',
                 required=True,
             ),
         ),

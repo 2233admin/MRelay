@@ -87,6 +87,9 @@ def test_three_rounds_without_gain_ask_for_another_way(root):
     logic.judge(root, "头", 1, "可以")
     for _ in range(3):
         turn(root, 0.405)
+    assert step(root) == "分头试"  # one line of work goes round in circles: fresh starts first
+    for arm in ("甲", "乙"):
+        turn(root, 0.405, arm=arm)
     assert step(root) == "换做法"
     turn(root, 0.405, kind="示范")
     assert step(root) == "接着改"
@@ -148,3 +151,26 @@ def test_only_the_newest_better_round_of_a_part_waits(root):
     turn(root, 0.5)
     turn(root, 0.6)
     assert logic.state(logic.load(root, "头"))["waiting"]["rounds"] == [3]
+
+
+def test_what_the_person_took_is_checked_on_a_subject_nobody_tuned(tmp_path):
+    logic.goal(tmp_path, GOAL | {"held": ["乙"]})
+    turn(tmp_path, 0.4)
+    assert step(tmp_path) == "问人"  # nothing is checked before a person has taken it
+    logic.judge(tmp_path, "头", 1, "可以")
+    assert step(tmp_path) == "换对象验"
+    turn(tmp_path, 0.6, on="乙")
+    assert step(tmp_path) == "接着改"
+    turn(tmp_path, 0.5)
+    assert logic.load(tmp_path, "头")["rounds"][-1]["against"] == 1  # the check is not the one to beat
+    logic.judge(tmp_path, "头", 3, "可以")
+    turn(tmp_path, 0.4, on="乙")
+    assert step(tmp_path) == "改工具"
+
+
+def test_only_subjects_that_are_held_back_can_be_checked(tmp_path):
+    logic.goal(tmp_path, GOAL)
+    with pytest.raises(ValueError, match="held"):
+        turn(tmp_path, 0.4, on="丙")
+    with pytest.raises(ValueError, match="held"):
+        logic.goal(tmp_path, GOAL | {"held": ["甲"]})
