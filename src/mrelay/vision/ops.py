@@ -14,7 +14,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import exr, eye, iris, photo, pixels, relief, see, stack, strokes, touch, twins, view
+from . import exr, eye, iris, photo, pixels, relief, see, stack, strokes, touch, tufts, twins, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -394,6 +394,72 @@ def _stack(context, p):
     return Result(True, f"{len(done)} 层放回原位，看得见的地方换回了原画。{said}", out)
 
 
+def _hair_box(layer):
+    """The box round one layer of hair and how many times larger its longest side becomes HAIR_SIDE."""
+    y, x = np.nonzero(layer[..., 3] > 0.3)
+    if not len(y):
+        raise ValueError("这一层是空的")
+    edge = round(0.03 * max(np.ptp(y), np.ptp(x))) + 1
+    top, left = max(int(y.min()) - edge, 0), max(int(x.min()) - edge, 0)
+    cut = layer[top : int(y.max()) + edge + 1, left : int(x.max()) + edge + 1]
+    k = HAIR_SIDE / max(cut.shape[:2])
+    return cut, k, (left, top)
+
+
+def _locks(context, p):
+    layer = stack.clear(photo.load(prefs.project_file(p["layer"])))
+    cut, k, (left, top) = _hair_box(layer)
+    size, stem = [round(k * n) for n in cut.shape[:2]], Path(p["layer"]).stem
+    large = stack.moved(cut, k, 0, 0, size)
+    flat = large[..., :3] * large[..., 3:] + 1 - large[..., 3:]
+    out = {"box": [left, top, left + cut.shape[1], top + cut.shape[0]], "larger": round(k, 4)}
+    if not p.get("colours") or not p.get("depth"):
+        out["cut"] = _written(flat, f"hair-{stem}.png")
+        said = (
+            "先要两张图：深度图和色图，色图要配着深度图画。python tools/take_apart.py --locks 这张图 文件夹"
+        )
+        return Result(True, f"这层头发放大到 {size[1]}x{size[0]}。{said}", out)
+    half = [round(n / 2) for n in size]  # the maps are no finer than this, and it is four times as fast
+    small = stack.moved(cut, k / 2, 0, 0, half)
+    there = small[..., 3] > 0.5
+    drawn = small[..., :3] * small[..., 3:] + 1 - small[..., 3:]
+    maps = []
+    for name in ("colours", "depth"):
+        q = photo.on_paper(photo.load(prefs.project_file(p[name])))
+        if abs(q.shape[1] / q.shape[0] / (size[1] / size[0]) - 1) > 0.03:
+            raise ValueError(f"{name} 和这层头发的长宽比不一样")
+        q = np.dstack([q, np.ones(q.shape[:2])])
+        maps.append(stack.moved(q, half[0] / q.shape[0], 0, 0, half)[..., :3])
+    own, borders = tufts.fused(drawn, maps[0], maps[1].mean(2), there)
+    shade = strokes.blur(maps[1].mean(2), 0.8)
+    rows = []
+    for n in range(1, own.max() + 1):
+        y, x = np.nonzero(own == n)
+        at = [round(float(left + np.median(x) * 2 / k), 1), round(float(top + np.median(y) * 2 / k), 1)]
+        near = round(float(np.median(shade[y, x])), 3)
+        rows.append({"lock": n, "at": at, "near": near, "share": round(len(y) / there.sum(), 4)})
+    unsure = [b["locks"] for b in borders if b["sure"] < 0.5]
+    numbers = {"lock": own.astype(np.float32), "near": shade.astype(np.float32)}
+    out |= {"passed": not unsure, "locks": rows, "borders": borders, "unsure": unsure}
+    out["exr"] = _numbers(numbers, f"locks-{stem}.exr")
+    edge = np.zeros(own.shape, bool)
+    edge[:, 1:] |= own[:, 1:] != own[:, :-1]
+    edge[1:] |= own[1:] != own[:-1]
+    lined = drawn * 0.45 + 0.55
+    lined[edge] = INK
+    tint = np.stack([0.5 + 0.45 * np.sin(own * 2.4 + c) for c in (0.0, 2.1, 4.2)], 2)
+    tint = np.where(there[..., None], tint, 1.0)
+    for row in rows:
+        y, x = np.nonzero(own == row["lock"])
+        i = np.argmin((y - np.median(y)) ** 2 + (x - np.median(x)) ** 2)
+        photo.write(tint, int(x[i]) - 6, int(y[i]) - 7, str(row["lock"]))
+    shown = [drawn, np.repeat(maps[1].mean(2)[..., None], 3, 2), tint, lined]
+    out["picture"] = _written(np.concatenate(shown, 1), f"locks-{stem}.png")
+    said = f"，{len(unsure)} 处谁压着谁说不准：{unsure[:6]}" if unsure else ""
+    return Result(True, f"分出 {len(rows)} 束，{len(borders)} 条边界{said}", out)
+
+
+HAIR_SIDE = 1152  # a layer of hair is enlarged to this before anyone tells its locks apart
 LAYERS = ("前", "中", "后")
 
 
@@ -874,6 +940,19 @@ _add(
         ),
     ),
     _stack,
+)
+_add(
+    "vision.locks",
+    "分发束",
+    "一层头发里哪里到哪里是一束、谁压着谁。只给 layer：裁出来放大，拿去要深度图和色图（色图要配着深度图画）。"
+    "三样都给：色图说是两束、深度有台阶、原画有线，三个里两个同意才算边界，边界落在原画的线上；"
+    "谁压着谁按深度定，说不准的列出来",
+    (
+        Param("layer", "str", "单独一层头发，透明底，最好是 vision.layers 收好的", required=True),
+        Param("colours", "str", "色图：每束一个纯色"),
+        Param("depth", "str", "深度图：越近越亮"),
+    ),
+    _locks,
 )
 _add(
     "vision.parts",

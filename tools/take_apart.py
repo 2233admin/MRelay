@@ -10,7 +10,12 @@ size, so `vision.layers` can lay it back over the drawing. A layer that comes wi
 is asked for once more.
 
 Only layers that are not there yet are made; delete one to have it made again. Names after the folder:
-only these. Uses the account Codex is signed in with.
+only these.     python tools/take_apart.py --locks HAIR.png FOLDER
+
+goes on with one layer of hair, as `vision.locks` cuts it out: a depth map of it (depth.png) and, painted from
+both, one flat colour a lock (colours.png). `vision.locks` makes one answer of the three.
+
+Uses the account Codex is signed in with.
 """
 
 import concurrent.futures
@@ -23,6 +28,26 @@ import zlib
 from pathlib import Path
 
 AT_ONCE = 4
+DEPTH = """src.png is one layer of hair of an anime character, cut out. Paint the depth map of it: exactly the
+same framing, size, outline and place as src.png, in pure grey values, the nearest point to the
+viewer white, the farthest dark grey, linear in between, as a renderer would write it from the
+finished 3D model.
+Every lock of hair is a solid, rounded, tapering tuft: nearest along its middle, falling away to
+both edges. Where one lock lies over another there is a clean sharp step along the drawn line, the
+upper lock clearly lighter than the one below it. Where a line only decorates the inside of one lock
+there is no step. Follow the drawn lines of src.png exactly; do not straighten, move or tidy them.
+No outlines, no shading by light, no colour, no texture. The background is pure black."""
+COLOURS = """src.png is one layer of hair of an anime character, cut out; depth.png is its depth map, lighter
+is nearer. Paint a colour-coded lock map of src.png: exactly the same framing, outline, size and place,
+every single lock filled with one flat, plain colour of its own, with hard edges.
+A lock is one tapering piece of hair from its root to its own pointed tip. Read both pictures: where
+the depth steps along a drawn line, one lock ends and another begins; where neither a line is drawn
+nor the depth steps there is no border, never cut there. The drawn lines of src.png say exactly
+where a border runs; do not straighten, move or tidy them. Where a lock passes over another one it
+hides it, so the lower one shows on both sides in its same colour. Thin loose strands get a colour
+of their own too. Lines that only decorate the inside of a lock do not split it.
+Neighbouring locks get strongly different colours. No shading, no gradients, no outlines, no
+highlights, no texture. White background."""
 RULES = (
     "Edit src.png and keep only one part of it, cut out like a layer for a Live2D rig. Everything "
     "kept stays exactly where it is, at the same size, with the same lines and colours; the canvas is "
@@ -102,46 +127,68 @@ def make(name, part, picture, folder):
         return name, "already there"
     place.mkdir(parents=True, exist_ok=True)
     shutil.copy2(picture, place / "src.png")
-    codex = shutil.which("codex")
-    if not codex:
-        return name, "codex is not installed"
     for attempt in (1, 2):
         ask = f"{TOOL}\n{request(part)}"
         if attempt == 2:
             ask += " The last attempt had no transparency at all: the alpha channel must be real."
-        (place / "ask.txt").write_text(ask, encoding="utf-8")
-        try:
-            done = subprocess.run(
-                [
-                    codex,
-                    "exec",
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    "workspace-write",
-                    "-C",
-                    str(place),
-                    "-i",
-                    str(place / "src.png"),
-                    "-",
-                ],
-                input=ask,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=600,
-            )
-        except subprocess.TimeoutExpired:
-            continue
-        (place / "log.txt").write_text(done.stdout + done.stderr, encoding="utf-8")
+        said = painted(place, ask, ["src.png"], out.name)
         if out.exists() and see_through(out):
             return name, f"done, attempt {attempt}"
         if out.exists():
             out.replace(place / f"opaque-{attempt}.png")
-    return name, f"FAILED, see {place / 'log.txt'}"
+    return name, f"FAILED: {said}"
+
+
+def painted(place, ask, shown, out):
+    """Has one picture made from those shown; returns what went wrong, if anything did."""
+    codex = shutil.which("codex")
+    if not codex:
+        return "codex is not installed"
+    note = Path(out).stem
+    (place / f"{note}-ask.txt").write_text(ask, encoding="utf-8")
+    command = [codex, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", str(place)]
+    for q in shown:
+        command += ["-i", str(place / q)]
+    try:
+        done = subprocess.run(
+            [*command, "-"],
+            input=ask,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return "no answer in ten minutes"
+    log = place / f"{note}-log.txt"
+    log.write_text(done.stdout + done.stderr, encoding="utf-8")
+    return "" if (place / out).exists() else f"see {log}"
+
+
+def locks(layer, folder):
+    """The three pictures `vision.locks` reads, from one layer of hair."""
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(layer, folder / "src.png")
+    how = TOOL.replace("a transparent background, ", "").replace(
+        "preserve the generated alpha channel, and", "and"
+    )
+    for out, ask, shown in (
+        ("depth.png", DEPTH, ["src.png"]),
+        ("colours.png", COLOURS, ["src.png", "depth.png"]),
+    ):
+        if not (folder / out).exists():
+            words = how.replace("out.png", out).replace("picture src.png", " and ".join(shown))
+            if wrong := painted(folder, f"{words}\n{ask}", shown, out):
+                return f"FAILED {out}: {wrong}"
+    return "done"
 
 
 def main():
+    if sys.argv[1] == "--locks":
+        said = locks(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+        print(sys.argv[3], said)
+        return int(said != "done")
     table = Path(sys.argv[1]).resolve()
     told, folder = json.loads(table.read_text(encoding="utf-8")), Path(sys.argv[2]).resolve()
     only = set(sys.argv[3:]) or set(told["parts"])
@@ -154,7 +201,7 @@ def main():
     for name, what in said:
         print(name, what)
     print("layers:", json.dumps({n: str(folder / n / "out.png") for n in told["parts"]}, ensure_ascii=False))
-    return int(any(what.startswith(("FAILED", "codex")) for _, what in said))
+    return int(any(what.startswith("FAILED") for _, what in said))
 
 
 if __name__ == "__main__":

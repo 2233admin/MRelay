@@ -429,3 +429,33 @@ def test_layers_are_laid_back_and_what_is_missing_is_named(folder):
             "vision.layers", picture=files["sheet"], layers=f'{{"a": "{Path(files["sheet"]).as_posix()}"}}'
         ).message
     )
+
+
+def test_a_layer_of_hair_falls_into_locks_with_their_order(folder):
+    tall, wide = 240, 200
+    y, x = np.mgrid[:tall, :wide]
+    lock = np.digitize(x + 8 * np.sin(y / 40), [80, 120])
+    there = (abs(x - 100) < 70) & (abs(y - 120) < 90)
+    line = np.zeros(lock.shape, bool)
+    line[:, 1:] = lock[:, 1:] != lock[:, :-1]
+    rgb = np.where(line[..., None], 0.1, np.array([0.3, 0.4, 0.8]))
+    path = folder / "fringe.png"
+    path.write_bytes(photo.encode_png(np.dstack([rgb, there.astype(float)])))
+    first = ok("vision.locks", layer=str(path)).outputs
+    assert max(photo.load(first["cut"]).shape) == 1152
+    left, top, right, low = first["box"]
+    maps = {"colours": np.array([[0.9, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.9]])[lock]}
+    maps["depth"] = np.repeat(np.array([0.4, 0.8, 0.5])[lock][..., None], 3, 2)
+    for name, m in maps.items():
+        m = np.where(there[..., None], m, 1.0 if name == "colours" else 0.0)[top:low, left:right]
+        (folder / f"{name}.png").write_bytes(photo.encode_png(m))
+    given = {name: str(folder / f"{name}.png") for name in maps}
+    out = ok("vision.locks", layer=str(path), **given).outputs
+    assert out["passed"] and len(out["locks"]) == 3 and len(out["borders"]) == 2
+    front = min(out["locks"], key=lambda q: abs(q["at"][0] - 100))
+    assert all(b["over"] == front["lock"] for b in out["borders"])
+    assert front["at"][1] == pytest.approx(120, abs=4)
+    assert Path(out["exr"]).exists() and photo.load(out["picture"]).shape[1] > wide
+    (folder / "odd.png").write_bytes(photo.encode_png(np.ones((50, 90, 3))))
+    wrong = call("vision.locks", layer=str(path), colours=given["colours"], depth=str(folder / "odd.png"))
+    assert not wrong.ok and "长宽比" in wrong.message
