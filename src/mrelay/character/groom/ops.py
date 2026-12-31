@@ -392,4 +392,4 @@ for operation in (
 ):
     REGISTRY.add(operation)
 
-from . import author, block, depth, hood, look, marks, outside, repair, versus, whole  # noqa: E402  their operations stand on the ones above
+from . import author, block, depth, hood, look, marks, outside, relief, repair, versus, whole  # noqa: E402  their operations stand on the ones above

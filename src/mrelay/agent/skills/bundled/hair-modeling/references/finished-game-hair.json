@@ -71,7 +71,7 @@
         0.13
       ]
     ],
-    "thickness_over_width": [
+    "arch_of_the_section_over_width": [
       0.2,
       0.27,
       0.4
@@ -84,31 +84,49 @@
     "Locks are rounded across, never flat. A few thin strands lie on top."
   ],
   "use": [
-    "Build the one-net way: one net for the fringe, one for the back, forked upwards from below where the drawing shows a parting.",
-    "Every lock is full across, with a clear valley between neighbours before the fork. A net without that looks pasted on.",
-    "Lay separate pieces on top only for flying strands, or when the drawing or the user asks for the layered way.",
-    "Ranges to notice an odd result by, not targets. The drawing decides."
+    "The picture decides how many pieces there are and where they part. These ranges only show what finished hair looks like and what a tool must be able to make.",
+    "The order of work comes from kensyouen-steps.json. That file is a method, not a shape: do not copy the shape of any one model."
   ],
-  "which_way": "These 39 heads are the layered way. The standard to follow is the one-net way below.",
-  "one_net_way": {
-    "what": "One finished head by a sculptor, one sample, numbers only. Distances run from the whorl along the surface, in face heights.",
-    "nets": "Three large closed nets: the whole fringe with the side locks (about 0.39 of the area), the back (about 0.46), one side. They meet at one whorl and their seams follow the partings. Only flying strands are separate.",
-    "quads": 0.93,
-    "front_joined_to": 0.3,
-    "front_forks_between": [
-      0.4,
-      0.55
-    ],
-    "front_locks_after_the_fork": [
-      7,
-      8
-    ],
-    "back_joined_to": 1.0,
-    "back_ends": [
-      3,
-      4
-    ],
-    "lock_width_over_face_width": 0.3,
-    "lock_thickness_over_width": 0.6
-  }
+  "features": [
+    {
+      "what": "broad lock that parts late",
+      "seen": "One sheet for most of its length, then 2 to 4 fingers of unequal length. Of 131 forked locks wider than 0.08 of the face, the fork starts at 0.4, 0.6, 0.85 of the length (10th, 50th, 90th).",
+      "make": "groom.hood with panels, branches"
+    },
+    {
+      "what": "valleys inside a lock",
+      "seen": "Shallow lines in the sheet that deepen towards the fork. Read from pictures.",
+      "make": "groom.groove, after the mesh is dense enough"
+    },
+    {
+      "what": "single arched shell",
+      "seen": "79 of 100 wide front locks have one layer only at the middle. They look thick because the section is arched.",
+      "make": "bow in panels; no thickness where nobody sees the back"
+    },
+    {
+      "what": "narrow at the root",
+      "seen": "At a tenth of its length a wide lock has about half of its middle width.",
+      "make": "first rows of the outline"
+    },
+    {
+      "what": "root rises before it falls",
+      "seen": "36 of 100 wide front locks climb out of the parting first, by about 0.15 face heights.",
+      "make": "draw the root rows upwards in both views"
+    },
+    {
+      "what": "hair on hair",
+      "seen": "Neighbours overlap in depth, the upper root is tucked away.",
+      "make": "groom.layer, with keep for the drawn outline"
+    },
+    {
+      "what": "few broad, many narrow",
+      "seen": "57 of 100 front pieces are narrower than 0.08 of the face. They follow the flow of the broad ones and lie on top.",
+      "make": "groom.strands, last"
+    },
+    {
+      "what": "tied hair",
+      "seen": "The back is one shell or a few panels that run to the tie, with shallow valleys.",
+      "make": "groom.hood, then groom.groove"
+    }
+  ]
 }
