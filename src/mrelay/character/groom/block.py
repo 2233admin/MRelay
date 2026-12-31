@@ -40,6 +40,7 @@ from . import (
     strand,
     style,
     views,
+    volume,
 )
 from .guide import Guide, catmull, polar, tree_of, unit
 from .sheet import lock_of
@@ -1268,6 +1269,8 @@ def _finish(context, values):
     head, where, seen = _start(context)
     obj = _have(context, values.get("name") or "")
     net = _read(obj, where)
+    if int(values.get("denser") or 0) > 0 and min(q.shape[0] - 1 for q in net.lines) >= volume.LEAST:
+        volume.hold(context.scene, head, where, "再加密", values.get("anyway"))
     for _ in range(int(values.get("denser") or 0)):
         if 4 * sum((len(q) - 1) * (q.shape[1] - 1) for q in net.lines) > 20000:
             raise ValueError("再加密面数就太多了；腱鞘炎整头头发也就两三万个三角面")
@@ -1359,6 +1362,8 @@ def _open(context, values):
     obj = _have(context, values.get("name") or "")
     net = _read(obj, where)
     told = _told(context, values, "locks", "open", "细束")
+    if told:
+        volume.hold(context.scene, head, where, "做碎发", values.get("anyway"))
     for name in author._names(values.get("remove") or ""):
         if name not in net.open:
             raise ValueError(f"没有叫 {name} 的小束；现有：{'、'.join(net.open) or '没有'}")
@@ -1416,6 +1421,7 @@ def views_of(seen, spec):
     return named
 
 
+_ANYWAY = Param("anyway", "str", "头发还是大片时不让往下做；用户看过说可以，才写他的原话，交活时会报出来")
 _NAME = Param("name", "str", "哪一张罩子（物体名）；空着就用场景里那一张")
 _LOOK = Param("look", "bool", "做完出对照图", default=True)
 
@@ -1522,6 +1528,7 @@ REGISTRY.add(
             Param(
                 "apart", "bool", "有厚度时把互相穿过的发束分开，被盖住的那段往里收；关掉就不动", default=True
             ),
+            _ANYWAY,
             _NAME,
             _LOOK,
         ),
@@ -1556,6 +1563,7 @@ REGISTRY.add(
                 '编辫子加 "weave"：三股、反三股、鱼骨、麻花，可再写 strands 几股、turns 绕几个来回。读过标注就写 marks',
             ),
             Param("remove", "str", "去掉哪几束小的，逗号隔开"),
+            _ANYWAY,
             _NAME,
             _LOOK,
         ),

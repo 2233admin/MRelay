@@ -128,5 +128,12 @@
       "seen": "The back is one shell or a few panels that run to the tie, with shallow valleys.",
       "make": "groom.hood, then groom.groove"
     }
-  ]
+  ],
+  "panels": {
+    "what": "Places where a level cut round the head goes from one lock onto another (front and back together, usual), width of a front lock over that of the face (usual), and the first divided by the second: usual, and the least let through. 36 of the 39 heads have 65 or more.",
+    "over": 16,
+    "wide": 0.09,
+    "usual": 188,
+    "least": 64
+  }
 }

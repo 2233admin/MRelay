@@ -25,7 +25,7 @@ def _plan(told):
 
 def test_the_hair_is_held_against_what_was_written(cap):
     def first():
-        return ok("groom.steps").outputs["steps"][0]
+        return next(s for s in ok("groom.steps").outputs["steps"] if s["n"] == 0)
 
     assert "groom.plan" in first()["next"]
     names = test_groom_block.net().names

@@ -87,6 +87,8 @@ class Head:
         low, high = points.min(0), points.max(0)
         self.top, self.bottom = float(high[2]), float(low[2])
         tall = high[2] - low[2]
+        front = (points[:, 1] < low[1] + 0.45 * (high[1] - low[1])) & (points[:, 2] < low[2] + 0.75 * tall)
+        self.face = points[front].min(0), points[front].max(0)  # chin to forehead, without the ears
         skull = points[points[:, 2] > low[2] + 0.45 * tall]
         middle = (skull.min(0) + skull.max(0)) / 2
         self.middle = np.array([middle[0], middle[1], low[2] + 0.55 * tall])

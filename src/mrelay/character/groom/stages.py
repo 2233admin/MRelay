@@ -16,8 +16,9 @@ from pathlib import Path
 
 import numpy as np
 
+from ...agent import runtime
 from ...core.ops import REGISTRY, Operation, Result
-from . import block, even, live, plan, store, strata, under
+from . import block, even, live, plan, store, strata, under, volume
 
 _FILE = Path(__file__).parents[2] / "agent/skills/bundled/hair-modeling/references/kensyouen-steps.json"
 _CHIN = store.MIDDLE[2] - store.HEAD / 2
@@ -161,7 +162,7 @@ def _steps(context, values):
     hanging = [k for k in locks if k.free > 0.25 and not k.whole]
     rows = []
 
-    def step(n, name, ok, found, go, who=()):
+    def step(n, name, ok, found, go, who=(), bad=None):
         rows.append(
             {
                 "n": n,
@@ -170,6 +171,7 @@ def _steps(context, values):
                 "found": found,
                 "locks": list(who),
                 "next": "" if ok else go,
+                "bad": 0 if ok else len(who) if bad is None else bad,  # how far off, to see if it gets better
             }
         )
 
@@ -206,6 +208,11 @@ def _steps(context, values):
         "重做成一张网：groom.hood 的 join，或 groom.cap",
         apart,
     )
+
+    shape = volume.of(head, every)
+    good, found, blame = volume.told(shape, every.names)
+    short = max(volume.numbers()["least"] - volume.score(shape), 0)
+    step(10, "一束压一束", good, found, volume.GO, blame, round(short, 1))
 
     low, high = want[3]["cut_height"][0], want[3]["cut_height_centre"]
     cuts = [(n, share, z) for n, share, z, small in seams if not small]
@@ -329,20 +336,37 @@ def _steps(context, values):
         lost + list(bad),
     )
 
+    if told is not None:  # the big shape first, then how it goes with the plan
+        rows.insert(next(i for i, r in enumerate(rows) if r["n"] == 10), rows.pop(0))
     left = [r for r in rows if not r["ok"]]
-    told = "；".join(
-        f"{r['n']} {r['step']}：{r['found']}"
-        + (f"（{_some(r['locks'])}）" if r["locks"] else "")
-        + f" → {r['next']}"
-        for r in left
-    )
-    said = f"{len(rows) - len(left)}/{len(rows)} 步做到了。" + (
-        f"还差：{told}" if left else "接着看灰模，正、侧、后和四分之三"
-    )
+    said = f"{len(rows) - len(left)}/{len(rows)} 步做到了。"
+    if left:
+        r = left[0]
+        said += f"先只修这一步：{r['n']} {r['step']}：{r['found']}" + (
+            f"（{_some(r['locks'])}）" if r["locks"] else ""
+        )
+        said += f" → {r['next']}"
+        if left[1:]:
+            said += f"。它好了再看 {'、'.join(q['step'] for q in left[1:])}，都写在 steps 里"
+    else:
+        said += "接着看灰模，正、侧、后和四分之三"
+    same = volume.stuck(runtime.current().project_root, rows) if told is not None else 0
+    if same:
+        said += f"。这一步已经 {same} 轮没好转：别再微调，退回粗网换一种做法，或者拿图去问用户"
+    if anyway := json.loads(context.scene.get(volume.ANYWAY, "[]")):
+        said += f"。没过关就往下做过：{'；'.join(anyway)}，交活时要告诉用户"
     return Result(
         True,
         said + "。范围是录像里见过的，画里不一样就照画",
-        {"steps": rows, "done": not left, "layers": over, "strands": dict(loose)},
+        {
+            "steps": rows,
+            "done": not left,
+            "stuck": same,
+            "anyway": anyway,
+            "layers": over,
+            "strands": dict(loose),
+            "volume": shape,
+        },
     )
 
 
@@ -351,7 +375,7 @@ REGISTRY.add(
         id="groom.steps",
         label="做到哪一步了",
         description="照腱鞘炎的步骤（头皮罩、大形、剪开、收尖和弯、分叉、加密、压边和厚度、后脑、碎发）逐步量这头头发："
-        "哪步没做到、是哪几束、接着叫哪个操作。每轮开始和交活以前各跑一次；读图和看灰模还是要自己来。只读",
+        "只报最先没做到的那步、是哪几束、接着叫哪个操作；几轮没好转会叫你换做法。每轮开始和交活以前各跑一次；读图和看灰模还是要自己来。只读",
         params=(),
         run=_steps,
         undo=False,
