@@ -139,3 +139,14 @@ def test_the_outline_of_what_lies_in_front_does_not_get_into_the_layer_behind():
     behind = np.dstack([np.full((1400, 200, 3), 0.5), np.ones((1400, 200))])
     got = stack.stacked({"bow": front, "hair": behind}, sheet, np.zeros((1400, 200), bool))[0]["hair"]
     assert got[..., :3].min() > 0.48
+
+
+def test_what_is_painted_in_takes_on_the_shade_of_the_drawing_beside_it():
+    y, x = np.mgrid[:1400, :200]
+    bow = (abs(x - 100) < 12) & (abs(y - 700) < 12)
+    sheet = np.full((1400, 200, 3), 0.5)
+    sheet[bow] = [0.9, 0.2, 0.2]
+    front = np.dstack([np.full((1400, 200, 3), [0.9, 0.2, 0.2]), bow.astype(float)])
+    behind = np.dstack([np.full((1400, 200, 3), 0.42), np.ones((1400, 200))])
+    got = stack.stacked({"bow": front, "hair": behind}, sheet, np.zeros((1400, 200), bool))[0]["hair"]
+    assert abs(got[bow][:, :3] - 0.5).max() < 0.02

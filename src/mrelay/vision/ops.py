@@ -663,7 +663,9 @@ def _pack(context, p):
         if got["missing"] > MISSING:
             redo.append(f"{view_}有 {got['missing']:.0%} 没拆出来，最大一处 {got['missing_at']}")
         for name, layer in got["layers"].items():
-            if layer["wrong"] > WRONG:
+            if layer["wrong"] > WRONG and layer["seen"] < HIDDEN:
+                look.append(f"{view_}的{parcel.label(name)}只露出 {layer['seen']:.0%}，其余全是补画的")
+            elif layer["wrong"] > WRONG:
                 redo.append(f"{view_}的{parcel.label(name)}有 {layer['wrong']:.0%} 和原图不同，要重出")
         row["parts"], at, row["put_back"] = _parts_out(told, side, given, got, place)
         if small := [parcel.label(n) for n, q in row["parts"].items() if q["larger"] > BLURRED]:
@@ -746,6 +748,7 @@ FRAME = (
 BY = ("原画", "补画")
 BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
+HIDDEN = 0.05  # a layer of which less is seen shows only rims, too little to judge it by
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
 WINDOW = 1254  # pixels along the longest side of a window: what picture models like to be given
 HAIR_SIDE = 1152  # a layer of hair is enlarged to this before anyone tells its locks apart

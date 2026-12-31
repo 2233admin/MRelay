@@ -206,7 +206,16 @@ def stacked(layers, sheet, paper=None):
         # the outline of what lies in front is never met to the pixel: beside it the drawing is not believed
         free = pixels.shrunk(open_ > 0.9, max(sheet.shape) // 350) if name != first else open_
         back = np.clip((_soft(a * free) - 0.8) / 0.18, 0, 1) * np.clip(1.6 - off / NEAR, 0, 1)
-        rgb = q[..., :3] * (1 - back[..., None]) + sheet * back[..., None]
+        # what is hidden was painted in, often a shade off: beside the drawing it takes on the drawing's shade
+        few = max(max(sheet.shape) // 200, 1)
+        less = np.dstack(
+            [shrunk(q_, few) for q_ in (*np.moveaxis((sheet - q[..., :3]) * back[..., None], 2, 0), back)]
+        )
+        less = np.dstack([_soft(less[..., c], 4) for c in range(4)])
+        less = less[..., :3] / np.maximum(less[..., 3:], 1e-3) * np.clip(less[..., 3:] * 4, 0, 1)
+        less = np.dstack([np.pad(less, ((1, 1), (1, 1), (0, 0)), "edge"), np.ones(np.add(less.shape[:2], 2))])
+        shade = moved(less, few, 0, 0, sheet.shape[:2])[..., :3]
+        rgb = np.clip(q[..., :3] + shade, 0, 1) * (1 - back[..., None]) + sheet * back[..., None]
         out[name] = np.dstack([rgb, a])
         told[name] = {
             "seen": float(clear_.sum() / max((a > 0.9).sum(), 1)),
