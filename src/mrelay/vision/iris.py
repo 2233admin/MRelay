@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import lids, pixels, see
+from . import arcs, lids, pixels, see
 from .strokes import blur
 
 SIDE = 480  # pixels of the enlarged, upright picture of one eye
@@ -305,6 +305,22 @@ def read(rgb, at, turn, apart, iris=0.3, outer=0):
     shapes = lids.read(up, far, lab, high, masks | {"ink": everything & ~rim}, skin, wide, middle)
     out["lash"], out["crease"] = (lids.told(one, up, outer) for one in shapes[:2])
     out["brow"] = lids.told(shapes[2], far, outer)
+    # only its sides: above the lid cuts it, and often below
+    under = np.interp(ring[:, 0], np.arange(SIDE), np.minimum(line, SIDE)) + 0.08 * wide
+    free = ring[(ring[:, 1] > under) & (ring[:, 1] < ring[:, 1].max() - 0.1 * wide)]
+    level = None if pupil is None else _spread(pupil)[0][1]
+    round_ = arcs.ellipse(free if len(free) > 20 else ring, level)
+    out["iris"]["ellipse"] = {
+        "centre": up.back(round_[:2]).tolist(),
+        "wide": 2 * round_[2] / up.k,
+        "tall": 2 * round_[3] / up.k,
+    }
+    edges = lids.opening(body, white, lash, line, lab, skin, wide)
+    out["upper"], out["lower"] = (lids.told(one, up, outer) for one in edges or (None, None))
+    if edges:  # the white is what is open and not iris, however it is shaded
+        up_, low_ = (np.interp(np.arange(SIDE), *e["line"].T, left=np.nan, right=np.nan) for e in edges)
+        with np.errstate(invalid="ignore"):
+            masks["white"] = (y > up_) & (y < low_) & ~body & ~lash
     return out, [shown(up.rgb, masks), lids.shown(far, up, *shapes)], up.rgb, masks
 
 

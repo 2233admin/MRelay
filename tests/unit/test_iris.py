@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from mrelay.vision import iris, twins
+from mrelay.vision import arcs, iris, twins
 
 SKIN, WHITE, INK = (0.99, 0.88, 0.82), (0.98, 0.98, 0.99), (0.16, 0.08, 0.1)
 COLOURS = {
@@ -24,9 +24,10 @@ def face(colour, turn=0.0, apart=90.0, pupil=True):
     for side in (-1, 1):
         a, b = (u - side * apart / 2) / apart, v / apart
         lid = -0.1 + 0.5 * a**2
-        p[(b > lid) & (b < 0.13 - 0.55 * a**2)] = WHITE
+        low = 0.13 - 43 * a**4
+        p[(b > lid) & (b < low) & (np.abs(a) < 0.27)] = WHITE
         ball = (a / 0.14) ** 2 + (b / 0.17) ** 2 < 1
-        ball &= (b > lid) & (b < 0.125)
+        ball &= (b > lid) & (b < low - 0.005)
         p[ball] = np.array(colour) * 1.1
         p[ball & (b < -0.01)] = np.array(colour) * 0.65  # the shade of the lid
         if pupil:
@@ -121,6 +122,13 @@ def test_what_is_over_the_eye_can_be_built_from_its_numbers(name, turn, strand):
             assert np.abs(b - true(a))[1:-1].max() * 90 < 0.8, part
             assert a[0] < 0.05 - reach and a[-1] > reach - 0.05 and (np.diff(a) > 0).all(), part
             assert abs(np.median(got[part]["thick"]) - 2 * half * 90) < 1.0, part
+        # the open eye: the roots of the lashes above, the end of the white below, one corner to the other
+        for part, true in (("upper", lambda a: -0.1 + 0.5 * a**2), ("lower", lambda a: 0.13 - 43 * a**4)):
+            a, b = there(got[part]["line"]).T
+            assert np.abs(b - true(a))[2:-2].max() * 90 < 1.5 and a[0] < -0.18 and a[-1] > 0.18, part
+        assert np.allclose(got["upper"]["line"][0], got["lower"]["line"][0], atol=0.6)
+        whole = got["iris"]["ellipse"]
+        assert abs(whole["wide"] - 25.2) < 1.5 and abs(whole["tall"] - 30.6) < 3
         lash = got["lash"]
         assert there(lash["line"][0])[0] < there(lash["line"][-1])[0]
         # the outermost one may as well be the end of the band
@@ -155,7 +163,11 @@ def told(side, stretch=1.0, turn=0.0, brow_seen=(0, 12), bad=0.0):
         {"root": out(r).tolist(), "tip": out(t).tolist(), "long": 9.0, "wide": 2.0} for r, t in TUFTS
     ]
     return {
-        "iris": {"centre": spot.tolist(), "wide": 25.0 * stretch},
+        "iris": {
+            "centre": spot.tolist(),
+            "wide": 25.0 * stretch,
+            "ellipse": {"wide": 25.0 * stretch, "tall": 30.0},
+        },
         "lash": lash,
         "crease": band(crease, 0.17, 1.4),
         "brow": band(brow, 0.21, 4.0, brow_seen),
@@ -184,3 +196,21 @@ def test_a_wink_is_not_averaged_with_an_open_eye():
     shut["lash"]["line"] = line.tolist()
     assert twins.one_of([told(-1), shut], 0.0) is None
     assert twins.one_of([told(-1)], 0.0) is None
+
+
+def test_an_iris_cut_by_both_lids_is_still_a_whole_ellipse():
+    a = np.linspace(0, 2 * np.pi, 400)
+    p = np.stack([50 + 20 * np.cos(a), 60 + 24 * np.sin(a)], 1)
+    p = p[(p[:, 1] > 48) & (p[:, 1] < 74)]
+    p[::9] += [0, 6]  # a light on the rim, a lash across it
+    assert np.allclose(arcs.ellipse(p, 60.0), [50, 60, 20, 24], atol=0.6)
+
+
+def test_a_lid_is_one_swing_whatever_strays():
+    x = np.linspace(0, 100, 60)
+    y = 40 * (1 - (x / 50 - 1) ** 2)
+    y[50:54] += 60  # a strand of hair
+    line = arcs.swing([0, 0], [100, 0], np.stack([x, y], 1), 24, 60)
+    assert np.abs(line[:, 1] - 40 * (1 - (line[:, 0] / 50 - 1) ** 2)).max() < 1.5
+    turns = np.diff(np.unwrap(np.arctan2(*np.diff(line, axis=0).T[::-1])))
+    assert (turns < 1e-6).all()  # it bends one way only: no spike

@@ -12,7 +12,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from . import pixels
+from . import arcs, pixels
 from .strokes import blur
 
 STATIONS = 12  # places along a band
@@ -124,6 +124,64 @@ def lash(mask, wide, body, ink, light):
         )
     ring = max(pixels.outlines(mask), key=len)
     return {"line": line, "thick": thickness, "tufts": tufts, "ring": np.asarray(ring, float)}
+
+
+def opening(body, white, lash, line, lab, skin, wide):
+    """The two edges of the open eye, corner to corner: above it runs along the roots of the lashes (`line`: a
+    row per column), below it is hardly ever drawn and goes by where the white turns into skin."""
+    if white.sum() < 0.01 * wide**2:
+        return None
+    pale = np.median(lab[pixels.shrunk(white, 1)] if pixels.shrunk(white, 1).any() else lab[white], 0)
+    # the white is often in shade: what tells it from skin is the colour more than the light
+    weigh = np.array([0.35, 1.0, 1.0])
+    way = (skin - pale) * weigh
+    size = np.linalg.norm(way)
+    columns = np.flatnonzero(lash.any(0) & (line < len(lab)))
+    under = body | white
+    held = np.flatnonzero(under.any(0))
+    columns = columns[(columns > held[0] - 0.12 * wide) & (columns < held[-1] + 0.12 * wide)]
+    # the lowest ink over the eye: a point that stands off the lashes lies above it
+    y = np.arange(len(lab))[:, None]
+    over = lash & (y < np.flatnonzero(body.any(1)).mean())
+    top = np.where(over.any(0), len(lab) - over[::-1].argmax(0), line)[columns].astype(float)
+    low = np.full(len(columns), np.nan)
+    share = blur(((lab - pale) * weigh @ way) / max(size, 1e-6) ** 2, 1.5)
+    deep = np.flatnonzero(body.any(1))[-1] + 0.12 * wide  # no lid hangs far below the iris
+    for i, c in enumerate(columns):
+        iris = body[:, c].any()
+        begin = len(body) - body[::-1, c].argmax() if iris else int(top[i]) + 1
+        if size > 0.025:
+            # below the lashes first something white, then skin; the iris curves up at its sides, and there
+            # white shows under it
+            at = share[begin : int(deep), c]
+            first = np.flatnonzero(at[: int((0.15 if iris else 0.6) * wide)] < 0.4)
+            after = np.flatnonzero(at[first[0] :] > 0.5) if len(first) else first
+            if len(after):
+                low[i] = begin + first[0] + after[0]
+            elif not len(first):
+                low[i] = begin if iris else top[i]
+        elif white[:, c].any() or iris:
+            low[i] = len(white) - (white | body)[::-1, c].argmax()
+    # from the iris outwards the eye is open until there is no white under the lashes
+    here = np.flatnonzero(body.any(0))
+    middle = int(np.searchsorted(columns, (here[0] + here[-1]) / 2))
+    known = ~np.isnan(low)
+    if not known.any():
+        return None
+    low = np.interp(columns, columns[known], low[known])
+    wideopen = low - top > 0.035 * wide
+    shut = np.flatnonzero(~wideopen)
+    first = shut[shut < middle].max(initial=-1) + 1
+    last = shut[shut > middle].min(initial=len(columns))
+    if last - first < 1.1 * wide:
+        return None
+    columns, top, low = columns[first:last], top[first:last], low[first:last]
+    # the corners lie at the roots of the lashes
+    corners = [[columns[i], top[i] + min((low[i] - top[i]) / 2, 0.06 * wide)] for i in (0, -1)]
+    return [
+        {"line": arcs.swing(*corners, np.stack([columns, y], 1), STATIONS, wide), "thick": np.zeros(STATIONS)}
+        for y in (top, low)
+    ]
 
 
 def _level(light, wide):

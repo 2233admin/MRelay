@@ -13,6 +13,8 @@ import numpy as np
 from . import iris, lids
 
 PLACES = 16
+# how the two are made one: as they are, as a single even stroke, corner to corner
+SMOOTH = {"lash": False, "crease": True, "brow": True, "upper": None, "lower": None}
 
 
 def _side(one, turn, way):
@@ -25,8 +27,8 @@ def _side(one, turn, way):
         return (np.asarray(p, float) - centre) @ axes.T
 
     out = {"back": lambda p: np.asarray(p) @ axes + centre, "wide": one["iris"]["wide"]}
-    for part in ("lash", "crease", "brow"):
-        if one[part]:
+    for part in SMOOTH:
+        if one.get(part):
             out[part] = {
                 "line": there(one[part]["line"]),
                 "thick": np.array(one[part]["thick"]),
@@ -85,6 +87,11 @@ def _over(a, b, unit):
 
 def _merged(p, q, unit, lift=0.0, smooth=True):
     """One band from two that lie over each other; every place is taken from whoever sees it."""
+    if smooth is None:  # the edge of the open eye goes from corner to corner on both sides
+        at, own = np.linspace(0, 1, PLACES), np.linspace(0, 1, len(p["line"]))
+        both = [np.stack([np.interp(at, own, c) for c in one["line"].T], 1) for one in (p, q)]
+        yes = np.ones(PLACES, bool)
+        return {"line": sum(both) / 2, "thick": np.zeros(PLACES), "both": yes, "any": yes}
     x = np.linspace(min(p["line"][0, 0], q["line"][0, 0]), max(p["line"][-1, 0], q["line"][-1, 0]), PLACES)
     total, line, thick, sides = 0, 0, 0, []
     for one, up in ((p, lift / 2), (q, -lift / 2)):
@@ -131,7 +138,7 @@ def one_of(eyes, turn):
     q = _over(a, b, unit)
     off = {}
     laid = {}
-    for part in ("lash", "crease", "brow"):
+    for part in SMOOTH:
         if part in a and part in b:
             one, two = {**a[part], "line": _lay(q, a[part]["line"])}, b[part]
             x = np.linspace(
@@ -145,10 +152,10 @@ def one_of(eyes, turn):
             lift = float(np.median(gap)) if part == "brow" and len(gap) else 0.0
             if len(gap):
                 off[part] = float(np.median(np.abs(gap - lift))) / unit
-            laid[part] = _merged(one, two, unit, lift, part != "lash") | {"lift": lift / unit}
+            laid[part] = _merged(one, two, unit, lift, SMOOTH[part]) | {"lift": lift / unit}
         elif part in a or part in b:
             one = {**a[part], "line": _lay(q, a[part]["line"])} if part in a else b[part]
-            laid[part] = _merged(one, one, unit, 0.0, part != "lash") | {
+            laid[part] = _merged(one, one, unit, 0.0, SMOOTH[part]) | {
                 "lift": 0.0,
                 "only": "左" if part in a else "右",
             }
@@ -181,6 +188,11 @@ def one_of(eyes, turn):
         "unit": round(unit, 2),
         "narrower": round(float(1 + q[0]), 3),
         "off": {k: round(v, 3) for k, v in off.items()},
+        "iris": {
+            "tall": round(
+                float(np.mean([o["iris"]["ellipse"]["tall"] / o["iris"]["ellipse"]["wide"] for o in eyes])), 3
+            )
+        },
         "tufts": [
             {"root": shares(r), "tip": shares(t), "wide": round(float(w / unit), 4)}
             for r, t, w in sorted(tufts, key=lambda z: z[0][0])
@@ -210,6 +222,7 @@ def one_of(eyes, turn):
 
 
 TINTS = {"lash": (1, 0, 0), "crease": (1, 0.6, 0), "brow": (1, 0, 1), "tufts": (0, 0.85, 0)}
+TINTS |= {"upper": (0, 0.9, 1), "lower": (0, 0.9, 1)}
 
 
 def shown(rgb, at, turn, apart, drawn):
