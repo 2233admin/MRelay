@@ -57,8 +57,8 @@ def _refill(context):
 def _named(obj, words):
     """English words count only whole, in head_geo, HeadGeo or Head.001: a Showerhead is no head."""
     name = obj.name
-    whole = {q.lower() for q in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)}
-    return any(w in (whole if w.isascii() else name) for w in words)
+    split = {q.lower() for q in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)}
+    return any(w in (split if w.isascii() else name) for w in words)
 
 
 def _guess_skin(scene, state):

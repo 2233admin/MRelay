@@ -17,6 +17,7 @@ from . import author, block, look, ops, picked, store
 HOW = {
     "垂": "falls round the head",
     "拢": "drawn to a tie",
+    "披": "falls loose behind",
     "尾": "a tail",
     "簇": "a tuft",
     "束": "single locks",
@@ -88,7 +89,11 @@ class _Pictures:
             if "root" not in spec:
                 raise ValueError(f'{name} 圈了范围，还要给发根点 "root": [x, y]')
             rgb, eye = self.sheet(name), self.eye(name)
-            fine = {k: float(spec[k]) for k in ("gap", "short", "reach", "tie") if k in spec}
+            fine = {
+                k: float(spec[k])
+                for k in ("gap", "short", "reach", "tie", "broad", "loose", "hook")
+                if k in spec
+            }
             opt = {"blot": spec.get("marks") or (), "whole": bool(spec.get("whole"))} | more | fine
             zone = picked.Zone(rgb, spec["zone"], spec["root"], eye, self.hair, self.other, **opt)
             rows, ends, gap = picked.outline(rgb, spec["zone"], eye, self.hair, self.other)
@@ -111,7 +116,7 @@ def _side(part, what):
 
 
 def _falls(pictures, part):
-    zones = pictures.zones(part)
+    zones = pictures.zones(part, gap=0.022, reach=0.022, broad=0.16, loose=0.3, few=True)
     back = part.get("back_of_head")
     if back:
         name = _side(back, "back_of_head")
@@ -159,8 +164,14 @@ def _drawn(pictures, part):
     }
 
 
+def _loose(pictures, part):
+    return picked.falling(pictures.zones(part, gap=0.05, tie=0.16, broad=0.3, loose=0.65, few=True))
+
+
 def _tail(pictures, part):
-    return picked.tail(pictures.zones(part, gap=0.09, tie=0.16), 1 if "right" in part else -1)
+    return picked.tail(
+        pictures.zones(part, gap=0.06, tie=0.16, broad=0.3, loose=0.5, few=True), 1 if "right" in part else -1
+    )
 
 
 def _tuft(pictures, part):
@@ -204,7 +215,7 @@ def _singles(pictures, part):
     return [picked.tufts(locks, away, 14)], {"locks": len(locks)}
 
 
-MAKE = {"垂": _falls, "拢": _drawn, "尾": _tail, "簇": _tuft, "束": _singles}
+MAKE = {"垂": _falls, "披": _loose, "拢": _drawn, "尾": _tail, "簇": _tuft, "束": _singles}
 
 
 def net(name, sheet):
@@ -233,7 +244,7 @@ def nets(pictures, parts):
         except (ValueError, KeyError, IndexError) as e:
             raise ValueError(f"{name}：{e}") from e
         for i, sheet in enumerate(sheets):
-            label = name if not i else f"{name}里层"
+            label = name + ("", "里层", "碎发")[i]
             if part.get("mirror"):
                 out[f"{label}左"], out[f"{label}右"] = net(label, sheet), net(label, sheet.mirrored())
             else:
