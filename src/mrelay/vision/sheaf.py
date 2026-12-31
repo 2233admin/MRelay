@@ -150,7 +150,8 @@ class Sheaf:
         return out
 
     def drafted(self, name, shapes):
-        """A plan laid on the drawing before anything is built. `shapes`: {lock: [[z, left, right]]}. (part of the drawn hair that is covered, part of the plan that lies outside of it, picture)."""
+        """A plan laid on the drawing before anything is built. `shapes`: {lock: [[z, left, right]]}.
+        (part of the drawn hair that is covered, part of the plan that lies outside of it, picture)."""
         there = self.channels[f"{name}.A"] > 0.5
         across = next(self.channels[q][0] for q in ("P.X", "P.Y") if q in self.channels)
         down = self.channels["P.Z"][:, 0]
