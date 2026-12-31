@@ -619,12 +619,15 @@ def _parts_out(told, side, given, done, place):
 
 def _mirrored(given, layers, home):
     """The layers of the other side, turned over, for a view nobody took apart."""
-    files = {}
+    files, wide = {}, photo.load(prefs.project_file(given["picture"])).shape[1]
     for name, q in layers.items():
         path = home / f"{name}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(photo.encode_png(photo.load(q["file"])[:, ::-1], color=True))
+        path.write_bytes(photo.encode_png(photo.load(q.get("large", q["file"]))[:, ::-1], color=True))
         files[name] = str(path)
+        if "large" in q:
+            left, top, right, low = q["large_box"]
+            files[name] = {"file": str(path), "box": [wide - right, top, wide - left, low]}
     return given | {"layers": files}
 
 

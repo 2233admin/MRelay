@@ -194,7 +194,7 @@ def stacked(layers, sheet, paper=None):
     Gives (name -> layer, name -> {"seen", "wrong"}, the drawing put together again, what no layer has)."""
     bare = ~see.thing(sheet)[0] if paper is None else paper
     open_ = np.ones(sheet.shape[:2])  # how much is seen past the layers so far
-    out, told = {}, {}
+    out, told, first = {}, {}, next(iter(layers), None)
     for name, q in layers.items():
         a = q[..., 3]
         seen = a * open_
@@ -203,7 +203,9 @@ def stacked(layers, sheet, paper=None):
         # how far from the drawing round here, asking only pixels that are this layer's alone
         off = _soft(np.abs(q[..., :3] - sheet).max(2) * clear_) / np.maximum(_soft(clear_ * 1.0), 1e-6)
         wrong = clear_ & ((off > NEAR) | bare)
-        back = np.clip((_soft(seen) - 0.8) / 0.18, 0, 1) * np.clip(1.6 - off / NEAR, 0, 1)
+        # the outline of what lies in front is never met to the pixel: beside it the drawing is not believed
+        free = pixels.shrunk(open_ > 0.9, max(sheet.shape) // 350) if name != first else open_
+        back = np.clip((_soft(a * free) - 0.8) / 0.18, 0, 1) * np.clip(1.6 - off / NEAR, 0, 1)
         rgb = q[..., :3] * (1 - back[..., None]) + sheet * back[..., None]
         out[name] = np.dstack([rgb, a])
         told[name] = {

@@ -127,3 +127,15 @@ def test_white_things_are_not_laid_on_white_paper():
     assert ((put[..., 3] > 0.5) & (y > 345)).sum() == 0
     told = stack.stacked({"sock": np.roll(sock, 60, 0)}, sheet)[1]["sock"]
     assert told["where"][360:380, 140:160].all()
+
+
+def test_the_outline_of_what_lies_in_front_does_not_get_into_the_layer_behind():
+    y, x = np.mgrid[:1400, :200]
+    bow = (abs(x - 100) < 30) & (abs(y - 700) < 30)
+    sheet = np.full((1400, 200, 3), 0.5)
+    sheet[(abs(x - 100) < 33) & (abs(y - 700) < 33)] = 0.36  # its line, drawn a little outside the cut
+    sheet[bow] = [0.9, 0.2, 0.2]
+    front = np.dstack([np.full((1400, 200, 3), [0.9, 0.2, 0.2]), bow.astype(float)])
+    behind = np.dstack([np.full((1400, 200, 3), 0.5), np.ones((1400, 200))])
+    got = stack.stacked({"bow": front, "hair": behind}, sheet, np.zeros((1400, 200), bool))[0]["hair"]
+    assert got[..., :3].min() > 0.48
