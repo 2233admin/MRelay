@@ -293,7 +293,7 @@ def features(n, p, parts):
     span = np.ptp(lid, axis=0)
     out = {
         "Sclera": (
-            *_disc(ball, f["ball"], middle[[0, 2]], span[0] * 0.62, span[2] * 0.8, 5),
+            *_disc(ball, f["ball"], middle[[0, 2]], span[0] * 0.54, span[2] * 0.72, 5),
             (0.93, 0.93, 0.95),
         ),
         "Iris": (*_disc(ball, f["ball"], f["iris"][:2], *f["iris"][2:], 5, lift=0.004), f["colour"]),
@@ -322,8 +322,27 @@ def features(n, p, parts):
         *_band(line, wide, np.interp(t, [0, 0.2, 0.8, 1], [0.012, 0.035, 0.045, 0.004]), lean),
         (0.05, 0.03, 0.05),
     )
+    # Single hairs stand out of the band towards the temple.
+    points, quads = [], []
+    for at, long in ((0.5, 0.45), (0.66, 0.6), (0.8, 0.7)):
+        i = round(at * 19)
+        edge = line[i] + lean[i] * wide[i] * 0.8 + [0, -0.02, 0]
+        along = (line[i + 1] - line[i - 1]) / np.linalg.norm(line[i + 1] - line[i - 1])
+        long *= max(wide)
+        foot, end = 0.35 * long * along, edge + long * (0.8 * along + [0, -0.1, 0.75])
+        k = 4 * len(points)
+        points.append(np.array([edge - foot, edge + foot, end + 0.03 * foot, end - 0.03 * foot]))
+        quads.append([k, k + 1, k + 2, k + 3])
+    out["LashTips"] = np.vstack(points), quads, (0.05, 0.03, 0.05)
+    if "crease" in f:
+        fold = _spline(f["crease"], 14)
+        k = np.linspace(0, 1, 14)
+        out["Crease"] = (
+            *_band(fold, 0.002 + 0.011 * np.sin(np.pi * k) ** 0.7, 0.004 + 0 * k, np.array([[0, 0, 1.0]])),
+            (0.3, 0.12, 0.12),
+        )
     k = np.linspace(0, 1, 12)
-    under = _spline(lower[len(lower) // 2 :] - np.array([0, 0.004, 0]), 12)
+    under = _spline(lower[len(lower) // 4 : -len(lower) // 4] - np.array([0, 0.004, 0]), 12)
     out["LashLow"] = (*_band(under, -0.012 * np.sin(np.pi * np.clip(k + 0.1, 0, 1)) - 0.002, 0.008 + 0 * k, np.array([[0, -0.2, 1.0]])), (0.12, 0.06, 0.08))  # fmt: skip
     brow = _spline(f["brow"], 14)
     k = np.linspace(0, 1, 14)
@@ -333,9 +352,18 @@ def features(n, p, parts):
         ),
         (0.16, 0.1, 0.12),
     )
-    for name, z, down in (("TeethUpper", 0.43, -1), ("TeethLower", 0.33, 1)):
+    lips = p[parts["lips"]]
+    seam = lips[: int(lips[:, 0].argmax()) + 1]  # from the middle to the corner: closed lips are a line, not a slit
+    k = np.linspace(0, 1, len(seam))
+    out["LipLine"] = (
+        *_band(seam - [0, 0.002, 0.003], 0.014 - 0.006 * k, 0.008 + 0 * k, np.array([[0, 0, 1.0]])),
+        (0.35, 0.16, 0.16),
+    )
+    shift = lips[:, 2].mean() - 0.4  # the teeth stay behind the mouth, wherever a face has it
+    back = lips[:, 1].min() - 0.045
+    for name, z, down in (("TeethUpper", 0.43 + shift, -1), ("TeethLower", 0.33 + shift, 1)):
         a = np.linspace(0, 1.15, 7)
-        arc = np.stack([0.125 * np.sin(a), 0.30 - 0.125 * np.cos(a), z + 0 * a], 1)
+        arc = np.stack([0.125 * np.sin(a), 0.30 + back - 0.125 * np.cos(a), z + 0 * a], 1)
         out[name] = (
             *_band(arc, 0.045 * down + 0 * a, 0.02 + 0 * a, np.array([[0, 0, 1.0]])),
             (0.95, 0.94, 0.92),

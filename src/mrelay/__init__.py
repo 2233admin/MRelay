@@ -21,6 +21,7 @@ from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations
 from .character import deliver as _deliver_ops  # noqa: F401  registers operations
 from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
+from .character import figure_ops as _figure_ops  # noqa: F401  registers operations
 from .character import foot as _foot_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
 from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
