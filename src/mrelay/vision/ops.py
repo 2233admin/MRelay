@@ -23,6 +23,7 @@ from . import (
     cards,
     exr,
     eye,
+    ink,
     iris,
     palette,
     parcel,
@@ -663,6 +664,23 @@ def _parts_out(told, side, given, done, place, home):
     return rows, at, round(float(abs(again - sheet).mean()), 4), near
 
 
+def _inked(told, side, row, near, at, root):
+    """The lines of every part of a view, {name: rows}; written as points and as a picture for each."""
+
+    def one(name):
+        square = row["parts"][name]["close_in_picture"]
+        rows = ink.read(near[name], square, at)
+        path = root / "线稿" / parcel.group(name) / f"{told['id']}_{side}_{name}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(photo.encode_png(ink.picture(rows, square, parcel.CLOSE), color=True))
+        row["parts"][name]["line"] = str(path.relative_to(root))
+        return name, rows
+
+    lines = dict(_at_once(one, list(near)))
+    (root / side / "lines.json").write_text(json.dumps(lines, ensure_ascii=False), "utf-8")
+    return lines
+
+
 def _mirrored(given, layers, home):
     """The layers of the other side, turned over, for a view nobody took apart."""
     files, wide = {}, photo.load(prefs.project_file(given["picture"])).shape[1]
@@ -776,10 +794,15 @@ def _pack(context, p):
         whole = {n: whole[n] for n in row["parts"] if n in whole}
         for name in whole:
             ids.setdefault(name, len(ids) + 1)
+        drawn = _inked(told, side, row, near, at, root)
         sheet = photo.on_paper(photo.load(source))
-        raw = sheaf.bound(sheet, see.thing(sheet)[0], whole, list(whole), ids, at, side, hair)
+        raw = sheaf.bound(sheet, see.thing(sheet)[0], whole, list(whole), ids, at, side, hair, drawn)
         (place / f"{side}.exr").write_bytes(raw)
         asked = sheaf.Sheaf(raw)
+        top = asked.channels["id.part"].astype(int)
+        lined = ink.view(drawn, asked.order, top, ids)
+        (place / "line.png").write_bytes(photo.encode_png(lined, color=True))
+        row["line"] = str((place / "line.png").relative_to(root))
         (place / "at_once.png").write_bytes(photo.encode_png(asked.seen_at_once(), color=True))
         if (large := asked.hair_at_once()) is not None:
             (place / "hair_at_once.png").write_bytes(photo.encode_png(large, color=True))
@@ -867,8 +890,12 @@ FRAME = (
     "带 inside 的件是画完整的，摆回去时只露出那一件范围里的部分，比如虹膜只在眼白里。"
     "名字里的 L、R 是角色自己的左右。in_front 越小越靠前。"
     "每个视图的 exr 把这些全叠在同一张图的像素上：原图、每个像素在身体上的坐标（P）、"
-    "最上面是哪件（id.part，编号见 ids）、"
-    "每件完整的颜色和范围、每束头发的编号和远近；用 vision.ask 查，at_once 是同一处的六张图并排"
+    "最上面是哪件（id.part，编号见 ids）、线稿（line）、"
+    "每件完整的颜色、范围和线稿（<零件>.line，被挡住的也有）、每束头发的编号和远近；用 vision.ask 查，"
+    "at_once 是同一处的六张图并排。"
+    "“线稿”里每件一张线稿，视图里的 line.png 是整张；"
+    "lines.json 是同一批线的点，points 是身体坐标 [左右, 上下]，"
+    "kind 是 outline（轮廓）或 inner（里面的结构线），dark 是画得多重，可以直接当曲线用"
 )
 
 
@@ -903,6 +930,12 @@ def _ask(context, p):
     names = [q.strip() for q in p["parts"].split(",") if q.strip()]
     if names:
         out["outlines"] = {n: asked.outline(n, p["rows"]) for n in names}
+        path = prefs.project_file(p["exr"]).with_name("lines.json")
+        if path.exists():
+            drawn = json.loads(path.read_text("utf-8"))
+            out["lines"] = {
+                n: [{k: q[k] for k in ("kind", "dark", "points")} for q in drawn.get(n, [])] for n in names
+            }
         out["locks"] = {n: asked.locks(n) for n in names if f"{n}.lock" in asked.channels}
     if not points and not names:
         out["channels"] = sorted(asked.channels)
@@ -1443,7 +1476,7 @@ _add(
     "问素材图",
     "问素材包里的多通道图（每个视图一张 exr）：给几个点，报每个点在身体上的坐标、"
     "从前到后有哪几件（被挡住的也算）、"
-    "各是什么颜色、第几束头发、多靠前；给零件名，报它在各个高度从哪到哪，头发另报每束的两边，单位是身高，可以直接照着建网格。"
+    "各是什么颜色、第几束头发、多靠前；给零件名，报它在各个高度从哪到哪，头发另报每束的两边，还给每条线稿的点，单位是身高，可以直接照着建网格。"
     "都不给就列出有哪些通道",
     (
         Param("exr", "path", "素材包里 <视图>/<视图>.exr", required=True),

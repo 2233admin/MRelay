@@ -8,6 +8,8 @@ Channels:
     P.X P.Z / P.Y P.Z   where the pixel lies, Blender's axes, in heights of the figure (float)
     id.part             number of the part on top, 0 for none; the names are in the head
     <part>.R G B A      the part whole, linear light, also where another covers it
+    line                the line drawing of what shows: 1 for an outline, below for lines within a part
+    <part>.line         the same of the part whole, also where another covers it
     <hair>.lock         number of the lock, as in locks.json
     <hair>.near         how near it is within its part, 0 to 1, more is nearer
 """
@@ -18,7 +20,7 @@ import json
 
 import numpy as np
 
-from . import cards, exr, palette, parcel, stack
+from . import cards, exr, ink, palette, parcel, pixels, stack
 
 
 def _half(v):
@@ -37,9 +39,9 @@ def _spread(plane, box, shape):
     return out
 
 
-def bound(sheet, there, parts, order, ids, at, side, hair=()):
+def bound(sheet, there, parts, order, ids, at, side, hair=(), lines=()):
     """The bytes of the file. `parts`: {name: layer}, `order` their names, front first, `ids` {name: number},
-    `at` the frame, `hair` {name: (lock, near, box in the picture)}."""
+    `at` the frame, `hair` {name: (lock, near, box in the picture)}, `lines` {name: rows of `ink.read`}."""
     shape = sheet.shape[:2]
     channels = {q: _half(exr.linear(sheet)[..., i]) for i, q in enumerate("RGB")} | {"A": _half(there)}
     rows, columns = np.mgrid[: shape[0], : shape[1]].astype(np.float32) + 0.5
@@ -58,6 +60,15 @@ def bound(sheet, there, parts, order, ids, at, side, hair=()):
         channels |= {f"{name}.{q}": _half(colour[..., i]) for i, q in enumerate("RGB")}
         channels[f"{name}.A"] = _half(layer[..., 3])
     channels["id.part"] = _half(top)
+    if lines:
+        seen = np.zeros(shape)
+        for name in order:
+            own = np.zeros(shape)
+            for q in lines.get(name, ()):
+                ink.laid(own, q["pixels"], ink.strength(q))
+            channels[f"{name}.line"] = _half(own)
+            seen = np.maximum(seen, own * pixels.grown(top == ids[name], 1))
+        channels["line"] = _half(seen)
     for name, (lock, near, box) in dict(hair).items():
         whole = parts[name][..., 3] > 0.5
         channels[f"{name}.lock"] = _half(_spread(lock, box, shape) * whole)
@@ -175,9 +186,10 @@ class Sheaf:
         v = np.dstack([self.channels[f"{name}{q}"] for q in "RGB"]).astype(float)
         return np.where(v <= 0.0031308, v * 12.92, 1.055 * np.maximum(v, 0) ** (1 / 2.4) - 0.055).clip(0, 1)
 
-    def seen_at_once(self):
+    def seen_at_once(self, lines=True):
         """Six pictures of the same view, each pixel in the same place: the drawing, the parts, the locks,
-        how near the hair is, the drawing without its hair, the back hair."""
+        the lines (how near the hair is in a file without lines), the drawing without its hair, the back
+        hair."""
         c = self.channels
         shape = c["A"].shape
         ground = np.full((*shape, 3), 0.93)
@@ -195,8 +207,9 @@ class Sheaf:
         inner = hairs[-1] if hairs else self.order[-1]
         a = c[f"{inner}.A"].astype(float)[..., None]
         whole = self._plain(f"{inner}.") * a + ground * (1 - a)
-        shown = [self._plain(), flat, locks, near, bare, whole]
-        return _tiled(shown)
+        if lines and "line" in c:
+            near = np.repeat(1 - c["line"].astype(float)[..., None], 3, 2)
+        return _tiled([self._plain(), flat, locks, near, bare, whole])
 
     def hair_at_once(self, wide=900):
         """The hair alone, large: the drawing, the locks, how near they are; and under them the head without
@@ -207,7 +220,7 @@ class Sheaf:
             return None
         y, x = np.nonzero(np.any([c[f"{n}.A"] > 0.5 for n in hairs], 0))
         here = slice(max(0, y.min() - 8), y.max() + 9), slice(max(0, x.min() - 8), x.max() + 9)
-        picture = self.seen_at_once()
+        picture = self.seen_at_once(lines=False)
         tall, long = c["A"].shape
         cut = [picture[i * tall :][:tall, j * long :][:, :long][here] for i in (0, 1) for j in range(3)]
         last = c[f"{hairs[-1]}.lock"][here].astype(int)

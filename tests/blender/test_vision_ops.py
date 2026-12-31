@@ -554,7 +554,13 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     edges = ok("vision.ask", exr=str(first / view_["exr"]), parts="hair_front").outputs["locks"]["hair_front"]
     plan = json.dumps({n: q["edges"] for n, q in edges.items()})
     assert ok("vision.draft", exr=str(first / view_["exr"]), part="hair_front", shapes=plan).outputs["good"]
-    assert len(said["outlines"]["head"]) == 4 and (first / view_["at_once"]).exists()
+    assert len(said["outlines"]["head"]) == 4
+    assert any(q["kind"] == "outline" for q in said["lines"]["head"])
+    assert (
+        (first / view_["line"]).exists()
+        and (first / view_["parts"]["head"]["line"]).exists()
+        and (first / view_["at_once"]).exists()
+    )
     assert (Path(more["folder"]) / "三视/五官/test_iris_L.png").exists()
     assert more["box"] == {"五官": 3, "头发": 1, "身体": 1, "道具": 1}
     assert (Path(more["folder"]) / "盒子/五官/test_face_iris_L.png").exists()
