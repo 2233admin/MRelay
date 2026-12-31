@@ -52,7 +52,9 @@ RULES = (
     "Edit src.png and keep only one part of it, cut out like a layer for a Live2D rig. Everything "
     "kept stays exactly where it is, at the same size, with the same lines and colours; the canvas is "
     "not cropped or moved. Everything else is removed and genuinely transparent, with a real alpha "
-    "channel (no checkerboard painted in, no white, no halo)."
+    "channel (no checkerboard painted in, no white, no halo). This is a cut-out, not a new drawing: "
+    "every line of the part that can be seen in src.png lies exactly where src.png has it, curl for "
+    "curl and fold for fold; nothing is simplified, tidied, made symmetric or given another pose."
 )
 TOOL = (
     "Use your built-in image generation tool exactly once with the attached picture src.png as the "

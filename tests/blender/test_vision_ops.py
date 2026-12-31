@@ -459,3 +459,54 @@ def test_a_layer_of_hair_falls_into_locks_with_their_order(folder):
     (folder / "odd.png").write_bytes(photo.encode_png(np.ones((50, 90, 3))))
     wrong = call("vision.locks", layer=str(path), colours=given["colours"], depth=str(folder / "odd.png"))
     assert not wrong.ok and "长宽比" in wrong.message
+
+
+def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder):
+    tall, wide = 240, 200
+    y, x = np.mgrid[:tall, :wide]
+    lock = np.digitize(x + 8 * np.sin(y / 40), [80, 120])
+    hair, face = (abs(x - 100) < 70) & (abs(y - 80) < 60), (abs(x - 100) < 40) & (abs(y - 150) < 60)
+    line = np.zeros(lock.shape, bool)
+    line[:, 1:] = lock[:, 1:] != lock[:, :-1]
+    blue = np.where(line[..., None], 0.1, np.array([0.3, 0.4, 0.8]))
+    skin = np.where((abs(y - 165) < 2)[..., None], 0.2, np.array([0.95, 0.8, 0.7]))
+    sheet = np.where(hair[..., None], blue, np.where(face[..., None], skin, 1.0))
+    maps = {"colours": np.eye(3)[lock] * 0.8 + 0.1, "depth": np.repeat([[0.4], [0.8], [0.5]], 3, 1)[lock]}
+
+    def file(name, picture):
+        (folder / f"{name}.png").write_bytes(photo.encode_png(picture))
+        return str(folder / f"{name}.png")
+
+    layers = {"前发": file("hair", np.dstack([blue, hair])), "头": file("head", np.dstack([skin, face]))}
+    left, top, right, low = ok("vision.locks", layer=layers["前发"]).outputs["box"]
+    given = {
+        n: file(n, np.where(hair[..., None], m, float(n == "colours"))[top:low, left:right])
+        for n, m in maps.items()
+    }
+    front = {"picture": file("sheet", sheet), "by": "原画", "layers": layers, "hair": {"前发": given}}
+    told = {"name": "试", "source": "自己画的", "views": {"正面": front}}
+    table = folder / "table.json"
+
+    def pack():
+        table.write_text(json.dumps(told), "utf-8")
+        return ok("vision.pack", table=str(table)).outputs
+
+    good = pack()
+    assert good["ready"] and not good["redo"]
+    assert [q for q in good["look"] if q.startswith("缺")] == ["缺45度", "缺侧面", "缺背面"]
+    root = Path(good["folder"])
+    facts = json.loads((root / "清单.json").read_text("utf-8"))
+    assert facts["views"]["正面"]["hair"]["前发"]["locks"] == 3
+    for name in ("总览.png", "正面/原图.png", "正面/拆件/头.png", "正面/发束/前发/发束.exr"):
+        assert (root / name).exists()
+
+    front["hair"]["前发"] = {}
+    front["layers"]["头"] = file("wrong", np.dstack([1 - skin, face]))
+    told["views"]["背面"] = {"picture": front["picture"], "by": "补画"}
+    bad = pack()
+    assert not bad["ready"] and bad["folder"] != good["folder"] and root.exists()
+    assert any("头" in q and "重出" in q for q in bad["redo"]) and any("还没分束" in q for q in bad["redo"])
+    assert "背面是补画的，要拿原画核对" in bad["look"] and "背面还没拆件" in bad["look"]
+    told["name"] = "../外面"
+    table.write_text(json.dumps(told), "utf-8")
+    assert not call("vision.pack", table=str(table)).ok

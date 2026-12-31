@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import shutil
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -368,7 +369,7 @@ def _stack(context, p):
             laid[name], larger, down, right, meets = stack.laid(layer, sheet)
         except ValueError as error:
             raise ValueError(f"{name}：{error}") from None
-        rows[name] = {"larger": round(larger, 4), "moved": [right, down], "meets": round(meets, 3)}
+        rows[name] = {"larger": round(float(larger), 4), "moved": [right, down], "meets": round(meets, 3)}
     done, told, whole, left = stack.stacked(laid, sheet)
     stem, channels, bad = Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
@@ -437,7 +438,7 @@ def _locks(context, p):
         y, x = np.nonzero(own == n)
         at = [round(float(left + np.median(x) * 2 / k), 1), round(float(top + np.median(y) * 2 / k), 1)]
         near = round(float(np.median(shade[y, x])), 3)
-        rows.append({"lock": n, "at": at, "near": near, "share": round(len(y) / there.sum(), 4)})
+        rows.append({"lock": n, "at": at, "near": near, "share": round(float(len(y) / there.sum()), 4)})
     unsure = [b["locks"] for b in borders if b["sure"] < 0.5]
     numbers = {"lock": own.astype(np.float32), "near": shade.astype(np.float32)}
     out |= {"passed": not unsure, "locks": rows, "borders": borders, "unsure": unsure}
@@ -459,6 +460,107 @@ def _locks(context, p):
     return Result(True, f"分出 {len(rows)} 束，{len(borders)} 条边界{said}", out)
 
 
+def _kept(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    return target
+
+
+def _told(path):
+    """What an agent wrote about a character: a table of its pictures."""
+    try:
+        told = json.loads(prefs.project_file(path).read_text("utf-8"))
+        views = told["views"]
+        assert told["name"] and Path(told["name"]).name == told["name"]
+        assert views and all(q["picture"] and q["by"] in BY for q in views.values())
+        assert all(Path(n).name == n for v in views for n in (v, *views[v].get("layers", {})))
+        assert all(set(q.get("hair", {})) <= set(q.get("layers", {})) for q in views.values())
+    except (AssertionError, KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError(
+            '表要写成 {"name": 名字, "source": 来源和许可, "views": {"正面": {"picture": 图, '
+            '"by": "原画" 或 "补画", '
+            '"layers": {层: 图}, "hair": {头发层: {"colours": 图, "depth": 图}}}}}，头发层必须也在 layers 里'
+        ) from None
+    except OSError:
+        raise ValueError(f"表打不开：{path}") from None
+    return told
+
+
+def _pack(context, p):
+    told = _told(p["table"])
+    base = prefs.log_dir() / "vision" / f"素材包-{told['name']}"
+    names = itertools.chain([base], (base.with_name(f"{base.name}-{n}") for n in itertools.count(2)))
+    root = next(q for q in names if not q.exists())  # an older one stays as it is
+    redo, look, views, shown = [], [], {}, []
+    for side, given in told["views"].items():
+        place, row = root / side, {"by": given["by"], "layers": {}, "hair": {}}
+        source = prefs.project_file(given["picture"])
+        row["picture"] = str(_kept(source, place / f"原图{source.suffix}").relative_to(root))
+        views[side] = row
+        if given["by"] == "补画":
+            look.append(f"{side}是补画的，要拿原画核对")
+        if not given.get("layers"):
+            (redo if side == "正面" else look).append(f"{side}还没拆件")
+            continue
+        done = _stack(context, {"picture": given["picture"], "layers": json.dumps(given["layers"])}).outputs
+        shown.append(photo.load(_kept(done["picture"], place / "拆件.png"))[..., :3])
+        if done["missing"] > MISSING:
+            redo.append(f"{side}有 {done['missing']:.0%} 没拆出来，最大一处 {done['missing_at']}")
+        for name, layer in done["layers"].items():
+            file = _kept(layer["file"], place / "拆件" / f"{name}.png")
+            row["layers"][name] = {"file": str(file.relative_to(root)), "wrong": layer["wrong"]}
+            if layer["wrong"] > WRONG:
+                redo.append(f"{side}的{name}有 {layer['wrong']:.0%} 和原图不同，要重出")
+        for name, maps in given.get("hair", {}).items():
+            if not maps.get("colours") or not maps.get("depth"):
+                redo.append(f"{side}的{name}还没分束，缺深度图或色图")
+                continue
+            file = str(root / row["layers"][name]["file"])
+            split = _locks(
+                context, {"layer": file, "colours": maps["colours"], "depth": maps["depth"]}
+            ).outputs
+            home = place / "发束" / name
+            shown.append(photo.load(_kept(split["picture"], home / "看图.png"))[..., :3])
+            _kept(split["exr"], home / "发束.exr")
+            for q in ("colours", "depth"):
+                _kept(prefs.project_file(maps[q]), home / {"colours": "色图.png", "depth": "深度.png"}[q])
+            facts = {k: split[k] for k in ("box", "larger", "locks", "borders", "unsure")}
+            (home / "发束.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
+            row["hair"][name] = {"locks": len(split["locks"]), "unsure": split["unsure"]}
+            if split["unsure"]:
+                look.append(f"{side}的{name}有 {len(split['unsure'])} 处谁压着谁说不准")
+    redo += [f"缺{side}" for side in ("正面",) if side not in views]
+    look += [f"缺{side}" for side in ("45度", "侧面", "背面") if side not in views]
+    if not any(q["by"] == "原画" for q in views.values()):
+        look.append("没有一张是原画，全靠补画")
+    facts = {"name": told["name"], "source": told.get("source", ""), "ready": not redo}
+    facts |= {"redo": redo, "look": look, "views": views}
+    if not told.get("source"):
+        look.append("没写来源和许可")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "清单.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
+    out = {k: facts[k] for k in ("ready", "redo", "look")} | {"folder": str(root)}
+    if shown:
+        wide = 1600
+        rows = [
+            stack.moved(
+                np.dstack([q, np.ones(q.shape[:2])]),
+                wide / q.shape[1],
+                0,
+                0,
+                (round(q.shape[0] * wide / q.shape[1]), wide),
+            )[..., :3]
+            for q in shown
+        ]
+        (root / "总览.png").write_bytes(photo.encode_png(np.concatenate(rows, 0), color=True))
+        out["picture"] = str(root / "总览.png")
+    said = "可以拿去建模" if not redo else f"还不能建模，{len(redo)} 样要补：" + "；".join(redo[:6])
+    return Result(True, f"{told['name']}的素材包：{said}", out)
+
+
+BY = ("原画", "补画")
+WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
+MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
 HAIR_SIDE = 1152  # a layer of hair is enlarged to this before anyone tells its locks apart
 LAYERS = ("前", "中", "后")
 
@@ -953,6 +1055,14 @@ _add(
         Param("depth", "str", "深度图：越近越亮"),
     ),
     _locks,
+)
+_add(
+    "vision.pack",
+    "打素材包",
+    "建模之前的最后一步：把一个角色的原图、拆件、发束、深度整理进一个文件夹，写清单，查还缺什么。"
+    "ready 是真的才开始建模；redo 里的要重出，look 里的要自己看一眼或问用户",
+    (Param("table", "str", "一个 JSON 文件，写着这个角色有哪些图", required=True),),
+    _pack,
 )
 _add(
     "vision.parts",
