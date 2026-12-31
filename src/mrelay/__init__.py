@@ -25,6 +25,7 @@ from .character import dna_ops as _dna_ops  # noqa: F401  registers operations
 from .character import figure_ops as _figure_ops  # noqa: F401  registers operations
 from .character import foot as _foot_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
+from .character import trim_ops as _trim_ops  # noqa: F401  registers operations
 from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
 from .character.groom import props as _groom_props
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations

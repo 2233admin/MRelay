@@ -478,8 +478,11 @@ class Zone:
         return q, r, both[0] + both[1]
 
 
-def outline(rgb, zone, eye, hair, other, rows=8):
+def outline(rgb, zone, eye, hair, other):
     """The first and the last column with hair, row by row, and the opening there is between them (a face)."""
+    rows = int(
+        np.clip(eye.px / 40, 2, 12)
+    )  # as fine on a small drawing as on a large one, or its dome goes flat
     poly = np.asarray(zone, float)
     rgb = np.asarray(rgb, float)[..., :3]
     low = np.maximum(poly.min(0), 0).astype(int)
@@ -508,7 +511,7 @@ def outline(rgb, zone, eye, hair, other, rows=8):
     at, ends, gap = at[first : last + 1], ends[first : last + 1], np.array(gap, float)[first : last + 1]
     good = good[first : last + 1]
     i = np.arange(len(at))
-    ends = np.stack([calm(np.interp(i, i[good], ends[good, k]), 4) for k in (0, 1)], 1)
+    ends = np.stack([calm(np.interp(i, i[good], ends[good, k]), 3) for k in (0, 1)], 1)
     shut = np.nonzero(gap < 4)[0]  # the face is open from below up to the first row that is closed
     gap[: shut[-1] + 1 if len(shut) else 0] = 0
     return at + low[1], ends + low[0], calm(np.maximum.accumulate(gap), 6, 3)
@@ -1026,7 +1029,7 @@ def tail(zones, sign=1):
     return out, said | {"locks": len(locks), "strays": len(stray)}
 
 
-def _loose_form(zones):
+def _loose_form(zones, hold=1.0):
     """The body of hair that falls loose behind, from its outlines, and what was read from the side."""
     if "back" not in zones or not {"left", "right"} & set(zones):
         raise ValueError("披发要背面图和至少一张侧面图")
@@ -1036,7 +1039,7 @@ def _loose_form(zones):
     # below the widest place only single tips are left of the outline, on one side or the other: it stays as wide
     form.x0 = np.minimum.accumulate(form.x0[::-1])[::-1]
     form.x1 = np.maximum.accumulate(form.x1[::-1])[::-1]
-    form.y1 = np.maximum.accumulate(form.y1[::-1])[::-1]
+    form.y1 += hold * (np.maximum.accumulate(form.y1[::-1])[::-1] - form.y1)
     front = np.interp(form.z, *_front(side, form))
     head = np.minimum.accumulate(front[::-1])[
         ::-1
@@ -1125,7 +1128,7 @@ def combed(zones, drawn, strays=(), apart=None, back=None, front=False):
         )
         form.open = None
     else:
-        (form, _), seam = _loose_form(zones), 0.0
+        (form, _), seam = _loose_form(zones, 0.4), 0.0
     apart = float(np.quantile(form.z, 0.45)) if apart is None else apart
 
     def laid(told):

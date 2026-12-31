@@ -25,7 +25,7 @@ HOW = {
 }
 
 
-def _plan(told):
+def _plan(told, key="parts"):
     text = str(told or "").strip()
     if not text:
         raise ValueError("要给 plan：一个 JSON 文件，或直接写 JSON；格式见说明")
@@ -40,19 +40,16 @@ def _plan(told):
         plan = json.loads(text)
     except ValueError as e:
         raise ValueError(f"plan 不是合法的 JSON：{e}") from None
-    if not isinstance(plan, dict) or not isinstance(plan.get("parts"), dict) or not plan["parts"]:
-        raise ValueError(
-            'plan 要写成 {"hair": 头发上的几个点, "other": 别处的几个点, "parts": {"刘海": {...}}}'
-        )
+    if not isinstance(plan, dict) or not isinstance(plan.get(key), dict) or not plan[key]:
+        raise ValueError(f'plan 要写成 {{"{key}": {{名字: {{"do": ...}}}}}}，别的键见说明')
     return plan
 
 
-class _Pictures:
-    """The calibrated pictures with the colours of hair and of everything else."""
+class Seen:
+    """The calibrated pictures: what is told in pixels, in head units."""
 
-    def __init__(self, seen, plan):
+    def __init__(self, seen):
         self.seen, self.sheets = seen, {}
-        self.hair, self.other = (self._colours(plan, k) for k in ("hair", "other"))
 
     def eye(self, name):
         if name not in self.seen:
@@ -66,6 +63,18 @@ class _Pictures:
         if path not in self.sheets:
             self.sheets[path] = np.asarray(look._sheet(path), float)[..., :3]
         return self.sheets[path]
+
+    def line(self, name, points):
+        """Pixels of a picture -> (across, up)."""
+        return np.stack(self.eye(name).place(np.asarray(points, float)[:, :2]), -1)
+
+
+class _Pictures(Seen):
+    """The same with the colours of hair and of everything else."""
+
+    def __init__(self, seen, plan):
+        super().__init__(seen)
+        self.hair, self.other = (self._colours(plan, k) for k in ("hair", "other"))
 
     def _colours(self, plan, key):
         told, out = plan.get(key), []
@@ -107,10 +116,6 @@ class _Pictures:
                 ends[:k] = ends[k]
             out[name] = (zone, rows, ends, gap)
         return out
-
-    def line(self, name, points):
-        """Pixels of a picture -> (across, up)."""
-        return np.stack(self.eye(name).place(np.asarray(points, float)[:, :2]), -1)
 
 
 def _side(part, what):

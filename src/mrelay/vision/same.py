@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The same thing drawn in two pictures at two sizes: how much larger is one, and where does it lie in the other?
 
-A face drawn large and the whole figure drawn small only fit together when this is known. Read off by hand it was wrong
-by a sixth, and the head came out that much too small."""
+A face drawn large and the whole figure drawn small only fit together when this is known. Read off by hand it was
+wrong by a sixth, and the head came out that much too small."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def shrunk(a, k):
     """A picture `k` times smaller, every pixel the mean of what falls on it."""
     for axis in (0, 1):
         n = a.shape[axis]
-        many = max(int(round(n / k)), 1)
+        many = max(round(n / k), 1)
         cuts = np.linspace(0, n, many + 1)
         total = np.concatenate([np.zeros_like(a.take([0], axis)), np.cumsum(a, axis)], axis)
         low = np.minimum(cuts.astype(int), n - 1)
@@ -59,9 +59,10 @@ def found(large, box, sheet, within, least=0.04, most=0.3):
     """The piece `box` (left, top, right, bottom) of the picture `large` looked for in the box `within` of `sheet`.
     `least`, `most`: how tall it may be there, of the height of `within`.
     Gives (how many times smaller it is there, column and row where the left top of `large` would lie, score)."""
-    x0, y0, x1, y1 = (int(round(q)) for q in box)
-    a, b, c, d = (int(round(q)) for q in within)
-    patch, sheet = _grey(large)[max(y0, 0) : y1, max(x0, 0) : x1], _grey(sheet)[max(b, 0) : d, max(a, 0) : c]
+    x0, y0, x1, y1 = (round(float(q)) for q in box)
+    a, b, c, d = (round(float(q)) for q in within)
+    patch = _grey(large)[max(y0, 0) : y1, max(x0, 0) : x1]
+    sheet = _grey(sheet)[max(b, 0) : d, max(a, 0) : c]
     if min(patch.shape, default=0) < 12 or min(sheet.shape, default=0) < 24:
         raise ValueError("要对的那一块太小，或在图外面")
     tall = patch.shape[0] / sheet.shape[0]
