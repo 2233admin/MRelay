@@ -72,6 +72,72 @@ def _first(found, what):
     raise ValueError(f"找不到{what}：身体要是一整张网，站 A 字，两腿分开，手臂不贴身，脸朝 -Y")
 
 
+def welded(p, faces):
+    """The body as one skin: an imported one is often split along the seams of its texture."""
+    tall = np.ptp(p[:, 2])
+    _, first, name = np.unique(np.round(p / tall, 6), axis=0, return_index=True, return_inverse=True)
+    if len(first) == len(p):
+        return p, faces
+    faces = name.ravel()[faces]
+    whole = (faces != np.roll(faces, 1, 1)).all(1)
+    return p[first], faces[whole]
+
+
+def _narrows(p):
+    """Whether a body, from its top down to where the arms are widest, grows narrow once: then there is a neck under a
+    head. One that ends in its neck only widens; a small hole in a crown does not make it one."""
+    top, step = p[:, 2].max(), 0.02 * np.ptp(p[:, 2])
+    k = ((top - p[:, 2]) / step).astype(int)
+    wide = np.array([np.abs(p[k == i, 0]).max(initial=0) for i in range(25)])
+    wide = np.where(wide > 0, wide, np.roll(wide, 1))[: int(np.argmax(wide)) + 1]
+    return bool((wide < 0.8 * np.maximum.accumulate(wide)).any())
+
+
+def headed(p, faces):
+    """(points, faces, True) of a body that ends in an open neck, with an egg of a head put on it, so that it can be
+    measured like any other; the points it had stay first. (p, faces, False) of one that has its head."""
+    pairs, k = (
+        np.vstack([faces[:, [k, (k + 1) % faces.shape[1]]] for k in range(faces.shape[1])]),
+        faces.shape[1],
+    )
+    _, back, times = np.unique(np.sort(pairs, 1), axis=0, return_inverse=True, return_counts=True)
+    after = dict(pairs[times[back.ravel()] == 1].tolist())
+    tall, loops = np.ptp(p[:, 2]), []
+    while after:
+        loop = [next(iter(after))]
+        while (then := after.pop(loop[-1], None)) is not None and then != loop[0]:
+            loop.append(then)
+        if then is not None and len(loop) > 5:
+            loops.append(loop)
+    necks = [
+        r for r in loops if p[r, 2].min() > p[:, 2].max() - 0.05 * tall and np.ptp(p[r, 0]) > 0.03 * tall
+    ]
+    necks = [r for r in necks if p[r, 0].min() < 0 < p[r, 0].max()]
+    if not necks or _narrows(p):
+        return p, faces, False
+    last = np.array(max(necks, key=lambda r: p[r, 2].mean()))
+    rim = p[last]
+    middle, wide = rim.mean(0), np.ptp(rim[:, 0]) / 2
+    # As on five bodies of real and drawn build: the head from the chin up is 0.16 of the height to it (0.12 to 0.21),
+    # 0.95 as wide as it is high and 1.05 as deep. It only holds the place of the head that will be put there.
+    high = 0.16 * middle[2]
+    turn = np.arctan2(rim[:, 1] - middle[1], rim[:, 0] - middle[0])
+    points, made, total = [p], [faces], len(p)
+    for t in np.r_[0.02, np.linspace(0.06, 0.97, 22)]:
+        size = max(wide, 0.5 * high * np.sqrt(1 - (2 * t - 1) ** 2))
+        ring = [
+            np.cos(turn) * size * 0.95,
+            np.sin(turn) * size * 1.05 - 0.15 * high * min(1, 8 * t),
+            0 * turn + high * t,
+        ]
+        points.append(np.stack(ring, 1) + middle)
+        now = np.arange(total, total + len(last))
+        four = np.stack([np.roll(last, -1), last, now, np.roll(now, -1)], 1)
+        made.append(four if k == 4 else basefit.triangles(four))
+        last, total = now, total + len(last)
+    return np.vstack(points), np.vstack(made), True
+
+
 def landmarks(p, faces):
     """{joint: [x, y, z]} of the left half, with chin and crown, in the units of the body."""
     tri = basefit.triangles(faces)

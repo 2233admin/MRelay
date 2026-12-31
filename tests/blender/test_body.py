@@ -7,11 +7,13 @@ import pytest
 
 bpy = pytest.importorskip("bpy")
 
+import bmesh  # noqa: E402
 import test_groom_author  # noqa: E402
 import test_groom_views  # noqa: E402
 from test_groom_author import ok  # noqa: E402
 
 from mrelay.character.ops import ASSETS  # noqa: E402
+from mrelay.core.ops import REGISTRY  # noqa: E402
 from mrelay.vision import photo  # noqa: E402
 
 empty, folder = test_groom_author.empty, test_groom_views.folder
@@ -146,3 +148,39 @@ def test_the_doll_takes_the_contours_of_a_drawing(doll, folder, drawn_as, given_
     assert q[:, 2].max() == pytest.approx(TALL, abs=0.01)
     assert far(q) < 0.4 * far(p)
     assert (np.ptp(q[:, 0]) > 1.25) == (given_as == "T")
+
+
+def cut_off(name, level, above):
+    """Take away what is above (or below) `level`, leave the cut open, in triangles."""
+    bm = bmesh.new()
+    bm.from_mesh(bpy.data.objects[name].data)
+    away = [v for v in bm.verts if (v.co.z > level) == above]
+    bmesh.ops.delete(bm, geom=away, context="VERTS")
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.to_mesh(bpy.data.objects[name].data)
+    bm.free()
+
+
+def test_a_body_without_a_head_takes_the_drawing_and_the_head_given_to_it(doll, folder):
+    _, p, faces = doll
+    sheet, front, side = painted(p * [1, 1.08, 1], faces)
+    (folder / "sheet.png").write_bytes(photo.encode_png(sheet))
+    reading = {"sheet": "sheet.png", "front": front, "side": side, "crown": 40, "height": TALL}
+    (folder / "body.json").write_text(json.dumps(reading), encoding="utf-8")
+    base = bpy.data.objects["Base"]
+    head = bpy.data.objects.new("Face", base.data.copy())
+    bpy.context.scene.collection.objects.link(head)
+    neck = ok("character.body_gauge", object="Base").outputs["joints"]["neck"][2]
+    cut_off("Base", 1.04 * neck, above=True)
+    cut_off("Face", 1.02 * neck, above=False)
+    values = {"object": "Base", "reading": "body.json"}
+    alone = REGISTRY.invoke("character.body_fit", values, bpy.context, actor="human")
+    assert not alone.ok and "没有头" in alone.message
+    told = ok("character.body_fit", **values, head="Face")
+    assert told.outputs["off_mm"]["front view"][0] < 2 and not told.outputs["folded"], told.message
+    made = bpy.data.objects[told.outputs["object"]].data
+    top = max(v.co.z for v in made.vertices)
+    assert top == pytest.approx(
+        min(v.co.z for v in head.data.vertices) + 0.012, abs=0.01
+    )  # it ends in the head
+    assert "heads tall" not in ok("character.body_gauge", object="Base").outputs["style"]

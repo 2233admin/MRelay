@@ -57,12 +57,12 @@ def _report(p, faces):
 
 
 def _gauge(ctx, v):
-    obj, p, faces = _mesh(v["object"])
-    if obj.get("mrelay_headless"):
-        raise ValueError(
-            "这具身体没有头，身高量不出来，比例会错；看 character.body_fit 报出的结果，或者量带头的"
-        )
+    _, p, faces = _mesh(v["object"])
+    p, faces, bare = anatomy.headed(*anatomy.welded(p, faces))
     told = _report(p, faces)
+    if bare:  # the head is a stand-in: what is said by it would be made up
+        for k in ("heads tall", "crotch / chin", "shoulder / head", "hand / head"):
+            told["style"].pop(k, None)
     text = "全部在真人范围内" if not told["odd"] else "超出真人范围：" + "、".join(told["odd"])
     return Result(True, f"量了 {len(told['ratios'])} 个比例，{text}", told)
 
@@ -112,8 +112,9 @@ def _fit(ctx, v):
     else:
         crown, height = _need(told, ("crown", "height"), "reading")
     base, p, faces = _mesh(v["object"])
-    if faces.shape[1] != 4:
-        raise ValueError("素体要全是四边面")
+    p, faces, bare = anatomy.headed(*anatomy.welded(p, faces))
+    if bare and not v["head"]:
+        raise ValueError(f"{v['object']} 没有头：先用 character.figure_make 照图做头，再把它的名字填进 head")
     p, joints, _ = anatomy.standing(p, faces)
     picture, _ = bodyread.let_down(drawing(sheet), front)
     seen = bodyread.read(picture, front, side, crown, height)
@@ -156,7 +157,6 @@ def _fit(ctx, v):
     if rim is not None:
         want["neck"] = [0.0, want["neck"][1], want["neck"][2]]
     body["mrelay_joints"] = json.dumps(want)
-    body["mrelay_headless"] = rim is not None
     base.hide_render = True
     base.hide_set(True)
     changed = off.pop("changed")
@@ -188,7 +188,7 @@ REGISTRY.add(
     Operation(
         id="character.body_fit",
         label="照图改素体",
-        description="Lead a finished body in an A or a T pose (all quads, for one the CC0 female stylized body of the Blender Studio "
+        description="Lead a finished body in an A or a T pose (quads or triangles; one that ends in an open neck needs `head`; for one the CC0 female body of the Blender Studio "
         "Human Base Meshes) to a drawing: only its points move, so edge flow, hands and feet stay. reading is a JSON file in "
         "the project: sheet (picture of the figure in a plain tight suit, no clothes, arms in an A or a T), front and side (boxes [left, "
         "top, right, bottom] of these views; in the side view she faces the left), crown (row of the top of the skull "

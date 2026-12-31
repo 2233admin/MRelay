@@ -437,12 +437,14 @@ def harmed(p, q, faces, joints, most=25.0):
     """{part: how many edges} that the fit folded by more than `most` degrees over what they were on the base: a contour
     can be met to a tenth of a millimetre by a surface that is crushed between its lines."""
 
+    sides = faces.shape[1]
+
     def fold(p):
-        a, b, c, d = (p[faces[:, i]] for i in range(4))
-        n = _unit(np.cross(c - a, d - b))
+        a, b, c, d = (p[faces[:, i]] for i in (0, 1, 2, sides - 1))
+        n = _unit(np.cross(c - a, d - b) if sides == 4 else np.cross(b - a, c - a))
         ends = np.sort(np.stack([faces, np.roll(faces, -1, 1)], -1).reshape(-1, 2), 1)
         order = np.lexsort(ends.T)
-        ends, own = ends[order], np.repeat(np.arange(len(faces)), 4)[order]
+        ends, own = ends[order], np.repeat(np.arange(len(faces)), sides)[order]
         two = np.flatnonzero((ends[1:] == ends[:-1]).all(1))
         turn = (n[own[two]] * n[own[two + 1]]).sum(1)
         return ends[two], np.degrees(np.arccos(np.clip(turn, -1, 1)))
@@ -479,14 +481,17 @@ def headless(p, faces, base, fitted, rim, front, back, rows=4):
             break
         name = new
     faces = faces[name[faces[:, 0]] == name[np.argmin(p[:, 2])]]
-    pairs = np.vstack([faces[:, [k, (k + 1) % 4]] for k in range(4)])
+    sides = faces.shape[1]
+    pairs = np.vstack([faces[:, [k, (k + 1) % sides]] for k in range(sides)])
     order = np.sort(pairs, 1)
     _, back_, count = np.unique(order, axis=0, return_inverse=True, return_counts=True)
-    edge = dict(pairs[count[back_.ravel()] == 1].tolist())
-    loop = [next(iter(edge))]
-    while (after := edge[loop[-1]]) != loop[0]:
+    edge = dict(pairs[count[back_.ravel()] == 1].tolist())  # finger tips may be open too, below the neck
+    loop = [max(edge, key=lambda i: p[i, 2])]
+    while (after := edge.get(loop[-1])) != loop[0]:
+        if after is None or len(loop) > len(edge):
+            raise ValueError("脖子切出来不是一圈，调一下 front 和 back")
         loop.append(after)
-    if len(loop) != len(edge):
+    if any(p[i, 2] > 0.97 * base["neck"][2] for i in edge.keys() - set(loop)):
         raise ValueError("脖子切出来不是一圈，调一下 front 和 back")
     start = fitted[loop]
     middle = rim.mean(0)
@@ -501,8 +506,9 @@ def headless(p, faces, base, fitted, rim, front, back, rows=4):
     for t in np.linspace(0, 1, rows + 1)[1:]:
         points.append(start + (end - start) * t)
         now = np.arange(total, total + len(loop))
-        made.append(np.stack([np.roll(last, -1), last, now, np.roll(now, -1)], 1))
+        four = np.stack([np.roll(last, -1), last, now, np.roll(now, -1)], 1)
+        made.append(four if sides == 4 else triangles(four))
         last, total = now, total + len(loop)
     points, faces = np.vstack(points), np.vstack(made)
     used, faces = np.unique(faces, return_inverse=True)
-    return points[used], faces.reshape(-1, 4)
+    return points[used], faces.reshape(-1, sides)
