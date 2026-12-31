@@ -45,6 +45,9 @@ def _plan(told, key="parts"):
     return plan
 
 
+ALIKE = 0.08  # closer than that, two colours of a drawing are the same thing
+
+
 class Seen:
     """The calibrated pictures: what is told in pixels, in head units."""
 
@@ -75,6 +78,13 @@ class _Pictures(Seen):
     def __init__(self, seen, plan):
         super().__init__(seen)
         self.hair, self.other = (self._colours(plan, k) for k in ("hair", "other"))
+        for i, c in enumerate(
+            self.other
+        ):  # a spot on the wrong thing makes holes that look like a bad picture
+            if (off := min(np.linalg.norm(c - h) for h in self.hair)) < ALIKE:
+                raise ValueError(
+                    f"other 的第 {i + 1} 个点和 hair 的颜色几乎一样（差 {off:.2f}），多半点在头发上了"
+                )
 
     def _colours(self, plan, key):
         told, out = plan.get(key), []

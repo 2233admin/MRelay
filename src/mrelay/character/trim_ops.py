@@ -24,7 +24,7 @@ def _two(told, what):
 
 class _Place:
     def __init__(self, context):
-        _, self.where = author._place(context)
+        self.head, self.where = author._place(context)
         _, _, seen = block._start(context)
         self.pictures = Seen(seen)
         points, _ = store.skin(context.scene.mrelay_groom.head)
@@ -65,7 +65,11 @@ def _frill(at, told, name):
     path = at.line(line, name)
     if told.get("mirror"):  # drawn from the middle to one end: one band over the whole head
         path = np.concatenate([path[::-1] * [-1, 1, 1], path[1:]])
-    return trim.frill(path, at.away(path), at.size(line, band), at.size(line, high), int(puffs))
+    away = at.away(path)
+    if lean := np.radians(told.get("lean", 0)):  # further back the lower it sits, as a cap does
+        low = np.clip((path[:, 2].max() - path[:, 2]) / max(np.ptp(path[:, 2]), 1e-9), 0, 1)[:, None]
+        away = away * np.cos(lean * low) + np.array([0, 1.0, 0]) * np.sin(lean * low)
+    return trim.frill(path, away, at.size(line, band), at.size(line, high), int(puffs))
 
 
 def _bow(at, told, name):
@@ -163,7 +167,7 @@ REGISTRY.add(
                 "plan",
                 "str",
                 'JSON 或 JSON 文件：{"items": {名字: {"do": ..., "colours": ["#RRGGBB", ...], "mirror": true}}}。do 有四种：'
-                "荷叶边（line 带子的中线，band 带宽，high 边的高，puffs 几个褶；mirror 时从头顶中间画到一头）；"
+                "荷叶边（line 带子的中线，band 带宽，high 边的高，puffs 几个褶，lean 两边往后倒几度；mirror 时从头顶中间画到一头）；"
                 "结（at 结心，wide、high 整个多大，turn 朝哪个方向，0 正前、90 她的左边、180 正后，tails 飘带多长）；"
                 "鳍（top、low 上下两条边，都从根到尖，thick 多厚，split 往下第二种颜色从哪起，scallops 几个花瓣边）；"
                 "辫（line 中线，wide 多宽，weave 编法）。大小都是第一张图上的像素",

@@ -199,7 +199,7 @@ def _make(ctx, v):
         neck = numbers["neck"]
         points, faces, marks = heads.build(numbers)
     points = portrait.crisp(points, faces, place["drawn"])
-    if told.get("ear") or not place["ears"]:
+    if told.get("ear") or told.get("ears") is False or not place["ears"]:
         points = portrait.earless(numbers, points, faces)
     move = np.array([0, deep - size * neck["centre"][1], chin])
     edge = points[marks["neck"]] * size + move
@@ -219,7 +219,7 @@ def _make(ctx, v):
     pieces = {"Head": (points, faces, skin), **heads.features(numbers, points, marks)}
     moves = expression.keys(numbers, points, marks, {k: x[0] for k, x in pieces.items()})
     inside = marks["inside"]
-    if told.get("ear"):  # a finished ear, sewn into the head
+    if told.get("ear") and told.get("ears") is not False:  # a finished ear, sewn into the head
         with np.load(_need_file(told["ear"])) as cut:
             keep, whole, polygons = portrait.graft(numbers, points, faces, cut["points"], cut["faces"])
         pieces["Head"] = (whole, polygons, skin)

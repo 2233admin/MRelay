@@ -29,6 +29,7 @@ from .character import trim_ops as _trim_ops  # noqa: F401  registers operations
 from .character import wear_ops as _wear_ops  # noqa: F401  registers operations
 from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
 from .character.groom import props as _groom_props
+from .character.groom import strands_ops as _strands_ops  # noqa: F401  registers operations
 from .conversation import ops as _conversation_ops  # noqa: F401  registers operations
 from .core import requests_gate
 from .core.ops import REGISTRY
