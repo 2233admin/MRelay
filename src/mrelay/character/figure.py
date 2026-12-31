@@ -9,6 +9,8 @@ Metres; x to her left, y back, z up from the ground. A drawn figure stands in an
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 
 HALF = 8  # quads round half the trunk, front to back
@@ -60,7 +62,9 @@ class _Net:
             for j in range(1, h):
                 u, v = i / w, j / h
                 q = ((1 - u) * p(0, j) + u * p(w, j) + (1 - v) * p(i, 0) + v * p(i, h)) / 2
-                at[i, j] = self.ring([q + np.asarray(bulge) * 4 * min(u, 1 - u, 0.25) * 4 * min(v, 1 - v, 0.25)])[0]
+                at[i, j] = self.ring(
+                    [q + np.asarray(bulge) * 4 * min(u, 1 - u, 0.25) * 4 * min(v, 1 - v, 0.25)]
+                )[0]
         self.faces += [
             [at[i, j], at[i + 1, j], at[i + 1, j + 1], at[i, j + 1]] for i in range(w) for j in range(h)
         ]
@@ -150,7 +154,7 @@ def _section(size, turn, power=0.9):
     wide, front, back = size
     s, c = np.sin(turn), np.cos(turn)
     side = np.sign(s) * np.abs(s) ** power * wide
-    deep = np.where(c > 0, -np.abs(c) ** power * front, np.abs(c) ** power * back)
+    deep = np.where(c > 0, -(np.abs(c) ** power) * front, np.abs(c) ** power * back)
     return side, deep
 
 
@@ -179,11 +183,13 @@ def build(n):
             size[0] = last_low[0] * (1 - t) + inner * t
             size[1:] = last_low[1:] * (1 - 0.42 * t**1.5)
         x, y = _section(size, turn)
-        up = 0.035 * rise * np.sin(turn) * (z == rows[0])  # the crease between leg and belly climbs to the side
+        up = (
+            0.035 * rise * np.sin(turn) * (z == rows[0])
+        )  # the crease between leg and belly climbs to the side
         rings.append(net.ring(np.stack([x, y + lean(z), z + up], 1)))
     a, b = ARM
     first = len(rows) - 5
-    for k, (one, two) in enumerate(zip(rings, rings[1:], strict=False)):
+    for k, (one, two) in enumerate(itertools.pairwise(rings)):
         if k < first:
             net.bridge(one, two, closed=False)
         else:
@@ -234,7 +240,12 @@ def build(n):
     front, back = net.points[rings[0][0]], net.points[rings[0][-1]]
     t = np.linspace(0, np.pi, ROUND - HALF + 1)[1:-1]
     seam = np.stack(
-        [0 * t, (front[1] + back[1]) / 2 + (back[1] - front[1]) / 2 * np.cos(t), low - (low - crotch) * np.sin(t)], 1
+        [
+            0 * t,
+            (front[1] + back[1]) / 2 + (back[1] - front[1]) / 2 * np.cos(t),
+            low - (low - crotch) * np.sin(t),
+        ],
+        1,
     )
     last = [*rings[0], *net.ring(seam)]
     chain = [at["hip"], at["knee"], at["ankle"]]
@@ -249,7 +260,14 @@ def build(n):
         new = net.ring(spots)
         net.bridge(last[::-1], new[::-1])
         last = new
-    _foot(net, last, at["ankle"], _table(table, 2.0), n.get("foot") or 0.185 * at["shoulder"][2], n.get("heel", 0.0))
+    _foot(
+        net,
+        last,
+        at["ankle"],
+        _table(table, 2.0),
+        n.get("foot") or 0.185 * at["shoulder"][2],
+        n.get("heel", 0.0),
+    )
     faces = np.array(net.faces)
     used, faces = np.unique(faces, return_inverse=True)  # the points inside the openings go
     p = np.array(net.points)[used]
@@ -273,7 +291,7 @@ def _hand(net, last, grid, wrist, tip, size, frame):
         rings.append(net.ring(spot + np.outer(u * k * wide * w, back) + np.outer(v * k * thick * h, up)))
     place = {q: k for k, q in enumerate(grid)}
     gap = [place[0, 1], place[0, 2], place[0, 3]]  # the front edge of the palm, where the thumb grows
-    for r, (one, two) in enumerate(zip(rings, rings[1:], strict=False)):
+    for r, (one, two) in enumerate(itertools.pairwise(rings)):
         for i in range(ROUND):
             j = (i + 1) % ROUND
             if r in (1, 2) and {i, j} <= set(gap):
@@ -290,7 +308,9 @@ def _hand(net, last, grid, wrist, tip, size, frame):
     angle = np.arctan2(off @ b, off @ a)
     ring = hole
     for t, r in ((0.09, 0.062), (0.2, 0.05), (0.31, 0.046), (0.375, 0.034)):
-        new = net.ring(middle + aim * long * t + long * r * (np.outer(np.cos(angle), a) + np.outer(np.sin(angle), b)))
+        new = net.ring(
+            middle + aim * long * t + long * r * (np.outer(np.cos(angle), a) + np.outer(np.sin(angle), b))
+        )
         net.bridge(ring, new)
         ring = new
     net.cap(ring, 2, 2, aim * long * 0.012)
@@ -306,11 +326,15 @@ def _hand(net, last, grid, wrist, tip, size, frame):
         root = np.mean([net.points[k] for k in ring], axis=0)
         aim = _unit(way + back * turn)
         side = _unit(back - aim * (back @ aim))
-        angle = np.array([np.arctan2((b - 2) / 2, (2 * a - 1) * (1 - 0.35 * abs(b - 2) / 2)) for a, b in cross])
+        angle = np.array(
+            [np.arctan2((b - 2) / 2, (2 * a - 1) * (1 - 0.35 * abs(b - 2) / 2)) for a, b in cross]
+        )
         full = reach * long * 0.5
         for t, r in ((0.1, 0.05), (0.42, 0.046), (0.52, 0.047), (0.78, 0.042), (0.94, 0.031)):
             new = net.ring(
-                root + aim * full * t + long * r * (np.outer(np.cos(angle), side) + np.outer(np.sin(angle), up))
+                root
+                + aim * full * t
+                + long * r * (np.outer(np.cos(angle), side) + np.outer(np.sin(angle), up))
             )
             net.bridge(ring, new)
             ring = new
@@ -322,7 +346,7 @@ def _hand(net, last, grid, wrist, tip, size, frame):
 
 def _foot(net, last, ankle, size, long, heel):
     """A closed foot without toes: the rings turn from lying flat to facing forward, over a heel if she wears one."""
-    wide, front, back = size
+    wide, _front, back = size
     high = ankle[2]
     heel = min(heel, 0.75 * high)
     behind = ankle[1] + back
@@ -357,8 +381,8 @@ def bones(n):
     at = {k: np.array(v, float) for k, v in n["joints"].items()}
     hip, neck = at["hip"] * [0, 1, 1], at["neck"]
     rise = neck - hip
-    head = at.get("head", neck + [0, 0, 0.12 * rise[2]])
-    crown = at.get("crown", head + [0, 0, 0.45 * rise[2]])
+    head = at.get("head", [*neck, 0, 0, 0.12 * rise[2]])
+    crown = at.get("crown", [*head, 0, 0, 0.45 * rise[2]])
     chest = hip + rise * 0.55
     toe = at["ankle"] * [1, 1, 0] + [0, -0.11 * at["shoulder"][2], 0.012 * at["shoulder"][2]]
     ends = {

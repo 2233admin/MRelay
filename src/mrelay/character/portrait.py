@@ -80,7 +80,9 @@ class Drawn:
         self.unit = WIDEST / half
         self.lines = lines
         if missing := [n for n in NEEDS if not self._names(n)]:
-            raise ValueError(f"描线里没有 {'、'.join(missing)}：要 eye.L（闭合的眼裂）、mouth、jaw.L，左右给一边就行")
+            raise ValueError(
+                f"描线里没有 {'、'.join(missing)}：要 eye.L（闭合的眼裂）、mouth、jaw.L，左右给一边就行"
+            )
         self.high = (self.chin - self.crown) * self.unit
         self.eye = self._eye()
         self.mouth = self._mouth()
@@ -483,7 +485,7 @@ def colours(rgb, drawn, size=48):
         out["lash"] = dark(band * [signs[0], 1], 50)
     if drawn.brow is not None:
         line = _resample(drawn.brow, 40)
-        band = np.vstack([line + [0, d] for d in np.linspace(-0.02, 0.02, 7)])
+        band = np.vstack([[*line, 0, d] for d in np.linspace(-0.02, 0.02, 7)])
         out["brow"] = dark(band * [signs[0], 1], 15)
     if drawn.iris is None:
         return out

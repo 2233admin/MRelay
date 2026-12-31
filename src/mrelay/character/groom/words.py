@@ -10,7 +10,7 @@ from . import store
 
 KEEP = 8  # so many of the last changes are remembered
 # they have an undo step and leave the hair alone all the same
-QUIET = {"groom.check", "groom.show", "groom.views", "groom.versus", "groom.read"}
+QUIET = {"groom.check", "groom.gauge", "groom.show", "groom.views", "groom.versus", "groom.read"}
 
 
 def load(state):

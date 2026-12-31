@@ -23,7 +23,7 @@ def ride(strength, guess, reach, slack=2, stiff=0.6, pull=0.5):
 
     `strength` has the columns of the guess; `stiff` is what a bend costs, `pull` what the whole way off costs."""
     guess = np.asarray(guess, float)
-    reach = max(int(round(reach)), 1)
+    reach = max(round(reach), 1)
     off = np.arange(-reach, reach + 1)
     n = len(guess)
     rows = np.clip(np.round(guess[None] + off[:, None]).astype(int), 0, strength.shape[0] - 1)
@@ -57,7 +57,9 @@ def _near(rgb, colours, wide=0.09):
 
 def _closer(rgb, one, two):
     """1 where a pixel is nearer to the first colours than to the second. White hair beside pale skin needs it."""
-    far = [np.min([np.linalg.norm(rgb - c, axis=-1) for c in cs], axis=0) if len(cs) else 9 for cs in (one, two)]
+    far = [
+        np.min([np.linalg.norm(rgb - c, axis=-1) for c in cs], axis=0) if len(cs) else 9 for cs in (one, two)
+    ]
     return (far[0] < far[1]).astype(float)
 
 
@@ -66,7 +68,9 @@ def samples(rgb, spots, reach=3):
     out = []
     for x, y in spots:
         x, y = int(x), int(y)
-        out.append(np.median(rgb[max(y - reach, 0) : y + reach + 1, max(x - reach, 0) : x + reach + 1], axis=(0, 1)))
+        out.append(
+            np.median(rgb[max(y - reach, 0) : y + reach + 1, max(x - reach, 0) : x + reach + 1], axis=(0, 1))
+        )
     return np.array(out)
 
 
@@ -74,14 +78,14 @@ def lids(strength, grey, box, corners):
     """The opening of an eye: upper and lower lid from corner to corner. Points of a closed line.
 
     A drawn lash has two edges. The one with the dark on the side of the eye is its outer edge, not the lid."""
-    x0, top, x1, low = box
+    _x0, top, _x1, low = box
     (ax, ay), (bx, by) = sorted(corners)
-    x = np.arange(int(round(ax)), int(round(bx)) + 1)
+    x = np.arange(round(ax), round(bx) + 1)
     u = (x - ax) / max(bx - ax, 1)
     level = ay + (by - ay) * u
     bell = np.sin(np.pi * u) ** 0.65
     out = []
-    step = max(int(round(0.05 * (low - top))), 1)
+    step = max(round(0.05 * (low - top)), 1)
     for goal, sign, least in ((top, 1, 0.1), (low, -1, 0.35)):
         outward, inward = np.roll(grey, sign * step, axis=0), np.roll(grey, -sign * step, axis=0)
         wrong = np.clip((outward - inward) / 0.2, 0, 1)
@@ -118,9 +122,9 @@ def oval(strength, box, open_line=None):
 
 def upper(other, box, most=0.5):
     """The upper outline of a dark shape in a box, column by column. A thin line above it is not the shape."""
-    x0, y0, x1, y1 = (int(round(q)) for q in box)
+    x0, y0, x1, y1 = (round(q) for q in box)
     part = other[y0:y1, x0:x1] > most
-    deep = max(int(round(0.1 * (y1 - y0))), 2)
+    deep = max(round(0.1 * (y1 - y0)), 2)
     for k in range(1, deep):
         part[: len(part) - k] &= other[y0 + k : y1, x0:x1] > most
     part[len(part) - deep :] = False
@@ -135,7 +139,7 @@ def upper(other, box, most=0.5):
 
 def stroke(other, box, arch=0.0):
     """A thin drawn line in a box, from its left to its right end; None if there is hardly any."""
-    x0, y0, x1, y1 = (int(round(q)) for q in box)
+    x0, y0, x1, y1 = (round(q) for q in box)
     part = other[y0:y1, x0:x1]
     fine = np.clip(_blur(part, 1.0) - _blur(part, max((y1 - y0) / 5, 3)), 0, None)
     fine = fine / np.maximum(np.percentile(fine, 98), 0.02)
@@ -148,7 +152,9 @@ def stroke(other, box, arch=0.0):
         return None
     x = np.arange(seen[0], seen[-1] + 1)
     u = np.linspace(-1, 1, len(x))
-    curve = np.polynomial.Polynomial.fit(u, line[x], 4, w=0.1 + np.minimum(on[x], 1))  # drawn in one pull of the pen
+    curve = np.polynomial.Polynomial.fit(
+        u, line[x], 4, w=0.1 + np.minimum(on[x], 1)
+    )  # drawn in one pull of the pen
     return np.stack([x + x0, curve(u) + y0], 1)
 
 
@@ -157,7 +163,7 @@ def jaw(strength, fold, skin, box, middle, mouth):
 
     `fold` is where it is darker than around: under a chin without ink the shade is deepest right at the edge.
     Rays run from the middle of the face; along each the edge near the usual outline counts if skin lies inside it."""
-    left, top, right, chin = box
+    left, _top, right, chin = box
     out = {}
     heart = np.array([middle, mouth - 0.35 * (chin - mouth)])
     turn = np.linspace(0, np.radians(100), 120)
@@ -178,7 +184,7 @@ def jaw(strength, fold, skin, box, middle, mouth):
         # Under the chin comes the neck, skin again: a collar or a ribbon there is no chin, however strong its edge.
         low = np.clip((np.radians(48) - turn) / np.radians(12), 0, 1)
         window = np.abs(far[:, None] - usual) < 0.2 * half
-        even = lambda a, least: a / np.maximum((a * window).max(0), least)  # noqa: E731  no ink: soft shade counts
+        even = lambda a, least, w=window: a / np.maximum((a * w).max(0), least)  # noqa: E731  no ink: soft shade counts
         real = (1 - low) * even(strength[rows, cols] * inside, 0.02)
         real = real + low * even(fold[rows, cols] * inside * outside, 0.002)
         line = ride(real, usual, 0.2 * half, stiff=0.5)
@@ -198,7 +204,7 @@ def jaw(strength, fold, skin, box, middle, mouth):
 
 def profile(rgb, skin, box, ahead, paper):
     """The outline of a face seen from the side, from the forehead down: only rows where skin meets the empty paper."""
-    x0, y0, x1, y1 = (int(round(q)) for q in box)
+    x0, y0, x1, y1 = (round(q) for q in box)
     part, on = rgb[y0:y1, x0:x1], skin[y0:y1, x0:x1]
     full = np.linalg.norm(part - paper, axis=-1) > 0.06
     if ahead > 0:
@@ -227,13 +233,20 @@ def tones(rgb, mask, count=5, turns=12):
         return []
     p = p[:: max(len(p) // 20000, 1)]
     grey = p.mean(1)
-    middle = np.array([p[np.abs(grey - q).argsort()[:50]].mean(0) for q in np.quantile(grey, (np.arange(count) + 0.5) / count)])
+    middle = np.array(
+        [
+            p[np.abs(grey - q).argsort()[:50]].mean(0)
+            for q in np.quantile(grey, (np.arange(count) + 0.5) / count)
+        ]
+    )
     for _ in range(turns):
         own = np.linalg.norm(p[:, None] - middle[None], axis=2).argmin(1)
         middle = np.array([p[own == k].mean(0) if (own == k).any() else middle[k] for k in range(count)])
     share = np.bincount(own, minlength=count) / len(p)
     order = middle.mean(1).argsort()
-    return [{"rgb": [round(float(c), 4) for c in middle[k]], "share": round(float(share[k]), 3)} for k in order]
+    return [
+        {"rgb": [round(float(c), 4) for c in middle[k]], "share": round(float(share[k]), 3)} for k in order
+    ]
 
 
 def _settle(lines, strength, middle, most=0.12):
@@ -282,7 +295,9 @@ def read(rgb, told):
     left, top, right, chin = front["face"]
     mouth = stroke(dark, front["mouth"])
     put("mouth", mouth)
-    height = float(np.median(mouth[:, 1])) if mouth is not None else (front["mouth"][1] + front["mouth"][3]) / 2
+    height = (
+        float(np.median(mouth[:, 1])) if mouth is not None else (front["mouth"][1] + front["mouth"][3]) / 2
+    )
     wide = 0.012 * (right - left)
     fold = np.clip(_blur(dark, wide / 3) - _blur(dark, wide), 0, None)
     broad = _near(rgb, skin_colours, 0.16)
@@ -315,7 +330,11 @@ def read(rgb, told):
             box = told[view]["face"]
             x = int(box[0] if ahead < 0 else box[2] - 1)
             paper = np.median(rgb[int(box[1]) : int(box[3]), max(x - 2, 0) : x + 3].reshape(-1, 3), axis=0)
-            put("profile", profile(rgb, skin * _closer(rgb, skin_colours, hair_colours), box, ahead, paper), view)
+            put(
+                "profile",
+                profile(rgb, skin * _closer(rgb, skin_colours, hair_colours), box, ahead, paper),
+                view,
+            )
             break
     bottoms = [p["points"][0][1] for k, p in lines.items() if k.startswith("jaw")]
     marks = {
@@ -354,7 +373,9 @@ def locks(rgb, groups, reach=5):
             at = np.linspace(0, knots[-1], n)
             line = np.stack([np.interp(at, knots, way[:, k]) for k in (0, 1)], 1)
             run = np.gradient(line, axis=0)
-            side = np.stack([-run[:, 1], run[:, 0]], 1) / np.maximum(np.linalg.norm(run, axis=1), 1e-9)[:, None]
+            side = (
+                np.stack([-run[:, 1], run[:, 0]], 1) / np.maximum(np.linalg.norm(run, axis=1), 1e-9)[:, None]
+            )
             off = np.arange(-2 * reach, 2 * reach + 1)
             spots = line[None] + side[None] * off[:, None, None]
             x = np.clip(np.round(spots[..., 0]).astype(int), 0, wide - 1)

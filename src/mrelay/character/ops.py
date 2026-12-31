@@ -736,7 +736,9 @@ def _fitted(ctx, v):
     points = np.array([source.matrix_world @ x.co for x in mesh.vertices])
     normals = np.array([source.matrix_world.to_3x3() @ x.normal for x in mesh.vertices])
     polygons, own = [tuple(p.vertices) for p in mesh.polygons], len(points)
-    if any(m.type == "MIRROR" and m.show_viewport for m in source.modifiers):  # the net is one half of the body
+    if any(
+        m.type == "MIRROR" and m.show_viewport for m in source.modifiers
+    ):  # the net is one half of the body
         twin = np.where(np.abs(points[:, 0]) < 1e-4 * np.ptp(points), np.arange(own), np.arange(own) + own)
         normals[twin == np.arange(own), 0] = 0
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
@@ -815,7 +817,9 @@ def _parts(ctx, label):
     }
     if "Doll.Body" not in found:
         raise ValueError(f"没有 {start}Doll.Body；按配方生成的角色要填 label")
-    if not label:  # then the name does not tell: what stands about in the scene, like its first cube, is no part
+    if (
+        not label
+    ):  # then the name does not tell: what stands about in the scene, like its first cube, is no part
         near = set(found["Doll.Body"].users_collection)
         found = {
             n: o

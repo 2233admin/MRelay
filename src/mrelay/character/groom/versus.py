@@ -18,7 +18,7 @@ import numpy as np
 
 from ...core.ops import REGISTRY, Operation, Param, Result
 from ...vision import pixels
-from . import author, live, look, ops, props, repair, views
+from . import author, gauge, live, look, ops, props, repair, views
 
 KEPT = ".mrelay/hair-before.npz"
 SHELF = "mrelay_hair_before"  # a collection that is in no scene: the hair itself, to go back to
@@ -279,6 +279,101 @@ def _close(worst, old, new, seen, sheets, box, size=112):
     return look._row(out)
 
 
+def parts(context, hair="", face=""):
+    """Every mesh that can be seen, as `gauge.find` takes it; objects called `hair` or `face` pass for that."""
+    out, graph = [], context.evaluated_depsgraph_get()
+    named = {n.strip(): "hair" for n in hair.split(",") if n.strip()} | {
+        n.strip(): "face" for n in face.split(",") if n.strip()
+    }
+    missing = [n for n in named if n not in bpy.data.objects]
+    if missing:
+        raise ValueError(f"没有叫 {'、'.join(missing)} 的物体")
+    for o in context.view_layer.objects:
+        if o.type != "MESH" or not (o.visible_get() or o.name in named) or not o.data.polygons:
+            continue
+        seen = o.evaluated_get(graph)
+        m = seen.to_mesh()
+        m.calc_loop_triangles()
+        p, t, s = (
+            np.empty(n, k)
+            for n, k in (
+                (len(m.vertices) * 3, "f4"),
+                (len(m.loop_triangles) * 3, "i4"),
+                (len(m.loop_triangles), "i4"),
+            )
+        )
+        m.vertices.foreach_get("co", p)
+        m.loop_triangles.foreach_get("vertices", t)
+        m.loop_triangles.foreach_get("material_index", s)
+        w = np.array(o.matrix_world)
+        stuff = [x.name if x else "" for x in m.materials] or [""]
+        stuff = [stuff[min(i, len(stuff) - 1)] for i in s]
+        name = o.name
+        if o.name in named:
+            name, stuff = named[o.name], [named[o.name]] * len(s)
+        elif hair and gauge.HAIR.search(o.name + " ".join(stuff)):
+            name = ""  # other hair does not count when somebody says which one it is
+        seen.to_mesh_clear()
+        if name and len(t):
+            out.append(
+                (name, p.reshape(-1, 3).astype(float) @ w[:3, :3].T + w[:3, 3], t.reshape(-1, 3), stuff)
+            )
+    return out
+
+
+SAID = {
+    "ends": "发尖数",
+    "strokes by the crown": "头顶的分界线",
+    "strokes by the face": "脸两边的分界线",
+    "strokes under the chin": "下巴以下的分界线",
+    "thick to wide at the tips": "发尖的厚比宽",
+}
+
+
+def _gauge(context, params):
+    (p, t), _, told = gauge.find(parts(context, params["hair"], params["face"]))
+    if not len(t):
+        raise ValueError("头发里没有面")
+    n = gauge.measure(p, t)
+    lines = [f"发尖 {n['ends']} 个，分界线 {n['strokes']}（头顶、脸旁、下巴以下，每一个头宽里有几条）"]
+    for what, has, low, high in gauge.short(n):
+        lines.append(f"{SAID[what]} {has}，成品是 {low} 到 {high}")
+    out = {"numbers": n, "taken": told}
+    if params["save"]:
+        path = Path(bpy.path.abspath(params["save"])).with_suffix(".npz")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(path, p=p, t=t)
+        out["saved"] = str(path)
+    if params["against"]:
+        path = Path(bpy.path.abspath(params["against"]))
+        if not path.is_file():
+            raise ValueError(f"没有这个文件：{path}。先打开原件，用 groom.gauge 写 save= 存一份")
+        with np.load(path) as kept:
+            out["alike"] = a = gauge.alike((kept["p"], kept["t"]), (p, t))
+        w = a["worst"]
+        lines.append(
+            f"和原件比，最差的一面：轮廓重合 {w['outline']:.2f}，分界线找回 {w['found']:.0%}，多画 {w['extra']:.0%}；"
+            f"发尖找回 {a['ends_found']:.0%}，多出 {a['ends_extra']:.0%}"
+        )
+    return Result(True, "\n".join(lines), out)
+
+
+REGISTRY.add(
+    Operation(
+        id="groom.gauge",
+        label="量头发",
+        description="一秒量完一头头发，别人的模型也行，不用指定：自己找头发和脸，数发尖、分界线，量发尖厚不厚，"
+        "和成品的范围比，说哪里不够。against 是另一头头发的存档，写了就逐面打分。只用来验收：照图做的时候不能看它",
+        params=(
+            Param("hair", "str", "哪些物体是头发，逗号隔开；不写就按名字和材质找", default=""),
+            Param("face", "str", "哪个物体是脸；不写就按名字和材质找", default=""),
+            Param("save", "str", "把量到的头发存成 .npz，给 against 用", default=""),
+            Param("against", "str", "原件的 .npz，和它比像不像", default=""),
+        ),
+        run=_gauge,
+        effect="writes_files",
+    )
+)
 REGISTRY.add(
     Operation(
         id="groom.versus",

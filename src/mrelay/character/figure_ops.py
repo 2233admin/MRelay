@@ -112,7 +112,9 @@ def _face(told, rounds):
 
 def _sheet_read(ctx, v):
     told = _read(v["boxes"])
-    sheet, unit, ground, _, front, _ = _need(told, ("sheet", "unit", "ground", "views", "front", "skin"), v["boxes"])
+    sheet, unit, ground, _, front, _ = _need(
+        told, ("sheet", "unit", "ground", "views", "front", "skin"), v["boxes"]
+    )
     _need(front, ("face", "mouth"), "front")
     for side in ("L", "R"):
         if side in front:
@@ -155,7 +157,11 @@ def _make(ctx, v):
     body = figure.read(told, unit, ground, middle, told.get("side"))
     # The neck of the head is the end of the neck of the body.
     side = told.get("side") or {}
-    deep = (side["head"] - side["axis"]) * unit if "head" in side and "axis" in side else body["joints"]["neck"][1]
+    deep = (
+        (side["head"] - side["axis"]) * unit
+        if "head" in side and "axis" in side
+        else body["joints"]["neck"][1]
+    )
     neck = numbers["neck"]
     neck["radius"] = [body["neck"][0] / size, (body["neck"][1] + body["neck"][2]) / 2 / size]
     points, faces, marks = heads.build(numbers)
@@ -179,7 +185,14 @@ def _make(ctx, v):
     made = [trunk.name]
     pieces = {"Head": (points, faces, skin), **heads.features(numbers, points, marks)}
     moves = expression.keys(numbers, points, marks, {k: x[0] for k, x in pieces.items()})
-    paint = {"Lash": "lash", "LashLow": "lash", "Brow": "brow", "LipLine": "mouth", "LashTips": "lash", "Crease": "lash"}
+    paint = {
+        "Lash": "lash",
+        "LashLow": "lash",
+        "Brow": "brow",
+        "LipLine": "mouth",
+        "LashTips": "lash",
+        "Crease": "lash",
+    }
     for title, (q, polygons, color) in pieces.items():
         if title in ("Pupil", "Shine") and "iris" in seen:
             continue  # they are in the picture of the iris
@@ -195,10 +208,14 @@ def _make(ctx, v):
             uv = np.stack([0 * q[:, 0] + 0.5, np.clip((q[:, 2] - low) / (high - low), 0.01, 0.99)], 1)
             image = _painted(f"{start}Sclera", seen["white"])
         keys = [(name, moved * size + move) for name, moved in moves.get(title, ())]
-        obj = _object(collection, f"{start}Doll.New.{title}", q * size + move, polygons, color, image, uv, keys)
+        obj = _object(
+            collection, f"{start}Doll.New.{title}", q * size + move, polygons, color, image, uv, keys
+        )
         made.append(obj.name)
         if title == "Head":
-            _mouth(obj, marks["inside"], _linear(seen["mouth"]) if "mouth" in seen else skin * [0.4, 0.12, 0.12])
+            _mouth(
+                obj, marks["inside"], _linear(seen["mouth"]) if "mouth" in seen else skin * [0.4, 0.12, 0.12]
+            )
     head = [0.0, deep, chin + 0.5 * numbers["high"] * size]
     ctx.scene["mrelay_figure"] = json.dumps({"head": head, "half": size, "high": numbers["high"] * size})
     far = {k: round(x * size * 1000, 2) for k, x in off.items()}
@@ -214,7 +231,12 @@ def _strands(tones, dip=None, wide=512, tall=256, seed=3):
         line += np.sin(2 * np.pi * (waves * x + rng.random())) * rng.uniform(0.5, 1) / waves**0.35
     line = np.argsort(np.argsort(line)) / wide  # every tone gets its share
     v = np.linspace(0, 1, tall)[:, None]  # from the tip up
-    level = 0.18 + 0.62 * line[None] + 0.22 * np.exp(-(((v - 0.62) / 0.1) ** 2)) - 0.35 * np.clip((v - 0.86) / 0.14, 0, 1)
+    level = (
+        0.18
+        + 0.62 * line[None]
+        + 0.22 * np.exp(-(((v - 0.62) / 0.1) ** 2))
+        - 0.35 * np.clip((v - 0.86) / 0.14, 0, 1)
+    )
     share = np.cumsum([t["share"] for t in tones]) - np.array([t["share"] for t in tones]) / 2
     rgb = np.stack([np.interp(level, share, [t["rgb"][c] for t in tones]) for c in range(3)], 2)
     if dip:  # hair of another colour towards the tips, with the same light and dark in it
@@ -224,7 +246,14 @@ def _strands(tones, dip=None, wide=512, tall=256, seed=3):
     return rgb
 
 
-COLOURS = ((0.85, 0.2, 0.1), (0.1, 0.55, 0.2), (0.15, 0.3, 0.9), (0.75, 0.1, 0.7), (0.8, 0.5, 0.0), (0.0, 0.55, 0.6))
+COLOURS = (
+    (0.85, 0.2, 0.1),
+    (0.1, 0.55, 0.2),
+    (0.15, 0.3, 0.9),
+    (0.75, 0.1, 0.7),
+    (0.8, 0.5, 0.0),
+    (0.0, 0.55, 0.6),
+)
 CLEAR = 1.3  # below this a line is hardly stronger than what lies around it
 
 
@@ -289,7 +318,9 @@ def _hair_sheets(ctx, v):
     def beside(points, view, seen):
         """A line of the second view as [(z, depth in the first view), ...]."""
         h, z = world(points, seen).T
-        side = {"front": -1, "back": 1, "right": 1, "left": -1}[view]  # which way of the other picture is towards us
+        side = {"front": -1, "back": 1, "right": 1, "left": -1}[
+            view
+        ]  # which way of the other picture is towards us
         return np.stack([z, h * side * (-1 if seen in ("left", "back") else 1)], 1)
 
     tones = told.get("tones") or [{"rgb": [0.5, 0.5, 0.55], "share": 1.0}]
@@ -340,7 +371,11 @@ def _hair_sheets(ctx, v):
     for name, group in groups.items():
         view, cuts, tips = _need(group, ("view", "cuts", "tips"), name)
         ready = {k: group[k] for k in ("lift", "arch", "tip") if k in group}
-        ready |= {"view": view, "cuts": [world(c, view) for c in cuts], "tips": [world(t, view) for t in tips]}
+        ready |= {
+            "view": view,
+            "cuts": [world(c, view) for c in cuts],
+            "tips": [world(t, view) for t in tips],
+        }
         for key in ("line", "near", "far"):
             if key in group:
                 ready[key] = beside(group[key], view, group.get("seen", "right"))

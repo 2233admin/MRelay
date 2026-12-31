@@ -354,7 +354,9 @@ def features(n, p, parts):
         (0.16, 0.1, 0.12),
     )
     lips = p[parts["lips"]]
-    seam = lips[: int(lips[:, 0].argmax()) + 1]  # from the middle to the corner: closed lips are a line, not a slit
+    seam = lips[
+        : int(lips[:, 0].argmax()) + 1
+    ]  # from the middle to the corner: closed lips are a line, not a slit
     k = np.linspace(0, 1, len(seam))
     out["LipLine"] = (
         *_band(seam - [0, 0.002, 0.003], 0.014 - 0.006 * k, 0.008 + 0 * k, np.array([[0, 0, 1.0]])),

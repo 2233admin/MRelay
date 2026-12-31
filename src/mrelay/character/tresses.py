@@ -66,7 +66,6 @@ class Skull:
         moved[:, 2] = np.where(v[:, 2] > 0, self.centre[2] + v[:, 2] * push[:, 0], p[:, 2])
         return moved
 
-
     def crown(self, p, lift):
         """Roots at the top lie on the head, drawn together towards the whorl."""
         x = self.centre[0] + (p[:, 0] - self.centre[0]) * 0.6
@@ -159,7 +158,9 @@ def build(group, skull):
                 open_ = np.clip(r / 3, 0, 1)  # at the root the locks still lie together
                 d = place(flat, side, r, u) + side * arch * wide * form * open_
                 own = ends[k] if ends else None  # where the second view shows this tip
-                late = 0.0 if own is None else np.clip((r - UPPER * 0.5) / (rows - 1 - UPPER * 0.5), 0, 1) ** 1.2
+                late = (
+                    0.0 if own is None else np.clip((r - UPPER * 0.5) / (rows - 1 - UPPER * 0.5), 0, 1) ** 1.2
+                )
                 if late:
                     d = d + (own - place(right[-1:] / 2 + left[-1:] / 2, side, rows - 1, u)) * late
                 x, y = VIEWS[view](flat[:, 0], d)
@@ -189,7 +190,9 @@ def build(group, skull):
                     owner.append(k)
             if body and side < 0:
                 for r in (0, rows - 1):  # the ends are closed too
-                    front = [index[next(q for q in _keys(k, c, r, n) if q in index)] for c in range(ACROSS + 1)]
+                    front = [
+                        index[next(q for q in _keys(k, c, r, n) if q in index)] for c in range(ACROSS + 1)
+                    ]
                     back = list(grid[r])
                     for c in range(ACROSS):
                         q = [front[c], front[c + 1], back[c + 1], back[c]]
@@ -231,7 +234,9 @@ def cap(skull, line, head=None, lift=0.05, around=48, down=14):
                 out, aside = off @ way, np.abs(off @ [-way[1], way[0]])
                 near = (np.abs(head[:, 2] - z[i]) < 0.12 * size[2]) & (aside < 0.12 * size[0]) & (out > 0)
                 if near.any():
-                    far = max(out[near].max() * (1 + lift), np.hypot(x[i] - skull.centre[0], y[i] - skull.centre[1]))
+                    far = max(
+                        out[near].max() * (1 + lift), np.hypot(x[i] - skull.centre[0], y[i] - skull.centre[1])
+                    )
                     x[i], y[i] = skull.centre[:2] + way * far
         points.append(np.stack([x, y, z], 1))
     points = np.vstack([*points, [[skull.centre[0], skull.centre[1], top]]])

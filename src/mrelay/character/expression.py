@@ -63,7 +63,9 @@ def jaw(p, lips, neck, drop=DROP):
     share = gape + (1 - gape) * ease(under, 0, 0.3)
     front = lips[:, 1].min()
     back = 1 - ease(p[:, 1], front + 0.35, front + 1.25)  # it turns before the ear
-    held = ease(np.linalg.norm(p[:, None] - neck[None], axis=2).min(1), 0, 0.35)  # the neck does not come along
+    held = ease(
+        np.linalg.norm(p[:, None] - neck[None], axis=2).min(1), 0, 0.35
+    )  # the neck does not come along
     move = np.where(under > 0, share, 0) * back * held * drop
     return p + np.stack([0 * move, 0.25 * move, -move], 1)
 
