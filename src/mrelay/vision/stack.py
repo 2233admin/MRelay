@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import pixels
+from . import pixels, see
 from .same import shrunk
 
 VEIL = 0.16  # an empty part of a layer is never quite empty
@@ -67,13 +67,14 @@ def _smooth(n):
 class _Sheet:
     """A drawing that layers are laid over at one size."""
 
-    def __init__(self, rgb, paints):
+    def __init__(self, rgb, paper, paints):
         rows, columns = (next(m for m in range(n, 2 * n + 9) if _smooth(m)) for n in rgb.shape[:2])
-        rgb = np.pad(rgb, ((0, rows - rgb.shape[0]), (0, columns - rgb.shape[1]), (0, 0)), "edge")
+        more = (0, rows - rgb.shape[0]), (0, columns - rgb.shape[1])
+        rgb, paper = np.pad(rgb, (*more, (0, 0)), "edge"), np.pad(paper, more, "edge")
         self.shape = rgb.shape[:2]  # a little larger than the drawing: sizes the transform is quick with
         line = _edges(rgb.mean(2))
         self.line, self.power = np.fft.rfft2(line), np.fft.rfft2(line**2)
-        self.paint = [np.fft.rfft2(q) for q in _like(rgb, paints)]
+        self.paint = [np.fft.rfft2(q * (1 - paper) - paper) for q in _like(rgb, paints)]
         self.paints = paints
         y, x = (np.abs(np.fft.fftfreq(n)) * n for n in self.shape)
         self.far = np.hypot(y[:, None], x[None]) / max(self.shape)
@@ -82,7 +83,7 @@ class _Sheet:
     def best(self, layer):
         """(score, down, right, how well the lines meet) of the shift that suits the layer best: its lines on
         drawn lines, its colours on the same colours. Much of it may be covered, so what does not fit is not
-        held against it; and a layer that fits as well where it was stays there."""
+        held against it, but bare paper covers nothing. A layer that fits as well where it was stays there."""
         solid = layer[..., 3] > 0.9
         if solid.sum() < 12:
             return -1.0, 0, 0, 0.0
@@ -121,17 +122,20 @@ def moved(rgba, k, down, right, shape):
     return np.dstack([q[..., :3] / np.maximum(q[..., 3:], 1e-4), q[..., 3]])
 
 
-def laid(rgba, sheet):
-    """The layer laid back over the drawing: (layer, times larger, down, right, how well its lines meet)."""
+def laid(rgba, sheet, paper=None):
+    """The layer laid back over the drawing: (layer, times larger, down, right, how well its lines meet).
+    `paper`: where the drawing is empty."""
     tall, wide = sheet.shape[:2]
     whole = tall / rgba.shape[0]
     if abs(wide / rgba.shape[1] / whole - 1) > 0.02:
         raise ValueError("这一层和原图的长宽比不一样，没法放回原位")
     paints = _paints(rgba[..., :3], rgba[..., 3] > 0.9)
+    bare = ~see.thing(sheet)[0] * 1.0 if paper is None else paper * 1.0
 
     def tried(small, sizes):
         """The best of these sizes, looked for in a drawing that many times smaller."""
-        paper = _Sheet(np.dstack([shrunk(sheet[..., c], small) for c in range(3)]), paints)
+        less = np.dstack([shrunk(sheet[..., c], small) for c in range(3)])
+        drawn = _Sheet(less, shrunk(bare, small), paints)
         size = round(tall / small), round(wide / small)
         q = np.dstack([rgba[..., :3] * rgba[..., 3:], rgba[..., 3]])
         less = max(small / whole, 1.0)
@@ -140,8 +144,8 @@ def laid(rgba, sheet):
         found = []
         for k in sizes:
             layer = moved(q, k * size[0] / q.shape[0], 0, 0, size)
-            layer = np.pad(layer, ((0, paper.shape[0] - size[0]), (0, paper.shape[1] - size[1]), (0, 0)))
-            score, down, right, meets = paper.best(layer)
+            layer = np.pad(layer, ((0, drawn.shape[0] - size[0]), (0, drawn.shape[1] - size[1]), (0, 0)))
+            score, down, right, meets = drawn.best(layer)
             found.append((score - 0.5 * abs(np.log(k)), k, down * small, right * small, meets))
         return max(found)
 
@@ -185,9 +189,10 @@ def out_of(rgba, box, shape):
     return out
 
 
-def stacked(layers, sheet):
+def stacked(layers, sheet, paper=None):
     """`layers`: name -> layer laid in place, the one in front first. Puts the drawing back where it is seen.
     Gives (name -> layer, name -> {"seen", "wrong"}, the drawing put together again, what no layer has)."""
+    bare = ~see.thing(sheet)[0] if paper is None else paper
     open_ = np.ones(sheet.shape[:2])  # how much is seen past the layers so far
     out, told = {}, {}
     for name, q in layers.items():
@@ -197,7 +202,7 @@ def stacked(layers, sheet):
         core = pixels.shrunk(clear_, max(max(sheet.shape) // 600, 1))  # a rim is never drawn twice the same
         # how far from the drawing round here, asking only pixels that are this layer's alone
         off = _soft(np.abs(q[..., :3] - sheet).max(2) * clear_) / np.maximum(_soft(clear_ * 1.0), 1e-6)
-        wrong = clear_ & (off > NEAR)
+        wrong = clear_ & ((off > NEAR) | bare)
         back = np.clip((_soft(seen) - 0.8) / 0.18, 0, 1) * np.clip(1.6 - off / NEAR, 0, 1)
         rgb = q[..., :3] * (1 - back[..., None]) + sheet * back[..., None]
         out[name] = np.dstack([rgb, a])

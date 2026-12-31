@@ -111,3 +111,19 @@ def test_a_small_part_goes_to_its_own_colours_and_not_to_lines_elsewhere():
     layer = np.dstack([np.full((400, 300, 3), [0.8, 0.2, 0.2]), large.astype(float)])
     got = stack.laid(layer, sheet)[0][..., 3] > 0.5
     assert (got & red).sum() / (got | red).sum() > 0.8
+
+
+def test_white_things_are_not_laid_on_white_paper():
+    y, x = np.mgrid[:400, :300]
+    sheet = np.ones((400, 300, 3))
+    leg, shoe = (abs(x - 150) < 20) & (abs(y - 200) < 100), (abs(x - 150) < 30) & (abs(y - 320) < 24)
+    sheet[leg] = 0.95
+    sheet[leg & (abs(abs(x - 150) - 19) < 1)] = 0.6
+    sheet[shoe] = [0.1, 0.1, 0.3]
+    long = (abs(x - 150) < 20) & (abs(y - 218) < 118)  # goes on inside the shoe
+    line = np.where((abs(abs(x - 150) - 19) < 1)[..., None], 0.6, 0.95) * np.ones(3)
+    sock = np.dstack([line, long.astype(float)])
+    put = stack.laid(np.roll(sock, 40, 0), sheet)[0]
+    assert ((put[..., 3] > 0.5) & (y > 345)).sum() == 0
+    told = stack.stacked({"sock": np.roll(sock, 60, 0)}, sheet)[1]["sock"]
+    assert told["where"][360:380, 140:160].all()

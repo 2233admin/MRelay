@@ -373,12 +373,12 @@ def _stack(context, p, stem=""):
             '{"名字": {"file": "图片", "box": [左, 上, 右, 下]}}'
         ) from None
     sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
-    laid, rows = {}, {}
+    laid, rows, bare = {}, {}, ~see.thing(sheet)[0]
     for i, (name, q) in enumerate(given.items()):
         near = stack.window(sheet, q["box"], WINDOW) if "box" in q else sheet
         try:
             layer = stack.clear(photo.load(prefs.project_file(q["file"])))
-            laid[name], larger, down, right, meets = stack.laid(layer, near)
+            laid[name], larger, down, right, meets = stack.laid(layer, near, None if "box" in q else bare)
         except ValueError as error:
             raise ValueError(f"{name}：{error}") from None
         if "box" in q:
@@ -390,7 +390,7 @@ def _stack(context, p, stem=""):
             "moved": [right, down],
             "meets": round(meets, 3),
         }
-    done, told, whole, left = stack.stacked(laid, sheet)
+    done, told, whole, left = stack.stacked(laid, sheet, bare)
     stem, channels, bad = stem or Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
     marked[left] = [1.0, 0.6, 0.0]
