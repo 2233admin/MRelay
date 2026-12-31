@@ -37,6 +37,7 @@ from .delivery import ops as _delivery_ops  # noqa: F401  registers operations
 from .generation import ops as _generation_ops  # noqa: F401  registers operations
 from .geometry import interactive as _geometry_tools
 from .geometry import ops as _geometry_ops  # noqa: F401  registers operations
+from .geometry import wiring_ops as _wiring_ops  # noqa: F401  registers operations
 from .interaction import ops as interaction_ops
 from .lighting import ops as _lighting_ops  # noqa: F401  registers operations
 from .lookdev import cel_ops as _cel_ops  # noqa: F401  registers operations
