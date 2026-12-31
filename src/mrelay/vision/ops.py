@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import shutil
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
@@ -15,7 +16,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import exr, eye, iris, photo, pixels, relief, see, stack, strokes, touch, tufts, twins, view
+from . import exr, eye, iris, parcel, photo, pixels, relief, see, stack, strokes, touch, tufts, twins, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -354,7 +355,7 @@ def _worst(mask):
     return [int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1]
 
 
-def _stack(context, p):
+def _stack(context, p, stem=""):
     try:
         given = json.loads(p["layers"])
         if not isinstance(given, dict) or not given or not all(isinstance(v, str) for v in given.values()):
@@ -371,7 +372,7 @@ def _stack(context, p):
             raise ValueError(f"{name}：{error}") from None
         rows[name] = {"larger": round(float(larger), 4), "moved": [right, down], "meets": round(meets, 3)}
     done, told, whole, left = stack.stacked(laid, sheet)
-    stem, channels, bad = Path(p["picture"]).stem, {}, []
+    stem, channels, bad = stem or Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
     marked[left] = [1.0, 0.6, 0.0]
     for i, (name, layer) in enumerate(done.items()):
@@ -467,97 +468,176 @@ def _kept(source, target):
 
 
 def _told(path):
-    """What an agent wrote about a character: a table of its pictures."""
+    """What an agent wrote about a character: its pictures, by view and part under the common names."""
     try:
         told = json.loads(prefs.project_file(path).read_text("utf-8"))
-        views = told["views"]
-        assert told["name"] and Path(told["name"]).name == told["name"]
-        assert views and all(q["picture"] and q["by"] in BY for q in views.values())
-        assert all(Path(n).name == n for v in views for n in (v, *views[v].get("layers", {})))
-        assert all(set(q.get("hair", {})) <= set(q.get("layers", {})) for q in views.values())
-    except (AssertionError, KeyError, TypeError, AttributeError, ValueError):
+        assert re.fullmatch("[a-z][a-z0-9]*", told["id"]) and told["views"]
+        views = {}
+        for name, given in told["views"].items():
+            row = dict(given)
+            assert row["picture"] and row["by"] in BY
+            for kind in ("layers", "hair"):
+                row[kind] = {parcel.part(n): q for n, q in (row.get(kind) or {}).items()}
+            if row.get("mirror_of"):
+                row["mirror_of"] = parcel.view(row["mirror_of"])
+                assert not row["layers"] and not row["hair"] and row["mirror_of"] in views
+            assert set(row["hair"]) <= set(row["layers"])
+            views[parcel.view(name)] = row
+    except (AssertionError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         raise ValueError(
-            '表要写成 {"name": 名字, "source": 来源和许可, "views": {"正面": {"picture": 图, '
-            '"by": "原画" 或 "补画", '
-            '"layers": {层: 图}, "hair": {头发层: {"colours": 图, "depth": 图}}}}}，头发层必须也在 layers 里'
+            '表要写成 {"id": 小写英文名, "name": 名字, "source": 来源和许可, '
+            '"views": {"正面": {"picture": 图, '
+            '"by": "原画" 或 "补画", "layers": {零件: 图}, '
+            '"hair": {头发零件: {"colours": 图, "depth": 图}}}}}，'
+            "最前面的零件写在最前；头发零件必须也在 layers 里；"
+            '整张图里裁出来的加 "cut_from": {"picture": 整张, '
+            '"at": [左, 上], "larger": 放大几倍}；没单独拆的侧面可以写 "mirror_of": "左侧"'
         ) from None
     except OSError:
         raise ValueError(f"表打不开：{path}") from None
-    return told
+    return told | {"views": views}
+
+
+def _in_sheet(box, cut):
+    """A box of the picture, in the sheet the picture was cut from."""
+    if not cut:
+        return None
+    (x, y), k = cut["at"], cut.get("larger", 1)
+    return [round(q / k + d, 2) for q, d in zip(box, (x, y, x, y), strict=True)]
+
+
+def _parts_out(told, side, given, done, place):
+    """Every part of a view under its name and at the common size; ({name: facts}, the frame, how far the
+    picture made again out of them is from the drawing)."""
+    sheet = photo.on_paper(photo.load(prefs.project_file(given["picture"])))
+    layers = {n: photo.load(q["file"]) for n, q in done["layers"].items()}
+    head = layers["head"][..., 3] > 0.5 if "head" in layers else None
+    at = parcel.frame(see.thing(sheet)[0], side, head)
+    rows, pieces = {}, []
+    for part, whole in layers.items():
+        for name, layer in parcel.sides(part, whole, side, at["middle"]).items():
+            picture, box, where = parcel.normal(layer, at)
+            file = place / "parts" / f"{told['id']}_{side}_{name}.png"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(photo.encode_png(picture, color=True))
+            pieces.append((picture, box))
+            rows[name] = {
+                "label": parcel.label(name),
+                "file": file.name,
+                "in_front": len(rows),
+                "box_in_picture": box,
+                "box_in_sheet": _in_sheet(box, given.get("cut_from")),
+                "box_in_figure": where,
+                "wrong": done["layers"][part]["wrong"],
+            }
+    again = photo.on_paper(parcel.put_back(pieces, sheet.shape[:2]))
+    (place / "put_back.png").write_bytes(photo.encode_png(again, color=True))
+    return rows, at, round(float(abs(again - sheet).mean()), 4)
+
+
+def _mirrored(given, layers, home):
+    """The layers of the other side, turned over, for a view nobody took apart."""
+    files = {}
+    for name, q in layers.items():
+        path = home / f"{name}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(photo.encode_png(photo.load(q["file"])[:, ::-1], color=True))
+        files[name] = str(path)
+    return given | {"layers": files}
 
 
 def _pack(context, p):
     told = _told(p["table"])
-    base = prefs.log_dir() / "vision" / f"素材包-{told['name']}"
+    base = prefs.log_dir() / "vision" / f"素材包-{told['id']}"
     names = itertools.chain([base], (base.with_name(f"{base.name}-{n}") for n in itertools.count(2)))
     root = next(q for q in names if not q.exists())  # an older one stays as it is
-    redo, look, views, shown = [], [], {}, []
+    redo, look, views, shown, done = [], [], {}, [], {}
     for side, given in told["views"].items():
-        place, row = root / side, {"by": given["by"], "layers": {}, "hair": {}}
+        place, view_ = root / side, parcel.VIEWS[side]
         source = prefs.project_file(given["picture"])
-        row["picture"] = str(_kept(source, place / f"原图{source.suffix}").relative_to(root))
+        row = {"label": view_, "by": given["by"], "parts": {}, "locks": {}}
+        row["picture"] = str(_kept(source, place / f"picture{source.suffix}").relative_to(root))
+        row["cut_from"] = given.get("cut_from")
         views[side] = row
         if given["by"] == "补画":
-            look.append(f"{side}是补画的，要拿原画核对")
-        if not given.get("layers"):
-            (redo if side == "正面" else look).append(f"{side}还没拆件")
-            continue
-        done = _stack(context, {"picture": given["picture"], "layers": json.dumps(given["layers"])}).outputs
-        shown.append(photo.load(_kept(done["picture"], place / "拆件.png"))[..., :3])
-        if done["missing"] > MISSING:
-            redo.append(f"{side}有 {done['missing']:.0%} 没拆出来，最大一处 {done['missing_at']}")
-        for name, layer in done["layers"].items():
-            file = _kept(layer["file"], place / "拆件" / f"{name}.png")
-            row["layers"][name] = {"file": str(file.relative_to(root)), "wrong": layer["wrong"]}
-            if layer["wrong"] > WRONG:
-                redo.append(f"{side}的{name}有 {layer['wrong']:.0%} 和原图不同，要重出")
-        for name, maps in given.get("hair", {}).items():
-            if not maps.get("colours") or not maps.get("depth"):
-                redo.append(f"{side}的{name}还没分束，缺深度图或色图")
+            look.append(f"{view_}是补画的，要拿原画核对")
+        if other := given.get("mirror_of"):
+            row["mirror_of"] = other
+            if other not in done:
+                redo.append(f"{view_}要镜像的{parcel.VIEWS[other]}还没拆件")
                 continue
-            file = str(root / row["layers"][name]["file"])
-            split = _locks(
-                context, {"layer": file, "colours": maps["colours"], "depth": maps["depth"]}
-            ).outputs
-            home = place / "发束" / name
-            shown.append(photo.load(_kept(split["picture"], home / "看图.png"))[..., :3])
-            _kept(split["exr"], home / "发束.exr")
+            given = _mirrored(
+                given, done[other]["layers"], prefs.log_dir() / "vision" / f"{root.name}-{side}"
+            )
+        if not given["layers"]:
+            redo.append(f"{view_}还没拆件")
+            continue
+        asked = {"picture": given["picture"], "layers": json.dumps(given["layers"])}
+        done[side] = got = _stack(context, asked, f"{told['id']}-{side}").outputs
+        shown.append(photo.load(_kept(got["picture"], place / "check.png"))[..., :3])
+        if got["missing"] > MISSING:
+            redo.append(f"{view_}有 {got['missing']:.0%} 没拆出来，最大一处 {got['missing_at']}")
+        for name, layer in got["layers"].items():
+            if layer["wrong"] > WRONG:
+                redo.append(f"{view_}的{parcel.label(name)}有 {layer['wrong']:.0%} 和原图不同，要重出")
+        row["parts"], at, row["put_back"] = _parts_out(told, side, given, got, place)
+        row["frame"] = {k: round(v, 2) for k, v in at.items()}
+        for name, maps in given["hair"].items():
+            kind = parcel.label(name)
+            if not maps.get("colours") or not maps.get("depth"):
+                redo.append(f"{view_}的{kind}还没分束，缺深度图或色图")
+                continue
+            asked = {"layer": got["layers"][name]["file"], "colours": maps["colours"], "depth": maps["depth"]}
+            split = _locks(context, asked).outputs
+            home = place / "locks" / f"{told['id']}_{side}_{name}"
+            shown.append(photo.load(_kept(split["picture"], home / "check.png"))[..., :3])
+            _kept(split["exr"], home / "locks.exr")
             for q in ("colours", "depth"):
-                _kept(prefs.project_file(maps[q]), home / {"colours": "色图.png", "depth": "深度.png"}[q])
+                _kept(prefs.project_file(maps[q]), home / f"{q}.png")
+            for lock in split["locks"]:
+                x, y = lock["at"]
+                lock["at_in_figure"] = parcel.placed([x, y, x, y], at)[:2]
             facts = {k: split[k] for k in ("box", "larger", "locks", "borders", "unsure")}
-            (home / "发束.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
-            row["hair"][name] = {"locks": len(split["locks"]), "unsure": split["unsure"]}
+            (home / "locks.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
+            row["locks"][name] = {"count": len(split["locks"]), "unsure": split["unsure"]}
             if split["unsure"]:
-                look.append(f"{side}的{name}有 {len(split['unsure'])} 处谁压着谁说不准")
-    redo += [f"缺{side}" for side in ("正面",) if side not in views]
-    look += [f"缺{side}" for side in ("45度", "侧面", "背面") if side not in views]
+                look.append(f"{view_}的{kind}有 {len(split['unsure'])} 处谁压着谁说不准")
+    if "front" not in views:
+        redo.append("缺正面")
+    look += [f"缺{parcel.VIEWS[q]}" for q in ("left", "back") if q not in views]
     if not any(q["by"] == "原画" for q in views.values()):
         look.append("没有一张是原画，全靠补画")
-    facts = {"name": told["name"], "source": told.get("source", ""), "ready": not redo}
-    facts |= {"redo": redo, "look": look, "views": views}
     if not told.get("source"):
         look.append("没写来源和许可")
+    places = {v: {n: q["box_in_figure"] for n, q in row["parts"].items()} for v, row in views.items()}
+    for name, one, two, off in parcel.unlevel(places):
+        two_views = f"{parcel.VIEWS[one]}和{parcel.VIEWS[two]}"
+        look.append(f"{parcel.label(name)}在{two_views}里高低差了身高的 {off:.0%}")
+    facts = {"id": told["id"], "name": told.get("name", ""), "source": told.get("source", "")}
+    facts |= {"ready": not redo, "redo": redo, "look": look}
+    facts |= {"high": parcel.HIGH, "frame": FRAME, "views": views}
     root.mkdir(parents=True, exist_ok=True)
-    (root / "清单.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
+    (root / "manifest.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
     out = {k: facts[k] for k in ("ready", "redo", "look")} | {"folder": str(root)}
+    out["parts"] = {v: list(q["parts"]) for v, q in views.items()}
     if shown:
-        wide = 1600
-        rows = [
-            stack.moved(
-                np.dstack([q, np.ones(q.shape[:2])]),
-                wide / q.shape[1],
-                0,
-                0,
-                (round(q.shape[0] * wide / q.shape[1]), wide),
-            )[..., :3]
-            for q in shown
-        ]
-        (root / "总览.png").write_bytes(photo.encode_png(np.concatenate(rows, 0), color=True))
-        out["picture"] = str(root / "总览.png")
+        rows = []
+        for q in shown:
+            size = round(q.shape[0] * 1600 / q.shape[1]), 1600
+            q = np.dstack([q, np.ones(q.shape[:2])])
+            rows.append(stack.moved(q, size[1] / q.shape[1], 0, 0, size)[..., :3])
+        (root / "check.png").write_bytes(photo.encode_png(np.concatenate(rows, 0), color=True))
+        out["picture"] = str(root / "check.png")
     said = "可以拿去建模" if not redo else f"还不能建模，{len(redo)} 样要补：" + "；".join(redo[:6])
-    return Result(True, f"{told['name']}的素材包：{said}", out)
+    return Result(True, f"{told.get('name') or told['id']}的素材包：{said}", out)
 
 
+FRAME = (
+    "身高为 1。box_in_figure 是 [左, 下, 右, 上]：左右从身体中线量，往图的右边为正；上下从地面量。"
+    "box_in_picture、box_in_sheet 是在原图、整张图里的像素 [左, 上, 右, 下]，"
+    "把 parts 里的图缩放到这个框就回到原位。"
+    "名字里的 L、R 是角色自己的左右。in_front 越小越靠前"
+)
 BY = ("原画", "补画")
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
@@ -1059,7 +1139,8 @@ _add(
 _add(
     "vision.pack",
     "打素材包",
-    "建模之前的最后一步：把一个角色的原图、拆件、发束、深度整理进一个文件夹，写清单，查还缺什么。"
+    "建模之前的最后一步：把一个角色各个视图的拆件、发束、深度整理进一个文件夹。每件用统一的名字，成对的分左右，"
+    "缩放到同一个身高，记住在原图里的位置；写清单，查还缺什么、各个视图高低对不对得上。"
     "ready 是真的才开始建模；redo 里的要重出，look 里的要自己看一眼或问用户",
     (Param("table", "str", "一个 JSON 文件，写着这个角色有哪些图", required=True),),
     _pack,

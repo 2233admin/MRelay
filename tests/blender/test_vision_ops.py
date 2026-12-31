@@ -477,14 +477,17 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
         (folder / f"{name}.png").write_bytes(photo.encode_png(picture))
         return str(folder / f"{name}.png")
 
-    layers = {"前发": file("hair", np.dstack([blue, hair])), "头": file("head", np.dstack([skin, face]))}
+    layers = {"前发": file("hair", np.dstack([blue, hair])), "head": file("head", np.dstack([skin, face]))}
     left, top, right, low = ok("vision.locks", layer=layers["前发"]).outputs["box"]
     given = {
         n: file(n, np.where(hair[..., None], m, float(n == "colours"))[top:low, left:right])
         for n, m in maps.items()
     }
+    cut = {"picture": "whole.png", "at": [40, 10], "larger": 2}
     front = {"picture": file("sheet", sheet), "by": "原画", "layers": layers, "hair": {"前发": given}}
-    told = {"name": "试", "source": "自己画的", "views": {"正面": front}}
+    front["cut_from"] = cut
+    told = {"id": "test", "name": "试", "source": "自己画的", "views": {"正面": front}}
+    told["views"]["右侧"] = {"picture": file("turned", sheet[:, ::-1]), "by": "补画", "mirror_of": "正面"}
     table = folder / "table.json"
 
     def pack():
@@ -492,21 +495,31 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
         return ok("vision.pack", table=str(table)).outputs
 
     good = pack()
-    assert good["ready"] and not good["redo"]
-    assert [q for q in good["look"] if q.startswith("缺")] == ["缺45度", "缺侧面", "缺背面"]
+    assert good["ready"] and not good["redo"], good
+    assert "缺背面" in good["look"] and "右侧是补画的，要拿原画核对" in good["look"]
     root = Path(good["folder"])
-    facts = json.loads((root / "清单.json").read_text("utf-8"))
-    assert facts["views"]["正面"]["hair"]["前发"]["locks"] == 3
-    for name in ("总览.png", "正面/原图.png", "正面/拆件/头.png", "正面/发束/前发/发束.exr"):
+    facts = json.loads((root / "manifest.json").read_text("utf-8"))
+    view_ = facts["views"]["front"]
+    assert view_["locks"]["hair_front"]["count"] == 3 and view_["put_back"] < 0.02
+    assert facts["views"]["right"]["put_back"] < 0.02
+    row = view_["parts"]["hair_front"]
+    assert row["file"] == "test_front_hair_front.png" and row["in_front"] == 0
+    left, top, right, low = row["box_in_picture"]
+    assert row["box_in_picture"] == pytest.approx([31, 21, 170, 140], abs=1)
+    assert row["box_in_sheet"] == [left / 2 + 40, top / 2 + 10, right / 2 + 40, low / 2 + 10]
+    assert row["box_in_figure"] == pytest.approx([-0.366, 0.37, 0.366, 1], abs=0.02)
+    part = photo.load(root / "front/parts" / row["file"])
+    assert part.shape[0] / facts["high"] == pytest.approx((low - top) / view_["frame"]["high"], abs=0.002)
+    for name in ("check.png", "front/picture.png", "front/locks/test_front_hair_front/locks.exr"):
         assert (root / name).exists()
 
     front["hair"]["前发"] = {}
-    front["layers"]["头"] = file("wrong", np.dstack([1 - skin, face]))
+    front["layers"]["head"] = file("wrong", np.dstack([1 - skin, face]))
     told["views"]["背面"] = {"picture": front["picture"], "by": "补画"}
     bad = pack()
     assert not bad["ready"] and bad["folder"] != good["folder"] and root.exists()
     assert any("头" in q and "重出" in q for q in bad["redo"]) and any("还没分束" in q for q in bad["redo"])
-    assert "背面是补画的，要拿原画核对" in bad["look"] and "背面还没拆件" in bad["look"]
-    told["name"] = "../外面"
+    assert "背面还没拆件" in bad["redo"]
+    told["id"] = "../out"
     table.write_text(json.dumps(told), "utf-8")
     assert not call("vision.pack", table=str(table)).ok

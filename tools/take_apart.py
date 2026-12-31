@@ -27,7 +27,7 @@ import sys
 import zlib
 from pathlib import Path
 
-AT_ONCE = 4
+AT_ONCE = 6
 DEPTH = """src.png is one layer of hair of an anime character, cut out. Paint the depth map of it: exactly the
 same framing, size, outline and place as src.png, in pure grey values, the nearest point to the
 viewer white, the farthest dark grey, linear in between, as a renderer would write it from the
@@ -181,7 +181,11 @@ def locks(layer, folder):
     ):
         if not (folder / out).exists():
             words = how.replace("out.png", out).replace("picture src.png", " and ".join(shown))
-            if wrong := painted(folder, f"{words}\n{ask}", shown, out):
+            for _ in range(2):  # the service now and then turns down or loses what it does the next time
+                wrong = painted(folder, f"{words}\n{ask}", shown, out)
+                if not wrong:
+                    break
+            else:
                 return f"FAILED {out}: {wrong}"
     return "done"
 
