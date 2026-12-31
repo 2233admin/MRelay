@@ -545,6 +545,10 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     assert {"iris_L", "iris_R", "face"} == set(facts["face"]["parts"]) and set(facts["detail"]["parts"]) == {
         "buckle"
     }
+    told_ = (Path(more["folder"]) / "建模清单.md").read_text("utf-8")
+    assert "| 前发 | hair_front | 正面、右侧 |" in told_ and "一束一个" in told_
+    assert "## 色表" in told_ and Path(more["colours"]).exists()
+    assert (Path(more["folder"]) / "三视/五官/test_iris_L.png").exists()
     assert more["box"] == {"五官": 3, "头发": 1, "身体": 1, "道具": 1}
     assert (Path(more["folder"]) / "盒子/五官/test_face_iris_L.png").exists()
     assert facts["face"]["frame"]["high"] == pytest.approx(119, abs=3) and not any(
@@ -562,3 +566,12 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     told["id"] = "../out"
     table.write_text(json.dumps(told), "utf-8")
     assert not call("vision.pack", table=str(table)).ok
+
+
+def test_the_list_for_modelling_names_only_operations_there_are():
+    from mrelay.core.ops import REGISTRY
+    from mrelay.vision import cards
+
+    for text in (*cards.WITH.values(), *cards.WITH_GROUP.values()):
+        for name in text.split(", "):
+            assert REGISTRY.get(name).id == name

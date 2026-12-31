@@ -75,6 +75,7 @@ GROUPS = {  # the compartments of the box; every part has its place in one
     "道具": "headwear earring brooch bow buckle button emblem charm ornament prop",
 }
 GROUP = {n: group for group, names in GROUPS.items() for n in names.split()}
+INSIDE = {n: "eyewhite" for n in ("highlight", "pupil", "iris")}  # drawn whole, seen only within it
 PAIRS = {
     "brow",
     "lashup",
@@ -102,6 +103,7 @@ PAIRS = {
 HIGH = 1600  # pixels from the ground to the top of the figure in every normalised picture
 CLOSE = 1024  # pixels along each side of a close-up: every part fills one, however small it is drawn
 RIM = 0.03  # of a close-up stays free on every side
+TOUCH = 0.25  # of their height a pair may touch along the middle and still be two
 SPECK = 0.01  # of a layer: smaller loose bits go with the side they are on
 LEVEL = 0.03  # of the height of the figure: views that differ by more than this do not show the same thing
 
@@ -178,6 +180,10 @@ def sides(name, layer, seen, middle):
     if seen in ("left", "right", "faceleft"):  # the near one
         return {f"{name}_{'R' if seen == 'right' else 'L'}": layer}
     there = layer[..., 3] > 0.3
+    column = there[:, min(round(middle), there.shape[1] - 1)]
+    rows = np.nonzero(there.any(1))[0]
+    if len(rows) and column.sum() < TOUCH * np.ptp(rows):  # two that only touch, as legs do
+        there[:, min(round(middle), there.shape[1] - 1)] = False
     number, many = pixels.labels(there)
     size = np.bincount(number.ravel(), minlength=many + 1)
     x = np.bincount(number.ravel(), np.tile(np.arange(there.shape[1]) + 0.5, there.shape[0]), many + 1)
@@ -261,12 +267,22 @@ def bento(things, cell=240, across=12):
         wide = np.full((picture.shape[0] + 14, across * cell, 3), 0.2)
         wide[14:, : picture.shape[1]] = picture
         texts += [
-            (f"{part} {seen}", down + 14 + y, x) for (part, seen, _), (y, x) in zip(own, corners, strict=True)
+            (f"{part}-{seen}", down + 14 + y, x) for (part, seen, _), (y, x) in zip(own, corners, strict=True)
         ]
         rows.append(wide)
         down += len(wide)
         many[name] = len(own)
     return many, np.concatenate(rows, 0), texts
+
+
+def squashed(rows):
+    """Irises and pupils that lie down: a whole one is a circle or stands upright, whatever the lids hide."""
+    out = []
+    for name, row in rows.items():
+        left, low, right, top = row["box_in_figure"]
+        if name.split("_")[0] in ("iris", "pupil") and top - low < 0.8 * (right - left):
+            out.append(name)
+    return out
 
 
 def put_back(parts, shape):

@@ -152,3 +152,32 @@ def test_what_is_painted_in_takes_on_the_shade_of_the_drawing_beside_it():
     behind = np.dstack([np.full((1400, 200, 3), 0.42), np.ones((1400, 200))])
     got = stack.stacked({"bow": front, "hair": behind}, sheet, np.zeros((1400, 200), bool))[0]["hair"]
     assert abs(got[bow][:, :3] - 0.5).max() < 0.02
+
+
+def test_an_iris_drawn_whole_shows_only_in_the_white_of_its_eye():
+    y, x = np.mgrid[:120, :160]
+    white, iris = (abs(x - 80) < 50) & (abs(y - 60) < 16), np.hypot(x - 80, y - 60) < 30
+    sheet = np.full((120, 160, 3), [0.95, 0.8, 0.75])
+    sheet[white] = 0.97
+    sheet[white & iris] = [0.2, 0.4, 0.9]
+    layers = {
+        "iris": np.dstack([np.full((120, 160, 3), [0.2, 0.4, 0.9]), iris.astype(float)]),
+        "white": np.dstack([np.full((120, 160, 3), 0.97), white.astype(float)]),
+        "skin": np.dstack([np.full((120, 160, 3), [0.95, 0.8, 0.75]), np.ones((120, 160))]),
+    }
+    bare = np.zeros((120, 160), bool)
+    assert stack.stacked(layers, sheet, bare)[1]["iris"]["wrong"] > 0.2
+    out, told, whole, _ = stack.stacked(layers, sheet, bare, {"iris": "white"})
+    assert told["iris"]["wrong"] == 0 and abs(whole - sheet).max() < 0.02
+    assert (out["iris"][..., 3] > 0.5).sum() == iris.sum()  # and it is still whole
+
+
+def test_a_tiny_dark_part_is_not_drawn_to_a_larger_dark_one_beside_it():
+    y, x = np.mgrid[:400, :400]
+    sheet = np.full((400, 400, 3), [0.98, 0.9, 0.9])
+    sheet[(abs(x - 200) < 90) & (abs(y - 160) < 12)] = [0.12, 0.12, 0.3]  # the lashes
+    sheet[np.hypot((x - 200) / 40, (y - 230) / 50) < 1] = [0.35, 0.5, 0.9]
+    pupil = np.hypot((x - 195) / 7, (y - 225) / 16) < 1
+    sheet[pupil] = [0.15, 0.15, 0.42]
+    layer = np.dstack([np.full((400, 400, 3), [0.12, 0.12, 0.33]), pupil.astype(float)])
+    assert ((stack.laid(layer, sheet)[0][..., 3] > 0.5) & pupil).sum() > 0.85 * pupil.sum()

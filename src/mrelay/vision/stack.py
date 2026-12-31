@@ -18,6 +18,7 @@ from .same import shrunk
 
 VEIL = 0.16  # an empty part of a layer is never quite empty
 FULL = 0.94
+STAY = 2.0  # what a move over the whole picture costs; a place that suits a layer perfectly is worth 2
 NEAR = 0.17  # colours this close are the same paint, of 1
 
 
@@ -33,6 +34,13 @@ def clear(rgba):
     out = rgba.copy()
     out[..., 3] = np.clip((a - VEIL) / (FULL - VEIL), 0, 1)
     return out
+
+
+def empty(sheet):
+    """Where the drawing is bare ground: outside of everything, and of the colour of the ground as well, for
+    pale skin on a pale ground is easily taken for it."""
+    ground = np.median(np.concatenate([sheet[0], sheet[-1], sheet[:, 0], sheet[:, -1]]), 0)
+    return ~see.thing(sheet)[0] & (abs(sheet - ground).max(2) < 0.04)
 
 
 def _edges(v):
@@ -77,7 +85,7 @@ class _Sheet:
         self.paint = [np.fft.rfft2(q * (1 - paper) - paper) for q in _like(rgb, paints)]
         self.paints = paints
         y, x = (np.abs(np.fft.fftfreq(n)) * n for n in self.shape)
-        self.far = np.hypot(y[:, None], x[None]) / max(self.shape)
+        self.far = STAY * np.hypot(y[:, None], x[None]) / max(self.shape)
         self.shut = (y[:, None] > self.shape[0] // 5) | (x[None] > self.shape[1] // 5)
 
     def best(self, layer):
@@ -133,7 +141,7 @@ def laid(rgba, sheet, paper=None, known=None):
         k, down, right, meets = known
         return moved(rgba, k * whole, down, right, (tall, wide)), k, down, right, meets
     paints = _paints(rgba[..., :3], rgba[..., 3] > 0.9)
-    bare = ~see.thing(sheet)[0] * 1.0 if paper is None else paper * 1.0
+    bare = empty(sheet) * 1.0 if paper is None else paper * 1.0
 
     def tried(small, sizes):
         """The best of these sizes, looked for in a drawing that many times smaller."""
@@ -192,14 +200,21 @@ def out_of(rgba, box, shape):
     return out
 
 
-def stacked(layers, sheet, paper=None):
+def within(layer, shape):
+    """The layer as far as another one reaches."""
+    return np.dstack([layer[..., :3], layer[..., 3] * shape[..., 3]])
+
+
+def stacked(layers, sheet, paper=None, inside=None):
     """`layers`: name -> layer laid in place, the one in front first. Puts the drawing back where it is seen.
+    `inside`: name -> the layer it shows in and nowhere else, as an iris does in the white of its eye.
     Gives (name -> layer, name -> {"seen", "wrong"}, the drawing put together again, what no layer has)."""
-    bare = ~see.thing(sheet)[0] if paper is None else paper
+    bare = empty(sheet) if paper is None else paper
     open_ = np.ones(sheet.shape[:2])  # how much is seen past the layers so far
     out, told, first = {}, {}, next(iter(layers), None)
     for name, q in layers.items():
-        a = q[..., 3]
+        full = q[..., 3]
+        a = full * layers[frame][..., 3] if (frame := (inside or {}).get(name)) else full
         seen = a * open_
         clear_ = (seen > 0.9) & (a > 0.9)
         core = pixels.shrunk(clear_, max(max(sheet.shape) // 600, 1))  # a rim is never drawn twice the same
@@ -219,7 +234,7 @@ def stacked(layers, sheet, paper=None):
         less = np.dstack([np.pad(less, ((1, 1), (1, 1), (0, 0)), "edge"), np.ones(np.add(less.shape[:2], 2))])
         shade = moved(less, few, 0, 0, sheet.shape[:2])[..., :3]
         rgb = np.clip(q[..., :3] + shade, 0, 1) * (1 - back[..., None]) + sheet * back[..., None]
-        out[name] = np.dstack([rgb, a])
+        out[name] = np.dstack([rgb, full])
         told[name] = {
             "seen": float(clear_.sum() / max((a > 0.9).sum(), 1)),
             "wrong": float((wrong & core).sum() / max(core.sum(), 1)),
@@ -230,6 +245,8 @@ def stacked(layers, sheet, paper=None):
     whole = np.broadcast_to(ground, sheet.shape)
     for name in reversed(out):
         a = out[name][..., 3:]
+        if frame := (inside or {}).get(name):
+            a = a * out[frame][..., 3:]
         whole = whole * (1 - a) + out[name][..., :3] * a
     left = (np.abs(sheet - whole).max(2) > 0.12) & (open_ > 0.5)
     return out, told, whole, left

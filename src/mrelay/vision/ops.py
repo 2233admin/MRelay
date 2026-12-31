@@ -19,7 +19,24 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import exr, eye, iris, parcel, photo, pixels, relief, see, stack, strokes, touch, tufts, twins, view
+from . import (
+    cards,
+    exr,
+    eye,
+    iris,
+    palette,
+    parcel,
+    photo,
+    pixels,
+    relief,
+    see,
+    stack,
+    strokes,
+    touch,
+    tufts,
+    twins,
+    view,
+)
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -371,6 +388,8 @@ def _stack(context, p, stem=""):
         if not given or not all(isinstance(q["file"], str) for q in given.values()):
             raise ValueError
         for q in given.values():
+            if q.get("inside") and q["inside"] not in given:
+                raise ValueError
             if "box" in q:
                 q["box"] = [round(v) for v in q["box"]]
                 left, top, right, low = q["box"]
@@ -379,14 +398,15 @@ def _stack(context, p, stem=""):
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ValueError(
             'layers 写成 {"名字": "图片", …}，最前面的写在最前；从 vision.window 的小图里拆出来的写 '
-            '{"名字": {"file": "图片", "box": [左, 上, 右, 下]}}'
+            '{"名字": {"file": "图片", "box": [左, 上, 右, 下]}}。'
+            '只在另一层里面露出来的（虹膜在眼白里）加 "inside": "那一层的名字"'
         ) from None
     sheet = photo.on_paper(photo.load(prefs.project_file(p["picture"])))
-    laid, rows, bare = {}, {}, ~see.thing(sheet)[0]
+    laid, rows, bare = {}, {}, stack.empty(sheet)
     raw = {name: photo.load(prefs.project_file(q["file"])) for name, q in given.items()}
     windows = {tuple(q["box"]) for q in given.values() if "box" in q}
     windows = {box: stack.window(sheet, box, WINDOW) for box in windows}
-    windows = {box: (near, ~see.thing(near)[0]) for box, near in windows.items()}
+    windows = {box: (near, stack.empty(near)) for box, near in windows.items()}
 
     # to find a place takes seconds: what was found for these very pictures before is taken again
     memory = prefs.log_dir() / "vision" / "places.json"
@@ -421,7 +441,9 @@ def _stack(context, p, stem=""):
         }
     memory.parent.mkdir(parents=True, exist_ok=True)
     memory.write_text(json.dumps(found), "utf-8")
-    done, told, whole, left = stack.stacked(laid, sheet, bare)
+    done, told, whole, left = stack.stacked(
+        laid, sheet, bare, {n: q["inside"] for n, q in given.items() if q.get("inside")}
+    )
     stem, channels, bad = stem or Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
     marked[left] = [1.0, 0.6, 0.0]
@@ -599,6 +621,9 @@ def _parts_out(told, side, given, done, place, home):
             closer = parcel.sides(part, large[part], side, (at["middle"] - left) / k)
         for name, layer in parcel.sides(part, layers[part], side, at["middle"]).items():
             picture, box, where = parcel.normal(layer, at)
+            piece, frame = (picture, box), layers.get(parcel.INSIDE.get(part))
+            if frame is not None:
+                piece = parcel.normal(stack.within(layer, frame), at)[:2]
             if name in closer:
                 shot, square, larger = parcel.close(closer[name])
                 square = [round(v * k + d, 2) for v, d in zip(square, (left, top) * 2, strict=True)]
@@ -622,7 +647,9 @@ def _parts_out(told, side, given, done, place, home):
                 "larger": larger,
                 "wrong": done["layers"][part]["wrong"],
             }
-            out.append((name, row, (picture, box), shot))
+            if frame is not None:
+                row["inside"] = parcel.INSIDE[part]
+            out.append((name, row, piece, shot))
         return out
 
     rows, pieces, near = {}, [], {}
@@ -654,7 +681,7 @@ def _pack(context, p):
     base = prefs.log_dir() / "vision" / f"素材包-{told['id']}"
     names = itertools.chain([base], (base.with_name(f"{base.name}-{n}") for n in itertools.count(2)))
     root = next(q for q in names if not q.exists())  # an older one stays as it is
-    redo, look, views, shown, done, things = [], [], {}, [], {}, []
+    redo, look, views, shown, done, things, shots = [], [], {}, [], {}, [], {}
     for side, given in told["views"].items():
         place, view_ = root / side, parcel.VIEWS[side]
         source = prefs.project_file(given["picture"])
@@ -675,7 +702,11 @@ def _pack(context, p):
         if not given["layers"]:
             redo.append(f"{view_}还没拆件")
             continue
-        asked = {"picture": given["picture"], "layers": json.dumps(given["layers"])}
+        layers = {n: dict(q) if isinstance(q, dict) else {"file": q} for n, q in given["layers"].items()}
+        for name in set(parcel.INSIDE) & set(layers):
+            if parcel.INSIDE[name] in layers:
+                layers[name]["inside"] = parcel.INSIDE[name]
+        asked = {"picture": given["picture"], "layers": json.dumps(layers)}
         done[side] = got = _stack(context, asked, f"{told['id']}-{side}").outputs
         shown.append(photo.load(_kept(got["picture"], place / "check.png"))[..., :3])
         if got["missing"] > MISSING and side != parcel.DETAIL:
@@ -688,6 +719,12 @@ def _pack(context, p):
         row["parts"], at, row["put_back"], near = _parts_out(told, side, given, got, place, root / "盒子")
         if not other:
             things += [(n, side, q) for n, q in near.items()]
+        for n, q in near.items():
+            left, _, right, _ = row["parts"][n]["close_in_picture"]
+            own = parcel.CLOSE / (right - left) * at["high"]  # its pixels for one height of the figure
+            shots.setdefault(n, {})[side] = q, row["parts"][n]["box_in_figure"], own
+        for name in parcel.squashed(row["parts"]):
+            redo.append(f"{view_}的{parcel.label(name)}是扁的，没补成眼皮后面完整的椭圆，要重出")
         if small := [parcel.label(n) for n, q in row["parts"].items() if q["larger"] > BLURRED]:
             look.append(
                 f"{view_}的{'、'.join(small)}在图里太小，放大后会糊；用 vision.window 裁一块再拆就清楚"
@@ -753,6 +790,27 @@ def _pack(context, p):
     (root / "manifest.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
     out = {k: facts[k] for k in ("ready", "redo", "look")} | {"folder": str(root)}
     out["parts"] = {v: list(q["parts"]) for v, q in views.items()}
+    if shots:
+        facts["cards"] = built = cards.gathered({v: q["parts"] for v, q in views.items()})
+        rows = []
+        for name in sorted(shots, key=lambda n: list(parcel.GROUPS).index(parcel.group(n))):
+            own = next((v for v in shots[name] if not told["views"][v].get("mirror_of")), None)
+            if own:
+                built[name]["colours"] = palette.read(shots[name][own][0])
+                rows.append((name, parcel.group(name), built[name]["colours"]))
+        spread, texts = palette.sheet(rows)
+        for text, top, left in texts:
+            photo.write(spread, left, top, text.replace("_", "-"))
+        (root / "色表.png").write_bytes(photo.encode_png(spread, color=True))
+        out["colours"] = str(root / "色表.png")
+        (root / "建模清单.md").write_text(cards.written(built), "utf-8")
+        for name, seen in shots.items():
+            path = root / "三视" / parcel.group(name) / f"{told['id']}_{name}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(photo.encode_png(cards.drawn(list(seen.values())), color=True))
+            built[name] |= {"picture": str(path.relative_to(root)), "seen": list(seen)}
+        out["list"] = str(root / "建模清单.md")
+        look += [f"{q['label']}{q['lacks']}" for q in built.values() if "lacks" in q]
     if things:
         facts["box"], spread, texts = parcel.bento(things)
         for text, top, left in texts:
@@ -780,11 +838,12 @@ FRAME = (
     "把 parts 里的图缩放到这个框就回到原位。"
     "“盒子”里按五官、头发、身体、衣服、鞋袜、道具分格，是同一件按轮廓裁紧、放到最大的图，每张一样大，看细节、发给别人用这些；"
     "缩放到 close_in_picture 这个框也回到原位，larger 是比来源图放大了几倍。"
+    "带 inside 的件是画完整的，摆回去时只露出那一件范围里的部分，比如虹膜只在眼白里。"
     "名字里的 L、R 是角色自己的左右。in_front 越小越靠前"
 )
 BY = ("原画", "补画")
 BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
-PLACES = 1  # goes up when layers are laid another way, so that no old place is taken again
+PLACES = 2  # goes up when layers are laid another way, so that no old place is taken again
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 HIDDEN = 0.05  # a layer of which less is seen shows only rims, too little to judge it by
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs

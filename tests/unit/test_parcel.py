@@ -133,4 +133,19 @@ def test_every_part_has_its_compartment_in_the_box():
     many, picture, texts = parcel.bento(things, cell=32, across=4)
     assert list(many) == ["五官", "头发", "鞋袜", "道具"] and set(many.values()) == {2}
     assert picture.shape == (4 * (32 + 14), 128, 3)
-    assert [q[0] for q in texts[:4]] == ["iris_R front", "iris_R back", "hair_back front", "hair_back back"]
+    assert [q[0] for q in texts[:4]] == ["iris_R-front", "iris_R-back", "hair_back-front", "hair_back-back"]
+
+
+def test_two_legs_that_only_touch_are_still_two():
+    y, x = np.mgrid[:200, :200]
+    legs = ((abs(x - 70) < 25) | (abs(x - 130) < 25) | ((abs(x - 100) < 9) & (y < 40))) & (y > 20)
+    layer = np.dstack([np.full((200, 200, 3), 0.9), legs.astype(float)])
+    assert list(parcel.sides("sock", layer, "front", 100)) == ["sock_L", "sock_R"]
+    one = np.dstack([np.full((200, 200, 3), 0.9), ((abs(x - 100) < 60) & (y > 20)).astype(float)])
+    assert list(parcel.sides("sock", one, "front", 100)) == ["sock"]
+
+
+def test_an_iris_that_lies_down_was_not_drawn_whole():
+    rows = {"iris_L": [0, 0, 0.12, 0.08], "iris_R": [0, 0, 0.1, 0.1], "pupil_L": [0, 0, 0.02, 0.04]}
+    rows |= {"mouth": [0, 0, 0.1, 0.01]}
+    assert parcel.squashed({n: {"box_in_figure": q} for n, q in rows.items()}) == ["iris_L"]
