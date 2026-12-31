@@ -2,12 +2,14 @@
 
 import json
 
+import numpy as np
 import pytest
 
 bpy = pytest.importorskip("bpy")
 
 import test_groom_block  # noqa: E402
 from test_groom_author import call, ok  # noqa: E402
+from test_groom_views import calibrated  # noqa: E402
 
 empty, head, cap = test_groom_block.empty, test_groom_block.head, test_groom_block.cap
 folder = test_groom_block.folder
@@ -67,3 +69,28 @@ def test_order_width_and_a_fence_are_told_apart():
     row = [("主", 0.9, "片")] + [(f"旁.{n}", 0.4, "片") for n in range(5)]
     wrong, who = plan.against(told, row, {}, ["丝"])
     assert "栅栏" in wrong[0] and len(who) == 5
+
+
+def _strokes(lie="back", **more):
+    line = [[400, 210, 60], [400, 320, 90], [410, 430, 60], [420, 520, 0]]
+    return {"locks": {"长": {"stroke": line, "lie": lie, "rows": 9, **more}}}
+
+
+def test_one_drawing_is_enough_and_the_hair_hangs_clear_of_the_head(head, folder):
+    from mrelay.character.groom import block, panels, store
+
+    calibrated(folder)
+    place, _, seen = block._start(bpy.context)
+    one = {k: v for k, v in seen.items() if k == "front"}
+    deep = {}
+    for lie in ("back", "front"):
+        net = panels.outline(one, _strokes(lie), block._skin(place))
+        middle = net.points[net.lines[0]].mean(0)
+        deep[lie] = (middle - store.MIDDLE) @ one["front"].eye
+        across = net.points[net.lines[0][-1]] - net.points[net.lines[0][0]]
+        out = np.cross(np.gradient(middle, axis=0), across)[2:-1] @ one["front"].eye
+        assert (out > 0).all() if lie == "front" else (out < 0).all()  # its outside looks away from the head
+    assert deep["back"].max() < 0 < deep["front"].min()
+    assert (np.diff(deep["back"]) < 0.08).all()  # it does not swing in under the head
+    with pytest.raises(ValueError, match="lie"):
+        panels.outline(one, _strokes("side"))

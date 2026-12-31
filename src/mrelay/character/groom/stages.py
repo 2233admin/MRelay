@@ -230,7 +230,15 @@ def _steps(context, values):
         for k in hanging
         if np.interp(0.9, k.down, k.wide) > BLUNT * k.wide.max() and not strata.covered(every, k.at, *k.end())
     ]
-    sharper = {k.name: k.sharper(nets[k.piece].sharp.get(k.name)) for k in hanging if k.name in blunt}
+    sharper, wide_end = {}, []
+    for k in hanging:
+        if k.name in blunt:
+            now = nets[k.piece].sharp.get(k.name)
+            better = k.sharper(now)
+            if better > (now or 0) + 0.02:
+                sharper[k.name] = better
+            else:
+                wide_end.append(k.name)
     ends = sorted(fringe, key=lambda k: k.round)
     even_ends = [
         f"{a.name}/{b.name}"
@@ -243,7 +251,12 @@ def _steps(context, values):
         "收尖和弯",
         len(fat) <= 0.3 * many and len(wavy) <= 0.2 * many and len(even_ends) <= 1 and not blunt,
         f"最宽处不在 {span[0]}–{span[1]} 的 {len(fat)} 束；弯超过两次的 {len(wavy)} 束；相邻尖一样高的 {len(even_ends)} 对；尖是钝的 {len(blunt)} 束",
-        (f"钝的用 groom.cut 收尖，sharp 写 {json.dumps(sharper, ensure_ascii=False)}；" if blunt else "")
+        (f"钝的用 groom.cut 收尖，sharp 写 {json.dumps(sharper, ensure_ascii=False)}；" if sharper else "")
+        + (
+            f"{'、'.join(wide_end)} 的 sharp 已经到头，是末端本身画宽了：groom.bend 把末三分之一画窄；"
+            if wide_end
+            else ""
+        )
         + "弯得太碎用 groom.add SMOOTH，groom.bend 改弯和宽窄，groom.cut 的 long 错开长短，整组胖瘦用 groom.add WIDTH",
         [*dict.fromkeys(blunt + fat + wavy), *even_ends],
     )

@@ -40,6 +40,18 @@ def read(scene):
     return json.loads(scene[KEY]) if KEY in scene else None
 
 
+def order(told):
+    """`told` as a question: does the first of two locks lie over the second? None where the plan does not say."""
+
+    def over(a, b):
+        a, b = _named(told or {}, a), _named(told or {}, b)
+        if a is None or b is None or a == b:
+            return None
+        return True if b in told[a].get("over", []) else False if a in told[b].get("over", []) else None
+
+    return over
+
+
 def _checked(told):
     if not isinstance(told, dict) or not told:
         raise ValueError('locks 写 {"束名": {"role": "定势", "why": "画里看到什么", "over": ["压着的束"]}}')

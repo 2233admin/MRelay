@@ -2,12 +2,14 @@
 """Locks with a thickness out of each other: the upper one lies on the lower one, and the lower one goes on underneath.
 
 So it is the lower one that gives way, inwards, and only where it is covered: what can be seen, and with it the outline
-and the lines of the drawing, stays where it was. It may sink as far as the skin allows. Which is the upper one is not
-asked: it is the one that lies further out over most of the place they share. Where two locks still hang together there
+and the lines of the drawing, stays where it was. It may sink as far as the skin allows. Which is the upper one the
+`groom.plan` says; where it is silent, it is the one that lies further out over most of the place they share. Where two locks still hang together there
 is no upper one; the way in begins at their fork and grows row by row.
 """
 
 from __future__ import annotations
+
+import itertools
 
 import numpy as np
 from mathutils.bvhtree import BVHTree
@@ -89,7 +91,7 @@ def _spread(need, lines, times=4):
     return out
 
 
-def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8):
+def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8, over=None):
     """Moves the points of the net. Gives the number of places where locks went through each other, before and after,
     and the furthest move. `others`: (points, faces, lock of each face) of hair beside it that stays where it is; `skin`: trees of the body."""
     free = np.ones(len(net.points))
@@ -102,12 +104,27 @@ def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8):
         if min(net.joined(i)) > 0:
             free[q[:, : min(net.joined(i)) + 1]] = 0
     start, many, rule, best = net.points.copy(), len(net.points), {}, None
-    fixed = []
-    for at, faces, owner in others:  # lock by lock: one piece may lie over some locks and under others
+    fixed, called = [], []
+    for (
+        at,
+        faces,
+        owner,
+        *names,
+    ) in others:  # lock by lock: one piece may lie over some locks and under others
         at, faces, owner = np.asarray(at, float), np.asarray(faces, dtype=object), np.asarray(owner)
         for i in np.unique(owner):
             mine = faces[owner == i].tolist()
             fixed.append((at[np.unique(np.concatenate(mine).astype(int))], _tree(at, mine)))
+            called.append(names[0][i] if names else None)
+    planned = []
+    if over is not None:  # what was decided beforehand holds even where the two do not touch yet
+        for a, b in itertools.combinations(range(len(net.names)), 2):
+            if (said := over(net.names[a], net.names[b])) is not None:
+                rule[a, b] = said
+                planned.append((a, b))
+        for i, k in itertools.product(range(len(net.names)), range(len(fixed))):
+            if called[k] is not None and (said := over(net.names[i], called[k])) is not None:
+                rule[i, -1 - k] = said
     first = None
     for turn in range(rounds + 1):
         x = net.build()
@@ -119,10 +136,11 @@ def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8):
         met = [np.unique(owner[[a for a, _ in hit]]) for hit in through]
         count = len(pairs) + sum(map(len, through))
         first = count if first is None else first
-        if best is None or count < best[0]:
-            best = count, net.points.copy()
-        if not count or turn == rounds:
-            break
+        if not planned:
+            if best is None or count < best[1]:
+                best = 0, count, net.points.copy()
+            if not count or turn == rounds:
+                break
         way = _way(net.points)
         trees = {}
 
@@ -149,6 +167,14 @@ def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8):
                 at = [points[np.unique(net.lines[i])] for i in (a, b)]
                 rule[a, b] = _upper(at[0], tree(a), at[1], tree(b), most)
             give(*((b, tree(a)) if rule[a, b] else (a, tree(b))), held=b in net.beside(a))
+        if planned:
+            for a, b in planned:
+                give(*((b, tree(a)) if rule[a, b] else (a, tree(b))), held=b in net.beside(a))
+            wrong = int((np.minimum(need, room) > 1e-4).sum())
+            if best is None or (wrong, count) < best[:2]:
+                best = wrong, count, net.points.copy()
+            if turn == rounds:
+                break
         for k, names in enumerate(met):
             for i in names.tolist():
                 key = i, -1 - k
@@ -159,5 +185,5 @@ def apart(net, others=(), skin=(), gap=0.012, most=0.3, rounds=8):
         if need.max() <= 0:
             break
         net.points = net.points + -way * np.minimum(_spread(need, net.lines), room)[:, None]
-    net.points = best[1]
-    return first, best[0], float(np.linalg.norm(net.points - start, axis=1).max())
+    net.points = best[2]
+    return first, best[1], float(np.linalg.norm(net.points - start, axis=1).max())

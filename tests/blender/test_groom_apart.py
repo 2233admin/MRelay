@@ -73,3 +73,25 @@ def test_steps_and_apart_say_what_to_begin_with(head):
     for name in ("groom.steps", "groom.apart"):
         said = call(name)
         assert not said.ok and said.message
+
+
+@pytest.mark.parametrize("top", ["甲", "乙"])
+def test_the_plan_says_which_of_two_crossing_locks_lies_on_top(top):
+    from mrelay.character.groom import apart, block, plan, store
+
+    x, z = np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(0.6, -0.6, 13), indexing="ij")
+
+    def sheet(slant):
+        return np.stack([x + slant * z, 0 * x - 1.5, z], -1).reshape(-1, 3) + store.MIDDLE
+
+    n = x.size
+    lines = [np.arange(n).reshape(7, 13), np.arange(n, 2 * n).reshape(7, 13)]
+    made = block.Net(
+        ["甲", "乙"], lines, np.concatenate([sheet(0.5), sheet(-0.5)]), thick=0.04, outlined=True
+    )
+    low = "乙" if top == "甲" else "甲"
+    told = {top: {"role": "定势", "over": [low]}, low: {"role": "过渡"}}
+    before, after, _ = apart.apart(made, over=plan.order(told))
+    assert before > 0 and after < 0.3 * before
+    middle = {k: made.points[made.lines[i][2:5, 5:8]][..., 1].mean() for i, k in enumerate(["甲", "乙"])}
+    assert middle[top] < middle[low] - 0.02  # nearer to who looks from the front

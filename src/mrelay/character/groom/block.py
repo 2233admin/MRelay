@@ -34,6 +34,7 @@ from . import (
     mend,
     ops,
     over,
+    plan,
     sprout,
     store,
     strand,
@@ -1299,7 +1300,9 @@ def _finish(context, values):
         _kept_out(net, head)  # the thickness goes inwards, so the outside has to make room for it
     moved = None
     if net.thick > 0 and values.get("apart", True):
-        moved = apart.apart(net, _beside(context, obj, where), _skin(head))
+        moved = apart.apart(
+            net, _beside(context, obj, where), _skin(head), over=plan.order(plan.read(context.scene))
+        )
     said = _write(context, obj, net, head, where, seen)
     if moved and moved[0]:
         said = [*said, f"发束互相穿过的地方 {moved[0]} → {moved[1]}，被盖住的往里收，最多 {moved[2]:.2f}"]
@@ -1314,7 +1317,7 @@ def _beside(context, obj, where):
     for o in live.hair(context.scene):
         if o != obj and o.visible_get():
             x = store.read(o)
-            out.append((where.into(o, x[0]), x[1], x[5]["face"]))
+            out.append((where.into(o, x[0]), x[1], x[5]["face"], x[5]["name"]))
     return out
 
 
@@ -1332,7 +1335,11 @@ def _part_all(context, values):
         for obj in pieces:
             net = _read(obj, where)
             was, now, moved = apart.apart(
-                net, _beside(context, obj, where), _skin(head), gap=float(values.get("gap", 0.012))
+                net,
+                _beside(context, obj, where),
+                _skin(head),
+                gap=float(values.get("gap", 0.012)),
+                over=plan.order(plan.read(context.scene)),
             )
             first.setdefault(obj.name, was)
             last[obj.name], far = now, max(far, moved)
@@ -1526,7 +1533,7 @@ REGISTRY.add(
         id="groom.apart",
         label="把整头发束分开",
         description="加厚、开口、压沟都做完以后跑一次：几件头发、每件里的各束，凡是互相穿过的，被盖住的那段往里收，看得见的面和轮廓不动，"
-        "旁边的点跟着顺过去。谁在上面按现在的样子定，要换先用 groom.layer 或 groom.bend。只动分步做的罩子头发",
+        "旁边的点跟着顺过去。谁在上面听 groom.plan 的 over，同一张片里交叉的两束也这样定；没写的按现在的样子。只动分步做的罩子头发",
         params=(
             Param("gap", "float", "两层之间留多少，头单位", default=0.012, min=0.001, max=0.2),
             Param("passes", "int", "几件之间来回让几次", default=2, min=1, max=5),

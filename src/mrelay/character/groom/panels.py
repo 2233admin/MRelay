@@ -8,6 +8,8 @@ import numpy as np
 from . import author, block, hood, live, store, views
 from .guide import unit
 
+_CLEAR = 0.05  # of a head unit, between the skin and a sheet whose depth nobody drew
+
 
 def _stations(rows):
     """Centre, then signed spans in both pictures and optional rise from left to right."""
@@ -76,30 +78,116 @@ def _strip(first, second, rows, columns, bow=None):
         end = views.paired(first, second, rows[-1])
         off = unit(edges[-1, 1] - edges[-1, 0]) * block.TIP
         edges = np.concatenate([edges, [[end - off, end + off]]])
+    if bow is not None and (
+        not isinstance(bow, list) or len(bow) != len(rows) or not all(views._number(x) for x in bow)
+    ):
+        raise ValueError("bow 每排写一个数，表示中间鼓起来多少像素")
+    return _sheet(edges, columns, None if bow is None else np.asarray(bow) / first.scale)
+
+
+def _sheet(edges, columns, height=None):
+    """Columns of points between two edges, the middle raised by `height`."""
     left, right = edges[:, 0], edges[:, 1]
     across = right - left
     normal = unit(np.cross(np.gradient(edges.mean(1), axis=0), across))
-    if bow is None:
+    if height is None:
         height = np.linalg.norm(across, axis=1) * 0.13
-    else:
-        if not isinstance(bow, list) or len(bow) != len(rows) or not all(views._number(x) for x in bow):
-            raise ValueError("bow 每排写一个数，表示中间鼓起来多少像素")
-        height = np.asarray(bow) / first.scale
     t = np.asarray(columns)[:, None, None]
     return left + t * across + 4 * t * (1 - t) * normal * height[:, None]
 
 
-def outline(seen, told):
-    first, second = views.pair(seen, told.get("views"))
+def _fall(view, pixels, skin, back):
+    """How far towards the eye hair lies over these pixels, from its root down: on the skin where there is some, and never
+    nearer to the middle again than it has been, as hair that hangs from the head does not swing in under it."""
+    sign, far, out = -1.0 if back else 1.0, 20.0, []
+    for p in view.plane(pixels):
+        best = np.nan
+        for tree in skin:
+            hit = tree.ray_cast((p + sign * far * view.eye).tolist(), (-sign * view.eye).tolist(), 2 * far)
+            if hit[0] is not None:
+                best = np.nanmax([best, sign * float((np.array(hit[0]) - store.MIDDLE) @ view.eye)])
+        out.append(best)
+    out = np.array(out)
+    if np.isnan(out).all():
+        return None
+    out[: np.flatnonzero(~np.isnan(out))[0]] = out[~np.isnan(out)][0]
+    out = np.maximum.accumulate(np.where(np.isnan(out), -np.inf, out))
+    soft = out.copy()
+    for _ in range(3):
+        soft[1:-1] = (soft[:-2] + 2 * soft[1:-1] + soft[2:]) / 4
+    return np.maximum(soft, out) + _CLEAR
+
+
+def _stroke(view, name, spec, skin):
+    """One line down the middle of a lock in the only drawing there is; how deep it lies follows from the body."""
+    told, back = spec["stroke"], spec.get("lie", "back") == "back"
+    if spec.get("lie", "back") not in ("front", "back"):
+        raise ValueError(f"{name} 的 lie 写 front 垂在身前，或 back 垂在身后")
+    if (
+        not isinstance(told, list)
+        or len(told) < 2
+        or not all(isinstance(q, list) and len(q) in (3, 4) and all(map(views._number, q)) for q in told)
+        or any(q[2] < 0 for q in told)
+    ):
+        raise ValueError(
+            f"{name} 的 stroke 从根到尖至少两点，每点 [列, 行, 宽]，可再写比贴着身体远出多少像素"
+        )
+    rows = spec.get("rows", 10)
+    if type(rows) is not int or not 3 <= rows <= 64:
+        raise ValueError(f"{name} 的 rows 写 3 到 64")
+    q = np.array([[*p, 0.0][:4] for p in told], float)
+    round_ = np.vstack([2 * q[0] - q[1], q, 2 * q[-1] - q[-2]])  # a smooth curve through what was drawn
+    t = np.linspace(0, 1, 24, endpoint=False)[:, None]
+    fine = [
+        0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t**2 + (3 * b - a - 3 * c + d) * t**3)
+        for a, b, c, d in zip(round_, round_[1:], round_[2:], round_[3:], strict=False)
+    ]
+    fine = np.vstack([*fine, q[-1:]])
+    run = np.r_[0, np.cumsum(np.linalg.norm(np.diff(fine[:, :2], axis=0), axis=1))]
+    if run[-1] < 1e-6:
+        raise ValueError(f"{name} 的 stroke 几个点重合了")
+    at = run[-1] * (1 - (1 - np.linspace(0, 1, rows)) ** 1.35)  # closer together where the tip bends
+    fine = np.stack([np.interp(at, run, c) for c in fine.T], 1)
+    way = np.gradient(fine[:, :2], axis=0)
+    way /= np.maximum(np.linalg.norm(way, axis=1), 1e-9)[:, None]
+    half = np.maximum(fine[:, 2:3], 2 * block.TIP * view.scale) / 2 * np.stack([-way[:, 1], way[:, 0]], 1)
+    middle = _fall(view, fine[:, :2], skin, back)
+    middle = np.zeros(rows) if middle is None else middle
+    out = []
+    for side in (half, -half) if back else (-half, half):  # from left to right for who looks at its outside
+        pixels = fine[:, :2] - side
+        deep = _fall(view, pixels, skin, back)
+        deep = (
+            middle
+            if deep is None
+            else np.clip(deep, middle - np.linalg.norm(half, axis=1) / view.scale, middle)
+        )
+        deep = deep + fine[:, 3] / view.scale
+        out.append(view.plane(pixels) + (-1 if back else 1) * deep[:, None] * view.eye)
+    return np.stack(out, 1)
+
+
+def outline(seen, told, skin=()):
     locks = told.get("locks")
     if not isinstance(locks, dict) or not locks:
         raise ValueError("panels 里要有 locks，每束写 body 里的左右两条边")
+    kinds = ("body", "stations", "stroke")
+    if all(isinstance(s, dict) and "stroke" in s for s in locks.values()):  # one drawing is enough
+        name = next(iter(told.get("views") or seen), None)
+        if name not in seen:
+            raise ValueError(f"没有标定过 {name}，先用 groom.views")
+        first, second = seen[name], None
+    else:
+        first, second = views.pair(seen, told.get("views"))
     names, lines, pieces, joins = [], [], [], []
     count = 0
     for name, spec in locks.items():
-        if not name.strip() or not isinstance(spec, dict) or ("body" in spec) == ("stations" in spec):
-            raise ValueError(f"{name} 要写名字，body 和 stations 选一种")
-        rows = spec["body"] if "body" in spec else _stations(spec["stations"])
+        if not name.strip() or not isinstance(spec, dict) or sum(k in spec for k in kinds) != 1:
+            raise ValueError(f"{name} 要写名字，body、stations、stroke 选一种")
+        drawn = _stroke(first, name, spec, skin) if "stroke" in spec else None
+        if drawn is not None and spec.get("branches"):
+            raise ValueError(f"{name} 用 stroke 画，分叉就另写一束，用 join 和它连着")
+        rows = None if drawn is not None else spec["body"] if "body" in spec else _stations(spec["stations"])
         branches = spec.get("branches", [])
         if not isinstance(branches, list):
             raise ValueError(f"{name} 的 branches 是每个尖各画几排")
@@ -122,7 +210,9 @@ def outline(seen, told):
                 raise ValueError(f"{name} 有 {many} 股，split 按顺序写 {many - 1} 个介于 0 和 1 之间的分界")
             bounds[1:-1] = cut
         across = np.interp(np.arange(many * cols + 1) / cols, np.arange(many + 1), bounds)
-        body = _strip(first, second, rows, across, spec.get("bow"))
+        body = (
+            _strip(first, second, rows, across, spec.get("bow")) if drawn is None else _sheet(drawn, across)
+        )
         if branches and len(rows[-1]) == 3:
             raise ValueError(f"{name} 分叉前的末排也要画宽度")
         for k, branch in enumerate(branches or [None]):
@@ -145,7 +235,7 @@ def outline(seen, told):
         net.shoulder = told["shoulder"]
     if "protect" in told:
         view = told["protect"]
-        if view not in told["views"]:
+        if view not in (told.get("views") or [view]) or view not in seen:
             raise ValueError("protect 写要保住轮廓的视图，须在 views 里")
         net.eye = seen[view].eye.tolist()
     for i, n in enumerate(joins):
@@ -165,7 +255,7 @@ def draw(context, values):
     if any(values.get(k) for k in ("locks", "values", "remove")):
         raise ValueError("panels 整张重画，不能再一起写 locks、values 或 remove")
     head, where, seen = block._start(context)
-    net = outline(seen, author._json(values["panels"], "panels", dict))
+    net = outline(seen, author._json(values["panels"], "panels", dict), block._skin(head))
     block._kept_out(net, head)
     name = "Hair." + (values.get("group") or "罩子")
     obj = context.scene.objects.get(name)
