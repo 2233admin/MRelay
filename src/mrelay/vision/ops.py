@@ -5,6 +5,7 @@ at. Every picture is written to the project's log folder and handed back as `pic
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -387,17 +388,28 @@ def _stack(context, p, stem=""):
     windows = {box: stack.window(sheet, box, WINDOW) for box in windows}
     windows = {box: (near, ~see.thing(near)[0]) for box, near in windows.items()}
 
+    # to find a place takes seconds: what was found for these very pictures before is taken again
+    memory = prefs.log_dir() / "vision" / "places.json"
+    try:
+        found = json.loads(memory.read_text("utf-8"))
+    except (OSError, ValueError):
+        found = {}
+    whole, keys = prefs.project_file(p["picture"]).read_bytes(), {}
+    for name, q in given.items():
+        own = prefs.project_file(q["file"]).read_bytes()
+        keys[name] = hashlib.sha256(whole + own + repr((PLACES, q.get("box"))).encode()).hexdigest()
+
     def put(name):
+        window = windows.get(tuple(given[name].get("box", ())), (sheet, bare))
         try:
-            return stack.laid(
-                stack.clear(raw[name]), *windows.get(tuple(given[name].get("box", ())), (sheet, bare))
-            )
+            return stack.laid(stack.clear(raw[name]), *window, found.get(keys[name]))
         except ValueError as error:
             raise ValueError(f"{name}：{error}") from None
 
     for i, (name, got) in enumerate(zip(given, _at_once(put, given), strict=True)):
         q = given[name]
         laid[name], larger, down, right, meets = got
+        found[keys[name]] = [float(larger), int(down), int(right), float(meets)]
         if "box" in q:
             file = _written(laid[name], f"large-{stem or Path(p['picture']).stem}-{i}.png")
             rows[name] = {"large": file, "large_box": q["box"]}
@@ -407,6 +419,8 @@ def _stack(context, p, stem=""):
             "moved": [right, down],
             "meets": round(meets, 3),
         }
+    memory.parent.mkdir(parents=True, exist_ok=True)
+    memory.write_text(json.dumps(found), "utf-8")
     done, told, whole, left = stack.stacked(laid, sheet, bare)
     stem, channels, bad = stem or Path(p["picture"]).stem, {}, []
     marked = sheet * 0.45 + 0.55
@@ -561,16 +575,20 @@ def _in_sheet(box, cut):
     return [round(q / k + d, 2) for q, d in zip(box, (x, y, x, y), strict=True)]
 
 
-def _parts_out(told, side, given, done, place):
+def _parts_out(told, side, given, done, place, home):
     """Every part of a view under its name and at the common size; ({name: facts}, the frame, how far the
     picture made again out of them is from the drawing)."""
     sheet = photo.on_paper(photo.load(prefs.project_file(given["picture"])))
     layers = {n: photo.load(q["file"]) for n, q in done["layers"].items()}
-    head = layers["head"][..., 3] > 0.5 if "head" in layers else None
+    base = "face" if side in parcel.FACES else "head"
+    if base not in layers and side in parcel.FACES:
+        raise ValueError(
+            f"{parcel.VIEWS[side]}要有脸底（face）这一件：不带五官、不带脖子的整个头，别的件照它定位置"
+        )
+    head = layers[base][..., 3] > 0.5 if base in layers else None
     at = parcel.frame(see.thing(sheet)[0], side, head)
     large = {n: photo.load(q["large"]) for n, q in done["layers"].items() if q.get("large")}
     (place / "parts").mkdir(parents=True, exist_ok=True)
-    (place / "close").mkdir(parents=True, exist_ok=True)
 
     def written(part):
         """The part, or its left and right one, at the common size and as a close-up, each in its file."""
@@ -588,10 +606,14 @@ def _parts_out(told, side, given, done, place):
                 shot, square, larger = parcel.close(layer)
             file = f"{told['id']}_{side}_{name}.png"
             (place / "parts" / file).write_bytes(photo.encode_png(picture, color=True))
-            (place / "close" / file).write_bytes(photo.encode_png(shot, color=True))
+            close = home / parcel.group(name) / file
+            close.parent.mkdir(parents=True, exist_ok=True)
+            close.write_bytes(photo.encode_png(shot, color=True))
             row = {
                 "label": parcel.label(name),
                 "file": file,
+                "group": parcel.group(name),
+                "close": f"{home.name}/{parcel.group(name)}/{file}",
                 "in_front": 0,
                 "box_in_picture": box,
                 "box_in_sheet": _in_sheet(box, given.get("cut_from")),
@@ -608,13 +630,9 @@ def _parts_out(told, side, given, done, place):
         rows[name] = row | {"in_front": len(rows)}
         pieces.append(piece)
         near[name] = shot
-    spread, corners = parcel.board(list(near.values()))
-    for name, (top, left) in zip(near, corners, strict=True):
-        photo.write(spread, left + 6, top + 6, name.replace("_", "-"))
-    (place / "close.png").write_bytes(photo.encode_png(spread, color=True))
     again = photo.on_paper(parcel.put_back(pieces, sheet.shape[:2]))
     (place / "put_back.png").write_bytes(photo.encode_png(again, color=True))
-    return rows, at, round(float(abs(again - sheet).mean()), 4)
+    return rows, at, round(float(abs(again - sheet).mean()), 4), near
 
 
 def _mirrored(given, layers, home):
@@ -636,7 +654,7 @@ def _pack(context, p):
     base = prefs.log_dir() / "vision" / f"素材包-{told['id']}"
     names = itertools.chain([base], (base.with_name(f"{base.name}-{n}") for n in itertools.count(2)))
     root = next(q for q in names if not q.exists())  # an older one stays as it is
-    redo, look, views, shown, done = [], [], {}, [], {}
+    redo, look, views, shown, done, things = [], [], {}, [], {}, []
     for side, given in told["views"].items():
         place, view_ = root / side, parcel.VIEWS[side]
         source = prefs.project_file(given["picture"])
@@ -660,14 +678,16 @@ def _pack(context, p):
         asked = {"picture": given["picture"], "layers": json.dumps(given["layers"])}
         done[side] = got = _stack(context, asked, f"{told['id']}-{side}").outputs
         shown.append(photo.load(_kept(got["picture"], place / "check.png"))[..., :3])
-        if got["missing"] > MISSING:
+        if got["missing"] > MISSING and side != parcel.DETAIL:
             redo.append(f"{view_}有 {got['missing']:.0%} 没拆出来，最大一处 {got['missing_at']}")
         for name, layer in got["layers"].items():
             if layer["wrong"] > WRONG and layer["seen"] < HIDDEN:
                 look.append(f"{view_}的{parcel.label(name)}只露出 {layer['seen']:.0%}，其余全是补画的")
             elif layer["wrong"] > WRONG:
                 redo.append(f"{view_}的{parcel.label(name)}有 {layer['wrong']:.0%} 和原图不同，要重出")
-        row["parts"], at, row["put_back"] = _parts_out(told, side, given, got, place)
+        row["parts"], at, row["put_back"], near = _parts_out(told, side, given, got, place, root / "盒子")
+        if not other:
+            things += [(n, side, q) for n, q in near.items()]
         if small := [parcel.label(n) for n, q in row["parts"].items() if q["larger"] > BLURRED]:
             look.append(
                 f"{view_}的{'、'.join(small)}在图里太小，放大后会糊；用 vision.window 裁一块再拆就清楚"
@@ -715,9 +735,17 @@ def _pack(context, p):
     if not told.get("source"):
         look.append("没写来源和许可")
     places = {v: {n: q["box_in_figure"] for n, q in row["parts"].items()} for v, row in views.items()}
-    for name, one, two, off in parcel.unlevel(places):
+    near = {v: places.pop(v) for v in (*parcel.FACES, parcel.DETAIL) if v in places}
+    near.pop(parcel.DETAIL, None)  # measured by the head, not by the figure
+    if "face" not in views:
+        look.append("缺脸正面：全身图里五官太小，另给一张大头图，把眉毛、睫毛、虹膜这些一件件拆开")
+    if parcel.DETAIL not in views:
+        look.append("缺道具：扣子、胸针、蝴蝶结这些小件，从最清楚的原画里裁出来单独拆")
+    for name, one, two, off in parcel.unlevel(places) + parcel.unlevel(near):
         two_views = f"{parcel.VIEWS[one]}和{parcel.VIEWS[two]}"
-        look.append(f"{parcel.label(name)}在{two_views}里高低差了身高的 {off:.0%}")
+        look.append(
+            f"{parcel.label(name)}在{two_views}里高低差了{'头高' if one in near else '身高'}的 {off:.0%}"
+        )
     facts = {"id": told["id"], "name": told.get("name", ""), "source": told.get("source", "")}
     facts |= {"ready": not redo, "redo": redo, "look": look}
     facts |= {"high": parcel.HIGH, "frame": FRAME, "views": views}
@@ -725,6 +753,13 @@ def _pack(context, p):
     (root / "manifest.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
     out = {k: facts[k] for k in ("ready", "redo", "look")} | {"folder": str(root)}
     out["parts"] = {v: list(q["parts"]) for v, q in views.items()}
+    if things:
+        facts["box"], spread, texts = parcel.bento(things)
+        for text, top, left in texts:
+            photo.write(spread, left + 5, top + 5, text.replace("_", "-"))
+        (root / "盒子.png").write_bytes(photo.encode_png(spread, color=True))
+        out |= {"box": facts["box"], "box_picture": str(root / "盒子.png")}
+        (root / "manifest.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), "utf-8")
     if shown:
         rows = []
         for q in shown:
@@ -739,14 +774,17 @@ def _pack(context, p):
 
 FRAME = (
     "身高为 1。box_in_figure 是 [左, 下, 右, 上]：左右从身体中线量，往图的右边为正；上下从地面量。"
+    "face 和 faceleft 两个近景例外：头顶到下巴为 1，上下从下巴量；"
+    "detail 是从原图里单独裁的小道具，只看形状和颜色，框按整张图的高算。"
     "box_in_picture、box_in_sheet 是在原图、整张图里的像素 [左, 上, 右, 下]，"
     "把 parts 里的图缩放到这个框就回到原位。"
-    "close 里是同一件按轮廓裁紧、放到最大的图，每张一样大，看细节、发给别人用这些；"
+    "“盒子”里按五官、头发、身体、衣服、鞋袜、道具分格，是同一件按轮廓裁紧、放到最大的图，每张一样大，看细节、发给别人用这些；"
     "缩放到 close_in_picture 这个框也回到原位，larger 是比来源图放大了几倍。"
     "名字里的 L、R 是角色自己的左右。in_front 越小越靠前"
 )
 BY = ("原画", "补画")
 BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
+PLACES = 1  # goes up when layers are laid another way, so that no old place is taken again
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 HIDDEN = 0.05  # a layer of which less is seen shows only rims, too little to judge it by
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs

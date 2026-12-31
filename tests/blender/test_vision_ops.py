@@ -521,18 +521,36 @@ def test_a_character_is_packed_and_says_what_keeps_it_from_being_modelled(folder
     assert row["box_in_figure"] == pytest.approx([-0.366, 0.37, 0.366, 1], abs=0.02)
     part = photo.load(root / "front/parts" / row["file"])
     assert part.shape[0] / facts["high"] == pytest.approx((low - top) / view_["frame"]["high"], abs=0.002)
-    near = photo.load(root / "front/close" / row["file"])
+    near = photo.load(root / row["close"])
     assert near.shape[:2] == (1024, 1024) and row["larger"] == pytest.approx(
         1024 * 0.94 / (right - left), abs=0.01
     )
     for name in (
         "check.png",
         "front/picture.png",
-        "front/close.png",
-        "right/close.png",
+        "盒子.png",
         "front/locks/test_front_hair_front/locks.exr",
     ):
         assert (root / name).exists()
+
+    eyes = (abs(abs(x - 100) - 20) < 8) & (abs(y - 140) < 4)
+    near = np.where(eyes[..., None], [0.2, 0.2, 0.7], sheet * face[..., None] + ~face[..., None])
+    bare = file("bare", np.dstack([skin, face]))
+    parts = {"虹膜": file("iris", np.dstack([np.full((tall, wide, 3), [0.2, 0.2, 0.7]), eyes])), "脸底": bare}
+    told["views"]["脸正面"] = {"picture": file("near", near), "by": "补画", "layers": parts}
+    small = {"picture": front["picture"], "by": "原画", "layers": {"扣环": layers["前发"]}}
+    told["views"]["道具"] = small
+    more = pack()
+    facts = json.loads((Path(more["folder"]) / "manifest.json").read_text("utf-8"))["views"]
+    assert {"iris_L", "iris_R", "face"} == set(facts["face"]["parts"]) and set(facts["detail"]["parts"]) == {
+        "buckle"
+    }
+    assert more["box"] == {"五官": 3, "头发": 1, "身体": 1, "道具": 1}
+    assert (Path(more["folder"]) / "盒子/五官/test_face_iris_L.png").exists()
+    assert facts["face"]["frame"]["high"] == pytest.approx(119, abs=3) and not any(
+        "缺脸" in q for q in more["look"]
+    )
+    assert any("缺脸正面" in q for q in good["look"])
 
     front["hair"]["前发"] = {}
     front["layers"]["head"] = file("wrong", np.dstack([1 - skin, face]))

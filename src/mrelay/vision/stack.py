@@ -122,13 +122,16 @@ def moved(rgba, k, down, right, shape):
     return np.dstack([q[..., :3] / np.maximum(q[..., 3:], 1e-4), q[..., 3]])
 
 
-def laid(rgba, sheet, paper=None):
+def laid(rgba, sheet, paper=None, known=None):
     """The layer laid back over the drawing: (layer, times larger, down, right, how well its lines meet).
-    `paper`: where the drawing is empty."""
+    `paper`: where the drawing is empty. `known`: the last four, when they were found before."""
     tall, wide = sheet.shape[:2]
     whole = tall / rgba.shape[0]
     if abs(wide / rgba.shape[1] / whole - 1) > 0.02:
         raise ValueError("这一层和原图的长宽比不一样，没法放回原位")
+    if known:
+        k, down, right, meets = known
+        return moved(rgba, k * whole, down, right, (tall, wide)), k, down, right, meets
     paints = _paints(rgba[..., :3], rgba[..., 3] > 0.9)
     bare = ~see.thing(sheet)[0] * 1.0 if paper is None else paper * 1.0
 

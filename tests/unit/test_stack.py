@@ -123,7 +123,9 @@ def test_white_things_are_not_laid_on_white_paper():
     long = (abs(x - 150) < 20) & (abs(y - 218) < 118)  # goes on inside the shoe
     line = np.where((abs(abs(x - 150) - 19) < 1)[..., None], 0.6, 0.95) * np.ones(3)
     sock = np.dstack([line, long.astype(float)])
-    put = stack.laid(np.roll(sock, 40, 0), sheet)[0]
+    put = stack.laid(np.roll(sock, 40, 0), sheet)
+    assert np.array_equal(stack.laid(np.roll(sock, 40, 0), sheet, known=put[1:])[0], put[0])
+    put = put[0]
     assert ((put[..., 3] > 0.5) & (y > 345)).sum() == 0
     told = stack.stacked({"sock": np.roll(sock, 60, 0)}, sheet)[1]["sock"]
     assert told["where"][360:380, 140:160].all()

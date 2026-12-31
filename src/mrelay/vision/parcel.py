@@ -13,6 +13,9 @@ from . import pixels, stack
 from .same import shrunk
 
 VIEWS = {"front": "正面", "front45": "45度", "left": "左侧", "back": "背面", "right": "右侧"}
+FACES = {"face": "脸正面", "faceleft": "脸左侧"}  # from close by; crown to chin is 1 in them
+DETAIL = "detail"  # small things cut out of any drawing, wherever they stand in it
+VIEWS |= FACES | {DETAIL: "道具"}
 PARTS = {
     "headwear": "头饰",
     "hair_ahoge": "呆毛",
@@ -44,8 +47,45 @@ PARTS = {
     "wing": "翅膀",
     "prop": "道具",
     "ornament": "配饰",
+    "brow": "眉毛",
+    "lashup": "上睫毛",
+    "lashlow": "下睫毛",
+    "lid": "双眼皮",
+    "highlight": "高光",
+    "pupil": "瞳孔",
+    "iris": "虹膜",
+    "eyewhite": "眼白",
+    "nose": "鼻子",
+    "mouth": "嘴",
+    "blush": "腮红",
+    "face": "脸底",
+    "brooch": "胸针",
+    "bow": "蝴蝶结",
+    "buckle": "扣环",
+    "button": "纽扣",
+    "emblem": "徽记",
+    "charm": "小挂饰",
 }
+GROUPS = {  # the compartments of the box; every part has its place in one
+    "五官": "face brow lid lashup lashlow highlight pupil iris eyewhite nose mouth blush",
+    "头发": "hair",
+    "身体": "head body hand leg ear horn tail wing",
+    "衣服": "top neckwear sleeve glove belt apron skirt trousers cape",
+    "鞋袜": "shoe sock",
+    "道具": "headwear earring brooch bow buckle button emblem charm ornament prop",
+}
+GROUP = {n: group for group, names in GROUPS.items() for n in names.split()}
 PAIRS = {
+    "brow",
+    "lashup",
+    "lashlow",
+    "lid",
+    "highlight",
+    "pupil",
+    "iris",
+    "eyewhite",
+    "buckle",
+    "charm",
     "hair_side",
     "hair_bun",
     "ear",
@@ -96,11 +136,22 @@ def label(name):
 def frame(there, seen, head=None):
     """Where the figure stands in a picture: {ground, top, middle, high} in pixels. From the front and from
     behind the middle lies halfway between the finger tips; from the side it goes by the head."""
+    if seen == DETAIL:  # no figure to go by: the picture itself
+        tall, wide = there.shape
+        return {"ground": float(tall), "top": 0.0, "middle": wide / 2, "high": float(tall)}
     core = pixels.grown(pixels.shrunk(there, 1), 1) & there  # without the dust
     y, x = np.nonzero(core if core.any() else there)
     if not len(y):
         raise ValueError("图里没有东西")
     ground, top = float(y.max() + 1), float(y.min())
+    if seen in FACES and head is not None and head.any():
+        left, top, right, ground = box(head)
+        return {
+            "ground": float(ground),
+            "top": float(top),
+            "middle": (left + right) / 2,
+            "high": float(ground - top),
+        }
     if seen not in ("front", "back") and head is not None and head.any():
         x = np.nonzero(head)[1]
     return {"ground": ground, "top": top, "middle": (x.min() + x.max() + 1) / 2, "high": ground - top}
@@ -122,10 +173,10 @@ def placed(where, at):
 def sides(name, layer, seen, middle):
     """{name: layer}, a pair apart into the character's left and right one. What hangs together across the
     middle stays one piece."""
-    if name not in PAIRS:  # one side alone among them
+    if name not in PAIRS or seen == DETAIL:  # one side alone among them
         return {name: layer}
-    if seen in ("left", "right"):  # the near one
-        return {f"{name}_{'L' if seen == 'left' else 'R'}": layer}
+    if seen in ("left", "right", "faceleft"):  # the near one
+        return {f"{name}_{'R' if seen == 'right' else 'L'}": layer}
     there = layer[..., 3] > 0.3
     number, many = pixels.labels(there)
     size = np.bincount(number.ravel(), minlength=many + 1)
@@ -188,6 +239,34 @@ def board(pictures, cell=320, across=6):
         out[y, x : x + cell] = out[y : y + cell, x] = 0.45
         corners.append((y, x))
     return out, corners
+
+
+def group(name):
+    """The compartment a part lies in."""
+    return GROUP[name.split("_")[0]]
+
+
+def bento(things, cell=240, across=12):
+    """The whole character in one picture, group by group. `things`: [(part, view, close-up)].
+    The same part of every view lies side by side. ({group: how many}, picture, [(text, row, column)])."""
+    rank = {n: i for i, n in enumerate(PARTS)}
+    kind = {n: n if n in PARTS else n.split("_")[0] for n, _, _ in things}
+    many, rows, texts, down = {}, [], [], 0
+    for name in GROUPS:
+        own = [q for q in things if group(q[0]) == name]
+        if not own:
+            continue
+        own.sort(key=lambda q: (rank.get(kind[q[0]], len(rank)), q[0], list(VIEWS).index(q[1])))
+        picture, corners = board([q[2] for q in own], cell, across)
+        wide = np.full((picture.shape[0] + 14, across * cell, 3), 0.2)
+        wide[14:, : picture.shape[1]] = picture
+        texts += [
+            (f"{part} {seen}", down + 14 + y, x) for (part, seen, _), (y, x) in zip(own, corners, strict=True)
+        ]
+        rows.append(wide)
+        down += len(wide)
+        many[name] = len(own)
+    return many, np.concatenate(rows, 0), texts
 
 
 def put_back(parts, shape):

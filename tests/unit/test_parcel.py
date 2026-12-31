@@ -101,3 +101,36 @@ def test_a_side_keeps_no_trace_of_the_other_one():
     for q in parcel.sides("shoe", layer, "front", 400).values():
         left, _, right, _ = parcel.box(q[..., 3] > 0.02)
         assert right - left < 100
+
+
+def test_a_face_from_close_by_is_measured_from_crown_to_chin():
+    y, x = np.mgrid[:200, :200]
+    skull, neck = np.hypot(x - 100, y - 80) < 50, (abs(x - 100) < 15) & (y > 100)
+    at = parcel.frame(skull | neck, "face", skull)
+    assert (at["top"], at["ground"], at["middle"]) == (31, 130, 100.5)
+    lashes = np.zeros((200, 200, 4))
+    lashes[80:84, 70:90] = lashes[80:84, 110:130] = 1
+    parts = parcel.sides("lashup", lashes, "face", at["middle"])
+    assert list(parts) == ["lashup_L", "lashup_R"] and parcel.label("lashup_L") == "左上睫毛"
+    assert parcel.box(parts["lashup_R"][..., 3] > 0)[0] == 70  # her right eye is on the left of the picture
+    assert list(parcel.sides("iris", lashes, "faceleft", 100)) == ["iris_L"]
+    assert parcel.view("脸正面") == "face" and parcel.part("虹膜") == "iris"
+
+
+def test_small_things_out_of_a_drawing_go_by_the_drawing_and_stay_whole():
+    pair = np.zeros((100, 300, 4))
+    pair[40:50, 20:40] = pair[40:50, 260:280] = 1
+    at = parcel.frame(pair[..., 3] > 0, "detail")
+    assert (at["ground"], at["middle"], at["high"]) == (100, 150, 100)
+    assert list(parcel.sides("buckle", pair, "detail", 150)) == ["buckle"]
+    assert parcel.label("bow_hair") == "蝴蝶结" and parcel.view("道具") == "detail"
+
+
+def test_every_part_has_its_compartment_in_the_box():
+    assert {parcel.group(n) for n in parcel.PARTS} == set(parcel.GROUPS)
+    shot = np.ones((64, 64, 4))
+    things = [(n, v, shot) for v in ("front", "back") for n in ("shoe_L", "hair_back", "bow_hair", "iris_R")]
+    many, picture, texts = parcel.bento(things, cell=32, across=4)
+    assert list(many) == ["五官", "头发", "鞋袜", "道具"] and set(many.values()) == {2}
+    assert picture.shape == (4 * (32 + 14), 128, 3)
+    assert [q[0] for q in texts[:4]] == ["iris_R front", "iris_R back", "hair_back front", "hair_back back"]
