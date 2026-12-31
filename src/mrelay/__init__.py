@@ -27,6 +27,7 @@ from .character import foot as _foot_ops  # noqa: F401  registers operations
 from .character import ops as _character_ops  # noqa: F401  registers operations
 from .character import trim_ops as _trim_ops  # noqa: F401  registers operations
 from .character import wear_ops as _wear_ops  # noqa: F401  registers operations
+from .character.groom import lines as _groom_lines  # noqa: F401  registers operations
 from .character.groom import ops as _groom_ops  # noqa: F401  registers operations
 from .character.groom import props as _groom_props
 from .character.groom import strands_ops as _strands_ops  # noqa: F401  registers operations
