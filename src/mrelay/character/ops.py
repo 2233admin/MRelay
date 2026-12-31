@@ -735,8 +735,15 @@ def _fitted(ctx, v):
     mesh = source.data
     points = np.array([source.matrix_world @ x.co for x in mesh.vertices])
     normals = np.array([source.matrix_world.to_3x3() @ x.normal for x in mesh.vertices])
+    polygons, own = [tuple(p.vertices) for p in mesh.polygons], len(points)
+    if any(m.type == "MIRROR" and m.show_viewport for m in source.modifiers):  # the net is one half of the body
+        twin = np.where(np.abs(points[:, 0]) < 1e-4 * np.ptp(points), np.arange(own), np.arange(own) + own)
+        normals[twin == np.arange(own), 0] = 0
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
+        points, normals = np.vstack([points, points * [-1, 1, 1]]), np.vstack([normals, normals * [-1, 1, 1]])
+        polygons += [tuple(int(twin[i]) for i in reversed(f)) for f in polygons]
     inside = ((points >= low) & (points <= high)).all(1)
-    faces = [tuple(p.vertices) for p in mesh.polygons if inside[list(p.vertices)].all()]
+    faces = [f for f in polygons if inside[list(f)].all()]
     if not faces:
         raise ValueError("box 里没有完整的面")
     used = sorted({i for f in faces for i in f})
@@ -758,7 +765,7 @@ def _fitted(ctx, v):
     if v["cover"]:
         group = source.vertex_groups.get("Covered") or source.vertex_groups.new(name="Covered")
         rim = {i for key in creases for i in key if i < len(used)}
-        group.add([used[i] for i in range(len(used)) if i not in rim], 1.0, "REPLACE")
+        group.add([used[i] for i in range(len(used)) if i not in rim and used[i] < own], 1.0, "REPLACE")
         if "Covered" not in source.modifiers:
             mask = source.modifiers.new("Covered", "MASK")
             mask.vertex_group, mask.invert_vertex_group = "Covered", True
@@ -808,7 +815,27 @@ def _parts(ctx, label):
     }
     if "Doll.Body" not in found:
         raise ValueError(f"没有 {start}Doll.Body；按配方生成的角色要填 label")
+    if not label:  # then the name does not tell: what stands about in the scene, like its first cube, is no part
+        near = set(found["Doll.Body"].users_collection)
+        found = {
+            n: o
+            for n, o in found.items()
+            if n.startswith(("Doll.", "Hair."))
+            or near & set(o.users_collection)
+            or o.parent
+            or any(k.startswith("mrelay_") for k in o.keys())  # noqa: SIM118
+        }
     return found, start
+
+
+def _joints(body):
+    """The bones of this body: its own joints if it was made from a drawing, else those of the doll base, scaled."""
+    own = body.get("mrelay_joints")
+    if own:
+        bones = garment.skeleton(1.0, json.loads(own))
+        return bones, next(b[2][2] for b in bones if b[0] == "head")
+    scale = max(x.co.z for x in body.data.vertices) / 4.72
+    return garment.skeleton(scale), 4.35 * scale
 
 
 @contextmanager
@@ -831,8 +858,7 @@ def _rig(ctx, v):
     if f"{start}Doll.Rig" in bpy.data.objects:
         raise ValueError(f"已有 {start}Doll.Rig")
     ctx.view_layer.update()
-    scale = max(x.co.z for x in body.data.vertices) / 4.72
-    bones = garment.skeleton(scale)
+    bones, throat = _joints(body)
     standard = v["names"] == "metahuman"
     if standard:
         bones = metahuman.skeleton(bones)
@@ -868,7 +894,7 @@ def _rig(ctx, v):
         else:  # an ornament follows one bone
             middle = points.mean(0)
             near = min(centers, key=lambda n: np.linalg.norm(centers[n] - middle))
-            allowed = ("head",) if middle[2] > 4.35 * scale else (near,)
+            allowed = ("head",) if middle[2] > throat else (near,)
         if standard:
             allowed = tuple(j for a in allowed for j in metahuman.joints(a))
         if len(allowed) == 1 and standard:

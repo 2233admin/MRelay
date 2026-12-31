@@ -12,7 +12,7 @@ from mathutils import Matrix
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result, project_path
-from . import figure, portrait, recognise, trace, tresses
+from . import expression, figure, portrait, recognise, trace, tresses
 from . import head as heads
 from .ops import ASSETS, _shade
 from .ops import _drawing as drawing
@@ -71,13 +71,26 @@ def _object(collection, name, points, faces, color, image=None, uv=None, keys=()
     for title, moved in keys:
         if not obj.data.shape_keys:
             obj.shape_key_add(name="Basis")
-        obj.shape_key_add(name=title, from_mix=False).data.foreach_set("co", moved.astype(np.float32).ravel())
+        key = obj.shape_key_add(name=title, from_mix=False)
+        key.value = 0  # a new key starts fully on
+        key.data.foreach_set("co", moved.astype(np.float32).ravel())
     size = float(np.ptp(points, axis=0).max())
     mirror = obj.modifiers.new("Mirror", "MIRROR")
     mirror.use_clip, mirror.merge_threshold = True, 1e-4 * size
     smooth = obj.modifiers.new("Subdivision", "SUBSURF")
     smooth.levels = smooth.render_levels = 2
     return obj
+
+
+def _mouth(head, inside, color):
+    """The inside of the mouth is dark, else an open one looks like a dent."""
+    material = bpy.data.materials.new(f"{head.name}.Mouth")
+    _shade(material, [0.45 * float(c) for c in color], 0.8)
+    head.data.materials.append(material)
+    inside = set(inside)
+    for face in head.data.polygons:
+        if inside & set(face.vertices):
+            face.material_index = 1
 
 
 def _linear(c):
@@ -165,6 +178,7 @@ def _make(ctx, v):
     trunk["mrelay_joints"] = json.dumps(figure.bones(body))
     made = [trunk.name]
     pieces = {"Head": (points, faces, skin), **heads.features(numbers, points, marks)}
+    moves = expression.keys(numbers, points, marks, {k: x[0] for k, x in pieces.items()})
     paint = {"Lash": "lash", "LashLow": "lash", "Brow": "brow", "LipLine": "mouth", "LashTips": "lash", "Crease": "lash"}
     for title, (q, polygons, color) in pieces.items():
         if title in ("Pupil", "Shine") and "iris" in seen:
@@ -180,8 +194,11 @@ def _make(ctx, v):
             low, high = seen["white_span"]
             uv = np.stack([0 * q[:, 0] + 0.5, np.clip((q[:, 2] - low) / (high - low), 0.01, 0.99)], 1)
             image = _painted(f"{start}Sclera", seen["white"])
-        obj = _object(collection, f"{start}Doll.New.{title}", q * size + move, polygons, color, image, uv)
+        keys = [(name, moved * size + move) for name, moved in moves.get(title, ())]
+        obj = _object(collection, f"{start}Doll.New.{title}", q * size + move, polygons, color, image, uv, keys)
         made.append(obj.name)
+        if title == "Head":
+            _mouth(obj, marks["inside"], _linear(seen["mouth"]) if "mouth" in seen else skin * [0.4, 0.12, 0.12])
     head = [0.0, deep, chin + 0.5 * numbers["high"] * size]
     ctx.scene["mrelay_figure"] = json.dumps({"head": head, "half": size, "high": numbers["high"] * size})
     far = {k: round(x * size * 1000, 2) for k, x in off.items()}
@@ -275,6 +292,11 @@ def _hair_groups(ctx, v):
         for key in ("line", "near", "far"):
             if key in group:
                 ready[key] = beside(group[key], view, group.get("seen", "right"))
+        if "ends" in group:
+            seen = group.get("seen", "right")
+            ready["ends"] = [
+                None if col is None else float(beside([[col, 0]], view, seen)[0, 1]) for col in group["ends"]
+            ]
         try:
             points, quads, uv, _ = tresses.build(ready, skull)
         except ValueError as e:
@@ -292,7 +314,7 @@ REGISTRY.add(
         "back: column of the middle}, tones (the file character.sheet_read wrote), hairline [[degrees from the face, row], "
         "...], groups {name: {view, cuts: [[[x, y], ...], ...] from the root to each notch, first and last are the outline, "
         "tips: [[[x, y], ...], ...] one fewer, each the way to a tip, seen: the second view, line: [[x, y], ...] its front "
-        "there, or near and far: both sides of a full tail there, lift, arch, mirror}}. Run again to replace it.",
+        "there, or near and far: both sides of a full tail there, ends: the column of each tip there or null, lift, arch, mirror}}. Run again to replace it.",
         params=(
             Param("groups", "path", "分组 JSON", required=True),
             Param("label", "str", "人物的名字前缀", default=""),

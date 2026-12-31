@@ -118,12 +118,15 @@ def build(group, skull):
     """One group: (points, quads, uv per point, lock per quad). Everything in metres, `cuts` and `tips` as [h, z].
 
     group: {"view", "cuts", "tips", "lift", "arch", "line": [[z, d]...] or "near" and "far": [[z, d]...]}. With `near`
-    and `far`, its front and back seen from the side, it is a closed body; else a sheet that takes thickness later."""
+    and `far`, its front and back seen from the side, it is a closed body; else a sheet that takes thickness later.
+    `ends`: how deep each tip lies, or None: a lock that turns onto the cheek does not end in front of the face."""
     view, lift, arch = group["view"], group.get("lift", 0.08), group.get("arch", 0.16)
     lanes = edges(group["cuts"], group["tips"], group.get("tip", 0.06))
     n, rows = len(lanes), UPPER + LOWER + 1
     points, uv, quads, owner = [], [], [], []
-    body = "near" in group
+    body, ends = "near" in group, group.get("ends")
+    if ends and len(ends) != n:
+        raise ValueError(f"ends 每个发尖一个，不知道的写 null：现在 {len(ends)} 个，发尖 {n} 个")
     u = np.linspace(0, 1, ACROSS + 1)
     left_all, right_all = lanes[0][0], lanes[-1][1]
 
@@ -155,10 +158,14 @@ def build(group, skull):
                 form = np.sin(form * np.pi / 2)
                 open_ = np.clip(r / 3, 0, 1)  # at the root the locks still lie together
                 d = place(flat, side, r, u) + side * arch * wide * form * open_
+                own = ends[k] if ends else None  # where the second view shows this tip
+                late = 0.0 if own is None else np.clip((r - UPPER * 0.5) / (rows - 1 - UPPER * 0.5), 0, 1) ** 1.2
+                if late:
+                    d = d + (own - place(right[-1:] / 2 + left[-1:] / 2, side, rows - 1, u)) * late
                 x, y = VIEWS[view](flat[:, 0], d)
                 spots = np.stack([x, y, flat[:, 1]], 1)
                 if not body:
-                    spots = skull.out(spots, 0.3 * lift)
+                    spots += (skull.out(spots.copy(), 0.3 * lift) - spots) * (1 - late)
                     if r == 0 and spots[:, 2].min() > skull.centre[2] + 0.55 * skull.size[2]:
                         spots = skull.crown(spots, 0.5 * lift)
                 for c in range(ACROSS + 1):

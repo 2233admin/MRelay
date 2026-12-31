@@ -89,9 +89,10 @@ JOINTS = {
 }
 
 
-def skeleton(scale: float) -> list[tuple[str, str | None, tuple, tuple]]:
+def skeleton(scale: float, joints=None) -> list[tuple[str, str | None, tuple, tuple]]:
+    """Both sides of `joints` (or those of the doll base), scaled."""
     out = []
-    for name, (parent, head, tail) in JOINTS.items():
+    for name, (parent, head, tail) in (joints or JOINTS).items():
         for side in (1, -1) if name.endswith(".L") else (1,):
             swap = (lambda n: n.replace(".L", ".R")) if side < 0 else (lambda n: n)
             ends = [(p[0] * side * scale, p[1] * scale, p[2] * scale) for p in (head, tail)]

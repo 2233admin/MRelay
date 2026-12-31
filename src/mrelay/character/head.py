@@ -176,11 +176,12 @@ def build(n):
     parts["lid"] = lid
 
     lip = rings("front", MOUTH, lips, (0.35, 0.65, 0.87), half=True)
-    last = lip
+    last, inside = lip, []
     for back, wide, tall in ((0.05, 0.95, 1.0), (0.12, 1.15, 9.0), (0.30, 1.2, 13.0), (0.55, 0.9, 9.0)):
         ring = m.loop((lips - [0, 0, 0.4]) * [wide, 1, tall] * [1, 1, 1] + [0, back, 0.4])
         m.bridge(last, ring, closed=False)
         last = ring
+        inside += ring
     k = len(last) // 2
     core = m.loop([(m.points[last[i]] + m.points[last[-1 - i]]) / 2 + [0, 0.05, 0] for i in range(k)])
     for i in range(k - 1):
@@ -189,7 +190,7 @@ def build(n):
             [core[i], core[i + 1], last[-2 - i], last[-1 - i]],
         ]
     m.faces.append([last[k - 1], last[k], last[k + 1], core[k - 1]])
-    parts["lips"] = lip
+    parts["lips"], parts["inside"] = lip, [*inside, *core]
 
     rim = [ids["side"][k] for k in _rim(EAR)]
     base = np.array([m.points[k] for k in rim])
