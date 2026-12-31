@@ -23,6 +23,7 @@ from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
 from . import (
+    apart,
     author,
     braid,
     even,
@@ -493,7 +494,7 @@ class Net:
             cells = np.stack([q[:-1, :-1], q[:-1, 1:], q[1:, 1:], q[1:, :-1]], -1).reshape(-1, 4)
             made = [cells]
             if solid:
-                made.append(cells[:, ::-1] + many)
+                made.append(cells[:, [0, 3, 2, 1]] + many)  # split along the same diagonal as the outside
                 left, right = (max(j, 0) for j in self.joined(i))
                 a, b = q[0, left:], q[-1, right:]
                 made.append(np.stack([a[:-1] + many, a[1:] + many, a[1:], a[:-1]], -1))
@@ -516,9 +517,17 @@ class Net:
                 faces += [[v + many for v in f[::-1]] for f in lid]
                 owner += [int(whose[f[0]]) for f in lid]
         if solid:
-            inner = p - normal * (self.thick * full)[:, None]
-            for i, half in rings.items():
-                inner[self.lines[i][:, -1]] = half
+            ends = [(self.lines[i][:, -1], half) for i, half in rings.items()]
+
+            def inside(deep):
+                out = p - normal * deep[:, None]
+                for end, half in ends:
+                    out[end] = half
+                return out
+
+            inner = inside(
+                even.fitting(p, inside, faces, even.deep(p, normal, self.lines, self.thick * full))
+            )
             p, ring, whose = np.concatenate([p, inner]), np.tile(ring, 2), np.tile(whose, 2)
         else:
             tips = [v for i in rings for v in self.lines[i][:, -1].tolist()]
@@ -1287,10 +1296,52 @@ def _finish(context, values):
                 raise ValueError(f"{n} 横着不到四格，分不出截面；加 denser=1 一起写")
     if thicker or (net.shoulder and values.get("denser")):
         _kept_out(net, head)  # the thickness goes inwards, so the outside has to make room for it
+    moved = None
+    if net.thick > 0 and values.get("apart", True):
+        moved = apart.apart(net, _beside(context, obj, where), _skin(head))
     said = _write(context, obj, net, head, where, seen)
+    if moved and moved[0]:
+        said = [*said, f"发束互相穿过的地方 {moved[0]} → {moved[1]}，被盖住的往里收，最多 {moved[2]:.2f}"]
     if evened:
         said = [*said, f"面理顺了：起伏最大的那些地方从 {evened[0][1]:.0f} 度降到 {evened[1][1]:.0f} 度"]
     return _shown(context, values, "加密、加厚好了", obj, net, said, seen)
+
+
+def _beside(context, obj, where):
+    """All other hair one can see, as it stands now."""
+    out = []
+    for o in live.hair(context.scene):
+        if o != obj and o.visible_get():
+            x = store.read(o)
+            out.append((where.into(o, x[0]), x[1], x[5]["face"]))
+    return out
+
+
+def _skin(head):
+    return [t for t in (head.tree, head.body) if t is not None]
+
+
+def _part_all(context, values):
+    head, where, seen = _start(context)
+    pieces = [o for o in live.hair(context.scene) if KEY in o and o.visible_get()]
+    if not pieces:
+        raise ValueError("没有分步做的头发；认来的旧头发用 groom.repair")
+    first, last, far = {}, {}, 0.0
+    for _ in range(int(values.get("passes") or 2)):
+        for obj in pieces:
+            net = _read(obj, where)
+            was, now, moved = apart.apart(
+                net, _beside(context, obj, where), _skin(head), gap=float(values.get("gap", 0.012))
+            )
+            first.setdefault(obj.name, was)
+            last[obj.name], far = now, max(far, moved)
+            if moved > 1e-5:
+                _write(context, obj, net, head, where, seen)
+        if not any(last.values()):
+            break
+    rows = {n: {"before": first[n], "after": last[n]} for n in first}
+    told = "；".join(f"{n} {v['before']} → {v['after']}" for n, v in rows.items())
+    return Result(True, f"互相穿过的地方：{told}。最多挪 {far:.2f}", {"pieces": rows, "moved": round(far, 4)})
 
 
 def _open(context, values):
@@ -1460,10 +1511,26 @@ REGISTRY.add(
             Param(
                 "form", "str", '每束的截面：圆、脊（中间一条棱）、平；一个字管全部，或 JSON：{"刘海中": "脊"}'
             ),
+            Param(
+                "apart", "bool", "有厚度时把互相穿过的发束分开，被盖住的那段往里收；关掉就不动", default=True
+            ),
             _NAME,
             _LOOK,
         ),
         run=_finish,
+    )
+)
+REGISTRY.add(
+    Operation(
+        id="groom.apart",
+        label="把整头发束分开",
+        description="加厚、开口、压沟都做完以后跑一次：几件头发、每件里的各束，凡是互相穿过的，被盖住的那段往里收，看得见的面和轮廓不动，"
+        "旁边的点跟着顺过去。谁在上面按现在的样子定，要换先用 groom.layer 或 groom.bend。只动分步做的罩子头发",
+        params=(
+            Param("gap", "float", "两层之间留多少，头单位", default=0.012, min=0.001, max=0.2),
+            Param("passes", "int", "几件之间来回让几次", default=2, min=1, max=5),
+        ),
+        run=_part_all,
     )
 )
 REGISTRY.add(

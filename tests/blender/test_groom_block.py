@@ -231,13 +231,15 @@ def test_edges_that_slid_past_each_other_meet_again(cap):
 
 
 def test_parting_two_locks_leaves_alone_what_hangs_together(cap, monkeypatch, request):
-    from mrelay.character.groom import block, live, store
+    from mrelay.character.groom import block, even, live, store
 
+    # what keeps them apart while they are made is off: here something has to be left to mend
     monkeypatch.setattr(block.Net, "edge_to_edge", lambda *a: None)
+    monkeypatch.setattr(even, "fitting", lambda points, inside, faces, deep: deep)
     ok("groom.cut", cuts=json.dumps({"后中右|后中左": 0.5}), look=False)
     ok("groom.finish", denser=1, even=0, look=False)
     ok("groom.bend", lines=across("后中右", 0.3, 2.0), look=False)
-    ok("groom.finish", thick=0.06, look=False)
+    ok("groom.finish", thick=0.06, apart=False, look=False)
 
     def points():
         return live.frame(bpy.context.scene, []).into(hair(), store.read(hair())[0])

@@ -9,6 +9,7 @@ evenly along each line and across each row. Bends themselves stay.
 from __future__ import annotations
 
 import numpy as np
+from mathutils.bvhtree import BVHTree
 
 _EDGE = 6.0  # the edges of a lock were drawn after the picture, its middle was not
 _ROUNDS = 120
@@ -91,6 +92,65 @@ def _solved(points, runs, back, weights, firm, free):
         now = float((r * r).sum())
         p, size = r + now / size * p, now
     return x
+
+
+def deep(points, normal, lines, wanted, keep=0.25):
+    """How far the inside may lie below each point: as wanted, but where a lock is narrow or bends sharply only so far
+    that no edge of the inside turns round. Such an inside would come out through its own lock."""
+    pairs = np.concatenate(
+        [np.stack([g[:, :-1].ravel(), g[:, 1:].ravel()], -1) for q in lines for g in (q, q.T)]
+        + [np.stack([q[:-1, :-1].ravel(), q[1:, 1:].ravel()], -1) for q in lines]
+        + [np.stack([q[:-1, 1:].ravel(), q[1:, :-1].ravel()], -1) for q in lines]
+    )
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    edge = points[pairs[:, 1]] - points[pairs[:, 0]]
+    closing = np.einsum("ij,ij->i", normal[pairs[:, 1]] - normal[pairs[:, 0]], edge)
+    most = (1 - keep) * np.einsum("ij,ij->i", edge, edge) / np.maximum(closing, 1e-12)
+    most[closing <= 0] = np.inf
+    out = np.array(wanted, float)
+    for side in (0, 1):
+        np.minimum.at(out, pairs[:, side], most)
+    # No step from a thin place to a thick one: it may only grow as fast as one goes along the lock.
+    long = np.linalg.norm(edge, axis=1)
+    for _ in range(12):
+        was = out.copy()
+        np.minimum.at(out, pairs[:, 0], was[pairs[:, 1]] + 0.5 * long)
+        np.minimum.at(out, pairs[:, 1], was[pairs[:, 0]] + 0.5 * long)
+        if np.allclose(was, out):
+            break
+    return out
+
+
+def crossing(points, faces):
+    """Pairs of four-sided faces that go through each other without sharing a point."""
+    tree = BVHTree.FromPolygons(points.tolist(), faces.tolist())
+    pairs = np.array(tree.overlap(tree), int).reshape(-1, 2)
+    pairs = pairs[pairs[:, 0] < pairs[:, 1]]
+    a, b = faces[pairs[:, 0]], faces[pairs[:, 1]]
+    return pairs[~(a[:, :, None] == b[:, None]).any((1, 2))]
+
+
+def fitting(points, inside, faces, deep, least=0.2, rounds=10):
+    """The thickness made less wherever the inside or the rim goes through some hair of the same net."""
+    faces, many = np.asarray(faces, int), len(points)
+    floor, deep = least * deep, deep.copy()
+    edges = np.concatenate([faces[:, [k, (k + 1) % 4]] for k in range(4)]) % many
+    for _ in range(rounds):
+        pairs = crossing(np.concatenate([points, inside(deep)]), faces)
+        if not len(pairs):
+            break
+        hit = np.unique(faces[pairs.ravel()])
+        hit = hit[hit >= many] - many
+        hit = hit[deep[hit] > floor[hit] * 1.01]
+        if not len(hit):
+            break
+        less = np.ones(many)
+        less[hit] = 0.7
+        beside = less.copy()  # its neighbours go half the way along, so no step is left
+        np.minimum.at(beside, edges[:, 0], (1 + less[edges[:, 1]]) / 2)
+        np.minimum.at(beside, edges[:, 1], (1 + less[edges[:, 0]]) / 2)
+        deep = np.maximum(deep * beside, floor)
+    return deep
 
 
 def shade(mesh):

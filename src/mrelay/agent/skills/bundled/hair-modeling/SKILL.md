@@ -33,6 +33,8 @@ metadata:
 - 像不像用 `groom.lines` 量：画里每条发丝线，模型上要有台阶或折痕对着，分束的名字和颜色不算。分数已扣掉瞎碰的部分，涨得比 `noise` 少就当没涨。
 - 像不像和能不能用是两回事。低模做完、加密做完，各查一次 `geometry.wiring`：先用 `most` 定死面数。真分叉的共用一排点，只是压着的前后拉开，判法和数字在 `references/wiring-and-joins.json`。
 - 分几片、从哪分叉，由这张图决定，不套任何一个模型。做的先后照 `references/kensyouen-steps.json`，那是方法，不是形状。`references/finished-game-hair.json` 是 39 套成品头发的特征，用来知道工具要做得出什么。
+- 每轮开始和交活以前各跑一次 `groom.steps`：它照录像里的九步逐步去量，报哪步没做到、是哪几束、接着叫哪个操作。没做到的先补，不要跳过去做后面的。范围是参考，画里不一样就照画。
+- 加厚、开口、压沟都做完以后跑 `groom.apart`：互相穿过的发束，被盖住的那段往里收，看得见的面和轮廓不动。`groom.finish` 加厚时已经自己做过一遍，几件头发之间要靠它。
 - 里层戳穿外层：用 `groom.layer`，从里到外写名字，`keep` 写要保住轮廓的那张图。发片里画着、又没把发片分开的线：加密以后用 `groom.groove` 压成沟，从发根写到分叉处。
 - 弄不清哪一束在前、是谁挡住了眼睛、两层贴得多近：`groom.sight` 给几个原图上的点，它从眼睛往里报每一层是哪束、差多深。动前后关系以前先查，动完再查一次；`groom.finish` 加厚以后也查，里层加厚会往外顶。
 - 有两张图的边线：`groom.hood` 的 `panels` 直接照两面的边线搭低模，之后 `groom.cut`、`groom.finish`、`groom.open` 都在同一张网上接着改。`groom.trace` 只管 `groom.adopt` 认来的旧头发，罩子上的束用 `groom.bend`。离开头皮又折回来的细发用 `groom.open` 的 `stations`，离外层太近就写 `gap`。
