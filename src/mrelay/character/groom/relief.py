@@ -9,15 +9,13 @@ Both only move points. How many lines and layers there are comes from the drawin
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ...core.ops import REGISTRY, Operation, Param, Result
-from . import even, live, look, store
-from .guide import unit
+from . import author, block, even, live, look, store, views
+from .guide import tree_of, unit
 
 
 def _triangles(faces):
@@ -34,6 +32,21 @@ def _normals(points, tri):
 
 def _pairs(faces):
     return np.unique(np.sort([(f[k - 1], f[k]) for f in faces for k in range(len(f))], 1), axis=0)
+
+
+def _sheet(context, name):
+    obj = block._have(context, name)
+    head, where, seen = block._start(context)
+    net = block._read(obj, where)
+    if net.thick or net.open:
+        raise ValueError("这一步要在 groom.finish 加厚、groom.open 开口之前做")
+    return obj, net, head, where, seen
+
+
+def _parts(net, names):
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError("locks 和 on 都写成发束名字的列表")
+    return sorted({i for name in names for i in net.parts(name)})
 
 
 # ---------------------------------------------------------------- valleys
@@ -57,14 +70,65 @@ def valley(pixels, line, wide, start=0.0):
     return np.where(best < wide, (1 + np.cos(np.pi * (best / wide).clip(0, 1))) / 2, 0) * deep
 
 
+def seam_valleys(net, locks, width, depth):
+    """Follow the shared edges, fading out at the fork. Width is a fraction of each neighbour's columns."""
+    p = net.points
+    moved = np.zeros(len(p))
+    seams = []
+    for i in locks:
+        j = net.beside(i)[1]
+        end = net.joined(i)[1]
+        if j not in locks or end < 2:
+            continue
+        seam = p[net.lines[i][-1, : end + 1]]
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(seam, axis=0), axis=1))]
+        s /= max(s[-1], 1e-9)
+        along = store.ease((s - 0.08) / 0.70) * store.ease((1 - s) / 0.18)
+        for q in (net.lines[i][::-1], net.lines[j]):
+            u = np.linspace(0, 1, len(q))
+            cross = (1 + np.cos(np.pi * (u / width).clip(0, 1))) / 2
+            np.maximum.at(moved, q[:, : end + 1], depth * cross[:, None] * along)
+        seams.append([net.names[i], net.names[j]])
+    if not moved.any():
+        raise ValueError("选相邻且共边的束，分叉前至少要两排面，太少先用 groom.finish 加密")
+    net.points = p - moved[:, None] * net._normals(p)
+    return {"seams": seams, "most": float(moved.max())}
+
+
+def _seams(context, values):
+    spec = author._json(values["seams"], "seams", dict)
+    width, depth = spec.get("width", 0.5), spec.get("depth")
+    if (
+        set(spec) - {"locks", "width", "depth"}
+        or not views._number(width)
+        or not 0 < width <= 1
+        or not views._number(depth)
+        or depth <= 0
+    ):
+        raise ValueError(
+            "seams 写 locks（相邻的束名列表）、width（单侧占束宽的份额，大于 0 到 1）、depth（头单位，正数）"
+        )
+    obj, net, head, where, seen = _sheet(context, values["object"])
+    result = seam_valleys(net, _parts(net, spec.get("locks")), width, depth)
+    block._write(context, obj, net, head, where, seen)
+    text = f"{obj.name} 沿共边压了 {len(result['seams'])} 条沟，最深 {result['most']:.3f} 头单位"
+    return Result(True, text, result)
+
+
 def _groove(context, values):
+    if values.get("seams"):
+        if values.get("lines"):
+            raise ValueError("沿共边压沟写 seams，照图压沟写 lines，一次用一种")
+        return _seams(context, values)
+    if not values.get("lines"):
+        raise ValueError("照图压沟写 lines，沿罩子共边压沟写 seams")
     scene, name = context.scene, values["object"]
     obj = scene.objects.get(name)
     if obj is None or obj.type != "MESH":
         raise ValueError(f"没有叫 {name} 的网格")
     seen, _ = look._calibrated(scene)
-    told = json.loads(values["lines"])
-    if not isinstance(told, list) or not told:
+    told = author._json(values["lines"], "lines", list)
+    if not told or not all(isinstance(line, dict) for line in told):
         raise ValueError(
             'lines 写 [{"view": "front", "points": [[列, 行], ...], "wide": 像素, "deep": 像素}]'
         )
@@ -172,15 +236,128 @@ def buried(points, faces, lower, way, most):
     )
 
 
+def _floors(trees, samples, eye, gap, most):
+    """Along a fixed view ray the support height never changes. Cast just once, even for coarse faces."""
+    floor = np.full(len(samples), -np.inf)
+    direction = (-eye).tolist()
+    for i, start in enumerate(samples + most * eye):
+        for tree in trees:
+            hit = tree.ray_cast(start.tolist(), direction, 2 * most)
+            if hit[0] is not None:
+                floor[i] = max(floor[i], most - hit[3] + gap)
+    return floor
+
+
+def settle(net, locks, trees, eye, gap, most):
+    """Relax depth between the pins. A high edge midpoint or face centre lifts only its free corners.
+    Report any clearance the pins and the travel limit make impossible."""
+    p = net.points
+    cells = block._cells(net, locks)
+    ids, edges = np.unique(cells), _pairs(cells)
+    free = np.zeros(len(p), bool)
+    free[ids] = True
+    for i, q in enumerate(net.lines):
+        if i not in locks:
+            free[q] = False
+        free[q[:, [0, -1]]] = False
+        end = net.joined(i)[1]
+        if end >= 0:
+            free[q[-1, end]] = False
+
+    z = p @ eye
+    need = _floors(trees, p[ids], eye, gap, most)
+    low, high = z - most, z + most
+    low[ids] = np.maximum(low[ids], z[ids] + need)
+    high[~free] = low[~free] = z[~free]
+    target = z.copy()
+    hit = ids[np.isfinite(need)]
+    target[hit] = low[hit]
+    limits = []
+    for corners in (edges, cells):
+        mid = p[corners].mean(1)
+        floor = mid @ eye + _floors(trees, mid, eye, gap, most)
+        movable = free[corners].mean(1)
+        limits.append((corners, floor, np.where(movable > 0, movable, 1)))
+
+    # Short edges have more say in the slope. Where the ray misses, keep the drawn depth as the target.
+    a, b = np.vstack([edges, edges[:, ::-1]]).T
+    weight = 1 / np.linalg.norm(p[a] - p[b], axis=1).clip(1e-3)
+    total = np.bincount(a, weight, len(p)).clip(1e-9)
+    x = z.copy()
+    for _ in range(60):
+        mean = np.bincount(a, x[b] * weight, len(p)) / total
+        x = (0.5 * x + 0.38 * mean + 0.05 * z + 0.07 * target).clip(low, high)
+        for corners, floor, movable in limits:
+            bump = np.zeros(len(p))
+            np.maximum.at(bump, corners, ((floor - x[corners].mean(1)) / movable)[:, None])
+            x = np.minimum(high, x + bump)
+    move = x - z
+    net.points = p + np.outer(move, eye)
+    checks = [(ids[:, None], need - move[ids])]
+    checks.extend((q, floor - x[q].mean(1)) for q, floor, _ in limits)
+    corners, short = max(checks, key=lambda check: check[1].max())
+    result = {
+        "inward": float(-move.min()),
+        "outward": float(move.max()),
+        "short": sum(int((d > 1e-4).sum()) for _, d in checks),
+        "missing": float(short.max(initial=0)),
+    }
+    if result["short"]:
+        worst = corners[short.argmax()]
+        result["point"] = net.points[worst].mean(0)
+        result["fixed"] = not free[worst].any()
+    return result
+
+
+def _drape(context, objects, view, values):
+    if view is None or values["tuck"]:
+        raise ValueError("贴合时用 keep 指定视图，根和叉口自动固定，去掉 tuck")
+    spec = author._json(values["drape"], "drape", dict)
+    if (
+        not spec.get("locks")
+        or set(spec) - {"locks", "on", "reverse"}
+        or type(spec.get("reverse", False)) is not bool
+    ):
+        raise ValueError('drape 写 {"locks":["要贴的束"], "on":["同片的下层束"]}，从反面贴可加 reverse=true')
+    obj, net, head, where, seen = _sheet(context, objects[-1].name)
+    locks, lower = _parts(net, spec["locks"]), _parts(net, spec.get("on", []))
+    if set(locks) & set(lower):
+        raise ValueError("同一束不能既是上层又是下层，检查 locks 和 on")
+    trees = [t for t in (head.tree, head.body) if t is not None]
+    for support in objects[:-1]:
+        world, faces = store.skin(support)
+        trees.append(tree_of((world - where.middle) * where.scale + store.MIDDLE, faces))
+    if lower:
+        trees.append(tree_of(net.points, block._cells(net, lower)))
+    eye = -view.eye if spec.get("reverse") else view.eye
+    result = settle(net, locks, trees, eye, values["gap"], values["most"])
+    block._write(context, obj, net, head, where, seen)
+    text = (
+        f"{obj.name} 贴了 {len(locks)} 束，往里最多 {result['inward']:.3f}，往外最多 {result['outward']:.3f}"
+    )
+    if result["short"]:
+        result["at"] = view.pixels(result.pop("point")).round(1).tolist()
+        why = "这里固定了，查根、尖或叉口" if result["fixed"] else "查 most 和附近的固定点"
+        text += (
+            f"。{result['short']} 处间距不够，最多差 {result['missing']:.3f}，{why}。"
+            f"用 groom.sight 查 {values['keep']} 图的 {result['at']}"
+        )
+    return Result(True, text, result)
+
+
 def _layer(context, values):
     scene = context.scene
     text = values["order"]
     names = (
-        json.loads(text)
+        author._json(text, "order", list)
         if text.lstrip().startswith("[")
         else [n.strip() for n in text.split(",") if n.strip()]
     )
-    if len(names) < 2 or len(set(names)) != len(names):
+    if not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError("order 里每一项都写网格名字")
+    if values.get("drape") and (not names or len(set(names)) != len(names)):
+        raise ValueError("order 最后写要贴合的罩子，前面可加支撑它的网格，不能重复")
+    if not values.get("drape") and (len(names) < 2 or len(set(names)) != len(names)):
         raise ValueError("order 从里到外写至少两件，不能重复")
     objects = [scene.objects.get(n) for n in names]
     if odd := [n for n, o in zip(names, objects, strict=True) if o is None or o.type != "MESH"]:
@@ -192,6 +369,8 @@ def _layer(context, values):
         if keep not in seen:
             raise ValueError(f"keep 写要保住轮廓的图；有：{'、'.join(seen)}")
         view = seen[keep]
+    if values.get("drape"):
+        return _drape(context, objects, view, values)
     live.leave_edit(scene)
     where = live.place(scene)[1]
     rows, below = [], []
@@ -235,13 +414,21 @@ REGISTRY.add(
         description="Press the lines drawn inside a broad lock into it as valleys. A line runs from the root side to "
         "where the lock forks: shallow at first, deepest at its end. For lines that die inside a lock and for the run-up "
         "to a fork; a line between two locks is a cut or a layer. The mesh has to be dense enough, so press after "
-        "the shape is right. Needs groom.views.",
+        "the shape is right. Lines need groom.views. For a hood without a drawing of that side, use seams "
+        "instead to follow shared edges before thickening, leaving the root and fork in place.",
         params=(
             Param("object", "str", "哪件头发"),
             Param(
                 "lines",
                 "str",
                 'JSON：[{"view": "front", "points": [[列, 行], ...], "wide": 半宽像素, "deep": 最深像素, "start": 起头占最深的几成，默认 0}]',
+                default="",
+            ),
+            Param(
+                "seams",
+                "str",
+                '加厚前沿共边压沟，如 {"locks":["甲","乙"],"width":0.5,"depth":0.04}。宽度按每侧的束宽算，深度用头单位',
+                default="",
             ),
         ),
         run=_groove,
@@ -253,12 +440,20 @@ REGISTRY.add(
         label="一层压一层",
         description="Hair on hair: names from the innermost out. Every piece gives way to those under it, its neighbours "
         "follow smoothly. With `keep` it only moves along the line of sight of that drawing, so the outline there stays. "
-        "`tuck` leaves the top of a piece under the one below, as roots are. Says how much was covered before and after.",
+        "`tuck` leaves the top of a piece under the one below, as roots are. With drape, before thickening, relax "
+        "only the named locks of the last sheet onto the head, body, earlier meshes and optional same-sheet locks. "
+        "Set gap for the future thickness. Roots, tips, forks and the projection in keep stay fixed.",
         params=(
             Param("order", "str", "从里到外的名字，逗号分开；名字里有逗号就写 JSON 列表"),
             Param("keep", "str", "保住哪张图里的轮廓，如 front；空着就从头的中间往外让", default=""),
             Param("gap", "float", "两层之间留多少，头单位", default=0.02, min=0.0005, max=0.5),
             Param("most", "float", "最多让多远，再远的算背面，不管", default=0.6, min=0.01, max=5.0),
+            Param(
+                "drape",
+                "str",
+                '加厚前贴合，如 {"locks":["外束"],"on":["同片里束"]}。order 末尾是罩子，头和身体自动算。须写 keep，反面加 reverse=true',
+                default="",
+            ),
             Param("tuck", "float", "最上面几成允许埋着", default=0.0, min=0.0, max=0.9),
         ),
         run=_layer,

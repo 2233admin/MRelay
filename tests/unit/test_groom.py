@@ -81,6 +81,21 @@ def test_operator(tool):
     assert operators.wrong({"tool": tool}) is None
 
 
+def test_sliding_with_the_front_held_keeps_the_depth_of_the_turn():
+    x = pair()
+    op = {"tool": "绕头滑", "side": "左", "from": 0.5}
+    turn, _ = operators.run({"h": x}, op)
+    held, _ = operators.run({"h": x}, op | {"front": 1})
+    half, _ = operators.run({"h": x}, op | {"front": 0.5})
+    assert not np.allclose(turn["h"][:, 0], x[0][:, 0])
+    assert not np.allclose(held["h"][:, 1], x[0][:, 1])
+    np.testing.assert_allclose(held["h"][:, [0, 2]], x[0][:, [0, 2]])
+    np.testing.assert_allclose(held["h"][:, 1], turn["h"][:, 1])
+    np.testing.assert_allclose(half["h"], (held["h"] + turn["h"]) / 2)
+    np.testing.assert_allclose(held["h"][:24], x[0][:24])
+    np.testing.assert_allclose(held["h"][48:], x[0][48:])
+
+
 def test_wrong_values_are_refused():
     assert "幅度" in operators.wrong({"tool": "卷曲", "amount": 9})
     assert "力度" in operators.wrong({"tool": "重力", "amount": "x"})
