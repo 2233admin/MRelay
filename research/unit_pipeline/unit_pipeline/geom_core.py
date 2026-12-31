@@ -471,6 +471,7 @@ def rasterize_parts(
     facing_map = np.zeros((H, W), dtype=np.int8)
     rgb_map = np.full((H, W, 3), 245, dtype=np.uint8) if render_rgb else None
 
+    z_buf = None
     if all_polys:
         P_cat = np.concatenate(all_polys, axis=0)
         Z_cat = np.concatenate(all_z, axis=0)
@@ -534,6 +535,8 @@ def rasterize_parts(
                     cv2.fillConvexPoly(facing_map, tri, int(FA_cat[k]))
 
     out = {"id_map": id_map, "facing": facing_map}
+    if z_buf is not None:
+        out["z_buf"] = z_buf
     if rgb_map is not None:
         out["rgb"] = rgb_map
     return out

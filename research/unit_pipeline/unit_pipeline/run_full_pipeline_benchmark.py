@@ -186,6 +186,62 @@ def _render_checkloop_fig(rows: List[Dict[str, Any]], out_png: Path, out_svg: Pa
     plt.close(fig)
 
 
+def _render_hair_closeup_fig(results: List[Dict[str, Any]], out_png: Path, out_svg: Path) -> None:
+    """Render 6-character close-up Unit 3 stylized hair comparison (GT vs Reconstructed)."""
+    n_rows = len(results)
+    cols = [
+        "GT Front", "Pred Front",
+        "GT Left", "Pred Left",
+        "GT Back", "Pred Back",
+        "GT Oblique", "Pred Oblique",
+        "GT Full Back", "Pred Full Back",
+    ]
+    fig, axes = plt.subplots(n_rows, 10, figsize=(21.5, 2.35 * n_rows), dpi=160)
+    if n_rows == 1:
+        axes = axes[None, :]
+    plt.rcParams.update({"font.size": 8.0})
+
+    for r, rec in enumerate(results):
+        u0, u1, u3 = rec["u0"], rec["u1"], rec["u3"]
+        row = rec["row"]
+        parts_hair = u1.all_parts() + u3.hair_parts
+        panels = []
+        for vn in ("front_0deg", "left_90deg", "back_180deg", "oblique_30deg"):
+            gt_v = u0.head_views[vn]
+            pred_rgb = rasterize_parts(parts_hair, gt_v["camera"], render_rgb=True)["rgb"]
+            panels.extend([gt_v["rgb"], pred_rgb])
+        gt_fb = u0.full_views["back_180deg"]
+        pred_fb = rasterize_parts(parts_hair, gt_fb["camera"], render_rgb=True)["rgb"]
+        panels.extend([gt_fb["rgb"], pred_fb])
+
+        for c, im in enumerate(panels):
+            ax = axes[r, c]
+            ax.imshow(im)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for sp in ax.spines.values():
+                sp.set_edgecolor("#CCCCCC")
+                sp.set_linewidth(0.7)
+            if r == 0:
+                ax.set_title(cols[c], fontsize=8.8, fontweight="bold", pad=5)
+            if c == 0:
+                st = "PASS" if row["u3_passed"] else "FAIL"
+                short_name = row["character_id"].replace("_VRM1", "")
+                ax.set_ylabel(
+                    f"{short_name}\n{row['u3_archetype']}\nIoU {row['u3_hair_5view_iou']:.2f}/{row['u3_hair_full_5view_iou']:.2f}\n[{st}]",
+                    fontsize=7.5,
+                    fontweight="bold",
+                    color=("#1E7A44" if row["u3_passed"] else "#C0392B"),
+                    labelpad=6,
+                )
+
+    fig.suptitle("Unit 3 Stylized Hair Reconstruction Audit (n=6)", fontsize=12, fontweight="bold", y=0.995)
+    plt.tight_layout(rect=[0.005, 0.005, 0.995, 0.985])
+    fig.savefig(out_png, dpi=160)
+    fig.savefig(out_svg)
+    plt.close(fig)
+
+
 def main() -> None:
     OUT_DATA_DIR.mkdir(parents=True, exist_ok=True)
     OUT_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -248,12 +304,18 @@ def main() -> None:
             "u2_cloth_front_iou": round(u2_a.get("cloth_front_iou", 0.0), 3),
             # Unit 3
             "u3_passed": u3.passed,
+            "u3_archetype": str(u3_a.get("archetype", "unknown")),
+            "u3_n_breakout_lobes": int(u3_a.get("n_breakout_lobes", 0)),
             "u3_repair_iters": u3.repair_iterations,
             "u3_exposed_scalp_before_px": int(u3_b["exposed_scalp_px"]),
             "u3_exposed_scalp_after_px": int(u3_a["exposed_scalp_px"]),
             "u3_head_ix_before": int(u3_b["hair_vs_face_intersections"] + u3_b["hair_vs_ear_intersections"]),
             "u3_head_ix_after": int(u3_a["hair_vs_face_intersections"] + u3_a["hair_vs_ear_intersections"]),
+            "u3_body_ix_before": int(u3_b.get("hair_vs_body_intersections", 0)),
+            "u3_body_ix_after": int(u3_a.get("hair_vs_body_intersections", 0)),
             "u3_hair_5view_iou": round(u3_a["mean_5view_hair_iou"], 3),
+            "u3_hair_full_5view_iou": round(u3_a.get("mean_full_5view_hair_iou", 0.0), 3),
+            "u3_max_blade_twist_deg": round(float(u3_a.get("max_blade_twist_deg", 0.0)), 1),
             "u3_raw_normal_jump_deg": round(u3_na["raw_mean_edge_normal_jump_deg"], 2),
             "u3_proxy_normal_jump_deg": round(u3_na["proxy_mean_edge_normal_jump_deg"], 2),
             "u3_normal_jump_red_pct": round(u3_na["normal_jump_reduction_pct"], 1),
@@ -279,7 +341,7 @@ def main() -> None:
             "u3_normal_ablation": u3_na,
             "u4_export": u4.export_verify,
         })
-        gallery_items.append({"row": row, "u0": u0, "u1": u1, "u4": u4})
+        gallery_items.append({"row": row, "u0": u0, "u1": u1, "u3": u3, "u4": u4})
 
     total_s = time.perf_counter() - t_all
 
@@ -298,17 +360,21 @@ def main() -> None:
     fig1_svg = OUT_ASSETS_DIR / "unit_pipeline_fig1_gallery.svg"
     fig2_png = OUT_ASSETS_DIR / "unit_pipeline_fig2_checkloops.png"
     fig2_svg = OUT_ASSETS_DIR / "unit_pipeline_fig2_checkloops.svg"
+    fig3_png = OUT_ASSETS_DIR / "unit_pipeline_fig3_hair_closeup.png"
+    fig3_svg = OUT_ASSETS_DIR / "unit_pipeline_fig3_hair_closeup.svg"
     _render_gallery_fig(gallery_items, fig1_png, fig1_svg)
     _render_checkloop_fig(rows, fig2_png, fig2_svg)
+    _render_hair_closeup_fig(gallery_items, fig3_png, fig3_svg)
 
     # Print crisp verification summary
     print(f"=== END-TO-END 5-UNIT PIPELINE BENCHMARK COMPLETE ({total_s:.2f}s across n={len(rows)} chars) ===")
     import pandas as pd
     df = pd.DataFrame(rows)
     cols_main = [
-        "character_id", "all_units_passed", "u0_l2_style", "u1_body_h_err_pct",
-        "u2_ix_before_total", "u2_ix_after_total", "u2_312dir_leaked_before", "u2_312dir_leaked_after",
-        "u3_exposed_scalp_before_px", "u3_exposed_scalp_after_px", "u3_normal_jump_red_pct",
+        "character_id", "all_units_passed", "u3_archetype", "u3_n_breakout_lobes",
+        "u3_exposed_scalp_before_px", "u3_exposed_scalp_after_px",
+        "u3_head_ix_after", "u3_body_ix_after", "u3_hair_5view_iou", "u3_hair_full_5view_iou",
+        "u3_max_blade_twist_deg", "u3_normal_jump_red_pct",
         "u4_hair_cloth_ix_before", "u4_hair_cloth_ix_after", "u4_full_5view_iou", "u4_export_reopen_ok",
     ]
     print(df[cols_main].to_markdown(index=False))
@@ -318,8 +384,12 @@ def main() -> None:
     print(f"Unit 1 Head Width Error  (mean ± SD): {df['u1_head_w_err_pct'].mean():.2f}% ± {df['u1_head_w_err_pct'].std(ddof=1):.2f}%")
     print(f"Unit 2 Layer Intersections: {df['u2_ix_before_total'].sum()} -> {df['u2_ix_after_total'].sum()} (after repair)")
     print(f"Unit 2 312-Dir Mask Leaks:  {df['u2_312dir_leaked_before'].sum()} -> {df['u2_312dir_leaked_after'].sum()} (after shrink repair)")
-    print(f"Unit 3 HAIR-3 Scalp Exposed px: {df['u3_exposed_scalp_before_px'].sum()} -> {df['u3_exposed_scalp_after_px'].sum()} (after backing repair)")
+    print(f"Unit 3 Pass Rate: {df['u3_passed'].sum()}/{len(df)}")
+    print(f"Unit 3 HAIR-3 Scalp Exposed px (108 cams): {df['u3_exposed_scalp_before_px'].sum()} -> {df['u3_exposed_scalp_after_px'].sum()} (after backing repair)")
     print(f"Unit 3 Hair-vs-Face/Ear Ix: {df['u3_head_ix_before'].sum()} -> {df['u3_head_ix_after'].sum()} (after repair)")
+    print(f"Unit 3 Hair-vs-Body Ix:     {df['u3_body_ix_before'].sum()} -> {df['u3_body_ix_after'].sum()} (after repair)")
+    print(f"Unit 3 5-View Head Hair IoU (mean ± SD): {df['u3_hair_5view_iou'].mean():.3f} ± {df['u3_hair_5view_iou'].std(ddof=1):.3f}")
+    print(f"Unit 3 5-View Full Hair IoU (mean ± SD): {df['u3_hair_full_5view_iou'].mean():.3f} ± {df['u3_hair_full_5view_iou'].std(ddof=1):.3f}")
     print(f"Unit 3 Outer Normal-Proxy Jump Reduction (mean): {df['u3_normal_jump_red_pct'].mean():.1f}% "
           f"(outward-facing {df['u3_raw_outward_pct'].mean():.1f}% -> {df['u3_proxy_outward_pct'].mean():.1f}%)")
     print(f"Unit 4 Hair-vs-Garment Ix: {df['u4_hair_cloth_ix_before'].sum()} -> {df['u4_hair_cloth_ix_after'].sum()}")
