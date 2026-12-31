@@ -1,0 +1,52 @@
+{
+  "vrm_channel_breakdown": {
+    "Anima_SampleA": {
+      "n_total_pts": 16684,
+      "base_cap_pct": 43.68,
+      "hair_ribbon_pct": 56.32,
+      "hard_prop_pct": 0.0
+    },
+    "Anima_SampleB": {
+      "n_total_pts": 37737,
+      "base_cap_pct": 9.61,
+      "hair_ribbon_pct": 90.39,
+      "hard_prop_pct": 0.0
+    },
+    "Anima_SampleC": {
+      "n_total_pts": 15350,
+      "base_cap_pct": 36.0,
+      "hair_ribbon_pct": 64.0,
+      "hard_prop_pct": 0.0
+    },
+    "SeedSan_VRM1": {
+      "n_total_pts": 17232,
+      "base_cap_pct": 28.97,
+      "hair_ribbon_pct": 71.03,
+      "hard_prop_pct": 0.0
+    },
+    "Sharp_Moonlight": {
+      "n_total_pts": 5863,
+      "base_cap_pct": 0.0,
+      "hair_ribbon_pct": 100.0,
+      "hard_prop_pct": 0.0
+    },
+    "TwistSample_VRM1": {
+      "n_total_pts": 37565,
+      "base_cap_pct": 11.95,
+      "hair_ribbon_pct": 88.05,
+      "hard_prop_pct": 0.0
+    }
+  },
+  "hard_surface_stress_test": {
+    "character_id": "Anima_SampleA_plus_HardClips",
+    "n_fused_pts": 17029,
+    "gt_prop_pts": 555,
+    "pred_prop_pts": 388,
+    "tp": 388,
+    "fp": 0,
+    "fn": 167,
+    "precision": 1.0,
+    "recall": 0.6991,
+    "f1": 0.8229
+  }
+}
