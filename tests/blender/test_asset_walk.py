@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""A whole figure: covered at once, then made real step by step."""
+
+import json
+
+import numpy as np
+import pytest
+
+bpy = pytest.importorskip("bpy")
+
+from mrelay.asset import walk  # noqa: E402
+from mrelay.blender import prefs  # noqa: E402
+from mrelay.core.ops import REGISTRY  # noqa: E402
+from mrelay.vision import photo, sheaf  # noqa: E402
+
+HIGH = 200
+AT = {"middle": 100.0, "ground": 210.0, "high": float(HIGH), "top": 10.0}
+
+
+def layer(there, colour):
+    return np.dstack([np.broadcast_to(colour, (*there.shape, 3)), there.astype(float)])
+
+
+@pytest.fixture
+def pack(tmp_path, monkeypatch):
+    monkeypatch.setattr(prefs, "project_root", lambda: tmp_path)
+    monkeypatch.setattr(prefs, "project_file", lambda p: tmp_path / p)
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    y, x = np.mgrid[:220, :200] + 0.5
+    views = {}
+    for side, wide in (("front", 1.0), ("left", 0.6)):
+        parts = {
+            "head": layer(np.hypot((x - 100) / wide, y - 40) < 30, (0.9, 0.7, 0.6)),
+            "skirt": layer((abs(x - 100) < wide * (y - 60) * 0.4) & (y > 70) & (y < 210), (0.1, 0.1, 0.4)),
+        }
+        sheet = np.ones((220, 200, 3))
+        for q in parts.values():
+            sheet = np.where(q[..., 3:] > 0, q[..., :3], sheet)
+        ids = {"head": 1, "skirt": 2}
+        raw = sheaf.bound(sheet, sheet.min(2) < 1, parts, list(parts), ids, AT, side)
+        (tmp_path / "pack" / side).mkdir(parents=True)
+        (tmp_path / "pack" / side / f"{side}.exr").write_bytes(raw)
+        (tmp_path / "pack" / side / "picture.png").write_bytes(photo.encode_png(sheet, color=True))
+        views[side] = {
+            "parts": {n: {} for n in parts},
+            "frame": AT,
+            "exr": f"{side}/{side}.exr",
+            "picture": f"{side}/picture.png",
+        }
+    cards = {
+        n: {"unit": "身高", "size": {"z": h}, "at": {"z": z}, "colours": {"paints": [{"base": c}]}}
+        for n, h, z, c in (("head", 0.3, 0.85, "#E6B399"), ("skirt", 0.7, 0.35, "#1A1A66"))
+    }
+    told = {"views": views, "cards": cards}
+    (tmp_path / "pack" / "manifest.json").write_text(json.dumps(told, ensure_ascii=False), "utf-8")
+    return tmp_path
+
+
+def run(ident, **values):
+    return REGISTRY.invoke(ident, values, bpy.context, actor="test", project_root=prefs.project_root())
+
+
+def test_a_figure_is_covered_and_then_made_real(pack):
+    first = run("asset.cover", name="doll", pack="pack", height=2.0)
+    assert first.ok and first.outputs["made"] == ["head", "skirt"], first.message
+    skirt = bpy.data.objects["Cover.skirt"]
+    assert skirt.dimensions.z == pytest.approx(1.4, abs=0.05)
+    assert skirt.dimensions.y == pytest.approx(0.6 * skirt.dimensions.x, rel=0.08)
+
+    early = run("asset.walk", name="doll", seen="比例和原画一致")
+    assert not early.ok and "看新图" in early.message
+    shown = run("asset.walk", name="doll")
+    assert shown.ok and not shown.outputs["missing"], shown.message
+    picture = photo.load(shown.outputs["picture"])[..., :3]
+    assert picture.shape[:2] == (3 * walk.PANE[0], 4 * walk.PANE[1])
+    tall, wide = walk.PANE
+    drawn, made = (picture[k * tall : (k + 1) * tall, :wide].min(2) < 0.9 for k in (0, 1))
+    assert (drawn & made).sum() / (drawn | made).sum() > 0.9  # one scale, one place
+    assert run("asset.walk", name="doll", seen="比例和原画一致").outputs["step"] == "head"
+
+    run("asset.walk", name="doll")
+    stuck = run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对")
+    assert not stuck.ok and "head" in stuck.message
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.3, location=(0, 0, 1.7))
+    bpy.context.object.name = "Real"
+    after = run("asset.walk", name="doll", made='{"head": ["Real"]}')
+    assert after.ok and after.outputs["covers"] == ["skirt"] and "Cover.head" not in bpy.data.objects
+    assert run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对").outputs["step"] == "hair"
+    again = run("asset.cover", name="doll", pack="pack", height=2.0)
+    assert again.outputs["made"] == ["skirt"]  # the real head stays
+
+    bpy.data.objects.remove(bpy.data.objects["Real"])
+    assert run("asset.walk", name="doll").outputs["missing"] == ["head"]
