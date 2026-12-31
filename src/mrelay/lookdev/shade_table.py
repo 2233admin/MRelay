@@ -50,7 +50,7 @@ KINDS = {
         "vivid": -0.24,
     },
     "cloth": {"light": 0.77, "color": 0.88, "toward": "#8d76b0", "by": 0.017, "vivid": 0.05},
-    "hair": {"light": 0.72, "curve": 1.05, "color": 1.05, "toward": "#6f78b8", "by": 0.015},
+    "hair": {"light": 0.72, "curve": 1.05, "color": 0.9, "toward": "#6f78b8", "by": 0.015},
     "leather": {"light": 0.7, "color": 0.95, "toward": "#7a5fb0", "by": 0.03},
 }
 _DEEPER = 0.84  # what each further layer keeps of the lightness of the one before
