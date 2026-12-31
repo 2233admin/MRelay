@@ -52,6 +52,26 @@ def test_order_is_one_sided_and_both_sheets_can_move():
     assert np.allclose(fit(0.23), 0, atol=1e-6)
 
 
+def test_short_gaps_are_located_on_the_drawing_even_when_the_order_is_reversed():
+    from mrelay.character.groom import outline, relief, views
+
+    p, _ = grid()
+    tri = relief._triangles([[i, i + 1, i + 4, i + 3] for i in (0, 1, 3, 4)])
+    view = views.View(0, 71, 43, 100)
+    below = p - 0.2 * view.eye
+    below[4] = p[4] + 0.04 * view.eye
+    order = dict(view="front", over=["面"], under=["里"], gap=0.08)
+    layers = [(tri, tri + 9, view.eye, order["gap"], 0.4)]
+    out = outline._spacing(np.vstack([p, below]), layers, [order], {"front": view})
+    assert out["contacts"] > out["short"] > 0
+    assert out["worst_gap"] == pytest.approx(0.12)
+    layer = out["layers"][0]
+    assert layer["view"] == "front" and layer["over"] == ["面"] and layer["under"] == ["里"]
+    assert len(layer["places"]) == out["short"]
+    for place in layer["places"]:
+        assert place["at"] == [71, 43] and place["actual"] == pytest.approx(-0.04)
+
+
 def test_two_objects_share_one_fit_and_one_depth_order(head, folder):
     from mrelay.character.groom import author, views
     from mrelay.character.groom.block import KEY, WHOLE, Net
@@ -76,6 +96,8 @@ def test_two_objects_share_one_fit_and_one_depth_order(head, folder):
     order = dict(view="front", over=["外", "外刘海中"], under=["里", "里刘海中"], gap=0.08)
     out = ok("groom.outline", lines=json.dumps(lines), layers=json.dumps([order])).outputs
     assert out["contacts"] > 0
+    assert out["layers"][0]["contacts"] == out["contacts"]
+    assert len(out["layers"][0]["places"]) == out["short"]
     assert set(out["views"]) == {"front", "right"}
     for report in out["views"].values():
         assert report["after"] < report["before"]
@@ -112,3 +134,22 @@ def test_fitting_a_cap_reports_the_actual_sewn_edge_and_checks_inputs_before_wri
     assert report["after"] < report["before"]
     ok("groom.finish", thick=0.04, look=False)
     assert not fit().ok
+
+
+def test_projecting_a_column_gives_ready_to_edit_pixels_and_leaves_the_sheet_alone(cap):
+    from mrelay.character.groom import author, views
+
+    scene = bpy.context.scene
+    before = block.net()
+    view = views.load(scene[author.VIEWS])[0]["right"]
+    column = dict(object=cap.name, lock="刘海中", view="right", column=-1, row=2)
+    args = dict(lines=json.dumps([column]), project=True)
+    scene.mrelay_groom.held = '["right"]'
+    assert not call("groom.outline", **args).ok
+    scene.mrelay_groom.held = ""
+    (line,) = ok("groom.outline", **args).outputs["lines"]
+    assert np.array_equal(before.points, block.net().points)
+    ids = before.lines[before.at("刘海中")][-1, 2:]
+    assert line == column | {"points": view.pixels(before.points[ids]).round(2).tolist()}
+    result = ok("groom.outline", lines=json.dumps([line]))
+    assert result.outputs["views"]["right"]["before"] == 0
