@@ -18,6 +18,10 @@ from .guide import tree_of, unit
 MARK = "mrelay_under"  # on the object: which one it lies under
 
 
+def _length(line):
+    return float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+
+
 def _along(line, many, start, end):
     """The line again at `many` places, from one share of its length to another."""
     far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
@@ -66,53 +70,104 @@ def _lined(net, i, others):
     return found >= 0.35 * len(line)
 
 
-def _outside(grid):
-    """Outward normals of a grid of points (columns, rows, 3)."""
-    out = unit(np.cross(np.gradient(grid, axis=0), np.gradient(grid, axis=1)))
-    away = grid - store.MIDDLE
-    return out if (out * away).sum() >= 0 else -out
+def _eased(size, closed, times=4):
+    """Neighbours a little more alike, so that a row of the sheet does not jump from lock to lock."""
+    for _ in range(times):
+        near = (np.roll(size, 1) + np.roll(size, -1)) / 2
+        if not closed:
+            near[[0, -1]] = size[[0, -1]]
+        size = np.minimum((size + near) / 2, size)
+    return size
 
 
-def lining(net, run, closed, skin, gap=0.03, thick=0.04, start=0.12, long=0.88, rows=8):
-    """The inner layer of the locks `run` of `net`, as a net of its own that is not cut anywhere."""
+def _inside(tree, side, wide, step=0.035):
+    """The innermost surface of the hair, seen from the middle of the head outwards over the crown and down one side.
+    It looks `wide` radians to both sides as well, or it would slip through the gap between two locks."""
+    way = np.array([np.sin(side), -np.cos(side), 0.0])
+    rise = np.radians(np.arange(60, 0, -10))[:, None]
+    ways = np.vstack([np.cos(rise) * way + np.sin(rise) * [0, 0, 1.0], np.tile(way, (200, 1))])
+    down = np.r_[np.zeros(len(rise)), np.arange(200) * step * store.HEAD]
+    start = store.MIDDLE - down[:, None] * [0, 0, 1.0]
+    far = np.full(len(ways), np.nan)
+    for turn in (-wide, 0.0, wide):
+        c, n = np.cos(turn), np.sin(turn)
+        looked = ways @ np.array([[c, n, 0], [-n, c, 0], [0, 0, 1.0]])
+        for k, (a, w) in enumerate(zip(start, looked, strict=True)):
+            hit = tree.ray_cast(a.tolist(), w.tolist(), 3 * store.HEAD)
+            if hit[0] is not None:
+                far[k] = np.nanmin([far[k], hit[3]])
+    found = np.flatnonzero(~np.isnan(far))
+    if len(found) < 4:
+        return None
+    keep = np.arange(found[0], found[-1] + 1)
+    far = np.interp(keep, found, far[found])
+    run = np.r_[
+        0, np.cumsum(np.maximum(-np.diff(start[keep][:, 2]), 0.17 * far[:-1] * (np.diff(down[keep]) == 0)))
+    ]
+    far = (far[None] + 0.5 * np.abs(run[:, None] - run[None])).min(
+        1
+    )  # it widens slowly, or it would stand out as a shelf
+    return start[keep] + far[:, None] * ways[keep]
+
+
+def _between(flat, outer, skin, gap, thick):
+    """The points moved level towards the middle until they are `gap` under the hair, and never into the skin."""
+    axis = store.MIDDLE + np.minimum(flat[:, 2] - store.MIDDLE[2], 0)[:, None] * [0, 0, 1.0]
+    out, far = unit(flat - axis), np.linalg.norm(flat - axis, axis=1)
+    for n, (a, w) in enumerate(zip(axis, out, strict=True)):
+        hit = outer.ray_cast(a.tolist(), w.tolist(), far[n] + 0.1)
+        far[n] = min(far[n], hit[3]) if hit[0] is not None else far[n]
+        begin = far[n] + 0.1 if hit[0] is None else hit[3]
+        found = [tree.ray_cast((a + begin * w).tolist(), (-w).tolist(), begin) for tree in skin]
+        body = max((begin - h[3] for h in found if h[0] is not None), default=-np.inf)
+        for tree in skin:  # it may have begun inside
+            leave = tree.ray_cast((a + begin * w).tolist(), w.tolist(), 0.2 * store.HEAD)
+            if leave[0] is not None and leave[1].dot(w.tolist()) > 0:
+                body = max(body, begin + leave[3])
+        room = max(begin - body, 0.0) if hit[0] is not None else 0.05 * store.HEAD
+        # where the skin is near they share what there is: the inner one becomes the thinner
+        far[n] -= min(gap, max(room - thick - 0.015, min(0.4 * room, room - 0.02)))
+        far[n] = max(far[n], body + min(0.02, 0.4 * room)) if room > 0 else far[n]
+    return axis + far[:, None] * out
+
+
+def lining(net, run, closed, skin, gap=0.03, thick=0.04, long=0.88, rows=0):
+    """The inner layer of the locks `run` of `net`, as a net of its own that is not cut anywhere. Its columns stand
+    side by side round the head whatever the locks above them do, crossing each other included."""
+    built = net.build()
+    outer = tree_of(built[0], [f for f, i in zip(built[1], built[5]["face"], strict=True) if i in set(run)])
     # its tips hang in the gaps of the outer locks, where they are seen, and not behind the locks
-    p, columns, short = net.points, [], 0.8 * long
-    for k, i in enumerate(run):
-        q = net.lines[i]
-        before = net.lines[run[k - 1]] if k or closed else None
-        edge = _along(p[q[0]], rows + 1, start, long)
-        if before is not None:
-            edge = (edge + _along(p[before[-1]], rows + 1, start, long)) / 2
-        columns += [edge, _along(p[q[len(q) // 2]], rows + 1, start, short)]
-    if not closed:
-        columns.append(_along(p[net.lines[run[-1]][-1]], rows + 1, start, long))
-    grid = np.array(columns)
-    ends = grid[:, -2:].copy()
-    for _ in range(3):  # neighbours of different length must not leave steps in it
+    lines = [k for i in run for k in (net.lines[i][0], net.lines[i][len(net.lines[i]) // 2])]
+    lines += [] if closed else [net.lines[run[-1]][-1]]
+    at = np.array([net.points[q[: max(len(q) // 3, 2)]].mean(0) for q in lines]) - store.MIDDLE
+    side = np.unwrap(np.arctan2(at[:, 0], -at[:, 1]))
+    flip = 1.0 if side[-1] >= side[0] else -1.0  # the locks go one way round
+    side = flip * side
+    side = np.maximum.accumulate(side)
+    spread = np.clip(np.gradient(side) / 2, np.radians(1), np.radians(8))
+    ways = [_inside(outer, flip * a, w) for a, w in zip(side, spread, strict=True)]
+    have = [n for n, w in enumerate(ways) if w is not None]
+    if len(have) < 2:
+        raise ValueError("这几束没有盖住头，里面垫不了")
+    ways = [w if w is not None else ways[min(have, key=lambda k: abs(k - n))] for n, w in enumerate(ways)]
+    size = np.array([_length(w) for w in ways])
+    rows = rows or int(np.clip(round(float(size.max()) / (0.11 * store.HEAD)), 8, 24))
+    end = _eased(size, closed) * long
+    end[1::2] *= 0.91
+    grid = np.array([_along(w, rows + 1, 0, e / n) for w, e, n in zip(ways, end, size, strict=True)])
+    for _ in range(3):  # neighbours of different depth must not leave steps in it
         near = (np.roll(grid, 1, 0) + np.roll(grid, -1, 0)) / 2
         inner = slice(None) if closed else slice(1, -1)
-        grid[inner] = (grid[inner] + near[inner]) / 2
-    grid[:, -2:] = (grid[:, -2:] + 2 * ends) / 3
+        grid[inner, :-1] = (grid[inner, :-1] + near[inner, :-1]) / 2
 
-    out = _outside(grid)
-    flat, way = grid.reshape(-1, 3), out.reshape(-1, 3)
-    want, room = max(net.thick, 0.02) + gap, np.full(len(flat), np.inf)
-    for tree in skin:
-        for n, (a, w) in enumerate(zip(flat, way, strict=True)):
-            hit = tree.ray_cast((a + 0.1 * w).tolist(), (-w).tolist())
-            if hit[0] is not None:
-                room[n] = min(room[n], hit[3] - 0.1)  # below nought: it is in the skin
-    # where the skin is near they share what there is: the inner one becomes the thinner
-    flat = (
-        flat
-        - way
-        * np.minimum(want, np.maximum(room - thick - 0.015, np.minimum(0.4 * room, room - 0.02)))[:, None]
-    )
-
+    flat = _between(grid.reshape(-1, 3), outer, skin, gap, thick)
     at, many = np.arange(len(flat)).reshape(len(grid), rows + 1), len(grid)
     lines = [at[[2 * k, 2 * k + 1, (2 * k + 2) % many]] for k in range(len(run))]
     made = block.Net([f"里{net.names[i]}" for i in run], lines, flat, thick=thick, outlined=True, round=0.2)
     made.denser()
+    made.points = _between(
+        made.points, outer, skin, 0.0, thick
+    )  # between its columns a wide head comes through
     return made
 
 

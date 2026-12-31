@@ -110,10 +110,10 @@ def _fall(view, pixels, skin, back):
     out = np.array(out)
     if np.isnan(out).all():
         return None
-    out[: np.flatnonzero(~np.isnan(out))[0]] = out[~np.isnan(out)][0]
+    out[: np.flatnonzero(~np.isnan(out))[0]] = 0.0  # a root above the outline of the head stands on top of it
     out = np.maximum.accumulate(np.where(np.isnan(out), -np.inf, out))
     soft = out.copy()
-    for _ in range(3):
+    for _ in range(12):
         soft[1:-1] = (soft[:-2] + 2 * soft[1:-1] + soft[2:]) / 4
     return np.maximum(soft, out) + _CLEAR
 
@@ -146,14 +146,17 @@ def _stroke(view, name, spec, skin):
     run = np.r_[0, np.cumsum(np.linalg.norm(np.diff(fine[:, :2], axis=0), axis=1))]
     if run[-1] < 1e-6:
         raise ValueError(f"{name} 的 stroke 几个点重合了")
-    at = run[-1] * (1 - (1 - np.linspace(0, 1, rows)) ** 1.35)  # closer together where the tip bends
-    fine = np.stack([np.interp(at, run, c) for c in fine.T], 1)
+    even = np.linspace(0, 1, 121)
+    fine = np.stack([np.interp(even * run[-1], run, c) for c in fine.T], 1)
     way = np.gradient(fine[:, :2], axis=0)
     way /= np.maximum(np.linalg.norm(way, axis=1), 1e-9)[:, None]
     half = np.maximum(fine[:, 2:3], 2 * block.TIP * view.scale) / 2 * np.stack([-way[:, 1], way[:, 0]], 1)
     middle = _fall(view, fine[:, :2], skin, back)
-    middle = np.zeros(rows) if middle is None else middle
-    out = []
+    middle = np.zeros(len(fine)) if middle is None else middle
+    t, out = np.linspace(0, 1, rows), []
+    at = t - 0.6 * np.sin(2 * np.pi * t) / (
+        2 * np.pi
+    )  # closer together over the crown and where the tip bends
     for side in (half, -half) if back else (-half, half):  # from left to right for who looks at its outside
         pixels = fine[:, :2] - side
         deep = _fall(view, pixels, skin, back)
@@ -163,7 +166,8 @@ def _stroke(view, name, spec, skin):
             else np.clip(deep, middle - np.linalg.norm(half, axis=1) / view.scale, middle)
         )
         deep = deep + fine[:, 3] / view.scale
-        out.append(view.plane(pixels) + (-1 if back else 1) * deep[:, None] * view.eye)
+        edge = view.plane(pixels) + (-1 if back else 1) * deep[:, None] * view.eye
+        out.append(np.stack([np.interp(at, even, c) for c in edge.T], 1))
     return np.stack(out, 1)
 
 

@@ -90,6 +90,7 @@ def test_one_drawing_is_enough_and_the_hair_hangs_clear_of_the_head(head, folder
         across = net.points[net.lines[0][-1]] - net.points[net.lines[0][0]]
         out = np.cross(np.gradient(middle, axis=0), across)[2:-1] @ one["front"].eye
         assert (out > 0).all() if lie == "front" else (out < 0).all()  # its outside looks away from the head
+    assert deep["back"][0] > 0.4 * deep["back"].min()  # the root stands on the crown, not behind the head
     assert deep["back"].max() < 0 < deep["front"].min()
     assert (np.diff(deep["back"]) < 0.08).all()  # it does not swing in under the head
     with pytest.raises(ValueError, match="lie"):

@@ -31,8 +31,15 @@ def test_the_inner_layer_hangs_whole_under_the_cut_one_and_is_replaced_when_run_
     net = block._read(mine[0], where)
     assert all(net.joined(i)[1] == net.lines[i].shape[1] - 1 for i in range(len(net.lines) - 1))
     after = _layers()
-    assert after["layers_behind"] > before["layers_behind"]
-    assert not after["poke"]
+    assert (
+        after["single_behind"] < before["single_behind"] - 0.1
+    )  # in a slit of the outer one it is seen alone
+    skin = block._skin(block._start(bpy.context)[0])
+    deep = []
+    for p in net.points:
+        for near, normal, *_ in (t.find_nearest(p.tolist()) for t in skin):
+            deep.append(float((np.array(near) - p) @ np.array(normal)))
+    assert np.quantile(deep, 0.98) < 0.01 and max(deep) < 0.05  # it stays out of the skin
     ok("groom.under", long=0.6, look=False)
     assert len([o for o in live.hair(bpy.context.scene) if under.MARK in o]) == 1
 
