@@ -14,7 +14,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import eye, photo, pixels, see, strokes, touch, view
+from . import exr, eye, iris, photo, pixels, relief, see, strokes, touch, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -96,6 +96,23 @@ def _written(picture, name):
     path = folder / name
     path.write_bytes(photo.encode_png(np.asarray(picture, float), color=True))
     return str(path)
+
+
+def _numbers(channels, name):
+    """The same for numbers that must not be rounded."""
+    folder = prefs.log_dir() / "vision"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(exr.encode(channels))
+    return str(path)
+
+
+def _layers(rgb, there, **normals):
+    """Colour as light, the mask and every normal, as halves."""
+    out = dict(zip("RGB", np.moveaxis(exr.linear(rgb), 2, 0), strict=True)) | {"A": there.astype(np.float16)}
+    for name, n in normals.items():
+        out |= {f"{name}.{c}": n[..., i].astype(np.float16) for i, c in enumerate("XYZ")}
+    return out
 
 
 def _small(picture, *masks):
@@ -282,6 +299,9 @@ def _depth(context, p):
         photo.write(deep, one["at"][0] // k - 4, one["at"][1] // k - 6, one["part"], size=2, ground=0.6)
     out = {"parts": parts, "at": [top.start, left.start]}
     out["picture"] = _written(np.concatenate([small, deep], 1), f"depth-{Path(p['picture']).stem}.png")
+    out["exr"] = _numbers(
+        _layers(rgb, there) | {"Z": near.astype(np.float32)}, f"depth-{Path(p['picture']).stem}.exr"
+    )
     order = "、".join(str(one["part"]) for one in parts[:8])
     return Result(True, f"越白越近。由近到远：第 {order} 块。这是看图猜的，只分前后，不当尺寸用", out)
 
@@ -483,14 +503,186 @@ def _lines(context, p):
     return Result(not wrong, said, out)
 
 
-def _ink(sheet, line, wide):
-    """One curve drawn into a white sheet."""
+def _ink(sheet, line, wide, ink=(0.1, 0.1, 0.2)):
+    """One curve drawn into a sheet."""
     line = strokes.even(line, 0.7) if len(line) > 1 else line
     for dx, dy in itertools.product(range(-wide, wide + 1), repeat=2):
         if dx * dx + dy * dy <= wide * wide:
             x, y = np.round(line + np.array([dx, dy])).astype(int).T
             ok = (x >= 0) & (y >= 0) & (x < sheet.shape[1]) & (y < sheet.shape[0])
-            sheet[y[ok], x[ok]] = 0.1, 0.1, 0.2
+            sheet[y[ok], x[ok]] = ink
+
+
+# ---------------------------------------------------------------- what a picture says in numbers
+def _points(text):
+    """[[x, y]] or [[x, y], [x, y]] in pixels."""
+    try:
+        got = np.array(json.loads(text), float)
+    except (TypeError, ValueError):
+        got = np.zeros(0)
+    if got.shape not in ((1, 2), (2, 2)) or not np.isfinite(got).all():
+        raise ValueError(f"eyes 写成 [[x, y], [x, y]]，两只眼瞳孔的大概位置，原图像素：{text}")
+    return got
+
+
+def _eyes(context, p):
+    path = prefs.project_file(p["picture"])
+    rgb = photo.on_paper(photo.load(path))
+    at = _points(p["eyes"])
+    at = at[np.argsort(at[:, 0])]
+    if ((at < 0) | (at >= rgb.shape[1::-1])).any():
+        raise ValueError(f"眼睛的位置在图外面（图是 {rgb.shape[1]}×{rgb.shape[0]}）")
+    if len(at) == 2:
+        over = at[1] - at[0]
+        apart, turn = float(np.hypot(*over)), float(np.arctan2(over[1], over[0]))
+        share = p["wide"] / apart if p["wide"] else 0.3
+    elif p["wide"]:
+        apart, turn, share = p["wide"] / 0.3, np.radians(p["turn"]), 0.3
+    else:
+        raise ValueError("只看得见一只眼时，用 wide 说虹膜大概多少像素宽")
+    if apart * share < 8:
+        raise ValueError("眼睛在图里不到 8 像素宽，读不出东西。换大一点的图")
+    found, sheets, layers = [], [], {}
+    for name, spot in zip(("左", "右") if len(at) == 2 else ("眼",), at, strict=True):
+        one, big, masks = iris.read(rgb, spot, turn, apart, share)
+        found.append({"eye": name} | one)
+        sheets.append(iris.shown(big, masks))
+        tag = {"左": "left", "右": "right", "眼": "eye"}[name]
+        layers |= {f"{tag}.{c}": v for c, v in _layers(big, masks["iris"] | masks["white"]).items()}
+        layers |= {f"{tag}.{part}": m.astype(np.float16) for part, m in masks.items()}
+    out = {"eyes": found, "turn": round(float(np.degrees(turn)), 2), "apart": round(apart, 2)}
+    out["picture"] = _written(np.concatenate(sheets, 1), f"eyes-{path.stem}.png")
+    out["exr"] = _numbers(layers, f"eyes-{path.stem}.exr")
+    table = prefs.log_dir() / "vision" / f"eyes-{path.stem}.json"
+    table.write_text(json.dumps(out, ensure_ascii=False), "utf-8")
+    out["table"] = str(table)
+    for one in found:  # what goes back over the wire is short; all of it is in the table
+        one["iris"].pop("ring")
+        one["lash"] = one["lash"] is not None
+    doubt = [one["eye"] for one in found if one["iris"]["sure"] < 0.8]
+    lost = [one["eye"] for one in found if one["pupil"] is None]
+    said = "；".join(
+        f"{one['eye']}：虹膜宽 {one['iris']['wide']:.1f}，露出来的高 {one['iris']['seen']:.1f}"
+        for one in found
+    )
+    if lost:
+        said += f"。{'、'.join(lost)}没读到瞳孔，可能没画"
+    if doubt:
+        said += f"。{'、'.join(doubt)}的边界把握不大，对着图看一眼"
+    return Result(True, said + "。眼皮挡住的那段虹膜量不出来", out)
+
+
+def _through(holes, there, near):
+    """Those places of paper colour one really looks through: they lie about as far back as the paper all
+    round. A white collar or a pale face has the same colour and lies in front."""
+    out = np.zeros_like(there)
+    if there.all():
+        return out
+    back = float(np.median(near[~there]))
+    for hole in holes:
+        if not hole.any():
+            continue
+        y, x = np.nonzero(hole)
+        cut = tuple(slice(max(int(v.min()) - 8, 0), int(v.max()) + 9) for v in (y, x))
+        one = hole[cut]
+        ring = pixels.grown(one, 6) & ~pixels.grown(one, 2) & there[cut]
+        if ring.any() and np.median(near[cut][one]) < back + 0.45 * (np.median(near[cut][ring]) - back):
+            out |= hole
+    return out
+
+
+def _relief(context, p):
+    path = prefs.project_file(p["picture"])
+    rgb, there, holes = _seen(p | {"holes": False})
+    left, top, right, low = box = _window(p["box"], rgb.shape)
+    rgb, there = rgb[top:low, left:right], there[top:low, left:right]
+    if there.sum() < 400:
+        raise ValueError("框里几乎没有东西")
+    k = int(np.clip(round(1250 / max(there.shape)), 1, 4))
+    big = strokes.larger(rgb, k)
+    if max(big.shape) > 2600:
+        raise ValueError("图太大。用 box 框一块来读，一次最好不超过 1250 像素")
+    near, n = eye.ask({"picture": big})["picture"], eye.face(big)
+    if p["holes"]:
+        deep = near[k // 2 :: k, k // 2 :: k]
+        there = there & ~_through([h[top:low, left:right] for h in holes], there, deep)
+    area = np.repeat(np.repeat(there, k, 0), k, 1)
+    drawn = strokes.drawn(big, area, p["fine"])
+    # the surface is worked out at half of that; everything in space is in those pixels until the end
+    near, n, area = relief.half(near), relief.unit(relief.half(n)), relief.half(area.astype(float)) > 0.6
+    near = np.where(area, near, near[area].min())
+    much, agree = relief.scale(near, n, area)
+    if agree < 0.15:
+        raise ValueError(f"深度和法线对不上（相关 {agree:.2f}），合起来没有意义。换一张明暗清楚的图")
+    z = relief.fuse(much * near, n, area)
+    lines = [(ink, q / 2) for ink, q in drawn if len(q) >= 4]
+    lines = relief.told(lines, z, n, area, area & ~pixels.shrunk(area, 4)) if lines else []
+    keep, thin = relief.sort(lines, area.shape) if lines else ([], [])
+    wall, hair = np.zeros(area.shape), np.zeros(area.shape)
+    for sheet, some in ((wall, keep), (hair, thin)):
+        for one in some:
+            _ink(sheet, one["line"], 1, 1.0)
+    form = relief.smooth(n, area, wall > 0.5)
+    rough = relief.fuse(much * near, form, area)
+    parts = {
+        name: strokes.inside(np.array(ring) / 2, area.shape)
+        for name, (ring, _) in _outlines(p["parts"], box, k).items()
+    }
+    unit, curves = 2 / k, []  # pixels of the picture to one of these
+    wides = relief.bands([one["line"] for one in keep], z, area)
+    for one, band in zip(keep, wides, strict=True):
+        q = one["line"] if one["line"][0, 1] <= one["line"][-1, 1] else one["line"][::-1]
+        controls, middle, most = relief.fit(np.c_[q, strokes._at(z, *q.T)])
+        spot = np.clip(np.round(q), 0, [area.shape[1] - 1, area.shape[0] - 1]).astype(int)
+        share = {name: m[spot[:, 1], spot[:, 0]].mean() for name, m in parts.items()}
+        name = max(share, key=share.get) if share else ""
+        curves.append(
+            {
+                "part": name if share and share[name] >= 0.6 else "",
+                "controls": (controls * unit + [left, top, 0]).round(2).tolist(),
+                "miss": [round(middle * unit, 2), round(most * unit, 2)],
+                "long": round(one["long"] * unit, 1),
+                "border": one["rim"] > 0.5,
+                "fold": round(one["fold"], 1),
+                "step": round(one["step"] * unit, 2),
+                "band": None
+                if band is None
+                else {
+                    key: None if v is None else round(v * (1 if key == "rise" else unit), 3)
+                    for key, v in band.items()
+                },
+            }
+        )
+    small = relief.half(big)[: area.shape[0], : area.shape[1]]
+    stem = path.stem
+    layers = _layers(small, area, normal=n, form=form)
+    layers |= {"Z": (z * unit).astype(np.float32), "form.Depth": (rough * unit).astype(np.float32)}
+    layers |= {"guess.Depth": (much * near * unit).astype(np.float32)}
+    layers |= {"line.structure": wall.astype(np.float16), "line.strand": hair.astype(np.float16)}
+    out = {
+        "exr": _numbers(layers, f"relief-{stem}.exr"),
+        "agree": round(agree, 2),
+        "size": list(area.shape[::-1]),
+    }
+    table = prefs.log_dir() / "vision" / f"relief-{stem}.json"
+    told = {"box": list(box), "pixel": unit, "curves": curves}
+    table.write_text(json.dumps(told, ensure_ascii=False), "utf-8")
+    out |= {"table": str(table), "structure": len(keep), "strands": len(thin)}
+    grey = [relief.clay(v, area) for v in (z, rough)]
+    lines, fine, form = (np.repeat(v[..., None], 3, 2) for v in (1 - 0.9 * wall, *grey))
+    rows = [np.concatenate(pair, 1) for pair in ((small, lines), (fine, form))]
+    sheet = np.concatenate(rows, 0)
+    out["large"] = _written(sheet, f"relief-{stem}-large.png")
+    out["picture"] = _written(_small(sheet)[0], f"relief-{stem}.png")
+    misses = [c["miss"][0] for c in curves]
+    said = f"{len(keep)} 条结构线，{len(thin)} 条发丝或装饰线"
+    if misses:
+        said += f"；曲线离原线中位 {np.median(misses):.2f} 像素"
+    return Result(
+        True,
+        said + "。图里上排是原图和结构线，下排是带细节的面和只留大形的面。前后是看图猜的，要用侧视图核对",
+        out,
+    )
 
 
 # ---------------------------------------------------------------- what goes through what
@@ -661,6 +853,46 @@ _add(
         Param("depth", "bool", "用深度图分层、查谁压谁", default=True),
     ),
     _lines,
+)
+_add(
+    "vision.eyes",
+    "量眼睛",
+    "把画里的眼睛单独放大、转正，分出虹膜、瞳孔、高光、睫毛、眼白，量成位置和大小。"
+    "不认颜色，两只眼颜色不同也行。先看图说出两只瞳孔的大概位置，差几个像素没关系；"
+    "头歪多少、眼睛多大由这两点算出来。所有的点在 table，遮罩在 exr。做眼睛以原画量出来的为准",
+    (
+        PICTURE,
+        Param("eyes", "str", "瞳孔的大概位置 [[x, y], [x, y]]，原图像素；侧脸只写一个", required=True),
+        Param(
+            "wide",
+            "float",
+            "虹膜大概多宽（像素）；0 是按眼距估。只有一只眼时必须写",
+            default=0.0,
+            min=0.0,
+            max=4000.0,
+        ),
+        Param("turn", "float", "只有一只眼时，头往右下歪多少度", default=0.0, min=-90.0, max=90.0),
+    ),
+    _eyes,
+)
+_add(
+    "vision.relief",
+    "看图估起伏",
+    "建模前的素材处理：深度管前后，法线管鼓起，原图的线管位置，三样合成一个面。"
+    "线分成结构线（面在那里折了或断了）和发丝线；结构线拟成带前后的三次曲线，量出旁边那束多宽、多鼓。"
+    "exr 里深度是 32 位、其余 16 位，层名 Z、normal、form、line；曲线在 table，单位都是原图像素。"
+    "四视图一个视图跑一次，用 box 框。要先有模型：vision.fetch name=深度、name=法线",
+    (
+        PICTURE,
+        PAPER,
+        HOLES,
+        Param("box", "str", "只读这一块 [左, 上, 右, 下]，像素", default=""),
+        Param(
+            "parts", "str", '{"头发": {"line": [[x, y], ...]}, ...}：曲线归到哪个部件；空着就不分', default=""
+        ),
+        Param("fine", "float", "线要多细：0 只留主线，1 连淡的细线也要", default=0.5, min=0.0, max=1.0),
+    ),
+    _relief,
 )
 _add(
     "vision.cross",

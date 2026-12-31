@@ -48,7 +48,7 @@ def workers(monkeypatch):
         get_available_providers=lambda: [CARD, CPU],
     )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake)
-    for name in ("depth_worker", "cut_worker"):
+    for name in ("depth_worker", "cut_worker", "normal_worker"):
         monkeypatch.delitem(sys.modules, name, raising=False)
         setattr(told, name, importlib.import_module(name))
         monkeypatch.delitem(sys.modules, name)
@@ -86,3 +86,19 @@ def test_what_the_model_says_comes_back_in_the_size_of_the_picture(workers, tmp_
     out = go(workers, tmp_path, picture)
     assert seen == [(1, 3, 1024, 1024)]
     assert ((out > 0.5) == (picture[..., 0] > 0)).mean() > 0.995
+
+
+def test_normals_keep_the_shape_of_the_picture_and_come_back_right_way_round(workers):
+    """The model that plays along says for every place its colour; it is fed blue first."""
+
+    def run(_, given):
+        return [next(iter(given.values()))]
+
+    session = SimpleNamespace(run=run, get_inputs=lambda: [SimpleNamespace(name="in")])
+    for shape in ((70, 40), (900, 600)):  # seen once, and seen again from near
+        rgb = np.ones((*shape, 3)) * [0.2, 0.4, 0.8]
+        rgb[: shape[0] // 2] = [0.8, 0.4, 0.2]
+        out = workers.normal_worker.face(session, rgb)
+        assert out.shape == rgb.shape and np.allclose(np.linalg.norm(out, axis=2), 1)
+        for row, told in ((shape[0] // 5, [0.2, 0.4, 0.8]), (shape[0] * 4 // 5, [0.8, 0.4, 0.2])):
+            assert np.allclose(out[row, shape[1] // 2], np.array(told) / np.linalg.norm(told), atol=1e-3)

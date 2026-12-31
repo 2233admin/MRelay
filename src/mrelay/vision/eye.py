@@ -17,6 +17,7 @@ from . import kit
 
 WORKER = Path(__file__).with_name("depth_worker.py")
 CUTTER = Path(__file__).with_name("cut_worker.py")
+FACER = Path(__file__).with_name("normal_worker.py")
 KEEP = 40  # pictures it remembers
 SECONDS = 110  # whoever asks over MCP gives up after 120
 
@@ -29,6 +30,11 @@ def ask(pictures):
 def cut(picture):
     """How much every pixel belongs to the main thing of the picture, 0 to 1."""
     return np.clip(_look({"picture": picture}, "抠图", CUTTER, "cut")["picture"], 0, 1)
+
+
+def face(picture):
+    """Which way every pixel faces: right, up, towards the viewer."""
+    return _look({"picture": picture}, "法线", FACER, "normal")["picture"]
 
 
 def _look(pictures, tool, worker, kind):

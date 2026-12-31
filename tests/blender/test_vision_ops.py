@@ -324,3 +324,65 @@ def test_lines_come_off_a_picture_without_a_fill_and_fall_into_layers(folder, mo
     assert not wrong.ok and "右 看着在 左 上面" in wrong.message
     assert ok("vision.lines", picture=str(path), depth=False).outputs["count"] >= 3
     assert "parts 写成" in call("vision.lines", picture=str(path), parts='{"a": [[1, 2]]}').message
+
+
+def test_a_picture_becomes_a_surface_in_numbers_that_are_not_rounded(folder, monkeypatch):
+    """Two halves of a ball, one lying before the other, with a white patch on them and a hole through them:
+    both have the colour of the paper."""
+    from mrelay.vision import exr
+
+    y, x = np.indices((320, 300)).astype(float)
+    r = np.hypot(x - 150, y - 160) / 120
+    hole, patch = np.hypot(x - 95, y - 160) < 14, np.hypot(x - 200, y - 160) < 14
+    there = (r < 1) & ~hole
+    z = 100 * np.sqrt(np.clip(1.1 - r**2, 0, None)) + np.where(x > 150, 20, 0)
+    slope = [np.clip((x - 150) / 120, -1, 1), np.clip(-(y - 160) / 120, -1, 1)]
+    n = np.dstack([*slope, np.sqrt(np.clip(1.1 - r**2, 0.05, None))])
+    n /= np.linalg.norm(n, axis=2, keepdims=True)
+    rgb = np.where((there & ~patch)[..., None], [0.3, 0.4, 0.8], 1.0)
+    rgb[there & (np.abs(x - 150) < 1.5)] = 0.05
+    path = folder / "ball.png"
+    path.write_bytes(photo.encode_png(rgb, color=True))
+
+    def as_large(p, like):
+        k = len(like) // len(p)
+        return np.repeat(np.repeat(p, k, 0), k, 1)
+
+    near = np.where(there, z, -40) / 200
+    monkeypatch.setattr(eye, "ask", lambda p: {name: as_large(near, q) for name, q in p.items()})
+    monkeypatch.setattr(eye, "face", lambda p: as_large(n, p))
+    ring = [[10, 20], [290, 20], [290, 300], [10, 300]]
+    out = ok("vision.relief", picture=str(path), parts=json.dumps({"ball": {"line": ring}})).outputs
+    got = exr.decode(Path(out["exr"]).read_bytes())
+    assert got["Z"].dtype == np.float32 and got["normal.X"].dtype == np.float16
+    k = got["Z"].shape[0] / 320
+    at = lambda name, u, v: float(got[name][int(v * k), int(u * k)])  # noqa: E731
+    assert at("A", 95, 160) == 0 and at("A", 200, 160) == 1 and at("A", 5, 5) == 0
+    assert at("Z", 165, 160) - at("Z", 135, 160) > 10  # in pixels of the picture
+    told = json.loads(Path(out["table"]).read_text("utf-8"))["curves"]
+    middle = [c for c in told if not c["border"] and abs(c["controls"][0][0] - 150) < 3]
+    assert len(middle) == 1 and middle[0]["part"] == "ball" and middle[0]["long"] > 180
+
+
+def test_eyes_are_measured_from_where_they_are_pointed_at(folder):
+    from mrelay.vision import exr
+
+    y, x = np.indices((160, 220)).astype(float)
+    rgb = np.ones((160, 220, 3)) * [0.99, 0.88, 0.82]
+    for middle in (65, 155):
+        u, v = x - middle, y - 80
+        rgb[(np.abs(u) < 26) & (np.abs(v) < 12)] = 0.98
+        rgb[(np.hypot(u, v / 1.1) < 12.5) & (v > -11)] = [0.8, 0.5, 0.1]
+        rgb[np.hypot(u, v) < 3] = [0.2, 0.1, 0.02]
+        rgb[(np.abs(u) < 28) & (v < -10) & (v > -16)] = 0.08
+    path = folder / "eyes.png"
+    path.write_bytes(photo.encode_png(rgb, color=True))
+    out = ok("vision.eyes", picture=str(path), eyes="[[153, 81], [66, 78]]").outputs
+    assert [one["eye"] for one in out["eyes"]] == ["左", "右"] and abs(out["turn"]) < 5
+    for one, middle in zip(out["eyes"], (65, 155), strict=True):
+        assert abs(one["iris"]["centre"][0] - middle) < 1 and abs(one["iris"]["wide"] - 25) < 2
+        assert np.hypot(one["pupil"]["centre"][0] - middle, one["pupil"]["centre"][1] - 80) < 1
+    assert "left.iris" in exr.decode(Path(out["exr"]).read_bytes())
+    assert "eyes" in call("vision.eyes", picture=str(path), eyes="65, 80").message
+    assert "wide" in call("vision.eyes", picture=str(path), eyes="[[65, 80]]").message
+    assert ok("vision.eyes", picture=str(path), eyes="[[65, 80]]", wide=25).outputs["eyes"][0]["eye"] == "眼"

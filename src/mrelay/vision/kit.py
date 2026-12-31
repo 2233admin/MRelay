@@ -79,6 +79,7 @@ _ORT = {
 }
 _DEPTH = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
 _CUT = "de15b22ba131738a16dff04aab8bdf8dc32e3ac1"
+_NORMAL = "facesyntheticspubwedata.z6.web.core.windows.net"  # where its authors keep it
 TOOLS = {
     "深度": _model(
         f"onnx-community/depth-anything-v2-small/resolve/{_DEPTH}/onnx/model.onnx",
@@ -101,6 +102,18 @@ TOOLS = {
         megabytes=110,
         sha256="d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402",
         main="model_fp16.onnx",
+    ),
+    "法线": Tool(
+        urls=(f"https://{_NORMAL}/iccv-2025/models/normal-model-vitb16_384.onnx",),
+        hosts=(_NORMAL,),
+        does="看一张图估每处朝哪边（DAViD Base）",
+        by="Microsoft DAViD 作者",
+        licence="MIT",
+        page="https://github.com/microsoft/DAViD",
+        version="iccv-2025",
+        megabytes=429,
+        sha256="3d37ecc812b6b50a09c514f3c8c8ad95da5cd6ae9b68c425bc52f1c9cd78c344",
+        main="model.onnx",
     ),
     "ONNX": _wheel(
         _ORT if sys.version_info[:2] == (3, 13) else {},
