@@ -8,12 +8,13 @@ from __future__ import annotations
 import itertools
 import json
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import eye, photo, pixels, see, touch, view
+from . import eye, photo, pixels, see, strokes, touch, view
 
 LONG = 900  # the longer side of a picture that is handed back
 INK, OURS, BOTH = np.array([0.85, 0.1, 0.1]), np.array([0.1, 0.35, 0.95]), np.array([0.45, 0.75, 0.45])
@@ -322,6 +323,176 @@ def _figure(context, p):
     return Result(True, said, out)
 
 
+LAYERS = ("前", "中", "后")
+
+
+def _outlines(text, box, k):
+    """{name: (outline in the enlarged window, layer or None)} out of what somebody drew."""
+    if not text:
+        return {}
+    path = prefs.project_file(text) if not text.lstrip().startswith("{") else None
+    try:
+        told = json.loads(path.read_text("utf-8") if path else text)
+        out = {}
+        for name, one in told.items():
+            ring, layer = (one["line"], one.get("layer")) if isinstance(one, dict) else (one, None)
+            ring = (np.array(ring, float)[:, :2] - box[:2]) * k
+            if len(ring) < 3 or layer not in (None, *LAYERS):
+                raise ValueError
+            out[str(name)] = ring, layer
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        raise ValueError(
+            'parts 写成 {"名字": {"line": [[x, y], ...], "layer": "前"}, ...}，线是圈住它的一圈，至少三点，'
+            "原图像素；layer 只能是前、中、后，可以不写"
+        ) from None
+    return out
+
+
+def _by_depth(values):
+    """Three layers out of how near things are: the cuts that leave each layer most alike."""
+    v = np.sort(values)
+    if len(v) < 3:
+        return [0] * len(values)
+    best = min(
+        ((a, b) for a in range(1, len(v) - 1) for b in range(a + 1, len(v))),
+        key=lambda c: sum(len(q) * q.var() for q in (v[: c[0]], v[c[0] : c[1]], v[c[1] :])),
+    )
+    return [0 if x >= v[best[1]] else 1 if x >= v[best[0]] else 2 for x in values]
+
+
+def _svg(groups, wide, tall):
+    """The lines as curves without a fill, one group for each layer and inside it one for each part."""
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {wide} {tall}" fill="none" stroke="#141428">'
+    ]
+    for layer in LAYERS:
+        out.append(f'<g id="{layer}">')
+        for name in dict.fromkeys(one["part"] for one in groups if one["layer"] == layer):
+            out.append(f"<g id={quoteattr(name or layer + '-其余')}>")
+            for one in groups:
+                if one["layer"] == layer and one["part"] == name:
+                    run = " ".join(f"{x:.1f},{y:.1f}" for x, y in one["line"])
+                    out.append(f'<polyline points="{run}" stroke-width="{0.4 if one["inner"] else 1}"/>')
+            out.append("</g>")
+        out.append("</g>")
+    return "\n".join([*out, "</svg>"])
+
+
+def _lines(context, p):
+    path = prefs.project_file(p["picture"])
+    rgb = photo.on_paper(photo.load(path))
+    left, top, right, low = box = _window(p["box"], rgb.shape)
+    k = int(np.clip(round(1250 / max(right - left, low - top)), 1, 4))
+    big = strokes.larger(rgb[top:low, left:right], k)
+    if max(big.shape) > 2600:
+        raise ValueError("图太大，线会断。用 box 框一块来读，一次最好不超过 1250 像素")
+    parts = _outlines(p["parts"], box, k)
+    masks = {name: strokes.inside(ring, big.shape[:2]) for name, (ring, _) in parts.items()}
+    if empty := [name for name, m in masks.items() if m.sum() < 64]:
+        raise ValueError(f"{'、'.join(empty)} 圈的地方不在图里，或者太小")
+    reach = {name: pixels.grown(m, max(big.shape) // 60) for name, m in masks.items()}
+    there = np.any(list(reach.values()), axis=0) if parts else np.ones(big.shape[:2], bool)
+    found = strokes.drawn(big, there, p["fine"])
+    if not found:
+        raise ValueError("这块没有画出来的深色线条")
+    near = eye.ask({"picture": big})["picture"].astype(float) if p["depth"] else None
+
+    def deep(line):
+        return float(np.median(strokes._at(near, *line.T))) if near is not None else 0.0
+
+    lines = []
+    for _, line in found:
+        at = np.clip(line, 0, [big.shape[1] - 1, big.shape[0] - 1]).astype(int)
+        name, inner = "", False
+        if parts:
+            share = {n: m[at[:, 1], at[:, 0]].mean() for n, m in reach.items()}
+            # a border belongs to what lies on top of it: the layer in front goes first
+            name = max(share, key=lambda n: share[n] - 0.15 * LAYERS.index(parts[n][1] or "中"))
+            if share[name] < 0.7:
+                continue
+            inner = pixels.shrunk(masks[name], 12)[at[:, 1], at[:, 0]].mean() > 0.6
+        lines.append({"part": name, "inner": bool(inner), "line": line, "near": deep(line)})
+    if not lines:
+        raise ValueError("圈里没有读到线。圈对不对？要更细的线就把 fine 调大")
+    if parts:
+        guess = (
+            dict(zip(parts, _by_depth([float(np.median(near[masks[n]])) for n in parts]), strict=True))
+            if p["depth"]
+            else {}
+        )
+        layer = {n: told or LAYERS[guess.get(n, 1)] for n, (_, told) in parts.items()}
+        for one in lines:
+            one["layer"] = layer[one["part"]]
+    else:
+        for one, n in zip(
+            lines, _by_depth([one["near"] for one in lines]) if p["depth"] else [1] * len(lines), strict=True
+        ):
+            one["layer"] = LAYERS[n]
+    order, wrong = [], []
+    if p["depth"]:
+        for a, b in itertools.combinations(parts, 2):
+            said = strokes.over(near, parts[a][0], masks[a], masks[b])
+            if said is None:
+                continue
+            share, much, _ = said
+            sure = max(share, 1 - share) >= 0.8 and abs(much) > 0.01 * np.ptp(np.percentile(near, [1, 99]))
+            up, down = (a, b) if share >= 0.5 else (b, a)
+            order.append(
+                {"over": up, "under": down, "share": round(max(share, 1 - share), 2), "sure": bool(sure)}
+            )
+            told = [LAYERS.index(parts[n][1]) if parts[n][1] else None for n in (up, down)]
+            if sure and None not in told and told[0] > told[1]:
+                wrong.append(f"{up} 看着在 {down} 上面，你写的正好相反")
+    for one in lines:
+        one["line"] = (one["line"] / k + [left, top]).round(1).tolist()
+        one["near"] = round(one["near"], 3)
+    folder = prefs.log_dir() / "vision"
+    folder.mkdir(parents=True, exist_ok=True)
+    drawing = folder / f"lines-{path.stem}.svg"
+    drawing.write_text(_svg(lines, *rgb.shape[1::-1]), "utf-8")
+    table = folder / f"lines-{path.stem}.json"
+    table.write_text(json.dumps(lines, ensure_ascii=False), "utf-8")
+    tiles = [big]
+    for which in LAYERS:
+        sheet = np.ones(big.shape)
+        for one in lines:
+            if one["layer"] == which:
+                _ink(sheet, (np.array(one["line"]) - [left, top]) * k, 1 if one["inner"] else 2)
+        tiles.append(sheet)
+    whole = np.concatenate([np.concatenate(tiles[:2], 1), np.concatenate(tiles[2:], 1)])
+    count = {
+        n: {"layer": layer[n], "border": len(own) - inner, "strands": inner + 1}
+        for n in parts
+        for own in [[one for one in lines if one["part"] == n]]
+        for inner in [sum(one["inner"] for one in own)]
+    }
+    out = {
+        "svg": str(drawing),
+        "lines": str(table),
+        "count": len(lines),
+        "parts": count,
+        "order": order,
+        "wrong": wrong,
+    }
+    out["picture"] = _written(_small(whole)[0], f"lines-{path.stem}.png")
+    said = f"{len(lines)} 条线，没有填色。图是原图、前、中、后四格"
+    if unsure := [f"{one['over']}和{one['under']}" for one in order if not one["sure"]]:
+        said += f"。谁压谁看不准，要自己看原图：{'、'.join(unsure)}"
+    if wrong:
+        said += "。层次对不上：" + "；".join(wrong)
+    return Result(not wrong, said, out)
+
+
+def _ink(sheet, line, wide):
+    """One curve drawn into a white sheet."""
+    line = strokes.even(line, 0.7) if len(line) > 1 else line
+    for dx, dy in itertools.product(range(-wide, wide + 1), repeat=2):
+        if dx * dx + dy * dy <= wide * wide:
+            x, y = np.round(line + np.array([dx, dy])).astype(int).T
+            ok = (x >= 0) & (y >= 0) & (x < sheet.shape[1]) & (y < sheet.shape[0])
+            sheet[y[ok], x[ok]] = 0.1, 0.1, 0.2
+
+
 # ---------------------------------------------------------------- what goes through what
 def _how(wrong):
     if wrong["whole"]:
@@ -467,6 +638,29 @@ _add(
     "用深度模型猜一张图里谁在前谁在后。要先有 vision.tools 里的 深度 和 ONNX，在后台跑，看过的图不再算",
     (PICTURE, PAPER, HOLES, *CUT),
     _depth,
+)
+_add(
+    "vision.lines",
+    "提线稿分前中后",
+    "直接从原图的像素里提线，不重画、不填色，所以交叉、粗细和长短都照原样。"
+    "存成 SVG，按前、中、后分组，每个部件一组。"
+    "先不给 parts 跑一次看线，再对着原图圈出大的部件和它们的层次，再跑一次："
+    "线归到部件里，部件里面的线就是小股的分界；"
+    "同时用深度图查谁压谁，层次写反会报错，看不准的会说看不准。"
+    "要先有模型：vision.fetch name=深度；没有就 depth=false",
+    (
+        PICTURE,
+        Param("box", "str", "只读这一块 [左, 上, 右, 下]，像素。小块会放大再读，头发要框近", default=""),
+        Param(
+            "parts",
+            "str",
+            '{"名字": {"line": [[x, y], ...], "layer": "前"}, ...} 或存着它的 JSON 文件；原图像素',
+            default="",
+        ),
+        Param("fine", "float", "要多细：0 只留主线，1 连淡的细线也要", default=0.5, min=0.0, max=1.0),
+        Param("depth", "bool", "用深度图分层、查谁压谁", default=True),
+    ),
+    _lines,
 )
 _add(
     "vision.cross",

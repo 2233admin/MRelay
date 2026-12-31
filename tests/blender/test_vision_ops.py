@@ -3,6 +3,7 @@
 chair, both made here and painted by the shared rasteriser."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -280,3 +281,46 @@ def test_a_path_is_taken_from_the_project_folder(folder, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     for op, args in (("vision.parts", {"picture": "shape.png"}), ("sheet.new", {"image": "shape.png"})):
         ok(op, **args)
+
+
+def sheets(tall=300, wide=320):
+    """Two sheets of one colour, the right one lying over the left; a hem and one fine line drawn on each.
+    How near they are falls off to both sides, as on a head."""
+    y, x = np.indices((tall, wide)).astype(float)
+    rgb = np.ones((tall, wide, 3)) * [0.3, 0.45, 0.8]
+    hem = 150 + 25 * np.sin(y / 60)
+    for at, deep in ((hem, 0.75), (70 + y / 20, 0.35), (240 - y / 20, 0.35)):
+        rgb *= 1 - deep * np.exp(-(((x - at) / 1.2) ** 2))[..., None]
+    near = -(((x - 160) / 60) ** 2) + np.where(x > hem, 0.5, 0)
+    ring = [[float(hem[r, 0]), float(r)] for r in range(5, 296, 10)]
+    left = {"line": [*ring, [5, 295], [5, 5]], "layer": "中"}
+    return rgb, near, {"左": left, "右": {"line": [*ring, [315, 295], [315, 5]], "layer": "前"}}
+
+
+def test_lines_come_off_a_picture_without_a_fill_and_fall_into_layers(folder, monkeypatch):
+    from mrelay.vision import strokes
+
+    rgb, near, parts = sheets()
+    path = folder / "sheets.png"
+    path.write_bytes(photo.encode_png(rgb, color=True))
+    monkeypatch.setattr(
+        eye, "ask", lambda p: {n: strokes.larger(near, len(q) // len(near)) for n, q in p.items()}
+    )
+    out = ok("vision.lines", picture=str(path), parts=json.dumps(parts)).outputs
+    drawn = Path(out["svg"]).read_text("utf-8")
+    assert 'fill="none"' in drawn and drawn.count("<polyline") == out["count"] == 3
+    assert drawn.index('id="前"') < drawn.index('id="右"') < drawn.index('id="中"') < drawn.index('id="左"')
+    assert out["parts"]["右"] == {"layer": "前", "border": 1, "strands": 2}  # the hem goes to the one on top
+    assert out["parts"]["左"]["strands"] == 2
+    assert out["order"] == [{"over": "右", "under": "左", "share": out["order"][0]["share"], "sure": True}]
+    hem = next(q for q in json.loads(Path(out["lines"]).read_text("utf-8")) if not q["inner"])
+    x, y = np.array(hem["line"]).T
+    assert (
+        np.ptp(y) > 270 and np.abs(x - 150 - 25 * np.sin(y / 60)).max() < 1.5
+    )  # where it was painted, not neater
+
+    parts["左"]["layer"], parts["右"]["layer"] = "前", "中"
+    wrong = call("vision.lines", picture=str(path), parts=json.dumps(parts))
+    assert not wrong.ok and "右 看着在 左 上面" in wrong.message
+    assert ok("vision.lines", picture=str(path), depth=False).outputs["count"] >= 3
+    assert "parts 写成" in call("vision.lines", picture=str(path), parts='{"a": [[1, 2]]}').message
