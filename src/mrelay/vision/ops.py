@@ -872,6 +872,24 @@ FRAME = (
 )
 
 
+def _draft(context, p):
+    asked = sheaf.Sheaf(prefs.project_file(p["exr"]).read_bytes())
+    try:
+        shapes = json.loads(p["shapes"])
+        assert isinstance(shapes, dict) and shapes
+    except (ValueError, AssertionError):
+        raise ValueError('shapes 写成 {"名字": [[高, 左, 右], ...]}，单位是身高') from None
+    if p["part"] not in asked.order:
+        raise ValueError(f"这个视图没有 {p['part']}；有 {'、'.join(asked.order)}")
+    covered, beyond, picture = asked.drafted(p["part"], shapes)
+    good = covered >= 0.85 and beyond <= 0.1
+    out = {"covered": round(covered, 3), "beyond": round(beyond, 3), "good": good}
+    out["picture"] = _written(picture, f"draft-{asked.told['side']}-{p['part']}.png")
+    said = f"盖住画里的 {covered:.0%}，有 {beyond:.0%} 画到了外面；"
+    said += "可以建了" if good else "先别建，红的地方还没有头发，改到盖住八成五、多出不到一成"
+    return Result(True, said, out)
+
+
 def _ask(context, p):
     asked = sheaf.Sheaf(prefs.project_file(p["exr"]).read_bytes())
     out = {"order": asked.order}
@@ -885,6 +903,7 @@ def _ask(context, p):
     names = [q.strip() for q in p["parts"].split(",") if q.strip()]
     if names:
         out["outlines"] = {n: asked.outline(n, p["rows"]) for n in names}
+        out["locks"] = {n: asked.locks(n) for n in names if f"{n}.lock" in asked.channels}
     if not points and not names:
         out["channels"] = sorted(asked.channels)
     said = f"{parcel.VIEWS[asked.told['side']]}，{len(asked.order)} 件"
@@ -1424,7 +1443,7 @@ _add(
     "问素材图",
     "问素材包里的多通道图（每个视图一张 exr）：给几个点，报每个点在身体上的坐标、"
     "从前到后有哪几件（被挡住的也算）、"
-    "各是什么颜色、第几束头发、多靠前；给零件名，报它在各个高度从哪到哪，单位是身高，可以直接照着建网格。"
+    "各是什么颜色、第几束头发、多靠前；给零件名，报它在各个高度从哪到哪，头发另报每束的两边，单位是身高，可以直接照着建网格。"
     "都不给就列出有哪些通道",
     (
         Param("exr", "path", "素材包里 <视图>/<视图>.exr", required=True),
@@ -1433,6 +1452,18 @@ _add(
         Param("rows", "int", "每件量几个高度", default=12, min=2, max=200),
     ),
     _ask,
+)
+_add(
+    "vision.draft",
+    "先画后建",
+    "建网格之前，把打算做的每一束画在原图上对一遍：盖住了多少、画到外面多少，红色是漏掉的。一秒的事，"
+    "不用等建完、渲染完才发现形状不对。正面、侧面、背面都过了再建",
+    (
+        Param("exr", "path", "素材包里 <视图>/<视图>.exr", required=True),
+        Param("part", "str", "对哪一件，比如 hair_back", required=True),
+        Param("shapes", "str", '{"名字": [[高, 左, 右], ...]}，单位是身高，同 vision.ask', required=True),
+    ),
+    _draft,
 )
 _add(
     "vision.parts",

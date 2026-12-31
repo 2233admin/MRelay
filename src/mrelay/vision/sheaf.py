@@ -122,6 +122,54 @@ class Sheaf:
                 out.append([*(round(q, 4) for q in (level, *ends)), round(seen, 2)])
         return out
 
+    def locks(self, name, rows=8, least=0.002):
+        """Every lock of a hair part as two edges, from its upper end down: {number: {"near", "share",
+        "edges": [[z, left, right]]}}, in heights of the figure. Where a lock parts, the wider
+        piece is followed."""
+        if f"{name}.lock" not in self.channels:
+            raise ValueError(f"{name} 没有分束")
+        number, near = self.channels[f"{name}.lock"].astype(int), self.channels[f"{name}.near"]
+        across = next(self.channels[q][0] for q in ("P.X", "P.Y") if q in self.channels)
+        down = self.channels["P.Z"][:, 0]
+        half = abs(float(across[1] - across[0])) / 2  # to the rim of the pixel, not its middle
+        whole, out = (number > 0).sum(), {}
+        for lock in np.unique(number[number > 0]):
+            mine = number == lock
+            if mine.sum() < least * whole:
+                continue
+            lines = np.nonzero(mine.any(1))[0]
+            edges = []
+            for y in np.unique(np.linspace(lines[0], lines[-1], rows).round().astype(int)):
+                x = np.nonzero(mine[y])[0]
+                if len(x):
+                    run = max(np.split(x, np.nonzero(np.diff(x) > 1)[0] + 1), key=len)
+                    ends = sorted(float(across[q]) for q in (run[0], run[-1]))
+                    edges.append([round(q, 4) for q in (float(down[y]), ends[0] - half, ends[1] + half)])
+            told = {"near": round(float(near[mine].mean()), 3), "share": round(float(mine.sum() / whole), 3)}
+            out[int(lock)] = told | {"edges": edges}
+        return out
+
+    def drafted(self, name, shapes):
+        """A plan laid on the drawing before anything is built. `shapes`: {lock: [[z, left, right]]}. (part of the drawn hair that is covered, part of the plan that lies outside of it, picture)."""
+        there = self.channels[f"{name}.A"] > 0.5
+        across = next(self.channels[q][0] for q in ("P.X", "P.Y") if q in self.channels)
+        down = self.channels["P.Z"][:, 0]
+        planned = np.zeros(there.shape, int)
+        for i, edges in enumerate(shapes.values()):
+            e = np.array(sorted(edges), float)
+            if e.ndim != 2 or e.shape[1] != 3 or len(e) < 2:
+                raise ValueError("每束至少两行 [高, 左, 右]")
+            left, right = (np.interp(down, e[:, 0], e[:, q], np.nan, np.nan) for q in (1, 2))
+            planned[(across >= left[:, None]) & (across <= right[:, None])] = i + 1
+        covered = float((there & (planned > 0)).sum() / max(1, there.sum()))
+        beyond = float((~there & (planned > 0)).sum() / max(1, (planned > 0).sum()))
+        base = self._plain(f"{name}.") * there[..., None] + 0.93 * ~there[..., None]
+        laid = np.where((planned > 0)[..., None], 0.45 * base + 0.55 * _colours(planned), base)
+        laid[there & (planned == 0)] = (1, 0.1, 0.1)
+        y, x = np.nonzero(there | (planned > 0))
+        here = slice(max(0, y.min() - 8), y.max() + 9), slice(max(0, x.min() - 8), x.max() + 9)
+        return covered, beyond, np.concatenate([base[here], laid[here]], 1)
+
     def _plain(self, name=""):
         v = np.dstack([self.channels[f"{name}{q}"] for q in "RGB"]).astype(float)
         return np.where(v <= 0.0031308, v * 12.92, 1.055 * np.maximum(v, 0) ** (1 / 2.4) - 0.055).clip(0, 1)

@@ -75,3 +75,16 @@ def test_the_file_alone_is_enough_and_the_six_pictures_lie_alike(raw):
     assert not np.allclose(large[60, 120 + 40], large[60, 120 + 80])  # two locks, two colours
     with pytest.raises(ValueError, match="素材包"):
         sheaf.Sheaf(exr.encode({"Z": np.zeros((4, 4))}))
+
+
+def test_locks_come_as_edges_and_a_plan_is_checked_before_it_is_built(raw):
+    asked = sheaf.Sheaf(raw)
+    locks = asked.locks("hair_front")
+    assert set(locks) == {1, 2} and locks[1]["edges"][0][0] > locks[1]["edges"][-1][0]  # from above down
+    assert locks[1]["edges"][3][1:] == pytest.approx([-0.185, -0.005], abs=0.011)
+    covered, beyond, picture = asked.drafted("hair_front", {n: q["edges"] for n, q in locks.items()})
+    assert covered > 0.9 and beyond < 0.02 and picture.shape[2] == 3
+    thin = {"tube": [[1.0, -0.03, 0.03], [0.6, -0.03, 0.03]]}
+    assert asked.drafted("hair_front", thin)[0] < 0.2
+    outside = {"wide": [[1.0, -0.4, 0.4], [0.6, -0.4, 0.4]]}
+    assert asked.drafted("hair_front", outside)[1] > 0.4
