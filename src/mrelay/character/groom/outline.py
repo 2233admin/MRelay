@@ -110,16 +110,24 @@ def _solve(p, lines, targets, layers):
     return x
 
 
+def _edge(s, lines):
+    name, lock = s["object"], s.get("lock")
+    if not isinstance(lock, str) or lock not in lines[name]:
+        raise ValueError(f"{name} 的 lock 写一束的全名，分叉后要带编号。现有：{'、'.join(lines[name])}")
+    q = lines[name][lock]
+    column, row = s.get("column"), s.get("row", 0)
+    if type(column) is not int or not -len(q) <= column < len(q):
+        raise ValueError(f"{lock} 的 column 从 0 到 {len(q) - 1}，右边也可以写 -1")
+    if type(row) is not int or not 0 <= row < q.shape[1]:
+        raise ValueError(f"{lock} 的 row 从 0 到 {q.shape[1] - 1}")
+    return q[column, row:]
+
+
 def _targets(strokes, lines, seen):
     result = []
     for s in strokes:
-        name, lock = s["object"], s.get("lock")
-        if not isinstance(lock, str) or lock not in lines[name]:
-            raise ValueError(f"{name} 的 lock 写一束的全名，分叉后要带编号。现有：{'、'.join(lines[name])}")
-        q = lines[name][lock]
-        column, row = s.get("column"), s.get("row", 0)
-        if type(column) is not int or not -len(q) <= column < len(q):
-            raise ValueError(f"{lock} 的 column 从 0 到 {len(q) - 1}，右边也可以写 -1")
+        ids = _edge(s, lines)
+        lock = s["lock"]
         points = s.get("points")
         if (
             not isinstance(points, list)
@@ -130,12 +138,12 @@ def _targets(strokes, lines, seen):
             )
         ):
             raise ValueError(f"{lock} 的 points 每排写一个 [列, 行]，单位是像素")
-        if type(row) is not int or row < 0 or row + len(points) > q.shape[1]:
-            raise ValueError(f"{lock} 从 row 开始一排一个点，不能超出第 0 到 {q.shape[1] - 1} 排")
+        if len(points) > len(ids):
+            raise ValueError(f"{lock} 从第 {s.get('row', 0)} 排起一排一个点，最多写 {len(ids)} 个")
         weight = s.get("weight", 2)
         if not views._number(weight) or weight <= 0:
             raise ValueError(f"{lock} 的 weight 要大于零")
-        result.append((seen[s["view"]], q[column, row : row + len(points)], np.asarray(points), weight))
+        result.append((seen[s["view"]], ids[: len(points)], np.asarray(points), weight))
     return result
 
 
@@ -165,7 +173,7 @@ def _layers(told, nets, lines, seen):
     return layers
 
 
-def _report(before, after, strokes, targets, layers):
+def _deviations(before, after, strokes, targets):
     report = {}
     for s, (view, ids, pixels, _) in zip(strokes, targets, strict=True):
         old, now = (np.linalg.norm(view.pixels(p[ids]) - pixels, axis=1) for p in (before, after))
@@ -188,16 +196,30 @@ def _report(before, after, strokes, targets, layers):
         for key in ("before", "after"):
             row[key] = round(row[key] / row["n"], 2)
         row["worst"] = round(row["worst"], 2)
-    missing = []
-    for layer in layers:
+    return report
+
+
+def _spacing(after, layers, told, seen):
+    """Locate each shortfall on its own drawing, in the same coordinates as groom.sight."""
+    rows, worst = [], 0.0
+    for layer, order in zip(layers, told, strict=True):
+        view = seen[order["view"]]
+        places, contacts = [], 0
         for ids, weights, axis, gap in _contacts(after, *layer):
-            missing.extend(gap - np.sum((after[ids] @ axis) * weights, axis=0))
+            contacts += len(gap)
+            actual = np.sum((after[ids] @ axis) * weights, axis=0)
+            missing = gap - actual
+            worst = max(worst, float(missing.max()))
+            for i in np.flatnonzero(missing > 1e-5):
+                at = view.pixels(after[ids[0, i]]).round(2).tolist()
+                places.append(dict(at=at, actual=round(float(actual[i]), 5)))
+        places.sort(key=lambda p: p["actual"])
+        rows.append(dict(order, contacts=contacts, places=places))
     return dict(
-        points=len(before),
-        views=report,
-        contacts=len(missing),
-        short=int(np.count_nonzero(np.asarray(missing) > 1e-5)),
-        worst_gap=round(float(max(0.0, max(missing, default=0.0))), 5),
+        layers=rows,
+        contacts=sum(r["contacts"] for r in rows),
+        short=sum(len(r["places"]) for r in rows),
+        worst_gap=round(worst, 5),
     )
 
 
@@ -209,7 +231,7 @@ def _outline(context, values):
         raise ValueError("lines 至少写一条发束边线")
     available = look.unheld(context.scene, seen)
     for s in strokes + told:
-        if not isinstance(s, dict) or s.get("view") not in available:
+        if not isinstance(s, dict) or not isinstance(s.get("view"), str) or s["view"] not in available:
             raise ValueError(
                 f"view 写标定过且没留作验收的视图。可用：{'、'.join(available) or '无，先用 groom.views 标定'}"
             )
@@ -227,24 +249,33 @@ def _outline(context, values):
             raise ValueError(f"{name} 已经开口或加厚了，先在粗网上贴线，再加厚、开口")
         lines[name] = {k: q + offset for k, q in zip(net.names, net.lines, strict=True)}
         offset += len(net.points)
-    targets, layers = _targets(strokes, lines, seen), _layers(told, nets, lines, seen)
     before = np.vstack([net.points for net in nets.values()])
+    if values.get("project"):
+        projected = [
+            dict(s, points=seen[s["view"]].pixels(before[_edge(s, lines)]).round(2).tolist()) for s in strokes
+        ]
+        return Result(
+            True, "已列出各排在图上的位置，粗网没动。按画改 lines 里的 points 再贴线", {"lines": projected}
+        )
+    targets, layers = _targets(strokes, lines, seen), _layers(told, nets, lines, seen)
     solved = _solve(before, [q for group in lines.values() for q in group.values()], targets, layers)
     offset = 0
     for net in nets.values():
         net.points = solved[offset : offset + len(net.points)]
         block._kept_out(net, head)
         offset += len(net.points)
-    report = _report(before, solved, strokes, targets, layers)
+    report = dict(points=len(before), views=_deviations(before, solved, strokes, targets))
+    report.update(_spacing(solved, layers, told, seen))
     for name, obj in objects.items():
         block._write(context, obj, nets[name], head, where, seen)
     text = "；".join(
         f"{v} 平均偏差 {r['before']} → {r['after']} 像素，最远 {r['lock']} 第 {r['row']} 排差 {r['worst']}"
         for v, r in report["views"].items()
     )
-    return Result(
-        True, f"一起贴了 {len(nets)} 件。{text}。层间距不足 {report['short']}/{report['contacts']} 处", report
-    )
+    text += f"。层间距不足 {report['short']}/{report['contacts']} 处"
+    if report["short"]:
+        text += f"，最多差 {report['worst_gap']} 头单位。位置看 layers 里的 places"
+    return Result(True, f"一起贴了 {len(nets)} 件。{text}", report)
 
 
 REGISTRY.add(
@@ -263,6 +294,12 @@ REGISTRY.add(
                 "layers",
                 "str",
                 "JSON 数组，每条写 view、over 和 under（[物体名, 束名, ...]）、gap（层间距，头单位）、reach（查多远，默认 0.35）",
+            ),
+            Param(
+                "project",
+                "bool",
+                "只查位置。lines 省略 points，返回从 row 到末排的原图坐标，不改网",
+                default=False,
             ),
         ),
         run=_outline,

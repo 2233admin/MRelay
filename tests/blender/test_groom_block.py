@@ -332,8 +332,8 @@ def test_stack_names_the_available_ends_of_a_fork(cap):
     ok("groom.add", tool="WIDTH", lock="后中右.1", start=0.4, values='{"mid": 1.1}')
 
 
-def test_a_free_lock_follows_its_opening_before_turning_to_the_drawing():
-    from mrelay.character.groom import block, sprout
+def test_a_free_lock_leaves_its_opening_and_bends_to_the_drawing_without_a_hook():
+    from mrelay.character.groom import block, even, sprout
 
     x, z = np.mgrid[-1:2, 0:-6:-1]
     sheet = np.stack([x, np.zeros_like(x), z], -1) * 0.12
@@ -342,9 +342,15 @@ def test_a_free_lock_follows_its_opening_before_turning_to_the_drawing():
     path = np.array([[0, 0, -0.25], [0.24, -0.17, -0.54], [0.55, -0.2, -1.2]])
     spec = dict(smoothness=16, thickness=0.04, thickness_ratio=1, ridge=0.7)
     curve = sprout.FreeLine(path, np.array([0.01, 0.05, 0]), np.array([0.8, -0.6, 0]), spec)
-    points = sprout.grow_line(base, "弯", curve, "片")[0]
+    grown = sprout.grow_line(base, "弯", curve, "片")
+    points = grown[0]
     lip = len(base[0])
     step = points[lip + 4 : lip + 7] - points[lip : lip + 3]
     assert (step[:, 2] < 0).all()
-    assert np.linalg.norm(step - step.mean(0), axis=1).max() < 0.2 * np.linalg.norm(step.mean(0))
+    middle = points[lip + 4 :].reshape(-1, 6, 3).mean(1)
+    way = np.diff(middle, axis=0)
+    way /= np.linalg.norm(way, axis=1)[:, None]
+    assert (way[:-1] * way[1:]).sum(1).min() > np.cos(np.radians(50))  # it bends, it is not hooked
+    own = [f for f, k in zip(grown[1], grown[5]["face"], strict=True) if k == max(grown[5]["face"])]
+    assert len(even.crossing(points, np.array([(*f, f[-1])[:4] for f in own]))) <= 4  # as groom.steps allows
     np.testing.assert_allclose(points[-6:].mean(0), path[-1], atol=1e-6)

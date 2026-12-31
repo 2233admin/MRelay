@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ...core.ops import REGISTRY, Operation, Result
-from . import block, even, live, store, strata, under
+from . import block, even, live, plan, store, strata, under
 
 _FILE = Path(__file__).parents[2] / "agent/skills/bundled/hair-modeling/references/kensyouen-steps.json"
 _CHIN = store.MIDDLE[2] - store.HEAD / 2
@@ -171,6 +171,21 @@ def _steps(context, values):
                 "locks": list(who),
                 "next": "" if ok else go,
             }
+        )
+
+    front, told = over.pop("front"), plan.read(context.scene)
+    if told is None:
+        step(0, "想清楚", False, "还没写每一束是干什么的", "先放大看画，再用 groom.plan 写下主次、谁压着谁")
+    else:
+        listed = [(k.name, float(k.wide.max()), k.piece) for k in locks]
+        wrong, who = plan.against(told, listed, front, [n for n, _ in loose])
+        step(
+            0,
+            "想清楚",
+            not wrong,
+            "；".join(wrong) or "和计划对得上",
+            "回到那一束的粗网改；看画改主意了就重写 groom.plan",
+            who,
         )
 
     bare, spots = _bald(every.tree, head.tree)

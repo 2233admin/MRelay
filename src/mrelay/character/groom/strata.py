@@ -110,8 +110,7 @@ def layers(locks, skin):
     for _, _, found, bare in seen:
         for n, (a, da) in enumerate(found):
             for b, _ in found[n + 1 :]:
-                if locks.pieces[a] != locks.pieces[b]:
-                    front[a, b] += 1
+                front[a, b] += 1
                 if locks.under[a] and not locks.under[b] and n == 0:
                     poke[a, b] += 1
             if n + 1 < len(found):
@@ -123,10 +122,16 @@ def layers(locks, skin):
     both = [
         f"{named(a)}/{named(b)}"
         for (a, b), n in front.items()
-        if a < b and min(n, front.get((b, a), 0)) >= max(2, 0.25 * (n + front.get((b, a), 0)))
+        if a < b
+        and locks.pieces[a] != locks.pieces[b]
+        and min(n, front.get((b, a), 0)) >= max(2, 0.25 * (n + front.get((b, a), 0)))
     ]
     deep = [len(f) for side, level, f, _ in seen if abs(side) > 120 and f]
+    fronts = defaultdict(int)
+    for (a, b), n in front.items():
+        fronts[named(a), named(b)] += n
     return {
+        "front": dict(fronts),
         "layers_behind": float(np.median(deep)) if deep else 0.0,
         "single_behind": round(float(np.mean(np.array(deep) < 2)), 2) if deep else 1.0,
         "holes": holes,

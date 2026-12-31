@@ -408,6 +408,7 @@ from . import (  # noqa: E402  their operations stand on the ones above
     marks,
     outline,
     outside,
+    plan,
     relief,
     repair,
     sight,

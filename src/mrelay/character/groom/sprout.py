@@ -164,8 +164,7 @@ def _rooted(mouth, rows, down, lead, out, tree, part=0.3):
     out, lead, long = unit(np.asarray(out, float)), unit(lead), np.linalg.norm(last - first)
     # the first row lies past the lower edge of the opening, or the underside would have to turn back
     begin = float(np.clip(1.3 * np.linalg.norm(mouth[4] - mouth[1]) / max(long, 1e-9), 0.1, 0.6))
-    share = np.linspace(0, 1, m + 1)
-    u = (begin + (1 - begin) * share)[:, None]
+    u = (begin + (1 - begin) * np.linspace(0, 1, m + 1))[:, None]
     way = (2 * u**3 - 3 * u**2 + 1) * first + (u**3 - 2 * u**2 + u) * long * lead
     way += (3 * u**2 - 2 * u**3) * last + (u**3 - u**2) * long * end
     run = unit(np.gradient(np.concatenate([first[None], way]), np.r_[0, u[:, 0]], axis=0))
@@ -196,14 +195,14 @@ def _rooted(mouth, rows, down, lead, out, tree, part=0.3):
     ends = []
     for ring, c, side, along in ((mouth, first, across[0], lead), (rows[m], last, unit(own), end)):
         a, n = frame(side, along)
-        ends.append(np.stack([(ring - c) @ a, (ring - c) @ n, (ring - c) @ along], 1))
+        ends.append(np.stack([(ring - c) @ a, (ring - c) @ n], 1))
     made, lift = [], []
     for k in range(m):
-        t = float(_smooth(share[k]))  # the first row still lies as the mouth does
+        t = float(_smooth(u[k, 0]))
         a, n = frame(across[k + 1], run[k + 1])
         a, n = a * np.cos(roll * t) + n * np.sin(roll * t), n * np.cos(roll * t) - a * np.sin(roll * t)
         flat = ends[0] * (1 - t) + ends[1] * t
-        made.append(way[k] + flat[:, :1] * a + flat[:, 1:2] * n + flat[:, 2:] * run[k + 1])
+        made.append(way[k] + flat[:, :1] * a + flat[:, 1:] * n)
         need = 0.5 * np.ptp(flat[:, 1]) * min(1.0, (k + 1) / 2)
         # only what it lies on: hair that hangs over the opening is further off
         hit = tree.ray_cast((way[k] + 0.08 * out).tolist(), (-out).tolist(), 0.16)

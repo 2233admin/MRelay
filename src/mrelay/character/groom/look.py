@@ -240,14 +240,19 @@ def _samples(colours, seen, sheets):
         )
     edge = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
     out[3] = np.median(edge, 0)[None]
-    least = min(
-        np.linalg.norm(a[:, None] - b[None], axis=2).min()
-        for i, a in out.items()
-        for j, b in out.items()
+    least, i, j, a, b = min(
+        (float(d.min()), i, j, *np.unravel_index(d.argmin(), d.shape))
+        for i in out
+        for j in out
         if i < j
+        for d in [np.linalg.norm(out[i][:, None] - out[j][None], axis=2)]
     )
     if least < 0.06:
-        raise ValueError("头发、皮肤和底色有两种太近，分不开；换个取色的地方，或不写 colours")
+        named = {1: "hair", 2: "skin", 3: "底色"}
+        other = named[j] if j == 3 else f"{named[j]} 第 {b + 1} 个点"
+        raise ValueError(
+            f"{named[i]} 第 {a + 1} 个点和{other}颜色几乎一样，分不开：看看它是不是点到了底色或衣服上；换个取色的地方，或不写 colours"
+        )
     return out, least
 
 
