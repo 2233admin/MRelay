@@ -147,6 +147,36 @@ typedef struct ButtonConstraintPod {
     uint32_t _pad[3];   // 20
 } ButtonConstraintPod;
 
+typedef struct SolverParadigmPod {
+    uint32_t paradigm;           // 0
+    uint32_t contact_mode;       // 4
+    uint32_t strain_model;       // 8
+    uint32_t avbd_iters;         // 12
+    float schur_relaxation;      // 16
+    uint32_t paa_period_k;       // 20
+    uint32_t paa_history_m;      // 24
+    float chebyshev_rho;         // 28
+    float avbd_beta_init;        // 32
+    float avbd_beta_max;         // 36
+    float avbd_gamma;            // 40
+    float i5_strain_weight;      // 44
+    float barrier_dhat_m;        // 48
+    float barrier_eta_m;         // 52
+    float long_range_sigma_m;    // 56
+    uint32_t enable_adjoint;     // 60
+} SolverParadigmPod;
+
+typedef struct AdjointGradPod {
+    float d_stretch_warp;    // 0
+    float d_stretch_weft;    // 4
+    float d_bend_warp;       // 8
+    float d_bend_weft;       // 12
+    float d_density_kg_m2;   // 16
+    float d_pattern_scale_u; // 20
+    float d_pattern_scale_v; // 24
+    float _pad;              // 28
+} AdjointGradPod;
+
 #ifdef __cplusplus
 } // extern "C"
 
@@ -159,6 +189,8 @@ static_assert(sizeof(SolverParamsPod) == 96, "SolverParamsPod size mismatch");
 static_assert(sizeof(DiagnosticsPod) == 64, "DiagnosticsPod size mismatch");
 static_assert(sizeof(TriCraftPod) == 32, "TriCraftPod size mismatch");
 static_assert(sizeof(ButtonConstraintPod) == 32, "ButtonConstraintPod size mismatch");
+static_assert(sizeof(SolverParadigmPod) == 64, "SolverParadigmPod size mismatch");
+static_assert(sizeof(AdjointGradPod) == 32, "AdjointGradPod size mismatch");
 static_assert(offsetof(FabricParamPod, buckling_angle_rad) == 52, "offset mismatch");
 static_assert(offsetof(TriStvkConstraintPod, dm_inv) == 16, "offset mismatch");
 static_assert(offsetof(BendConstraintPod, is_seam_fold) == 44, "offset mismatch");
@@ -168,4 +200,9 @@ static_assert(offsetof(SolverParamsPod, gravity) == 32, "offset mismatch");
 static_assert(offsetof(DiagnosticsPod, contact_overflow_count) == 32, "offset mismatch");
 static_assert(offsetof(TriCraftPod, pressure_zone_id) == 12, "offset mismatch");
 static_assert(offsetof(ButtonConstraintPod, engaged) == 16, "offset mismatch");
+static_assert(offsetof(SolverParadigmPod, schur_relaxation) == 16, "offset mismatch");
+static_assert(offsetof(SolverParadigmPod, avbd_beta_init) == 32, "offset mismatch");
+static_assert(offsetof(SolverParadigmPod, barrier_dhat_m) == 48, "offset mismatch");
+static_assert(offsetof(SolverParadigmPod, enable_adjoint) == 60, "offset mismatch");
+static_assert(offsetof(AdjointGradPod, d_density_kg_m2) == 16, "offset mismatch");
 #endif

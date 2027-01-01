@@ -8,12 +8,14 @@
 //! - `cad_io`: Bidirectional AAMA / ASTM D6673 `.dxf` import/export and OBJ UV inverse pattern extraction.
 //! - `library`: Modular GarmentCode-style parametric pattern component builders.
 
+pub mod brep;
 pub mod cad_io;
 pub mod curve;
 pub mod flatten;
 pub mod library;
 pub mod ops;
 
+pub use brep::*;
 pub use cad_io::*;
 pub use curve::*;
 pub use flatten::*;

@@ -1222,10 +1222,11 @@ def build_tailored_jacket_shirt_benchmark(
             "substeps": 4,
             "gs_iters": 4,
             "jacobi_iters": 1,
-            "post_collision_passes": 5,
+            "post_collision_passes": 6,
             "polish_passes": 2,
             "layer_shock": 5.0,
             "deflate_offset_m": 0.008,
+            "max_contacts_per_vert": 128,
         },
     }
 
@@ -1329,5 +1330,6 @@ def build_trousers_shirred_blouse_benchmark(
             "polish_passes": 2,
             "layer_shock": 4.0,
             "deflate_offset_m": 0.008,
+            "max_contacts_per_vert": 128,
         },
     }

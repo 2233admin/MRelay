@@ -187,6 +187,242 @@ pub struct ButtonConstraintPod {
     pub _pad: [u32; 3], // offset 20
 }
 
+/// 2026–2027 frontier solver paradigm selector.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SolverParadigm {
+    /// Legacy substepped XPBD (v0.2.0 baseline preserved for parity).
+    XpbdLegacy = 0,
+    /// 2026–2027 Augmented Vertex Block Descent + Local Schur Relaxation + Periodic Anderson Acceleration.
+    #[default]
+    AvbdSchurPaa = 1,
+}
+
+/// Contact formulation selector covering 2025–2026 barrier-filtered, barrier-free CCD, and differentiable smooth contact.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactBarrierMode {
+    /// Legacy v0.2.0 layer-shock repulsion.
+    LayerShockLegacy = 0,
+    /// Biphasic Barrier-Filtered Thickened Contact b(d - eta, d_hat - eta) with stencil filtering.
+    #[default]
+    BarrierFilteredThickness = 1,
+    /// Barrier-Free Penetration-Free CCD + AVBD inequality multipliers + lagged IPC Coulomb friction.
+    BarrierFreeCcd = 2,
+    /// C^2 Long-Range Smooth Differentiable Contact kernel for inverse optimization.
+    LongRangeSmoothDiff = 3,
+}
+
+/// Membrane strain-limiting energy model.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StrainLimitModel {
+    /// Legacy v0.2.0 hard directional stretch clamp.
+    HardClampLegacy = 0,
+    /// StiffGIPC C^2-continuous clamped cubic inexact I_5 strain-limiting potential.
+    #[default]
+    CubicInexactI5 = 1,
+}
+
+/// High-level serde configuration for the 2026–2027 AVBD-Schur-PAA + Barrier/CCD + Adjoint solver.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SolverConfigV3 {
+    #[serde(default)]
+    pub paradigm: SolverParadigm,
+    #[serde(default)]
+    pub contact_mode: ContactBarrierMode,
+    #[serde(default)]
+    pub strain_model: StrainLimitModel,
+    #[serde(default = "default_avbd_iters")]
+    pub avbd_iters: u32,
+    /// Local Schur complement relaxation factor in `[0.0, 0.95]` (mitigates VBD pseudo-stiffness).
+    #[serde(default = "default_schur_relax")]
+    pub schur_relaxation: f32,
+    /// Periodic Anderson Acceleration mixing period K (0 disables AA).
+    #[serde(default = "default_paa_k")]
+    pub paa_period_k: u32,
+    /// Anderson Acceleration history window m in `[2, 8]`.
+    #[serde(default = "default_paa_m")]
+    pub paa_history_m: u32,
+    /// Chebyshev spectral radius estimate in `[0.0, 0.995]`.
+    #[serde(default = "default_cheb_rho")]
+    pub chebyshev_rho: f32,
+    /// Initial AVBD augmented Lagrangian penalty beta_0.
+    #[serde(default = "default_beta_init")]
+    pub avbd_beta_init: f32,
+    /// Maximum AVBD augmented Lagrangian penalty beta_max.
+    #[serde(default = "default_beta_max")]
+    pub avbd_beta_max: f32,
+    /// Dual multiplier warm-start decay gamma in `[0.0, 1.0]`.
+    #[serde(default = "default_gamma")]
+    pub avbd_gamma: f32,
+    /// StiffGIPC cubic I_5 strain-limiting stiffness weight lambda'.
+    #[serde(default = "default_i5_weight")]
+    pub i5_strain_weight: f32,
+    /// Barrier activation distance d_hat in mm.
+    #[serde(default = "default_dhat_mm")]
+    pub barrier_dhat_mm: f32,
+    /// Core thickness offset eta in mm for biphasic barrier b(d - eta, d_hat - eta).
+    #[serde(default = "default_eta_mm")]
+    pub barrier_eta_mm: f32,
+    /// Long-range smooth contact length scale sigma in mm.
+    #[serde(default = "default_sigma_mm")]
+    pub long_range_sigma_mm: f32,
+    /// Enable implicit-adjoint sensitivity calculation.
+    #[serde(default)]
+    pub enable_adjoint: bool,
+}
+
+fn default_avbd_iters() -> u32 { 12 }
+fn default_schur_relax() -> f32 { 0.65 }
+fn default_paa_k() -> u32 { 4 }
+fn default_paa_m() -> u32 { 4 }
+fn default_cheb_rho() -> f32 { 0.92 }
+fn default_beta_init() -> f32 { 1.0e4 }
+fn default_beta_max() -> f32 { 1.0e8 }
+fn default_gamma() -> f32 { 0.99 }
+fn default_i5_weight() -> f32 { 2.5e4 }
+fn default_dhat_mm() -> f32 { 2.5 }
+fn default_eta_mm() -> f32 { 0.6 }
+fn default_sigma_mm() -> f32 { 15.0 }
+
+impl Default for SolverConfigV3 {
+    fn default() -> Self {
+        Self {
+            paradigm: SolverParadigm::AvbdSchurPaa,
+            contact_mode: ContactBarrierMode::BarrierFilteredThickness,
+            strain_model: StrainLimitModel::CubicInexactI5,
+            avbd_iters: default_avbd_iters(),
+            schur_relaxation: default_schur_relax(),
+            paa_period_k: default_paa_k(),
+            paa_history_m: default_paa_m(),
+            chebyshev_rho: default_cheb_rho(),
+            avbd_beta_init: default_beta_init(),
+            avbd_beta_max: default_beta_max(),
+            avbd_gamma: default_gamma(),
+            i5_strain_weight: default_i5_weight(),
+            barrier_dhat_mm: default_dhat_mm(),
+            barrier_eta_mm: default_eta_mm(),
+            long_range_sigma_mm: default_sigma_mm(),
+            enable_adjoint: false,
+        }
+    }
+}
+
+impl SolverConfigV3 {
+    pub fn validate(&self) -> Result<(), crate::IrError> {
+        if !self.schur_relaxation.is_finite() || !(0.0..=0.98).contains(&self.schur_relaxation) {
+            return Err(crate::IrError::InvalidParam {
+                field: "solver_v3.schur_relaxation".into(),
+                reason: "must lie in [0.0, 0.98]".into(),
+            });
+        }
+        if !self.chebyshev_rho.is_finite() || !(0.0..=0.999).contains(&self.chebyshev_rho) {
+            return Err(crate::IrError::InvalidParam {
+                field: "solver_v3.chebyshev_rho".into(),
+                reason: "must lie in [0.0, 0.999]".into(),
+            });
+        }
+        if !self.avbd_beta_init.is_finite()
+            || !self.avbd_beta_max.is_finite()
+            || self.avbd_beta_init <= 0.0
+            || self.avbd_beta_max < self.avbd_beta_init
+        {
+            return Err(crate::IrError::InvalidParam {
+                field: "solver_v3.avbd_beta".into(),
+                reason: "0 < avbd_beta_init <= avbd_beta_max required".into(),
+            });
+        }
+        if !self.barrier_dhat_mm.is_finite()
+            || !self.barrier_eta_mm.is_finite()
+            || self.barrier_eta_mm < 0.0
+            || self.barrier_dhat_mm <= self.barrier_eta_mm
+        {
+            return Err(crate::IrError::InvalidParam {
+                field: "solver_v3.barrier_dhat_mm/barrier_eta_mm".into(),
+                reason: "0 <= barrier_eta_mm < barrier_dhat_mm required".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn to_pod(&self) -> SolverParadigmPod {
+        SolverParadigmPod {
+            paradigm: self.paradigm as u32,
+            contact_mode: self.contact_mode as u32,
+            strain_model: self.strain_model as u32,
+            avbd_iters: self.avbd_iters.max(1),
+            schur_relaxation: self.schur_relaxation,
+            paa_period_k: self.paa_period_k,
+            paa_history_m: self.paa_history_m.clamp(1, 8),
+            chebyshev_rho: self.chebyshev_rho,
+            avbd_beta_init: self.avbd_beta_init,
+            avbd_beta_max: self.avbd_beta_max,
+            avbd_gamma: self.avbd_gamma,
+            i5_strain_weight: self.i5_strain_weight,
+            barrier_dhat_m: self.barrier_dhat_mm * 1e-3,
+            barrier_eta_m: self.barrier_eta_mm * 1e-3,
+            long_range_sigma_m: self.long_range_sigma_mm * 1e-3,
+            enable_adjoint: u32::from(self.enable_adjoint),
+        }
+    }
+}
+
+/// Output of implicit-function-theorem adjoint differentiation through cloth equilibrium.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+pub struct AdjointSensitivityReport {
+    pub loss: f64,
+    pub d_loss_d_stretch_warp: f64,
+    pub d_loss_d_stretch_weft: f64,
+    pub d_loss_d_bend_warp: f64,
+    pub d_loss_d_bend_weft: f64,
+    pub d_loss_d_density_gsm: f64,
+    pub d_loss_d_pattern_scale_u: f64,
+    pub d_loss_d_pattern_scale_v: f64,
+    pub adjoint_cg_iters: u32,
+    pub adjoint_residual: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub struct SolverParadigmPod {
+    pub paradigm: u32,           // offset 0
+    pub contact_mode: u32,       // offset 4
+    pub strain_model: u32,       // offset 8
+    pub avbd_iters: u32,         // offset 12
+    pub schur_relaxation: f32,   // offset 16
+    pub paa_period_k: u32,       // offset 20
+    pub paa_history_m: u32,      // offset 24
+    pub chebyshev_rho: f32,      // offset 28
+    pub avbd_beta_init: f32,     // offset 32
+    pub avbd_beta_max: f32,      // offset 36
+    pub avbd_gamma: f32,         // offset 40
+    pub i5_strain_weight: f32,   // offset 44
+    pub barrier_dhat_m: f32,     // offset 48
+    pub barrier_eta_m: f32,      // offset 52
+    pub long_range_sigma_m: f32, // offset 56
+    pub enable_adjoint: u32,     // offset 60
+}
+
+impl Default for SolverParadigmPod {
+    fn default() -> Self {
+        SolverConfigV3::default().to_pod()
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq, Default)]
+pub struct AdjointGradPod {
+    pub d_stretch_warp: f32,   // offset 0
+    pub d_stretch_weft: f32,   // offset 4
+    pub d_bend_warp: f32,      // offset 8
+    pub d_bend_weft: f32,      // offset 12
+    pub d_density_kg_m2: f32,  // offset 16
+    pub d_pattern_scale_u: f32,// offset 20
+    pub d_pattern_scale_v: f32,// offset 24
+    pub _pad: f32,             // offset 28
+}
+
 const _: () = assert!(std::mem::size_of::<FabricParamPod>() == 96);
 const _: () = assert!(std::mem::size_of::<TriStvkConstraintPod>() == 64);
 const _: () = assert!(std::mem::size_of::<BendConstraintPod>() == 64);
@@ -196,6 +432,8 @@ const _: () = assert!(std::mem::size_of::<SolverParamsPod>() == 96);
 const _: () = assert!(std::mem::size_of::<DiagnosticsPod>() == 64);
 const _: () = assert!(std::mem::size_of::<TriCraftPod>() == 32);
 const _: () = assert!(std::mem::size_of::<ButtonConstraintPod>() == 32);
+const _: () = assert!(std::mem::size_of::<SolverParadigmPod>() == 64);
+const _: () = assert!(std::mem::size_of::<AdjointGradPod>() == 32);
 
 #[cfg(test)]
 mod tests {
@@ -234,5 +472,11 @@ mod tests {
         assert_eq!(offset_of!(TriCraftPod, pressure_pa), 4);
         assert_eq!(offset_of!(TriCraftPod, pressure_zone_id), 12);
         assert_eq!(offset_of!(ButtonConstraintPod, engaged), 16);
+
+        assert_eq!(offset_of!(SolverParadigmPod, schur_relaxation), 16);
+        assert_eq!(offset_of!(SolverParadigmPod, avbd_beta_init), 32);
+        assert_eq!(offset_of!(SolverParadigmPod, barrier_dhat_m), 48);
+        assert_eq!(offset_of!(SolverParadigmPod, enable_adjoint), 60);
+        assert_eq!(offset_of!(AdjointGradPod, d_density_kg_m2), 16);
     }
 }

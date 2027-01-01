@@ -112,6 +112,7 @@ pub fn draft_set_in_sleeve_rust(
             offset_mm: 8.0,
             curvature_ratio: 0.95,
         }),
+        ..Default::default()
     }
 }
 
@@ -149,6 +150,7 @@ pub fn draft_patch_pocket_rust(
             mode: garment_ir::SuperimposeMode::Over,
             offset_mm: None,
         }),
+        ..Default::default()
     };
     crate::curve::round_corner_fillet(&base, 0, (width_m * 0.12).min(0.02), 4).unwrap_or(base)
 }
@@ -157,14 +159,19 @@ pub fn draft_patch_pocket_rust(
 mod tests {
     use super::*;
     use crate::cad_io::{export_panels_to_aama_dxf, extract_panels_from_obj_uv, import_panels_from_aama_dxf};
-    use crate::curve::{round_corner_fillet, true_edge_to_length, walk_edge_length};
+    use crate::curve::{
+        dist2d, evaluate_curve_segment, extract_named_edge_points, round_corner_fillet,
+        sample_curve_segment, true_edge_to_length, walk_edge_length, walk_pattern_along_edge,
+    };
     use crate::flatten::flatten_3d_patch_lscm_arap;
     use crate::ops::{
-        PleatKind, SpreadMode, add_edge_dart, add_seam_allowance, clone_symmetric_pattern,
-        cut_panel_by_line, generate_pleats, grade_panel_by_rules, merge_panels_along_edge,
-        offset_as_internal_line, rotate_dart, signed_area_2d, slash_and_spread,
-        unfold_panel_along_edge, GradingRules,
+        GradingRules, PleatKind, SpreadMode, add_edge_dart, add_notch, add_seam_allowance,
+        clone_symmetric_pattern, cut_panel_by_line, cut_panel_by_line_with_remap, generate_pleats,
+        grade_panel_by_rules, has_self_intersections, merge_panels_along_edge,
+        merge_panels_along_edge_with_remap, offset_as_internal_line, rotate_dart, signed_area_2d,
+        slash_and_spread, unfold_panel_along_edge, unfold_panel_along_edge_with_remap,
     };
+    use garment_ir::{CurveSegmentKind, NotchShape, NotchSpec};
 
     fn make_rect(id: &str, w: f32, h: f32) -> PanelSpecV2 {
         PanelSpecV2 {
@@ -186,6 +193,7 @@ mod tests {
             zones: vec![],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         }
     }
 
@@ -208,39 +216,64 @@ mod tests {
         assert!((a_area + b_area - orig_area).abs() < 1e-4, "area drift: {a_area} + {b_area} vs {orig_area}");
         assert!(res.seam.is_some());
 
-        let merged = merge_panels_along_edge(
+        let (merged, merge_rep) = merge_panels_along_edge_with_remap(
             &res.panel_a,
             "cut_edge",
             &res.panel_b,
             "cut_edge",
             "bodice_merged",
         )
-        .expect("merge_panels_along_edge");
+        .expect("merge_panels_along_edge_with_remap");
         let m_area = signed_area_2d(&merged.outer_loop);
         assert!((m_area - orig_area).abs() < 1e-3, "merged area {m_area} vs {orig_area}");
+        // Surviving edge names preserved instead of wiped to edge_0..edge_m
+        assert!(merged.named_edges.iter().any(|e| e.name == "left"));
+        assert!(merged.named_edges.iter().any(|e| e.name == "right"));
+        assert_eq!(merge_rep.removed_edges.len(), 2);
+
+        // Verify backward-compatible merge_panels_along_edge wrapper matches
+        let merged_compat = merge_panels_along_edge(
+            &res.panel_a,
+            "cut_edge",
+            &res.panel_b,
+            "cut_edge",
+            "bodice_merged",
+        )
+        .unwrap();
+        assert_eq!(merged_compat.named_edges, merged.named_edges);
     }
 
     #[test]
     fn md_unfold_symmetric_clone_dart_rotate_slash_spread_fillet_walk_and_grade() {
         let half = make_rect("half_front", 0.22, 0.44);
-        let full = unfold_panel_along_edge(&half, "left", "full_front").unwrap();
+        let (full, unfold_rep) = unfold_panel_along_edge_with_remap(&half, "left", "full_front").unwrap();
         let full_area = signed_area_2d(&full.outer_loop);
         assert!((full_area - 2.0 * signed_area_2d(&half.outer_loop)).abs() < 1e-4);
+        assert!(full.named_edges.iter().any(|e| e.name == "bottom"));
+        assert!(full.named_edges.iter().any(|e| e.name == "right"));
+        assert!(full.named_edges.iter().any(|e| e.name == "bottom_mirror"));
+        assert!(full.named_edges.iter().any(|e| e.name == "right_mirror"));
+        assert_eq!(unfold_rep.removed_edges, vec![("half_front".into(), "left".into())]);
+        let full_compat = unfold_panel_along_edge(&half, "left", "full_front").unwrap();
+        assert_eq!(full_compat.outer_loop, full.outer_loop);
 
         let sym = clone_symmetric_pattern(&half, "half_front_r", Some(0.0)).unwrap();
         assert!((signed_area_2d(&sym.outer_loop) - signed_area_2d(&half.outer_loop)).abs() < 1e-4);
 
-        // Edge dart + dart rotation
-        let (darted, dart_seam) = add_edge_dart(&full, "edge_0", 0.5, 0.03, 0.12, "waist_dart").unwrap();
+        // Edge dart + dart rotation preserving named edges
+        let (darted, dart_seam) = add_edge_dart(&full, "bottom", 0.5, 0.03, 0.12, "waist_dart").unwrap();
         assert_eq!(dart_seam.side_m[0].edge, "waist_dart_leg_a");
-        let (rotated, deg) = rotate_dart(&darted, "waist_dart_leg_a", "waist_dart_leg_b", [0.0, 0.14], "edge_1", 0.5).unwrap();
+        let (rotated, deg) = rotate_dart(&darted, "waist_dart_leg_a", "waist_dart_leg_b", [0.11, 0.14], "right", 0.5).unwrap();
         assert!(deg > 5.0 && rotated.outer_loop.len() >= 5);
+        assert!(rotated.named_edges.iter().any(|e| e.name == "top"));
+        assert!(rotated.named_edges.iter().any(|e| e.name == "right_a"));
 
-        // Slash & Spread (flare) expands area
+        // Slash & Spread (flare) expands area and splits boundary cleanly
         let flared = slash_and_spread(&half, "bottom", 0.5, [0.11, 0.44], 18.0, SpreadMode::PivotAngleDeg).unwrap();
         assert!(signed_area_2d(&flared.outer_loop) > signed_area_2d(&half.outer_loop));
+        assert!(flared.outer_loop.len() > half.outer_loop.len());
 
-        // Walk Pattern & Edge Trueing + Fillet + Offset Internal + Seam Allowance + Grading + Pleats
+        // Walk Pattern & Edge Trueing + Fillet + Offset Internal + Non-destructive Seam Allowance + Grading + Pleats
         let other = make_rect("back", 0.25, 0.44);
         let wrep = walk_edge_length(&half, "bottom", &other, "bottom").unwrap();
         assert!((wrep.diff_mm - (-30.0)).abs() < 0.1);
@@ -252,14 +285,123 @@ mod tests {
         assert!(filleted.outer_loop.len() > half.outer_loop.len());
         let inset = offset_as_internal_line(&half, "topstitch", 0.015, None, 0.0).unwrap();
         assert_eq!(inset.internal_lines.len(), 1);
+
+        // Non-destructive seam allowance: outer_loop (Sew Line) area preserved, cut_loop area increases
         let sa = add_seam_allowance(&half, 0.012).unwrap();
-        assert!(signed_area_2d(&sa.outer_loop) > signed_area_2d(&half.outer_loop));
+        assert!(
+            (signed_area_2d(&sa.outer_loop) - signed_area_2d(&half.outer_loop)).abs() < 1e-9,
+            "add_seam_allowance must leave outer_loop (Sew Line) invariant"
+        );
+        assert!(signed_area_2d(&sa.cut_loop) > signed_area_2d(&half.outer_loop));
+        assert!(!has_self_intersections(&sa.cut_loop));
 
         let graded = grade_panel_by_rules(&half, 2.0, &GradingRules::default()).unwrap();
         assert!(signed_area_2d(&graded.outer_loop) > signed_area_2d(&half.outer_loop));
 
         let pleated = generate_pleats("skirt", 0.40, 0.55, PleatKind::Box, 4, 0.03, "wool_melton", 20.0).unwrap();
         assert_eq!(pleated.internal_lines.len(), 16);
+    }
+
+    #[test]
+    fn curve_segment_eval_sampling_and_rigid_walk_pattern() {
+        // 1. Evaluate & sample all 4 CurveSegmentKind variants
+        let p0 = [0.0, 0.0];
+        let p1 = [0.20, 0.0];
+        // Semicircle arc (bulge = 1.0, radius = 0.10, center = (0.10, 0.0))
+        let mid_arc = evaluate_curve_segment(p0, p1, &CurveSegmentKind::Arc { bulge: 1.0 }, 0.5);
+        assert!(dist2d(mid_arc, [0.10, -0.10]) < 1e-5, "semicircle arc midpoint: {mid_arc:?}");
+        let sampled_arc = sample_curve_segment(p0, p1, &CurveSegmentKind::Arc { bulge: 1.0 }, 0.001);
+        assert!(sampled_arc.len() >= 10);
+        for &pt in &sampled_arc {
+            let r = dist2d(pt, [0.10, 0.0]);
+            assert!((r - 0.10).abs() < 1e-4, "arc point off circle: r={r}");
+        }
+
+        let quad = sample_curve_segment(
+            p0,
+            p1,
+            &CurveSegmentKind::QuadraticBezier { ctrl: [0.10, 0.08] },
+            0.0005,
+        );
+        assert!(quad.len() >= 5);
+        assert!(dist2d(quad[0], p0) < 1e-6 && dist2d(*quad.last().unwrap(), p1) < 1e-6);
+
+        let cubic = sample_curve_segment(
+            p0,
+            p1,
+            &CurveSegmentKind::CubicBezier {
+                ctrl1: [0.05, 0.10],
+                ctrl2: [0.15, -0.10],
+            },
+            0.0005,
+        );
+        assert!(cubic.len() >= 8);
+
+        // 2. Rigid-body rolling walk_pattern_along_edge with matched notches
+        let mut front = make_rect("front", 0.25, 0.40);
+        let mut back = make_rect("back", 0.25, 0.42);
+        front = add_notch(
+            &front,
+            NotchSpec {
+                id: "waist".into(),
+                edge: "right".into(),
+                u: 0.40, // 160 mm from bottom of 400 mm right edge
+                depth_mm: 4.0,
+                width_mm: 3.0,
+                count: 1,
+                shape: NotchShape::Slit,
+            },
+        )
+        .unwrap();
+        back = add_notch(
+            &back,
+            NotchSpec {
+                id: "waist".into(),
+                edge: "left".into(),
+                u: 1.0 - (160.0 / 420.0), // exact 160 mm from bottom of 420 mm left edge
+                depth_mm: 4.0,
+                width_mm: 3.0,
+                count: 1,
+                shape: NotchShape::Slit,
+            },
+        )
+        .unwrap();
+
+        let frame = walk_pattern_along_edge(&front, "right", &back, "left", 0.5)
+            .expect("walk_pattern_along_edge");
+        assert!((frame.arc_length_diff_mm - (-20.0)).abs() < 0.1);
+        assert!(dist2d(frame.contact_point, [0.25, 0.20]) < 1e-4);
+        assert!(frame.rotation_rad.abs() < 1e-4);
+        assert!(
+            (signed_area_2d(&frame.transformed_mobile_loop) - signed_area_2d(&back.outer_loop))
+                .abs()
+                < 1e-5,
+            "rigid rolling transform must preserve mobile panel area"
+        );
+        assert_eq!(frame.matched_notch_offsets_mm.len(), 1);
+        assert_eq!(frame.matched_notch_offsets_mm[0].0, "waist");
+        assert!(
+            frame.matched_notch_offsets_mm[0].1.abs() < 0.2,
+            "aligned waist notch offset should be ~0 mm, got {:?}",
+            frame.matched_notch_offsets_mm[0]
+        );
+
+        // Cut-by-line remap report test
+        let (pa, pb, seam, rep) = cut_panel_by_line_with_remap(
+            &front,
+            [0.125, -0.05],
+            [0.125, 0.50],
+            "f_l",
+            "f_r",
+            "cf_seam",
+            true,
+        )
+        .unwrap();
+        assert!(seam.is_some());
+        assert!(pb.notches.iter().any(|n| n.id == "waist" && n.edge == "right"));
+        assert!(pa.named_edges.iter().any(|e| e.name == "left"));
+        assert!(rep.remapped_edges.iter().any(|r| r.old_edge == "right" && r.new_panel == "f_r"));
+        let (_, _) = extract_named_edge_points(&pb, "right").unwrap();
     }
 
     #[test]

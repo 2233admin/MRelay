@@ -110,7 +110,128 @@ pub struct LocalRefinement {
     pub band_width_mm: f32,
 }
 
-/// Complete 2D panel specification for headless meshing & multi-layer draping.
+/// Parametric 2D B-Rep anchor point (stable vertex identity across CAD edits).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AnchorPoint2D {
+    pub id: String,
+    pub pos: [f32; 2],
+    #[serde(default = "default_true")]
+    pub corner: bool,
+}
+
+/// Analytic curve parameterization for a B-Rep panel edge (aligned with CLO/MD, Garment Particles, DressWild, and DXF).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CurveSegmentKind {
+    Line,
+    QuadraticBezier {
+        ctrl: [f32; 2],
+    },
+    CubicBezier {
+        ctrl1: [f32; 2],
+        ctrl2: [f32; 2],
+    },
+    /// Circular arc defined by DXF bulge = tan(sweep_angle / 4).
+    Arc {
+        bulge: f32,
+    },
+}
+
+/// Ordered parametric boundary edge referencing start/end anchor IDs with per-edge non-destructive seam allowance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CurveEdge {
+    pub id: String,
+    pub name: String,
+    pub start_anchor: String,
+    pub end_anchor: String,
+    pub curve: CurveSegmentKind,
+    /// Per-edge non-destructive seam allowance in mm (0 = sew line equals cut line).
+    #[serde(default)]
+    pub seam_allowance_mm: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NotchShape {
+    #[default]
+    Slit,
+    VNotch,
+    TNotch,
+    Castle,
+}
+
+/// First-class tailoring notch attached to a named boundary edge or edge_id at normalized arc parameter `u in [0, 1]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NotchSpec {
+    pub id: String,
+    pub edge: String,
+    pub u: f32,
+    #[serde(default = "default_notch_depth")]
+    pub depth_mm: f32,
+    #[serde(default = "default_notch_width")]
+    pub width_mm: f32,
+    #[serde(default = "default_notch_count")]
+    pub count: u8,
+    #[serde(default)]
+    pub shape: NotchShape,
+}
+
+fn default_notch_depth() -> f32 {
+    4.0
+}
+fn default_notch_width() -> f32 {
+    3.0
+}
+fn default_notch_count() -> u8 {
+    1
+}
+
+/// Linked symmetry / instance relationship between two pattern panels (CLO/MD Symmetric Pattern with Sewing).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SymmetryRelationKind {
+    InstanceClone,
+    SymmetricMirrorX {
+        #[serde(default)]
+        axis_x: f32,
+    },
+    SymmetricMirrorY {
+        #[serde(default)]
+        axis_y: f32,
+    },
+    SymmetricAxis {
+        axis_origin: [f32; 2],
+        axis_dir: [f32; 2],
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SymmetryLinkSpec {
+    pub id: String,
+    pub source_panel: String,
+    pub linked_panel: String,
+    pub relation: SymmetryRelationKind,
+    #[serde(default = "default_true")]
+    pub mirror_seams: bool,
+}
+
+/// Point-wise industrial grading rule (`dx`, `dy` displacement in mm per size step) compatible with ASTM D6673 `.rul`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PointGradeRule {
+    /// Anchor ID (for parametric B-Rep) or vertex index string (e.g., `"0"`, `"3"`) on `outer_loop`.
+    pub anchor_or_vertex: String,
+    pub dx_mm_per_size: f32,
+    pub dy_mm_per_size: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GradingTableSpec {
+    pub base_size: String,
+    pub sizes: Vec<String>,
+    pub rules: Vec<PointGradeRule>,
+}
+
+/// Complete 2D panel specification for headless meshing, parametric CAD B-Rep, & multi-layer draping.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PanelSpecV2 {
     pub id: String,
@@ -123,7 +244,7 @@ pub struct PanelSpecV2 {
     pub particle_distance_mm: f32,
     #[serde(default = "default_mesh_mode")]
     pub mesh_mode: MeshMode,
-    /// Counter-clockwise outer boundary polyline in meters.
+    /// Counter-clockwise outer Sew Line boundary polyline in meters.
     pub outer_loop: Vec<[f32; 2]>,
     /// Named boundary edge ranges over `outer_loop`.
     #[serde(default)]
@@ -139,6 +260,115 @@ pub struct PanelSpecV2 {
     pub local_refinements: Vec<LocalRefinement>,
     #[serde(default)]
     pub arrange: Option<ArrangeSpecV2>,
+    /// Optional parametric B-Rep anchor points (2026–2027 Curve B-Rep).
+    #[serde(default)]
+    pub anchors: Vec<AnchorPoint2D>,
+    /// Optional ordered parametric curve edges referencing `anchors`.
+    #[serde(default)]
+    pub curve_edges: Vec<CurveEdge>,
+    /// First-class tailoring notches attached to boundary edges.
+    #[serde(default)]
+    pub notches: Vec<NotchSpec>,
+    /// Default non-destructive seam allowance in mm (Sew Line in `outer_loop` remains untouched).
+    #[serde(default)]
+    pub seam_allowance_default_mm: f32,
+    /// Optional cached Cut Line polygon (outer_loop offset by per-edge / default seam allowance).
+    #[serde(default)]
+    pub cut_loop: Vec<[f32; 2]>,
+    /// Optional linked-editing symmetry group ID.
+    #[serde(default)]
+    pub symmetry_group: Option<String>,
+    /// Point-wise ASTM/AAMA grading displacement rules (mm per size step).
+    #[serde(default)]
+    pub grading_rules: Vec<PointGradeRule>,
+}
+
+impl Default for PanelSpecV2 {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            fabric: "cotton_poplin".to_string(),
+            layer: 0,
+            grain_deg: 0.0,
+            particle_distance_mm: default_particle_distance(),
+            mesh_mode: default_mesh_mode(),
+            outer_loop: Vec::new(),
+            named_edges: Vec::new(),
+            holes: Vec::new(),
+            internal_lines: Vec::new(),
+            zones: Vec::new(),
+            local_refinements: Vec::new(),
+            arrange: None,
+            anchors: Vec::new(),
+            curve_edges: Vec::new(),
+            notches: Vec::new(),
+            seam_allowance_default_mm: 0.0,
+            cut_loop: Vec::new(),
+            symmetry_group: None,
+            grading_rules: Vec::new(),
+        }
+    }
+}
+
+impl PanelSpecV2 {
+    /// Validate parametric B-Rep metadata if present (anchors, curve edges, notches, seam allowance).
+    pub fn validate_brep(&self) -> Result<(), crate::IrError> {
+        if !self.seam_allowance_default_mm.is_finite() || self.seam_allowance_default_mm < 0.0 {
+            return Err(crate::IrError::InvalidParam {
+                field: format!("panel.{}.seam_allowance_default_mm", self.id),
+                reason: "must be finite and >= 0".into(),
+            });
+        }
+        if !self.curve_edges.is_empty() {
+            let mut anchor_ids = std::collections::HashSet::with_capacity(self.anchors.len());
+            for a in &self.anchors {
+                if !a.pos[0].is_finite() || !a.pos[1].is_finite() {
+                    return Err(crate::IrError::NonFinite {
+                        field: format!("panel.{}.anchor.{}", self.id, a.id),
+                        value: a.pos[0],
+                    });
+                }
+                if !anchor_ids.insert(a.id.as_str()) {
+                    return Err(crate::IrError::InvalidParam {
+                        field: format!("panel.{}.anchor.{}", self.id, a.id),
+                        reason: "duplicate anchor id".into(),
+                    });
+                }
+            }
+            let mut edge_ids = std::collections::HashSet::with_capacity(self.curve_edges.len());
+            for e in &self.curve_edges {
+                if !edge_ids.insert(e.id.as_str()) {
+                    return Err(crate::IrError::InvalidParam {
+                        field: format!("panel.{}.curve_edge.{}", self.id, e.id),
+                        reason: "duplicate curve_edge id".into(),
+                    });
+                }
+                if !anchor_ids.contains(e.start_anchor.as_str())
+                    || !anchor_ids.contains(e.end_anchor.as_str())
+                {
+                    return Err(crate::IrError::InvalidParam {
+                        field: format!("panel.{}.curve_edge.{}", self.id, e.id),
+                        reason: "references unknown anchor id".into(),
+                    });
+                }
+                if !e.seam_allowance_mm.is_finite() || e.seam_allowance_mm < 0.0 {
+                    return Err(crate::IrError::InvalidParam {
+                        field: format!("panel.{}.curve_edge.{}.seam_allowance_mm", self.id, e.id),
+                        reason: "must be finite and >= 0".into(),
+                    });
+                }
+            }
+        }
+        for n in &self.notches {
+            if !n.u.is_finite() || !(0.0..=1.0).contains(&n.u) || !n.depth_mm.is_finite() || n.depth_mm <= 0.0 {
+                return Err(crate::IrError::InvalidParam {
+                    field: format!("panel.{}.notch.{}", self.id, n.id),
+                    reason: "u must be in [0, 1] and depth_mm > 0".into(),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 fn default_particle_distance() -> f32 {

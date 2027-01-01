@@ -1,3 +1,6 @@
+pub mod adjoint;
+pub mod avbd;
+pub mod contact_v3;
 pub mod cuda_backend;
 pub mod kernels_cpu;
 pub mod lbvh;
@@ -5,8 +8,9 @@ pub mod math;
 
 use cuda_backend::ComputeBackendKind;
 use garment_ir::{
-    AttachConstraintPod, BendConstraintPod, ButtonConstraintPod, DiagnosticsPod, FabricPhysicsV2,
-    PressureZoneSpec, SeamConstraintPod, SolverParamsPod, TriCraftPod, TriStvkConstraintPod,
+    AdjointSensitivityReport, AttachConstraintPod, BendConstraintPod, ButtonConstraintPod,
+    DiagnosticsPod, FabricPhysicsV2, PressureZoneSpec, SeamConstraintPod, SolverConfigV3,
+    SolverParadigm, SolverParamsPod, TriCraftPod, TriStvkConstraintPod,
 };
 use garment_mesh::PanelMesh;
 use garment_seam::{ColoredConstraints, CompiledSeams, color_constraints};
@@ -72,9 +76,12 @@ impl SyncPosPtr {
     }
 }
 
-/// Complete high-performance Vellum + CLO 3D Cloth Solver state.
+/// Complete high-performance Vellum + CLO 3D + 2026–2027 AVBD-Schur-PAA Cloth Solver state.
 pub struct GarmentSolver {
     pub backend: ComputeBackendKind,
+    pub config_v3: SolverConfigV3,
+    pub params: SolverParamsPod,
+    pub diagnostics: DiagnosticsPod,
     pub pos: Vec<[f32; 3]>,
     pub prev_pos: Vec<[f32; 3]>,
     pub vel: Vec<[f32; 3]>,
@@ -84,6 +91,8 @@ pub struct GarmentSolver {
     pub layers: Vec<i32>,
     pub panel_ids: Vec<u32>,
     pub panel_name_to_id: HashMap<String, u32>,
+    pub(crate) panel_grain_rad: Vec<f32>,
+    pub(crate) panel_density_gsm: Vec<f32>,
     pub triangles: Vec<[u32; 3]>,
     pub unique_edges: Vec<[u32; 2]>,
     pub tri_craft: Vec<TriCraftPod>,
@@ -101,6 +110,7 @@ pub struct GarmentSolver {
     pub body_verts: Vec<[f32; 3]>,
     pub body_tris: Vec<[u32; 3]>,
     body_bvh: MortonLbvh,
+    pub(crate) avbd_state: avbd::AvbdSolverState,
 }
 
 fn extract_unique_edges(tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
@@ -192,7 +202,9 @@ fn build_interior_bends(
     let g = fabric.grain_deg.to_radians();
     let (sg, cg) = g.sin_cos();
     let mut bends = Vec::new();
-    for ((e0, e1), adj) in edge_map {
+    let mut edge_entries: Vec<_> = edge_map.into_iter().collect();
+    edge_entries.sort_unstable_by_key(|(k, _)| *k);
+    for ((e0, e1), adj) in edge_entries {
         if adj.len() != 2 {
             continue;
         }
@@ -251,6 +263,8 @@ impl GarmentSolver {
         let mut layers: Vec<i32> = Vec::new();
         let mut panel_ids: Vec<u32> = Vec::new();
         let mut panel_name_to_id: HashMap<String, u32> = HashMap::new();
+        let mut panel_grain_rad: Vec<f32> = Vec::with_capacity(panels.len());
+        let mut panel_density_gsm: Vec<f32> = Vec::with_capacity(panels.len());
         let mut all_tris: Vec<[u32; 3]> = Vec::new();
         let mut tri_craft: Vec<TriCraftPod> = Vec::new();
         let mut tri_pods: Vec<TriStvkConstraintPod> = Vec::new();
@@ -259,6 +273,8 @@ impl GarmentSolver {
         for (panel_idx, panel) in panels.iter().enumerate() {
             panel_name_to_id.insert(panel.panel_id.clone(), panel_idx as u32);
             let fabric = fabrics.get(&panel.fabric).cloned().unwrap_or_default();
+            panel_grain_rad.push(fabric.grain_deg.to_radians());
+            panel_density_gsm.push(fabric.density_gsm);
             let v_off = pos.len() as u32;
             let n_v = panel.pos_3d.len();
             let mut v_mass = vec![0.0_f32; n_v];
@@ -345,6 +361,12 @@ impl GarmentSolver {
 
         Ok(Self {
             backend: ComputeBackendKind::CpuRayon,
+            config_v3: SolverConfigV3 {
+                paradigm: SolverParadigm::XpbdLegacy,
+                ..Default::default()
+            },
+            params: SolverParamsPod::default(),
+            diagnostics: DiagnosticsPod::default(),
             prev_pos: pos.clone(),
             solidify_rest_pos: pos.clone(),
             vel: vec![[0.0; 3]; n_total],
@@ -355,6 +377,8 @@ impl GarmentSolver {
             layers,
             panel_ids,
             panel_name_to_id,
+            panel_grain_rad,
+            panel_density_gsm,
             triangles: all_tris,
             unique_edges,
             tri_craft,
@@ -371,6 +395,7 @@ impl GarmentSolver {
             body_verts: Vec::new(),
             body_tris: Vec::new(),
             body_bvh: MortonLbvh::default(),
+            avbd_state: avbd::AvbdSolverState::default(),
         })
     }
 
@@ -663,6 +688,10 @@ impl GarmentSolver {
             return Err(SolverError::InvalidParam(
                 "dt must be > 0 and substeps >= 1".into(),
             ));
+        }
+        self.params = *params;
+        if self.config_v3.paradigm == SolverParadigm::AvbdSchurPaa {
+            return self.step_v3();
         }
         let t0 = Instant::now();
         let saved_pos = self.pos.clone();
@@ -1109,7 +1138,144 @@ impl GarmentSolver {
             }
         }
 
+        self.diagnostics = diag;
         Ok(diag)
+    }
+
+    /// Validate and set the v0.3.0 solver configuration (`SolverConfigV3`).
+    pub fn set_config_v3(&mut self, cfg: SolverConfigV3) -> Result<(), SolverError> {
+        cfg.validate()
+            .map_err(|e| SolverError::InvalidParam(e.to_string()))?;
+        self.config_v3 = cfg;
+        Ok(())
+    }
+
+    /// Inspect the active v0.3.0 solver configuration (`SolverConfigV3`).
+    pub fn config_v3(&self) -> &SolverConfigV3 {
+        &self.config_v3
+    }
+
+    /// Execute one frame (`self.params.dt`) using the 2026–2027 `AvbdSchurPaa` solver core
+    /// with the selected `ContactBarrierMode` and `StrainLimitModel`, updating `self.diagnostics`.
+    pub fn step_v3(&mut self) -> Result<DiagnosticsPod, SolverError> {
+        let active_backend = match self.backend {
+            ComputeBackendKind::CpuRayon => 0,
+            ComputeBackendKind::Cuda => 1,
+        };
+        let diag = avbd::step_avbd_schur_paa(
+            &mut self.pos,
+            &mut self.prev_pos,
+            &mut self.vel,
+            &self.inv_mass,
+            &self.coll_radius,
+            &self.uv,
+            &self.panel_ids,
+            &self.layers,
+            &self.triangles,
+            &self.tri_craft,
+            &self.solidify_rest_pos,
+            &self.tri_constraints.items,
+            &mut self.bend_constraints.items,
+            &self.seam_constraints.items,
+            &self.button_constraints,
+            &mut self.attach_constraints,
+            &self.pressure_zones,
+            &self.pressure_zone_rest_volumes,
+            self.welded,
+            &self.body_verts,
+            &self.body_tris,
+            &self.body_bvh,
+            &self.params,
+            &self.config_v3,
+            &mut self.avbd_state,
+            active_backend,
+        )?;
+        self.diagnostics = diag;
+        Ok(diag)
+    }
+
+    /// Multi-layer ordered draping using the v0.3.0 `AvbdSchurPaa` solver.
+    /// When multiple garment layers are present, drapes progressively from inner to outer layers
+    /// while holding unactivated outer layers fixed, then settles all layers together.
+    pub fn step_drape_v3(&mut self, frames: usize) -> Result<DiagnosticsPod, SolverError> {
+        if frames == 0 {
+            return Ok(self.diagnostics);
+        }
+        let mut unique_layers: Vec<i32> = self.layers.clone();
+        unique_layers.sort_unstable();
+        unique_layers.dedup();
+
+        if unique_layers.len() <= 1 {
+            let mut last = self.diagnostics;
+            for _ in 0..frames {
+                last = self.step_v3()?;
+            }
+            return Ok(last);
+        }
+
+        let orig_inv_mass = self.inv_mass.clone();
+        let n_layers = unique_layers.len();
+        // Allocate roughly half of frames across progressive layer unlock and half to joint settling
+        let stage_frames = ((frames / 2) / n_layers).max(1);
+        let mut frames_done = 0usize;
+        let mut last = self.diagnostics;
+
+        for &max_layer in &unique_layers {
+            for (i, &layer) in self.layers.iter().enumerate() {
+                if layer > max_layer {
+                    self.inv_mass[i] = 0.0;
+                    self.vel[i] = [0.0; 3];
+                } else {
+                    self.inv_mass[i] = orig_inv_mass[i];
+                }
+            }
+            let steps_this_stage = stage_frames.min(frames.saturating_sub(frames_done));
+            for _ in 0..steps_this_stage {
+                last = self.step_v3()?;
+                frames_done += 1;
+            }
+            if frames_done >= frames {
+                break;
+            }
+        }
+
+        // Restore full mass mask and finish remaining joint-drape frames
+        self.inv_mass.copy_from_slice(&orig_inv_mass);
+        while frames_done < frames {
+            last = self.step_v3()?;
+            frames_done += 1;
+        }
+        Ok(last)
+    }
+
+    /// Compute implicit-adjoint parameter sensitivities of
+    /// `L(x) = 0.5 * sum_i w_i * ||x_i - x_i^target||^2` at the current equilibrium state.
+    pub fn compute_adjoint_sensitivity(
+        &self,
+        target_positions: &[[f32; 3]],
+        vertex_weights: &[f32],
+    ) -> Result<AdjointSensitivityReport, SolverError> {
+        if target_positions.len() != self.pos.len() {
+            return Err(SolverError::InvalidParam(format!(
+                "target_positions length {} does not match vertex count {}",
+                target_positions.len(),
+                self.pos.len()
+            )));
+        }
+        if !vertex_weights.is_empty() && vertex_weights.len() != self.pos.len() {
+            return Err(SolverError::InvalidParam(format!(
+                "vertex_weights length {} does not match vertex count {}",
+                vertex_weights.len(),
+                self.pos.len()
+            )));
+        }
+        Ok(adjoint::compute_adjoint_sensitivity(
+            self,
+            target_positions,
+            vertex_weights,
+            512,
+            1e-8,
+        ))
     }
 }
 
@@ -1159,6 +1325,7 @@ mod tests {
             zones: vec![],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         };
         let mut m = mesh_panel(&spec).unwrap();
         for p in &mut m.pos_3d {
@@ -1469,12 +1636,14 @@ mod tests {
                 edge: "right".into(),
                 t0: 0.0,
                 t1: 1.0,
+                ..Default::default()
             }],
             side_n: vec![garment_ir::EdgeRef {
                 panel: "right".into(),
                 edge: "left".into(),
                 t0: 0.0,
                 t1: 1.0,
+                ..Default::default()
             }],
             reverse: garment_ir::ReverseMode::Reversed,
             anchors: vec![],
@@ -1795,6 +1964,596 @@ mod tests {
         assert!(
             z_after > z_before + 0.005,
             "positive pressure_pa must inflate panel along +Z normal: {z_before} -> {z_after}"
+        );
+    }
+
+    /// Helper: build a triangulated rigid box mesh centered at `center` with half-extents `half`.
+    fn make_rigid_box(center: [f32; 3], half: [f32; 3]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let [cx, cy, cz] = center;
+        let [hx, hy, hz] = half;
+        let verts = vec![
+            [cx - hx, cy - hy, cz - hz], // 0
+            [cx + hx, cy - hy, cz - hz], // 1
+            [cx + hx, cy + hy, cz - hz], // 2
+            [cx - hx, cy + hy, cz - hz], // 3
+            [cx - hx, cy - hy, cz + hz], // 4
+            [cx + hx, cy - hy, cz + hz], // 5
+            [cx + hx, cy + hy, cz + hz], // 6
+            [cx - hx, cy + hy, cz + hz], // 7
+        ];
+        // Outward-facing CCW triangles
+        let tris = vec![
+            [4, 5, 6],
+            [4, 6, 7], // +Z
+            [1, 0, 3],
+            [1, 3, 2], // -Z
+            [3, 7, 6],
+            [3, 6, 2], // +Y (top)
+            [0, 1, 5],
+            [0, 5, 4], // -Y (bottom)
+            [1, 2, 6],
+            [1, 6, 5], // +X
+            [0, 4, 7],
+            [0, 7, 3], // -X
+        ];
+        (verts, tris)
+    }
+
+    #[test]
+    fn avbd_schur_paa_beats_plain_vbd_convergence() {
+        use garment_ir::{ContactBarrierMode, StrainLimitModel};
+
+        let panel = square_panel("woven", 0.30, 50.0, 0, 0.0, "stiff_woven");
+        let mut fab = FabricPhysicsV2::preset("cotton_poplin").unwrap();
+        fab.stretch_warp = 7500.0;
+        fab.stretch_weft = 7500.0;
+        fab.shear = 1200.0;
+        fab.bend_warp = 1e-4;
+        fab.bend_weft = 1e-4;
+        fab.density_gsm = 260.0;
+        let fabs = HashMap::from([("stiff_woven".into(), fab)]);
+
+        let build_hanging = || -> GarmentSolver {
+            let mut s = GarmentSolver::from_panels(
+                std::slice::from_ref(&panel),
+                &fabs,
+                CompiledSeams::default(),
+            )
+            .unwrap();
+            // Pin top edge (y ~ 0.30)
+            let max_y = s.pos.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            for i in 0..s.pos.len() {
+                if (s.pos[i][1] - max_y).abs() < 1e-4 {
+                    s.inv_mass[i] = 0.0;
+                }
+            }
+            // Start with an initial 1.5% vertical pre-stretch perturbation so internal elastic forces
+            // are strongly excited and convergence speed of Schur+PAA vs plain VBD is sharply tested.
+            for i in 0..s.pos.len() {
+                if s.inv_mass[i] > 0.0 {
+                    let dy = max_y - s.pos[i][1];
+                    s.pos[i][1] = max_y - dy * 1.015;
+                }
+            }
+            s
+        };
+
+        let params = SolverParamsPod {
+            dt: 1.0 / 60.0,
+            substeps: 1,
+            gs_iters: 1,
+            damping: 0.15,
+            gravity: [0.0, -9.81, 0.0],
+            enable_body_collision: 0,
+            enable_self_collision: 0,
+            ..Default::default()
+        };
+
+        // 1. Plain VBD (no Schur relaxation, no Chebyshev, no PAA)
+        let mut s_plain = build_hanging();
+        let cfg_plain = SolverConfigV3 {
+            paradigm: SolverParadigm::AvbdSchurPaa,
+            contact_mode: ContactBarrierMode::LayerShockLegacy,
+            strain_model: StrainLimitModel::CubicInexactI5,
+            avbd_iters: 24,
+            schur_relaxation: 0.0,
+            paa_period_k: 0,
+            paa_history_m: 6,
+            chebyshev_rho: 0.0,
+            ..Default::default()
+        };
+        s_plain.set_config_v3(cfg_plain.clone()).unwrap();
+
+        // 2. Full AvbdSchurPaa (SchurVBD + Chebyshev + Periodic Anderson Acceleration)
+        let mut s_schur_paa = build_hanging();
+        let cfg_schur_paa = SolverConfigV3 {
+            paradigm: SolverParadigm::AvbdSchurPaa,
+            contact_mode: ContactBarrierMode::LayerShockLegacy,
+            strain_model: StrainLimitModel::CubicInexactI5,
+            avbd_iters: 24,
+            schur_relaxation: 0.72,
+            paa_period_k: 4,
+            paa_history_m: 6,
+            chebyshev_rho: 0.88,
+            ..Default::default()
+        };
+        s_schur_paa.set_config_v3(cfg_schur_paa.clone()).unwrap();
+
+        // Run identical iteration budget (12 frames)
+        for _ in 0..12 {
+            s_plain.step(&params).unwrap();
+            s_schur_paa.step(&params).unwrap();
+        }
+
+        // Verify zero NaNs / infinities
+        assert!(s_plain.pos.iter().all(|p| p.iter().all(|c| c.is_finite())));
+        assert!(s_schur_paa
+            .pos
+            .iter()
+            .all(|p| p.iter().all(|c| c.is_finite())));
+
+        let (res_plain, e_plain) = avbd::compute_static_residual_and_energy(
+            &s_plain.pos,
+            &s_plain.inv_mass,
+            &s_plain.tri_constraints.items,
+            &s_plain.bend_constraints.items,
+            &s_plain.seam_constraints.items,
+            &s_plain.avbd_state,
+            s_plain.welded,
+            &params,
+            &cfg_plain,
+        );
+        let (res_sp, e_sp) = avbd::compute_static_residual_and_energy(
+            &s_schur_paa.pos,
+            &s_schur_paa.inv_mass,
+            &s_schur_paa.tri_constraints.items,
+            &s_schur_paa.bend_constraints.items,
+            &s_schur_paa.seam_constraints.items,
+            &s_schur_paa.avbd_state,
+            s_schur_paa.welded,
+            &params,
+            &cfg_schur_paa,
+        );
+
+        eprintln!(
+            "[Test 1] Plain VBD: res={res_plain:.6e} N, E={e_plain:.6e} J | AvbdSchurPaa: res={res_sp:.6e} N, E={e_sp:.6e} J (ratio={:.3}x)",
+            res_plain / res_sp.max(1e-12)
+        );
+        assert!(
+            res_sp < res_plain,
+            "AvbdSchurPaa residual ({res_sp:.6e}) must be strictly lower than plain VBD ({res_plain:.6e})"
+        );
+        assert!(
+            e_sp <= e_plain + 1e-6,
+            "AvbdSchurPaa energy ({e_sp:.6e}) must not exceed plain VBD ({e_plain:.6e})"
+        );
+    }
+
+    #[test]
+    fn avbd_hard_seam_weld_and_cubic_i5_strain_limit() {
+        use garment_ir::{ContactBarrierMode, StrainLimitModel};
+
+        // Two 0.24 m x 0.24 m panels vertically stacked and stitched along bottom/top seam
+        let mut p_top = square_panel("top_panel", 0.24, 60.0, 0, 0.0, "heavy_canvas");
+        let p_bot = square_panel("bot_panel", 0.24, 60.0, 0, 0.0, "heavy_canvas");
+        // Shift p_top up by 0.25 m (10 mm initial seam gap)
+        for p in &mut p_top.pos_3d {
+            p[1] += 0.25;
+        }
+
+        let panels = vec![p_top, p_bot];
+        let mut panel_vertex_offsets = HashMap::new();
+        let mut panel_meshes = HashMap::new();
+        let mut acc = 0u32;
+        for pm in &panels {
+            panel_vertex_offsets.insert(pm.panel_id.clone(), acc);
+            acc += pm.uv.len() as u32;
+            panel_meshes.insert(pm.panel_id.clone(), pm.clone());
+        }
+        let offsets = garment_seam::GarmentPanelOffsets {
+            panel_vertex_offsets,
+            panel_meshes,
+        };
+        let seams = vec![garment_ir::SeamSpecV2 {
+            id: "waist_seam".into(),
+            side_m: vec![garment_ir::EdgeRef {
+                panel: "top_panel".into(),
+                edge: "bottom".into(),
+                t0: 0.0,
+                t1: 1.0,
+                ..Default::default()
+            }],
+            side_n: vec![garment_ir::EdgeRef {
+                panel: "bot_panel".into(),
+                edge: "top".into(),
+                t0: 0.0,
+                t1: 1.0,
+                ..Default::default()
+            }],
+            reverse: garment_ir::ReverseMode::Reversed,
+            anchors: vec![],
+            seam_type: garment_ir::SeamType::Flat,
+            fold_angle_deg: 180.0,
+            fold_strength: 0.0,
+            tension: None,
+            sublayer: garment_ir::SublayerOrder::Auto,
+            tape: None,
+            weld: true,
+            add_bend_across_weld: false,
+            compliance: 1e-6,
+        }];
+        let compiled =
+            garment_seam::compile_seams_elastics_and_trims(&seams, &[], &[], &offsets).unwrap();
+        assert!(!compiled.seam_constraints.is_empty());
+
+        let mut fab = FabricPhysicsV2::preset("cotton_poplin").unwrap();
+        // Moderate StVK modulus under heavy load so I_5 strain limit actively engages
+        fab.stretch_warp = 120.0;
+        fab.stretch_weft = 120.0;
+        fab.shear = 40.0;
+        fab.density_gsm = 600.0;
+        fab.strain_limit_warp = 0.05;
+        fab.strain_limit_weft = 0.05;
+        let fabs = HashMap::from([("heavy_canvas".into(), fab)]);
+
+        let build_stitched = |strain_model: StrainLimitModel| -> GarmentSolver {
+            let mut s = GarmentSolver::from_panels(&panels, &fabs, compiled.clone()).unwrap();
+            let max_y = s.pos.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            for i in 0..s.pos.len() {
+                if (s.pos[i][1] - max_y).abs() < 1e-4 {
+                    s.inv_mass[i] = 0.0;
+                }
+            }
+            s.set_config_v3(SolverConfigV3 {
+                paradigm: SolverParadigm::AvbdSchurPaa,
+                contact_mode: ContactBarrierMode::LayerShockLegacy,
+                strain_model,
+                avbd_iters: 20,
+                schur_relaxation: 0.65,
+                paa_period_k: 4,
+                paa_history_m: 6,
+                chebyshev_rho: 0.85,
+                avbd_beta_init: 5.0e4,
+                avbd_beta_max: 1.0e8,
+                avbd_gamma: 0.99,
+                ..Default::default()
+            })
+            .unwrap();
+            s
+        };
+
+        let params = SolverParamsPod {
+            dt: 1.0 / 60.0,
+            substeps: 4,
+            damping: 0.12,
+            gravity: [0.0, -40.0, 0.0], // heavy vertical load
+            enable_body_collision: 0,
+            enable_self_collision: 0,
+            ..Default::default()
+        };
+
+        let mut s_i5 = build_stitched(StrainLimitModel::CubicInexactI5);
+        let mut s_no_i5 = build_stitched(StrainLimitModel::HardClampLegacy);
+
+        let mut diag_i5 = DiagnosticsPod::default();
+        let mut diag_no_i5 = DiagnosticsPod::default();
+        for _ in 0..25 {
+            diag_i5 = s_i5.step(&params).unwrap();
+            diag_no_i5 = s_no_i5.step(&params).unwrap();
+        }
+
+        assert!(s_i5.pos.iter().all(|p| p.iter().all(|c| c.is_finite())));
+        eprintln!(
+            "[Test 2] AVBD Hard Seam + CubicI5: max_seam_gap_mm={:.4} mm, max_strain_pct={:.2}% (StvkOnly={:.2}%)",
+            diag_i5.max_seam_gap_mm, diag_i5.max_strain_pct, diag_no_i5.max_strain_pct
+        );
+
+        assert!(
+            diag_i5.max_seam_gap_mm < 1.0,
+            "hard AVBD seam gap must be < 1.0 mm, got {:.4} mm",
+            diag_i5.max_seam_gap_mm
+        );
+        assert!(
+            diag_i5.max_strain_pct < diag_no_i5.max_strain_pct,
+            "CubicInexactI5 must reduce max strain ({:.2}%) below StvkOnly ({:.2}%)",
+            diag_i5.max_strain_pct,
+            diag_no_i5.max_strain_pct
+        );
+        assert!(
+            diag_i5.max_strain_pct < 15.0,
+            "CubicInexactI5 must bound strain without explosion, got {:.2}%",
+            diag_i5.max_strain_pct
+        );
+    }
+
+    #[test]
+    fn contact_v3_all_three_modes_penetration_free() {
+        use garment_ir::{ContactBarrierMode, StrainLimitModel};
+
+        // Horizontal 0.20 m x 0.20 m cloth patch falling onto a wide rigid box whose top face is at y = 0.0
+        let mut panel = square_panel("drop_cloth", 0.20, 50.0, 0, 0.0, "cotton_poplin");
+        // Orient horizontally in X-Z plane at y = +0.025 m, centered around (0, 0.025, 0)
+        for p in &mut panel.pos_3d {
+            let x = p[0] - 0.10;
+            let z = p[1] - 0.10;
+            *p = [x, 0.025, z];
+        }
+        let fabs = HashMap::from([(
+            "cotton_poplin".into(),
+            FabricPhysicsV2::preset("cotton_poplin").unwrap(),
+        )]);
+        let (box_verts, box_tris) = make_rigid_box([0.0, -0.05, 0.0], [0.40, 0.05, 0.40]);
+
+        let modes = [
+            ContactBarrierMode::BarrierFilteredThickness,
+            ContactBarrierMode::BarrierFreeCcd,
+            ContactBarrierMode::LongRangeSmoothDiff,
+        ];
+
+        for mode in modes {
+            let run_drop = |friction_scale: f32| -> (DiagnosticsPod, f32, f32) {
+                let mut solver = GarmentSolver::from_panels(
+                    std::slice::from_ref(&panel),
+                    &fabs,
+                    CompiledSeams::default(),
+                )
+                .unwrap();
+                solver.set_body_collider(box_verts.clone(), box_tris.clone());
+                // Give initial lateral velocity along +X so friction acts during contact
+                for v in &mut solver.vel {
+                    v[0] = 0.35;
+                }
+                solver
+                    .set_config_v3(SolverConfigV3 {
+                        paradigm: SolverParadigm::AvbdSchurPaa,
+                        contact_mode: mode,
+                        strain_model: StrainLimitModel::CubicInexactI5,
+                        avbd_iters: 12,
+                        schur_relaxation: 0.55,
+                        paa_period_k: 4,
+                        paa_history_m: 5,
+                        chebyshev_rho: 0.80,
+                        barrier_dhat_mm: 4.0,
+                        barrier_eta_mm: 1.0,
+                        long_range_sigma_mm: 15.0,
+                        ..Default::default()
+                    })
+                    .unwrap();
+
+                let params = SolverParamsPod {
+                    dt: 1.0 / 60.0,
+                    substeps: 4,
+                    damping: 0.03,
+                    gravity: [0.0, -9.81, 0.0],
+                    enable_body_collision: 1,
+                    enable_self_collision: 1,
+                    contact_stiffness: 1.0,
+                    friction_scale,
+                    ..Default::default()
+                };
+
+                let mut last_diag = DiagnosticsPod::default();
+                for _ in 0..24 {
+                    last_diag = solver.step(&params).unwrap();
+                }
+                assert!(
+                    solver.pos.iter().all(|p| p.iter().all(|c| c.is_finite())),
+                    "non-finite vertex position in mode {mode:?}"
+                );
+                let min_y = solver
+                    .pos
+                    .iter()
+                    .map(|p| p[1])
+                    .fold(f32::INFINITY, f32::min);
+                let mean_x =
+                    solver.pos.iter().map(|p| p[0]).sum::<f32>() / solver.pos.len() as f32;
+                (last_diag, min_y, mean_x)
+            };
+
+            let (diag_fric, min_y_fric, mean_x_fric) = run_drop(1.5);
+            let (_diag_zero, _min_y_zero, mean_x_zero) = run_drop(0.0);
+
+            eprintln!(
+                "[Test 3] Mode={mode:?}: max_pen_mm={:.4} mm, min_y={:.5} m, mean_x(fric=1.5)={:.5} m vs mean_x(fric=0)={:.5} m",
+                diag_fric.max_penetration_mm, min_y_fric, mean_x_fric, mean_x_zero
+            );
+            assert!(
+                min_y_fric >= -0.0015,
+                "cloth penetrated box top face (y=0) in mode {mode:?}: min_y={min_y_fric:.5} m"
+            );
+            assert!(
+                diag_fric.max_penetration_mm < 2.0,
+                "excessive body penetration in mode {mode:?}: {:.4} mm",
+                diag_fric.max_penetration_mm
+            );
+            assert!(
+                mean_x_fric < mean_x_zero,
+                "friction must resist tangential slip in mode {mode:?}: fric={mean_x_fric:.5} vs zero={mean_x_zero:.5}"
+            );
+        }
+    }
+
+    #[test]
+    fn adjoint_sensitivity_matches_central_finite_differences() {
+        use garment_ir::{ContactBarrierMode, StrainLimitModel};
+
+        // Build a small pinned cloth panel (0.20 m x 0.20 m) settled to tight static equilibrium
+        // under AvbdSchurPaa. Perturb stretch_warp, density_gsm, and pattern_scale_u and compare
+        // analytic implicit-adjoint gradients against central finite differences.
+        let build_and_settle =
+            |stretch_warp: f32, density_gsm: f32, scale_u: f32| -> GarmentSolver {
+                let mut panel = square_panel("adj_panel", 0.20, 66.0, 0, 0.0, "adj_fab");
+                if (scale_u - 1.0).abs() > 1e-12 {
+                    for uv in &mut panel.uv {
+                        uv[0] *= scale_u;
+                    }
+                }
+                let mut fab = FabricPhysicsV2::preset("cotton_poplin").unwrap();
+                fab.stretch_warp = stretch_warp;
+                fab.stretch_weft = 320.0;
+                fab.shear = 120.0;
+                fab.poisson_ratio = 0.20;
+                fab.bend_warp = 1e-5;
+                fab.bend_weft = 1e-5;
+                fab.density_gsm = density_gsm;
+                fab.strain_limit_warp = 0.50;
+                fab.strain_limit_weft = 0.50;
+                let fabs = HashMap::from([("adj_fab".into(), fab)]);
+
+                let mut solver = GarmentSolver::from_panels(
+                    std::slice::from_ref(&panel),
+                    &fabs,
+                    CompiledSeams::default(),
+                )
+                .unwrap();
+
+                let min_x = solver
+                    .pos
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::INFINITY, f32::min);
+                for i in 0..solver.pos.len() {
+                    if (solver.pos[i][0] - min_x).abs() < 1e-4 {
+                        solver.inv_mass[i] = 0.0;
+                    }
+                }
+
+                solver
+                    .set_config_v3(SolverConfigV3 {
+                        paradigm: SolverParadigm::AvbdSchurPaa,
+                        contact_mode: ContactBarrierMode::LayerShockLegacy,
+                        strain_model: StrainLimitModel::HardClampLegacy,
+                        avbd_iters: 30,
+                        schur_relaxation: 0.65,
+                        paa_period_k: 4,
+                        paa_history_m: 6,
+                        chebyshev_rho: 0.85,
+                        enable_adjoint: true,
+                        ..Default::default()
+                    })
+                    .unwrap();
+
+                // Pull strongly along +X (warp) and slightly along -Y so membrane is strictly in tension
+                // with unique, well-conditioned static equilibrium.
+                let params = SolverParamsPod {
+                    dt: 1.0 / 30.0,
+                    substeps: 2,
+                    damping: 0.45,
+                    gravity: [15.0, -4.0, 0.0],
+                    enable_body_collision: 0,
+                    enable_self_collision: 0,
+                    ..Default::default()
+                };
+                for _ in 0..90 {
+                    solver.step(&params).unwrap();
+                }
+                solver
+            };
+
+        let base_kw = 400.0_f32;
+        let base_gsm = 300.0_f32;
+        let base_su = 1.0_f32;
+
+        let base_solver = build_and_settle(base_kw, base_gsm, base_su);
+        let (base_res, _) = avbd::compute_static_residual_and_energy(
+            &base_solver.pos,
+            &base_solver.inv_mass,
+            &base_solver.tri_constraints.items,
+            &base_solver.bend_constraints.items,
+            &base_solver.seam_constraints.items,
+            &base_solver.avbd_state,
+            base_solver.welded,
+            &base_solver.params,
+            &base_solver.config_v3,
+        );
+
+        // Target shifted slightly along +X and -Y from equilibrium so grad_x L is well-defined
+        let target: Vec<[f32; 3]> = base_solver
+            .pos
+            .iter()
+            .map(|&p| [p[0] + 0.02, p[1] - 0.01, p[2]])
+            .collect();
+        let weights = vec![1.0_f32; base_solver.pos.len()];
+
+        let eval_loss = |s: &GarmentSolver| -> f64 {
+            let mut l = 0.0_f64;
+            for i in 0..s.pos.len() {
+                let dx = s.pos[i][0] as f64 - target[i][0] as f64;
+                let dy = s.pos[i][1] as f64 - target[i][1] as f64;
+                let dz = s.pos[i][2] as f64 - target[i][2] as f64;
+                l += 0.5 * (weights[i] as f64) * (dx * dx + dy * dy + dz * dz);
+            }
+            l
+        };
+
+        let rep = base_solver
+            .compute_adjoint_sensitivity(&target, &weights)
+            .unwrap();
+
+        // Central finite differences
+        let eps_kw = 4.0_f32;
+        let l_kw_p = eval_loss(&build_and_settle(base_kw + eps_kw, base_gsm, base_su));
+        let l_kw_m = eval_loss(&build_and_settle(base_kw - eps_kw, base_gsm, base_su));
+        let fd_kw = (l_kw_p - l_kw_m) / (2.0 * eps_kw as f64);
+
+        let eps_gsm = 3.0_f32;
+        let l_gsm_p = eval_loss(&build_and_settle(base_kw, base_gsm + eps_gsm, base_su));
+        let l_gsm_m = eval_loss(&build_and_settle(base_kw, base_gsm - eps_gsm, base_su));
+        let fd_gsm = (l_gsm_p - l_gsm_m) / (2.0 * eps_gsm as f64);
+
+        let eps_su = 0.005_f32;
+        let l_su_p = eval_loss(&build_and_settle(base_kw, base_gsm, base_su + eps_su));
+        let l_su_m = eval_loss(&build_and_settle(base_kw, base_gsm, base_su - eps_su));
+        let fd_su = (l_su_p - l_su_m) / (2.0 * eps_su as f64);
+
+        let rel_err = |a: f64, b: f64| -> f64 { (a - b).abs() / b.abs().max(1e-12) };
+        let err_kw = rel_err(rep.d_loss_d_stretch_warp, fd_kw);
+        let err_gsm = rel_err(rep.d_loss_d_density_gsm, fd_gsm);
+        let err_su = rel_err(rep.d_loss_d_pattern_scale_u, fd_su);
+
+        eprintln!(
+            "[Test 4] Static res={base_res:.3e} N, PCG iters={}, PCG res={:.3e}",
+            rep.adjoint_cg_iters, rep.adjoint_residual
+        );
+        eprintln!(
+            "  dL/d(stretch_warp):    analytic={:.6e} vs FD={:.6e} (rel_err={:.2}%)",
+            rep.d_loss_d_stretch_warp,
+            fd_kw,
+            err_kw * 100.0
+        );
+        eprintln!(
+            "  dL/d(density_gsm):     analytic={:.6e} vs FD={:.6e} (rel_err={:.2}%)",
+            rep.d_loss_d_density_gsm,
+            fd_gsm,
+            err_gsm * 100.0
+        );
+        eprintln!(
+            "  dL/d(pattern_scale_u): analytic={:.6e} vs FD={:.6e} (rel_err={:.2}%)",
+            rep.d_loss_d_pattern_scale_u,
+            fd_su,
+            err_su * 100.0
+        );
+
+        assert!(
+            rep.d_loss_d_stretch_warp * fd_kw > 0.0 && err_kw < 0.10,
+            "d_loss_d_stretch_warp mismatch: analytic={} vs FD={} (rel_err={:.2}%)",
+            rep.d_loss_d_stretch_warp,
+            fd_kw,
+            err_kw * 100.0
+        );
+        assert!(
+            rep.d_loss_d_density_gsm * fd_gsm > 0.0 && err_gsm < 0.10,
+            "d_loss_d_density_gsm mismatch: analytic={} vs FD={} (rel_err={:.2}%)",
+            rep.d_loss_d_density_gsm,
+            fd_gsm,
+            err_gsm * 100.0
+        );
+        assert!(
+            rep.d_loss_d_pattern_scale_u * fd_su > 0.0 && err_su < 0.10,
+            "d_loss_d_pattern_scale_u mismatch: analytic={} vs FD={} (rel_err={:.2}%)",
+            rep.d_loss_d_pattern_scale_u,
+            fd_su,
+            err_su * 100.0
         );
     }
 }

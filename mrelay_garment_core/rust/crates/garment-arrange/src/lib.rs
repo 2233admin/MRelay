@@ -308,12 +308,14 @@ pub fn layer_clone_panel(
                     edge: edge_name.clone(),
                     t0: 0.0,
                     t1: 1.0,
+                    ..Default::default()
                 }],
                 side_n: vec![EdgeRef {
                     panel: clone_id.to_string(),
                     edge: edge_name.clone(),
                     t0: 0.0,
                     t1: 1.0,
+                    ..Default::default()
                 }],
                 reverse: ReverseMode::Forward,
                 anchors: vec![],
@@ -428,6 +430,7 @@ mod tests {
             zones: vec![],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         };
         let mut front = mesh_panel(&spec).unwrap();
         arrange_panel(

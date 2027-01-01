@@ -1,4 +1,4 @@
-"""TailorCraft-Harness v1 stateful agent environment with 8 bounded tools, MD CAD ops & bit-exact rollback."""
+"""TailorCraft-Harness v1 stateful agent environment (v0.3.0: 100% FFI/Schema parity, auto seam remap, B-Rep, AVBD-Schur-PAA & Adjoint)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from ..blocks import (
-    add_internal_dart,
     build_procedural_avatar,
     build_tailored_jacket_shirt_benchmark,
     build_trousers_shirred_blouse_benchmark,
@@ -21,15 +22,90 @@ from ..blocks import (
     wearability_check,
 )
 from ..fabrics import FabricLibrary
-from ..native import pattern_op
-from ..pipeline import execute_garment_pipeline
+from ..native import (
+    add_edge_dart,
+    add_internal_dart_native,
+    add_notch,
+    compute_cut_loop,
+    convert_line_to_hole,
+    create_solver_session,
+    cut_and_sew,
+    cut_by_polyline,
+    export_rul,
+    grade_pointwise,
+    import_rul,
+    inspect_mesh_quality,
+    merge_panels,
+    pattern_op,
+    promote_to_brep,
+    propagate_symmetry,
+    remap_topology_after_edit,
+    rotate_dart,
+    set_edge_seam_allowance,
+    slash_and_spread,
+    sync_seam_anchors_from_notches,
+    tessellate_brep,
+    trace_internal_shape,
+    unfold_panel,
+    walk_pattern,
+)
+from ..pipeline import build_pipeline_request, execute_garment_pipeline, validate_garment_spec_v2
 from .schema import validate_action
 from .som_renderer import render_som_diagnostic_sheet
 from .verifier import verify_garment_state
 
+# Canonical set of all edit_panel ops implemented by TailorCraftEnv (used for programmatic 1:1 parity audit)
+SUPPORTED_EDIT_PANEL_OPS: frozenset[str] = frozenset(
+    {
+        "scale_ease",
+        "set_particle_distance",
+        "set_mesh_mode",
+        "set_layer",
+        "add_local_zone",
+        "add_internal_dart",
+        "add_internal_line",
+        "add_pleats",
+        "add_local_refinement",
+        "translate_loop",
+        "cut_and_sew",
+        "cut_by_polyline",
+        "merge_panels",
+        "unfold",
+        "symmetric_clone",
+        "add_edge_dart",
+        "rotate_dart",
+        "slash_and_spread",
+        "walk_edge",
+        "walk_pattern",
+        "true_edge",
+        "round_corner",
+        "offset_internal_line",
+        "add_seam_allowance",
+        "set_edge_seam_allowance",
+        "promote_to_brep",
+        "tessellate_brep",
+        "compute_cut_loop",
+        "add_symmetry_link",
+        "propagate_symmetry",
+        "trace_internal_shape",
+        "convert_line_to_hole",
+        "add_notch",
+        "grade_panel",
+        "grade_pointwise",
+        "export_aama_dxf",
+        "import_aama_dxf",
+        "export_rul",
+        "import_rul",
+        "flatten_3d_patch",
+        "extract_obj_uv",
+        "draft_set_in_sleeve",
+        "draft_patch_pocket",
+    }
+)
+
 
 class TailorCraftEnv:
-    """Bounded 8-tool agent harness over Rust 2024 garment engine (aligned with HairCraft-Harness v3)."""
+    """Bounded 8-tool agent harness over Rust 2024 garment engine (v0.3.0 full parity)."""
 
     def __init__(self, work_dir: str | Path | None = None) -> None:
         self.work_dir = Path(work_dir) if work_dir else Path("/tmp/tailorcraft_harness")
@@ -78,6 +154,30 @@ class TailorCraftEnv:
             if s["id"] == seam_id:
                 return s
         raise KeyError(f"Seam '{seam_id}' not found. Available: {[s['id'] for s in spec.get('seams', [])]}")
+
+    def _auto_remap_topology(self, remap_report: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Automatically remap seams, elastics, and trims via Rust `garment_seam_remap_after_edit`."""
+        spec = self._require_spec()
+        if not remap_report:
+            return None
+        seams = spec.get("seams") or []
+        elastics = spec.get("elastics") or []
+        trims = spec.get("trims") or []
+        if not seams and not elastics and not trims:
+            return {
+                "seams_updated": 0,
+                "seams_split": 0,
+                "seams_removed": 0,
+                "elastics_updated": 0,
+                "trims_updated": 0,
+                "warnings": [],
+            }
+        remapped = remap_topology_after_edit(seams, elastics, trims, remap_report)
+        spec["seams"] = remapped["seams"]
+        spec["elastics"] = remapped["elastics"]
+        if "trims" in spec or remapped["trims"]:
+            spec["trims"] = remapped["trims"]
+        return remapped["stats"]
 
     def step(self, action_obj: dict[str, Any]) -> dict[str, Any]:
         """Execute one validated bounded action and return compact JSON observation + latency telemetry."""
@@ -184,18 +284,24 @@ class TailorCraftEnv:
         op = params["op"]
         args = params.get("args") or {}
 
-        # Global / creation MD pattern ops that do not require an existing panel_id
+        # --- Global / creation MD pattern ops that do not require an existing panel_id ---
         if op == "export_aama_dxf":
-            target_panels = (
-                [self._find_panel(panel_id)]
-                if panel_id != "*"
-                else list(spec["panels"])
-            )
+            target_panels = [self._find_panel(panel_id)] if panel_id != "*" else list(spec["panels"])
             res = pattern_op({"op": "export_aama_dxf", "panels": target_panels})
+            dxf_text = res["dxf"]
+            dxf_bytes = len(dxf_text.encode("utf-8"))
             out_path = args.get("output_path")
             if out_path:
-                Path(out_path).write_text(res["dxf"], encoding="utf-8")
-            return {"op": op, "panel_count": res["panel_count"], "dxf_bytes": len(res["dxf"]), "dxf": res["dxf"]}
+                p = Path(out_path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(dxf_text, encoding="utf-8")
+                return {
+                    "op": op,
+                    "path": str(p),
+                    "bytes": dxf_bytes,
+                    "panel_count": res["panel_count"],
+                }
+            return {"op": op, "panel_count": res["panel_count"], "dxf_bytes": dxf_bytes, "dxf": dxf_text}
 
         if op == "import_aama_dxf":
             dxf_text = args.get("dxf_text")
@@ -214,6 +320,125 @@ class TailorCraftEnv:
             imported = res["panels"]
             spec["panels"].extend(imported)
             return {"op": op, "imported_ids": [p["id"] for p in imported], "count": len(imported)}
+
+        if op == "export_rul":
+            table = args.get("table")
+            if table is None:
+                p_ref = self._find_panel(panel_id)
+                table = {
+                    "base_size": str(args.get("base_size", "M")),
+                    "sizes": list(args.get("sizes", ["XS", "S", "M", "L", "XL"])),
+                    "rules": list(p_ref.get("grading_rules") or []),
+                }
+            res = export_rul(panel_id, table)
+            rul_text = res["rul"]
+            rul_bytes = len(rul_text.encode("utf-8"))
+            out_path = args.get("output_path")
+            if out_path:
+                p = Path(out_path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(rul_text, encoding="utf-8")
+                return {
+                    "op": op,
+                    "path": str(p),
+                    "bytes": rul_bytes,
+                    "panel_count": 1,
+                    "rule_count": res["rule_count"],
+                }
+            return {
+                "op": op,
+                "panel_id": panel_id,
+                "rule_count": res["rule_count"],
+                "bytes": rul_bytes,
+                "rul": rul_text,
+            }
+
+        if op == "import_rul":
+            rul_text = args.get("rul_text")
+            if rul_text is None and args.get("input_path"):
+                rul_text = Path(args["input_path"]).read_text(encoding="utf-8")
+            if not rul_text:
+                raise ValueError("import_rul requires args.rul_text or args.input_path")
+            table = import_rul(rul_text)
+            if panel_id != "*":
+                p_ref = self._find_panel(panel_id)
+                p_ref["grading_rules"] = list(table.get("rules", []))
+            return {
+                "op": op,
+                "panel_id": panel_id,
+                "base_size": table["base_size"],
+                "sizes": table["sizes"],
+                "rule_count": len(table.get("rules", [])),
+                "table": table,
+            }
+
+        if op == "extract_obj_uv":
+            obj_text = args.get("obj_text")
+            if obj_text is None and args.get("input_path"):
+                obj_text = Path(args["input_path"]).read_text(encoding="utf-8")
+            if not obj_text:
+                raise ValueError("extract_obj_uv requires args.obj_text or args.input_path")
+            res = pattern_op(
+                {
+                    "op": "extract_obj_uv",
+                    "obj_text": obj_text,
+                    "uv_scale_m": float(args.get("uv_scale_m", 1.0)),
+                    "fabric": str(args.get("fabric", "cotton_poplin")),
+                    "pd_mm": float(args.get("pd_mm", 25.0)),
+                }
+            )
+            extracted = res.get("panels", [])
+            spec["panels"].extend(extracted)
+            return {
+                "op": op,
+                "extracted_ids": [p["id"] for p in extracted],
+                "count": len(extracted),
+            }
+
+        if op == "draft_set_in_sleeve":
+            req_s: dict[str, Any] = {
+                "op": "draft_set_in_sleeve",
+                "panel_id": panel_id,
+                "ease_m": float(args.get("ease_m", 0.025)),
+                "fabric": str(args.get("fabric", "cotton_poplin")),
+                "layer": int(args.get("layer", 0)),
+                "arm_group": str(args.get("arm_group", "arm_l")),
+                "pd_mm": float(args.get("pd_mm", 25.0)),
+            }
+            if "measurements" in args:
+                req_s["measurements"] = args["measurements"]
+            res = pattern_op(req_s)
+            existing_ids = {p["id"] for p in spec["panels"]}
+            if panel_id in existing_ids:
+                self._replace_panel(panel_id, res)
+            else:
+                spec["panels"].append(res)
+            return {"op": op, "panel_id": res["id"], "vertex_count": len(res["outer_loop"])}
+
+        if op == "draft_patch_pocket":
+            res = pattern_op(
+                {
+                    "op": "draft_patch_pocket",
+                    "panel_id": panel_id,
+                    "width_m": float(args.get("width_m", 0.12)),
+                    "height_m": float(args.get("height_m", 0.14)),
+                    "fabric": str(args.get("fabric", "cotton_poplin")),
+                    "target_panel": str(args.get("target_panel", "bodice_front")),
+                    "layer": int(args.get("layer", 1)),
+                    "pd_mm": float(args.get("pd_mm", 25.0)),
+                }
+            )
+            existing_ids = {p["id"] for p in spec["panels"]}
+            if panel_id in existing_ids:
+                self._replace_panel(panel_id, res)
+            else:
+                spec["panels"].append(res)
+            return {
+                "op": op,
+                "panel_id": res["id"],
+                "layer": res["layer"],
+                "named_edges": [e["name"] for e in res.get("named_edges", [])],
+            }
 
         if op == "flatten_3d_patch":
             res = pattern_op(
@@ -256,6 +481,40 @@ class TailorCraftEnv:
                 spec["panels"].append(res)
             return {"op": op, "panel_id": res["id"], "internal_lines": len(res.get("internal_lines", []))}
 
+        if op == "add_symmetry_link":
+            source_id = str(args.get("source_panel", panel_id))
+            linked_id = str(args["linked_panel"])
+            _ = self._find_panel(source_id)
+            _ = self._find_panel(linked_id)
+            relation = args.get("relation") or {"kind": "symmetric_mirror_x", "axis_x": float(args.get("axis_x", 0.0))}
+            link = {
+                "id": str(args.get("id", f"sym_{source_id}_{linked_id}")),
+                "source_panel": source_id,
+                "linked_panel": linked_id,
+                "relation": relation,
+                "mirror_seams": bool(args.get("mirror_seams", True)),
+            }
+            spec.setdefault("symmetry_links", []).append(link)
+            group_id = str(args.get("symmetry_group", link["id"]))
+            self._find_panel(source_id)["symmetry_group"] = group_id
+            self._find_panel(linked_id)["symmetry_group"] = group_id
+            return {"op": op, "link": link, "total_links": len(spec["symmetry_links"])}
+
+        if op == "propagate_symmetry":
+            _ = self._find_panel(panel_id)
+            links = args.get("links") if "links" in args else spec.get("symmetry_links", [])
+            res = propagate_symmetry(spec["panels"], spec.get("seams", []), panel_id, list(links))
+            spec["panels"] = res["panels"]
+            spec["seams"] = res["seams"]
+            return {
+                "op": op,
+                "edited_panel_id": panel_id,
+                "panel_count": len(spec["panels"]),
+                "seam_count": len(spec["seams"]),
+                "remap_report": res["remap_report"],
+            }
+
+        # --- Per-panel ops requiring an existing panel_id ---
         panel = self._find_panel(panel_id)
 
         if op == "scale_ease":
@@ -270,9 +529,38 @@ class TailorCraftEnv:
             panel["layer"] = int(args["layer"])
         elif op == "add_local_zone":
             panel.setdefault("zones", []).append(args["zone"])
+        elif op == "add_internal_line":
+            line = {
+                "id": str(args["id"]),
+                "points_2d": [[float(pt[0]), float(pt[1])] for pt in args["points_2d"]],
+                "fold_angle_deg": args.get("fold_angle_deg"),
+                "fold_strength": float(args.get("fold_strength", 0.0)),
+            }
+            panel.setdefault("internal_lines", []).append(line)
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "line_id": line["id"],
+                "internal_line_count": len(panel["internal_lines"]),
+            }
         elif op == "add_internal_dart":
             cx, cy = args.get("center_xy", [0.0, 0.15])
-            add_internal_dart(panel, (float(cx), float(cy)), float(args.get("length_m", 0.12)), float(args.get("width_m", 0.02)))
+            res = add_internal_dart_native(
+                panel,
+                [float(cx), float(cy)],
+                float(args.get("length_m", 0.12)),
+                float(args.get("width_m", 0.02)),
+                dart_id=str(args.get("dart_id", f"internal_dart_{len(panel.get('internal_lines', []))}")),
+            )
+            self._replace_panel(panel_id, res["panel"])
+            panel = res["panel"]
+            spec.setdefault("seams", []).append(res["dart_seam"])
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "dart_seam_id": res["dart_seam"]["id"],
+                "internal_line_count": len(panel.get("internal_lines", [])),
+            }
         elif op == "add_local_refinement":
             panel.setdefault("local_refinements", []).append(args["refinement"])
         elif op == "translate_loop":
@@ -291,6 +579,16 @@ class TailorCraftEnv:
                 }
             )
             return {"op": op, "panel_id": panel_id, "walk_report": rep}
+        elif op == "walk_pattern":
+            mobile = self._find_panel(str(args["mobile_panel_id"]))
+            frame = walk_pattern(
+                panel,
+                str(args["stat_edge"]),
+                mobile,
+                str(args["mob_edge"]),
+                u_walk=float(args.get("u_walk", 0.5)),
+            )
+            return {"op": op, "panel_id": panel_id, "walk_frame": frame}
         elif op == "true_edge":
             updated = pattern_op(
                 {
@@ -337,21 +635,81 @@ class TailorCraftEnv:
             )
             self._replace_panel(panel_id, updated)
             panel = updated
+        elif op == "set_edge_seam_allowance":
+            updated = set_edge_seam_allowance(
+                panel,
+                str(args["edge_name"]),
+                float(args["allowance_mm"]),
+            )
+            self._replace_panel(panel_id, updated)
+            panel = updated
+        elif op == "promote_to_brep":
+            updated = promote_to_brep(panel)
+            self._replace_panel(panel_id, updated)
+            panel = updated
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "anchor_count": len(panel.get("anchors", [])),
+                "curve_edge_count": len(panel.get("curve_edges", [])),
+            }
+        elif op == "tessellate_brep":
+            updated = tessellate_brep(panel, chord_tol_m=float(args.get("chord_tol_m", 0.001)))
+            self._replace_panel(panel_id, updated)
+            panel = updated
+        elif op == "compute_cut_loop":
+            res = compute_cut_loop(panel)
+            panel["cut_loop"] = res["cut_loop"]
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "cut_loop_vertex_count": len(res["cut_loop"]),
+            }
+        elif op == "trace_internal_shape":
+            traced = trace_internal_shape(
+                panel,
+                [str(x) for x in args["line_ids"]],
+                str(args.get("new_panel_id", f"{panel_id}_traced")),
+            )
+            spec["panels"].append(traced)
+            return {
+                "op": op,
+                "source_panel_id": panel_id,
+                "new_panel_id": traced["id"],
+                "vertex_count": len(traced["outer_loop"]),
+            }
+        elif op == "convert_line_to_hole":
+            updated = convert_line_to_hole(panel, str(args["line_id"]))
+            self._replace_panel(panel_id, updated)
+            panel = updated
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "hole_count": len(panel.get("holes", [])),
+            }
+        elif op == "add_notch":
+            notch = dict(args.get("notch") or args)
+            updated = add_notch(panel, notch)
+            self._replace_panel(panel_id, updated)
+            panel = updated
+            return {
+                "op": op,
+                "panel_id": panel["id"],
+                "notch_count": len(panel.get("notches", [])),
+            }
         elif op == "cut_and_sew":
-            res = pattern_op(
-                {
-                    "op": "cut_and_sew",
-                    "panel": panel,
-                    "cut_p0": [float(args["cut_p0"][0]), float(args["cut_p0"][1])],
-                    "cut_p1": [float(args["cut_p1"][0]), float(args["cut_p1"][1])],
-                    "new_id_a": str(args.get("new_id_a", f"{panel_id}_a")),
-                    "new_id_b": str(args.get("new_id_b", f"{panel_id}_b")),
-                    "seam_id": str(args.get("seam_id", f"cut_seam_{panel_id}")),
-                    "sew": bool(args.get("sew", True)),
-                }
+            res = cut_and_sew(
+                panel,
+                args["cut_p0"],
+                args["cut_p1"],
+                str(args.get("new_id_a", f"{panel_id}_a")),
+                str(args.get("new_id_b", f"{panel_id}_b")),
+                str(args.get("seam_id", f"cut_seam_{panel_id}")),
+                sew=bool(args.get("sew", True)),
             )
             spec["panels"] = [p for p in spec["panels"] if p["id"] != panel_id]
             spec["panels"].extend([res["panel_a"], res["panel_b"]])
+            remap_stats = self._auto_remap_topology(res.get("remap_report"))
             if res.get("seam"):
                 spec.setdefault("seams", []).append(res["seam"])
             return {
@@ -359,34 +717,67 @@ class TailorCraftEnv:
                 "replaced_panel_id": panel_id,
                 "new_panels": [res["panel_a"]["id"], res["panel_b"]["id"]],
                 "seam_added": res["seam"]["id"] if res.get("seam") else None,
+                "remap_stats": remap_stats,
+            }
+        elif op == "cut_by_polyline":
+            res = cut_by_polyline(
+                panel,
+                args["polyline"],
+                str(args.get("new_id_a", f"{panel_id}_a")),
+                str(args.get("new_id_b", f"{panel_id}_b")),
+                str(args.get("seam_id", f"poly_cut_{panel_id}")),
+                sew=bool(args.get("sew", True)),
+            )
+            spec["panels"] = [p for p in spec["panels"] if p["id"] != panel_id]
+            spec["panels"].extend([res["panel_a"], res["panel_b"]])
+            remap_stats = self._auto_remap_topology(res.get("remap_report"))
+            if res.get("seam"):
+                spec.setdefault("seams", []).append(res["seam"])
+            return {
+                "op": op,
+                "replaced_panel_id": panel_id,
+                "new_panels": [res["panel_a"]["id"], res["panel_b"]["id"]],
+                "seam_added": res["seam"]["id"] if res.get("seam") else None,
+                "remap_stats": remap_stats,
             }
         elif op == "merge_panels":
             panel_b_id = str(args["panel_b_id"])
             panel_b = self._find_panel(panel_b_id)
-            merged = pattern_op(
-                {
-                    "op": "merge_panels",
-                    "panel_a": panel,
-                    "edge_a": str(args["edge_a"]),
-                    "panel_b": panel_b,
-                    "edge_b": str(args["edge_b"]),
-                    "merged_id": str(args.get("merged_id", f"{panel_id}_merged")),
-                }
+            merged = merge_panels(
+                panel,
+                str(args["edge_a"]),
+                panel_b,
+                str(args["edge_b"]),
+                str(args.get("merged_id", f"{panel_id}_merged")),
             )
+            remap_report = merged.pop("remap_report", None)
             spec["panels"] = [p for p in spec["panels"] if p["id"] not in (panel_id, panel_b_id)]
             spec["panels"].append(merged)
-            return {"op": op, "merged_id": merged["id"], "vertex_count": len(merged["outer_loop"])}
+            remap_stats = self._auto_remap_topology(remap_report)
+            return {
+                "op": op,
+                "merged_id": merged["id"],
+                "vertex_count": len(merged["outer_loop"]),
+                "remap_stats": remap_stats,
+            }
         elif op == "unfold":
-            unfolded = pattern_op(
-                {
-                    "op": "unfold",
-                    "panel": panel,
-                    "fold_edge_name": str(args["fold_edge_name"]),
-                    "new_id": str(args.get("new_id", panel_id)),
-                }
+            unfolded = unfold_panel(
+                panel,
+                str(args["fold_edge_name"]),
+                str(args.get("new_id", panel_id)),
             )
+            remap_report = unfolded.pop("remap_report", None)
             self._replace_panel(panel_id, unfolded)
+            remap_stats = self._auto_remap_topology(remap_report)
             panel = unfolded
+            return {
+                "panel_id": panel["id"],
+                "op": op,
+                "layer": panel["layer"],
+                "pd_mm": panel["particle_distance_mm"],
+                "vertex_count": len(panel["outer_loop"]),
+                "remap_stats": remap_stats,
+            }
         elif op == "symmetric_clone":
             cloned = pattern_op(
                 {
@@ -399,48 +790,61 @@ class TailorCraftEnv:
             spec["panels"].append(cloned)
             return {"op": op, "source_panel_id": panel_id, "cloned_id": cloned["id"]}
         elif op == "add_edge_dart":
-            res = pattern_op(
-                {
-                    "op": "add_edge_dart",
-                    "panel": panel,
-                    "edge_name": str(args["edge_name"]),
-                    "center_u": float(args.get("center_u", 0.5)),
-                    "dart_width_m": float(args.get("dart_width_m", 0.025)),
-                    "dart_depth_m": float(args.get("dart_depth_m", 0.08)),
-                    "dart_name": str(args.get("dart_name", "dart")),
-                }
+            res = add_edge_dart(
+                panel,
+                str(args["edge_name"]),
+                float(args.get("center_u", 0.5)),
+                float(args.get("dart_width_m", 0.025)),
+                float(args.get("dart_depth_m", 0.08)),
+                str(args.get("dart_name", "dart")),
             )
             self._replace_panel(panel_id, res["panel"])
+            remap_stats = self._auto_remap_topology(res.get("remap_report"))
             spec.setdefault("seams", []).append(res["dart_seam"])
-            return {"op": op, "panel_id": panel_id, "dart_seam_id": res["dart_seam"]["id"]}
+            return {
+                "op": op,
+                "panel_id": panel_id,
+                "dart_seam_id": res["dart_seam"]["id"],
+                "remap_stats": remap_stats,
+            }
         elif op == "rotate_dart":
-            res = pattern_op(
-                {
-                    "op": "rotate_dart",
-                    "panel": panel,
-                    "dart_leg_a": str(args["dart_leg_a"]),
-                    "dart_leg_b": str(args["dart_leg_b"]),
-                    "pivot_xy": [float(args["pivot_xy"][0]), float(args["pivot_xy"][1])],
-                    "target_edge_name": str(args["target_edge_name"]),
-                    "target_u": float(args.get("target_u", 0.5)),
-                }
+            res = rotate_dart(
+                panel,
+                str(args["dart_leg_a"]),
+                str(args["dart_leg_b"]),
+                args["pivot_xy"],
+                str(args["target_edge_name"]),
+                target_u=float(args.get("target_u", 0.5)),
             )
             self._replace_panel(panel_id, res["panel"])
-            return {"op": op, "panel_id": panel_id, "rotated_angle_deg": res["rotated_angle_deg"]}
+            remap_stats = self._auto_remap_topology(res.get("remap_report"))
+            return {
+                "op": op,
+                "panel_id": panel_id,
+                "rotated_angle_deg": res["rotated_angle_deg"],
+                "remap_stats": remap_stats,
+            }
         elif op == "slash_and_spread":
-            updated = pattern_op(
-                {
-                    "op": "slash_and_spread",
-                    "panel": panel,
-                    "slash_edge_name": str(args["slash_edge_name"]),
-                    "slash_u": float(args.get("slash_u", 0.5)),
-                    "hinge_xy": [float(args["hinge_xy"][0]), float(args["hinge_xy"][1])],
-                    "amount": float(args.get("amount", 15.0)),
-                    "mode": str(args.get("mode", "pivot_angle_deg")),
-                }
+            updated = slash_and_spread(
+                panel,
+                str(args["slash_edge_name"]),
+                float(args.get("slash_u", 0.5)),
+                args["hinge_xy"],
+                float(args.get("amount", 15.0)),
+                mode=str(args.get("mode", "pivot_angle_deg")),
             )
+            remap_report = updated.pop("remap_report", None)
             self._replace_panel(panel_id, updated)
+            remap_stats = self._auto_remap_topology(remap_report)
             panel = updated
+            return {
+                "panel_id": panel["id"],
+                "op": op,
+                "layer": panel["layer"],
+                "pd_mm": panel["particle_distance_mm"],
+                "vertex_count": len(panel["outer_loop"]),
+                "remap_stats": remap_stats,
+            }
         elif op == "grade_panel":
             req_g: dict[str, Any] = {
                 "op": "grade_panel",
@@ -450,6 +854,11 @@ class TailorCraftEnv:
             if "rules" in args:
                 req_g["rules"] = args["rules"]
             updated = pattern_op(req_g)
+            self._replace_panel(panel_id, updated)
+            panel = updated
+        elif op == "grade_pointwise":
+            rules = list(args.get("rules") or panel.get("grading_rules") or [])
+            updated = grade_pointwise(panel, rules, size_steps=float(args.get("size_steps", 1.0)))
             self._replace_panel(panel_id, updated)
             panel = updated
         else:
@@ -464,13 +873,86 @@ class TailorCraftEnv:
         }
 
     def _op_set_seam(self, params: dict[str, Any]) -> dict[str, Any]:
-        seam = self._find_seam(params["seam_id"])
-        for k in ("seam_type", "reverse", "fold_angle_deg", "fold_strength", "anchors", "weld", "compliance"):
+        spec = self._require_spec()
+        op = params.get("op", "upsert")
+
+        if op == "sync_seam_anchors_from_notches":
+            seam_id = params.get("seam_id")
+            if seam_id and seam_id != "*":
+                seam = self._find_seam(seam_id)
+                res = sync_seam_anchors_from_notches(spec["panels"], seam=seam)
+                for idx, s in enumerate(spec.get("seams", [])):
+                    if s["id"] == seam_id:
+                        spec["seams"][idx] = res["seam"]
+                        break
+                return {
+                    "op": op,
+                    "seam_id": seam_id,
+                    "anchors_synced": res["anchors_synced"],
+                    "anchors": res["seam"].get("anchors", []),
+                }
+            res = sync_seam_anchors_from_notches(spec["panels"], seams=spec.get("seams", []))
+            spec["seams"] = res["seams"]
+            return {"op": op, "seam_id": "*", "anchors_synced": res["anchors_synced"]}
+
+        if op == "remap_after_edit":
+            remap_report = params.get("remap_report")
+            if not remap_report:
+                raise ValueError("set_seam(op='remap_after_edit') requires params.remap_report")
+            stats = self._auto_remap_topology(remap_report)
+            return {"op": op, "stats": stats, "seam_count": len(spec.get("seams", []))}
+
+        # Default "upsert": update an existing seam or create a new one (supporting target="internal_line")
+        seam_id = params.get("seam_id")
+        if not seam_id:
+            raise ValueError("set_seam requires params.seam_id")
+
+        seams = spec.setdefault("seams", [])
+        existing = next((s for s in seams if s["id"] == seam_id), None)
+        if existing is None:
+            if "side_m" not in params or "side_n" not in params:
+                raise KeyError(
+                    f"Seam '{seam_id}' not found and side_m/side_n not supplied to create it. "
+                    f"Available: {[s['id'] for s in seams]}"
+                )
+            existing = {
+                "id": seam_id,
+                "side_m": copy.deepcopy(params["side_m"]),
+                "side_n": copy.deepcopy(params["side_n"]),
+                "reverse": params.get("reverse", "auto"),
+                "seam_type": params.get("seam_type", "flat"),
+                "weld": bool(params.get("weld", True)),
+                "add_bend_across_weld": bool(params.get("add_bend_across_weld", True)),
+            }
+            seams.append(existing)
+            created = True
+        else:
+            created = False
+            for k in ("side_m", "side_n"):
+                if k in params:
+                    existing[k] = copy.deepcopy(params[k])
+
+        for k in (
+            "seam_type",
+            "reverse",
+            "fold_angle_deg",
+            "fold_strength",
+            "anchors",
+            "sublayer",
+            "weld",
+            "add_bend_across_weld",
+            "compliance",
+        ):
             if k in params:
-                seam[k] = params[k]
+                existing[k] = params[k]
         if "tape_stiffness" in params:
-            seam["tape"] = {"stiffness": float(params["tape_stiffness"]), "width_mm": 8.0}
-        return {"seam_id": seam["id"], "seam_type": seam.get("seam_type"), "reverse": seam.get("reverse")}
+            existing["tape"] = {"stiffness": float(params["tape_stiffness"]), "width_mm": 8.0}
+        return {
+            "seam_id": existing["id"],
+            "created": created,
+            "seam_type": existing.get("seam_type"),
+            "reverse": existing.get("reverse"),
+        }
 
     def _op_set_fabric(self, params: dict[str, Any]) -> dict[str, Any]:
         spec = self._require_spec()
@@ -492,6 +974,69 @@ class TailorCraftEnv:
 
     def _op_simulate_and_verify(self, params: dict[str, Any]) -> dict[str, Any]:
         spec = self._require_spec()
+        op = params.get("op", "simulate")
+
+        if op == "set_solver_v3":
+            cfg = dict(params.get("solver_v3") or {})
+            if not cfg:
+                cfg = {"paradigm": "avbd_schur_paa"}
+            spec["solver_v3"] = cfg
+            validate_garment_spec_v2(spec)
+            return {"op": op, "solver_v3": spec["solver_v3"]}
+
+        if op == "compute_adjoint_sensitivity":
+            v3_cfg = dict(spec.get("solver_v3") or {"paradigm": "avbd_schur_paa"})
+            if params.get("solver_v3"):
+                v3_cfg.update(params["solver_v3"])
+            v3_cfg["enable_adjoint"] = True
+            spec["solver_v3"] = v3_cfg
+
+            solver_cfg = spec.setdefault("solver", {})
+            for k in ("substeps", "layer_shock"):
+                if k in params:
+                    solver_cfg[k] = params[k]
+
+            pinned = params.get("pinned_vertices")
+            req = build_pipeline_request(
+                spec,
+                avatar_verts=self.avatar_verts,
+                avatar_tris=self.avatar_tris,
+                pinned_vertices=pinned,
+            )
+            req["frames"] = 0
+            frames = int(params.get("frames", 4))
+            with create_solver_session(req) as sess:
+                sess.set_config_v3(v3_cfg)
+                diag = sess.drape_v3(frames=frames)
+                cur_pos = sess.positions_view().copy()
+                if params.get("target_positions") is not None:
+                    targets = np.asarray(params["target_positions"], dtype=np.float32)
+                else:
+                    targets = cur_pos.copy()
+                    cx = float(cur_pos[:, 0].mean())
+                    y_min = float(cur_pos[:, 1].min())
+                    y_span = max(float(cur_pos[:, 1].max()) - y_min, 1e-3)
+                    # Non-rigid drape target (slight ease expansion + gravity sag toward hem)
+                    targets[:, 0] = cx + (cur_pos[:, 0] - cx) * 1.03
+                    targets[:, 1] -= 0.025 * ((cur_pos[:, 1].max() - cur_pos[:, 1]) / y_span)
+                weights = params.get("vertex_weights")
+                adj = sess.compute_adjoint_sensitivity(targets, vertex_weights=weights)
+            return {
+                "op": op,
+                "num_verts": int(cur_pos.shape[0]),
+                "diagnostics": diag,
+                "adjoint": adj,
+            }
+
+        # Standard simulate or run_drape_v3
+        if op == "run_drape_v3":
+            v3_cfg = dict(spec.get("solver_v3") or {"paradigm": "avbd_schur_paa"})
+            if params.get("solver_v3"):
+                v3_cfg.update(params["solver_v3"])
+            spec["solver_v3"] = v3_cfg
+        elif params.get("solver_v3"):
+            spec["solver_v3"] = dict(params["solver_v3"])
+
         solver_cfg = spec.setdefault("solver", {})
         for k in ("frames", "two_stage_weld", "substeps", "layer_shock"):
             if k in params:
@@ -502,6 +1047,7 @@ class TailorCraftEnv:
             avatar_tris=self.avatar_tris,
             run_wearability_gate=True,
             export_newton=False,
+            pinned_vertices=params.get("pinned_vertices"),
         )
         self.last_pipeline_out = out
         self.last_verification = verify_garment_state(out["wearability"], out["result"])
@@ -509,9 +1055,26 @@ class TailorCraftEnv:
 
     def _op_inspect_diagnostic(self, params: dict[str, Any]) -> dict[str, Any]:
         spec = self._require_spec()
+        mode = params.get("mode", "fit")
+        if mode == "inspect_mesh_quality":
+            panel_id = params.get("panel_id", "*")
+            if panel_id and panel_id != "*":
+                panel = self._find_panel(panel_id)
+                rep = inspect_mesh_quality(panel)
+                return {"mode": mode, "panel_id": panel_id, **rep}
+            reports = {p["id"]: inspect_mesh_quality(p) for p in spec["panels"]}
+            min_angle = min((r["min_angle_deg"] for r in reports.values()), default=0.0)
+            total_slivers = sum(int(r["sliver_count_lt_10deg"]) for r in reports.values())
+            return {
+                "mode": mode,
+                "panel_count": len(reports),
+                "min_angle_deg": min_angle,
+                "total_sliver_count_lt_10deg": total_slivers,
+                "panels": reports,
+            }
+
         if self.last_pipeline_out is None:
             raise RuntimeError("No simulation result available. Run `simulate_and_verify` first.")
-        mode = params.get("mode", "fit")
         out_png = params.get("output_png") or str(self.work_dir / f"som_{spec.get('name', 'garment')}_{mode}.png")
         return render_som_diagnostic_sheet(spec, self.last_pipeline_out["result"], out_png, mode=mode)
 

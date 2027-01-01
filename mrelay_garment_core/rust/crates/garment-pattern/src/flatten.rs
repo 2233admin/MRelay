@@ -480,6 +480,7 @@ pub fn flatten_3d_patch_lscm_arap(
         zones: vec![],
         local_refinements: vec![],
         arrange: None,
+        ..Default::default()
     };
 
     Ok(FlattenResult {

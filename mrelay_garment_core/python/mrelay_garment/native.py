@@ -1,4 +1,4 @@
-"""Thin ctypes FFI binding to Rust `libgarment_ffi.so` with zero-copy solver views & MD CAD ops."""
+"""Thin ctypes FFI binding to Rust `libgarment_ffi.so` with zero-copy solver views, v0.3.0 B-Rep/CAD, seam remap, mesh quality & AVBD-Schur-PAA + Adjoint."""
 
 from __future__ import annotations
 
@@ -26,6 +26,47 @@ STATUS_NAMES: dict[int, str] = {
 }
 
 
+class DiagnosticsPodC(ctypes.Structure):
+    """Exact 64-byte #[repr(C)] layout matching `garment_ir::DiagnosticsPod`."""
+
+    _fields_ = [
+        ("max_penetration_mm", ctypes.c_float),
+        ("penetrating_verts", ctypes.c_uint32),
+        ("max_seam_gap_mm", ctypes.c_float),
+        ("layer_inversions", ctypes.c_uint32),
+        ("max_strain_pct", ctypes.c_float),
+        ("mean_stress_kpa", ctypes.c_float),
+        ("max_stress_kpa", ctypes.c_float),
+        ("fit_tight_ratio", ctypes.c_float),
+        ("contact_overflow_count", ctypes.c_uint32),
+        ("multipass_retries", ctypes.c_uint32),
+        ("solve_time_ms", ctypes.c_float),
+        ("active_backend", ctypes.c_uint32),
+        ("self_intersections", ctypes.c_uint32),
+        ("_pad", ctypes.c_uint32 * 3),
+    ]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_penetration_mm": float(self.max_penetration_mm),
+            "penetrating_verts": int(self.penetrating_verts),
+            "max_seam_gap_mm": float(self.max_seam_gap_mm),
+            "layer_inversions": int(self.layer_inversions),
+            "max_strain_pct": float(self.max_strain_pct),
+            "mean_stress_kpa": float(self.mean_stress_kpa),
+            "max_stress_kpa": float(self.max_stress_kpa),
+            "fit_tight_ratio": float(self.fit_tight_ratio),
+            "contact_overflow_count": int(self.contact_overflow_count),
+            "multipass_retries": int(self.multipass_retries),
+            "solve_time_ms": float(self.solve_time_ms),
+            "active_backend": "cuda" if int(self.active_backend) == 1 else "cpu_rayon",
+            "self_intersections": int(self.self_intersections),
+        }
+
+
+assert ctypes.sizeof(DiagnosticsPodC) == 64
+
+
 class GarmentFfiError(RuntimeError):
     """Explicit FFI error raised when Rust core returns a non-zero status code."""
 
@@ -39,11 +80,11 @@ def _default_lib_path() -> Path:
     env = os.environ.get("MRELAY_GARMENT_FFI_LIB")
     if env:
         return Path(env)
-    # mrelay_garment_core/python/mrelay_garment/native.py -> mrelay_garment_core/rust/build/libgarment_ffi.so
     core_root = Path(__file__).resolve().parents[2]
     candidates = [
         core_root / "rust" / "build" / "libgarment_ffi.so",
         core_root / "rust" / "target" / "release" / "libgarment_ffi.so",
+        Path("/tmp/mrelay_t5/release/libgarment_ffi.so"),
         Path("/tmp/mrelay_garment_target/release/libgarment_ffi.so"),
     ]
     for p in candidates:
@@ -52,8 +93,36 @@ def _default_lib_path() -> Path:
     return candidates[0]
 
 
+# All dedicated v0.3.0 JSON-in/JSON-out C ABI symbols
+_DEDICATED_JSON_FFI_SYMBOLS: tuple[str, ...] = (
+    "garment_pattern_promote_to_brep",
+    "garment_pattern_tessellate_brep",
+    "garment_pattern_compute_cut_loop",
+    "garment_pattern_propagate_symmetry",
+    "garment_pattern_walk_pattern",
+    "garment_pattern_cut_by_polyline",
+    "garment_pattern_cut_and_sew",
+    "garment_pattern_merge",
+    "garment_pattern_unfold",
+    "garment_pattern_add_edge_dart",
+    "garment_pattern_rotate_dart",
+    "garment_pattern_slash_and_spread",
+    "garment_pattern_set_edge_seam_allowance",
+    "garment_pattern_trace_internal_shape",
+    "garment_pattern_convert_line_to_hole",
+    "garment_pattern_add_notch",
+    "garment_pattern_add_internal_dart",
+    "garment_pattern_grade_pointwise",
+    "garment_pattern_export_rul",
+    "garment_pattern_import_rul",
+    "garment_seam_remap_after_edit",
+    "garment_seam_sync_anchors_from_notches",
+    "garment_mesh_inspect_quality",
+)
+
+
 class NativeGarmentSession:
-    """Persistent Rust solver session with zero-copy NumPy views into live simulation buffers."""
+    """Persistent Rust solver session with zero-copy NumPy views, AVBD-Schur-PAA v3 stepping, and Adjoint gradients."""
 
     def __init__(self, bridge: GarmentNativeBridge, request: dict[str, Any]) -> None:
         self._bridge = bridge
@@ -159,6 +228,66 @@ class NativeGarmentSession:
             initial_cap=65_536,
         )
 
+    def set_config_v3(self, config_v3: dict[str, Any]) -> None:
+        """Apply a `SolverConfigV3` configuration onto this live solver handle."""
+        h = self._require_open()
+        cfg_bytes = json.dumps(config_v3).encode("utf-8")
+        rc = self._lib.garment_solver_set_config_v3(h, cfg_bytes)
+        if rc != 0:
+            raise GarmentFfiError(rc, "garment_solver_set_config_v3 failed")
+
+    def step_v3(self) -> dict[str, Any]:
+        """Advance one frame with the 2026-2027 `AvbdSchurPaa` solver core."""
+        h = self._require_open()
+        diag = DiagnosticsPodC()
+        rc = self._lib.garment_solver_step_v3(h, ctypes.byref(diag))
+        if rc != 0:
+            raise GarmentFfiError(rc, "garment_solver_step_v3 failed")
+        return diag.to_dict()
+
+    def drape_v3(self, frames: int = 1) -> dict[str, Any]:
+        """Run multi-frame (and multi-layer ordered) draping with the `AvbdSchurPaa` solver core."""
+        h = self._require_open()
+        diag = DiagnosticsPodC()
+        rc = self._lib.garment_solver_drape_v3(
+            h,
+            ctypes.c_uint32(max(1, int(frames))),
+            ctypes.byref(diag),
+        )
+        if rc != 0:
+            raise GarmentFfiError(rc, "garment_solver_drape_v3 failed")
+        return diag.to_dict()
+
+    def compute_adjoint_sensitivity(
+        self,
+        target_positions: np.ndarray | list[list[float]],
+        vertex_weights: np.ndarray | list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Compute implicit-function-theorem adjoint sensitivities against `target_positions`."""
+        h = self._require_open()
+        targets = np.ascontiguousarray(target_positions, dtype=np.float32)
+        if targets.ndim != 2 or targets.shape[1] != 3:
+            raise ValueError(f"target_positions must have shape (V, 3), got {targets.shape}")
+        n_verts = int(targets.shape[0])
+        t_ptr = targets.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+        if vertex_weights is not None:
+            weights = np.ascontiguousarray(vertex_weights, dtype=np.float32)
+            if weights.ndim != 1 or weights.shape[0] != n_verts:
+                raise ValueError(f"vertex_weights must have shape ({n_verts},), got {weights.shape}")
+            w_ptr = weights.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        else:
+            w_ptr = ctypes.POINTER(ctypes.c_float)()
+
+        return self._bridge._call_json_out(
+            self._lib.garment_solver_adjoint_sensitivity,
+            h,
+            t_ptr,
+            w_ptr,
+            ctypes.c_size_t(n_verts),
+            initial_cap=65_536,
+        )
+
     def weld(self, tol_m: float = 0.015, bend_stiff: float = 0.015) -> int:
         h = self._require_open()
         added = ctypes.c_size_t(0)
@@ -261,39 +390,32 @@ class GarmentNativeBridge:
         ]
         self._lib.mrelay_garment_presets_json.restype = ctypes.c_int32
 
-        self._lib.mrelay_garment_mesh_panel_json.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self._lib.mrelay_garment_mesh_panel_json.restype = ctypes.c_int32
+        for sym in (
+            "mrelay_garment_mesh_panel_json",
+            "mrelay_pattern_op_json",
+            "mrelay_garment_run_pipeline_json",
+            *_DEDICATED_JSON_FFI_SYMBOLS,
+        ):
+            fn = getattr(self._lib, sym)
+            fn.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            fn.restype = ctypes.c_int32
 
-        self._lib.mrelay_pattern_op_json.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self._lib.mrelay_pattern_op_json.restype = ctypes.c_int32
-
-        self._lib.mrelay_garment_run_pipeline_json.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self._lib.mrelay_garment_run_pipeline_json.restype = ctypes.c_int32
-
-        # Stateful zero-copy solver handle API
-        self._lib.mrelay_solver_create.argtypes = [
-            ctypes.c_char_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self._lib.mrelay_solver_create.restype = ctypes.c_int32
+        # Stateful zero-copy solver handle API (legacy + v0.3.0 aliases)
+        for sym in ("mrelay_solver_create", "garment_solver_create"):
+            fn = getattr(self._lib, sym)
+            fn.argtypes = [
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            fn.restype = ctypes.c_int32
 
         self._lib.mrelay_solver_step.argtypes = [
             ctypes.c_void_p,
@@ -352,8 +474,41 @@ class GarmentNativeBridge:
         self._lib.mrelay_solver_layers_ptr.argtypes = [ctypes.c_void_p]
         self._lib.mrelay_solver_layers_ptr.restype = ctypes.POINTER(ctypes.c_int32)
 
-        self._lib.mrelay_solver_destroy.argtypes = [ctypes.c_void_p]
-        self._lib.mrelay_solver_destroy.restype = None
+        for sym in ("mrelay_solver_destroy", "garment_solver_destroy"):
+            fn = getattr(self._lib, sym)
+            fn.argtypes = [ctypes.c_void_p]
+            fn.restype = None
+
+        # v0.3.0 Solver V3 & Differentiable Adjoint C ABI
+        self._lib.garment_solver_set_config_v3.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+        ]
+        self._lib.garment_solver_set_config_v3.restype = ctypes.c_int32
+
+        self._lib.garment_solver_step_v3.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(DiagnosticsPodC),
+        ]
+        self._lib.garment_solver_step_v3.restype = ctypes.c_int32
+
+        self._lib.garment_solver_drape_v3.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(DiagnosticsPodC),
+        ]
+        self._lib.garment_solver_drape_v3.restype = ctypes.c_int32
+
+        self._lib.garment_solver_adjoint_sensitivity.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        self._lib.garment_solver_adjoint_sensitivity.restype = ctypes.c_int32
 
     def version(self) -> str:
         raw = self._lib.mrelay_garment_version()
@@ -389,6 +544,11 @@ class GarmentNativeBridge:
             raise GarmentFfiError(rc, msg)
         return json.loads(payload)
 
+    def _call_dedicated_json(self, symbol: str, payload: dict[str, Any], initial_cap: int = 524_288) -> Any:
+        fn = getattr(self._lib, symbol)
+        req_bytes = json.dumps(payload).encode("utf-8")
+        return self._call_json_out(fn, req_bytes, initial_cap=initial_cap)
+
     def presets(self) -> list[dict[str, Any]]:
         return self._call_json_out(self._lib.mrelay_garment_presets_json, initial_cap=65_536)
 
@@ -400,6 +560,9 @@ class GarmentNativeBridge:
             initial_cap=262_144,
         )
 
+    def inspect_mesh_quality(self, panel_spec: dict[str, Any]) -> dict[str, Any]:
+        return self._call_dedicated_json("garment_mesh_inspect_quality", {"panel": panel_spec}, initial_cap=65_536)
+
     def pattern_op(self, request: dict[str, Any]) -> Any:
         req_bytes = json.dumps(request).encode("utf-8")
         return self._call_json_out(
@@ -407,6 +570,292 @@ class GarmentNativeBridge:
             req_bytes,
             initial_cap=524_288,
         )
+
+    # --- Dedicated v0.3.0 Pattern B-Rep & CAD wrappers ---
+
+    def promote_to_brep(self, panel: dict[str, Any]) -> dict[str, Any]:
+        return self._call_dedicated_json("garment_pattern_promote_to_brep", {"panel": panel})
+
+    def tessellate_brep(self, panel: dict[str, Any], chord_tol_m: float = 0.001) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_tessellate_brep",
+            {"panel": panel, "chord_tol_m": float(chord_tol_m)},
+        )
+
+    def compute_cut_loop(self, panel: dict[str, Any]) -> dict[str, Any]:
+        return self._call_dedicated_json("garment_pattern_compute_cut_loop", {"panel": panel})
+
+    def set_edge_seam_allowance(
+        self, panel: dict[str, Any], edge_name: str, allowance_mm: float
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_set_edge_seam_allowance",
+            {"panel": panel, "edge_name": edge_name, "allowance_mm": float(allowance_mm)},
+        )
+
+    def propagate_symmetry(
+        self,
+        panels: list[dict[str, Any]],
+        seams: list[dict[str, Any]],
+        edited_panel_id: str,
+        links: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_propagate_symmetry",
+            {
+                "panels": panels,
+                "seams": seams,
+                "edited_panel_id": edited_panel_id,
+                "links": links,
+            },
+        )
+
+    def walk_pattern(
+        self,
+        stationary: dict[str, Any],
+        stat_edge: str,
+        mobile: dict[str, Any],
+        mob_edge: str,
+        u_walk: float = 0.5,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_walk_pattern",
+            {
+                "stationary": stationary,
+                "stat_edge": stat_edge,
+                "mobile": mobile,
+                "mob_edge": mob_edge,
+                "u_walk": float(u_walk),
+            },
+        )
+
+    def cut_by_polyline(
+        self,
+        panel: dict[str, Any],
+        polyline: list[list[float]],
+        new_id_a: str,
+        new_id_b: str,
+        seam_id: str,
+        sew: bool = True,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_cut_by_polyline",
+            {
+                "panel": panel,
+                "polyline": [[float(p[0]), float(p[1])] for p in polyline],
+                "new_id_a": new_id_a,
+                "new_id_b": new_id_b,
+                "seam_id": seam_id,
+                "sew": bool(sew),
+            },
+        )
+
+    def cut_and_sew(
+        self,
+        panel: dict[str, Any],
+        cut_p0: list[float],
+        cut_p1: list[float],
+        new_id_a: str,
+        new_id_b: str,
+        seam_id: str,
+        sew: bool = True,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_cut_and_sew",
+            {
+                "panel": panel,
+                "cut_p0": [float(cut_p0[0]), float(cut_p0[1])],
+                "cut_p1": [float(cut_p1[0]), float(cut_p1[1])],
+                "new_id_a": new_id_a,
+                "new_id_b": new_id_b,
+                "seam_id": seam_id,
+                "sew": bool(sew),
+            },
+        )
+
+    def merge_panels(
+        self,
+        panel_a: dict[str, Any],
+        edge_a: str,
+        panel_b: dict[str, Any],
+        edge_b: str,
+        merged_id: str,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_merge",
+            {
+                "panel_a": panel_a,
+                "edge_a": edge_a,
+                "panel_b": panel_b,
+                "edge_b": edge_b,
+                "merged_id": merged_id,
+            },
+        )
+
+    def unfold_panel(
+        self, panel: dict[str, Any], fold_edge_name: str, new_id: str
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_unfold",
+            {"panel": panel, "fold_edge_name": fold_edge_name, "new_id": new_id},
+        )
+
+    def add_edge_dart(
+        self,
+        panel: dict[str, Any],
+        edge_name: str,
+        center_u: float,
+        dart_width_m: float,
+        dart_depth_m: float,
+        dart_name: str,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_add_edge_dart",
+            {
+                "panel": panel,
+                "edge_name": edge_name,
+                "center_u": float(center_u),
+                "dart_width_m": float(dart_width_m),
+                "dart_depth_m": float(dart_depth_m),
+                "dart_name": dart_name,
+            },
+        )
+
+    def add_internal_dart(
+        self,
+        panel: dict[str, Any],
+        center_xy: list[float],
+        length_m: float,
+        width_m: float,
+        dart_id: str = "internal_dart",
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_add_internal_dart",
+            {
+                "panel": panel,
+                "center_xy": [float(center_xy[0]), float(center_xy[1])],
+                "length_m": float(length_m),
+                "width_m": float(width_m),
+                "dart_id": dart_id,
+            },
+        )
+
+    def rotate_dart(
+        self,
+        panel: dict[str, Any],
+        dart_leg_a: str,
+        dart_leg_b: str,
+        pivot_xy: list[float],
+        target_edge_name: str,
+        target_u: float = 0.5,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_rotate_dart",
+            {
+                "panel": panel,
+                "dart_leg_a": dart_leg_a,
+                "dart_leg_b": dart_leg_b,
+                "pivot_xy": [float(pivot_xy[0]), float(pivot_xy[1])],
+                "target_edge_name": target_edge_name,
+                "target_u": float(target_u),
+            },
+        )
+
+    def slash_and_spread(
+        self,
+        panel: dict[str, Any],
+        slash_edge_name: str,
+        slash_u: float,
+        hinge_xy: list[float],
+        amount: float,
+        mode: str = "pivot_angle_deg",
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_slash_and_spread",
+            {
+                "panel": panel,
+                "slash_edge_name": slash_edge_name,
+                "slash_u": float(slash_u),
+                "hinge_xy": [float(hinge_xy[0]), float(hinge_xy[1])],
+                "amount": float(amount),
+                "mode": mode,
+            },
+        )
+
+    def trace_internal_shape(
+        self, panel: dict[str, Any], line_ids: list[str], new_panel_id: str
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_trace_internal_shape",
+            {"panel": panel, "line_ids": list(line_ids), "new_panel_id": new_panel_id},
+        )
+
+    def convert_line_to_hole(self, panel: dict[str, Any], line_id: str) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_convert_line_to_hole",
+            {"panel": panel, "line_id": line_id},
+        )
+
+    def add_notch(self, panel: dict[str, Any], notch: dict[str, Any]) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_add_notch",
+            {"panel": panel, "notch": notch},
+        )
+
+    def grade_pointwise(
+        self,
+        panel: dict[str, Any],
+        rules: list[dict[str, Any]],
+        size_steps: float = 1.0,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_grade_pointwise",
+            {"panel": panel, "rules": rules, "size_steps": float(size_steps)},
+        )
+
+    def export_rul(self, panel_id: str, table: dict[str, Any]) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_export_rul",
+            {"panel_id": panel_id, "table": table},
+        )
+
+    def import_rul(self, rul_text: str) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_pattern_import_rul",
+            {"rul_text": rul_text},
+        )
+
+    # --- Seam Topology Remapping & Notch Sync ---
+
+    def remap_topology_after_edit(
+        self,
+        seams: list[dict[str, Any]],
+        elastics: list[dict[str, Any]],
+        trims: list[dict[str, Any]],
+        remap_report: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_seam_remap_after_edit",
+            {
+                "seams": seams,
+                "elastics": elastics,
+                "trims": trims,
+                "remap_report": remap_report,
+            },
+        )
+
+    def sync_seam_anchors_from_notches(
+        self,
+        panels: list[dict[str, Any]],
+        seam: dict[str, Any] | None = None,
+        seams: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"panels": panels}
+        if seam is not None:
+            payload["seam"] = seam
+        else:
+            payload["seams"] = list(seams or [])
+        return self._call_dedicated_json("garment_seam_sync_anchors_from_notches", payload)
 
     def run_pipeline(self, request: dict[str, Any]) -> dict[str, Any]:
         req_bytes = json.dumps(request).encode("utf-8")
@@ -438,8 +887,172 @@ def mesh_panel(panel_spec: dict[str, Any]) -> dict[str, Any]:
     return get_bridge().mesh_panel(panel_spec)
 
 
+def inspect_mesh_quality(panel_spec: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().inspect_mesh_quality(panel_spec)
+
+
 def pattern_op(request: dict[str, Any]) -> Any:
     return get_bridge().pattern_op(request)
+
+
+def promote_to_brep(panel: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().promote_to_brep(panel)
+
+
+def tessellate_brep(panel: dict[str, Any], chord_tol_m: float = 0.001) -> dict[str, Any]:
+    return get_bridge().tessellate_brep(panel, chord_tol_m=chord_tol_m)
+
+
+def compute_cut_loop(panel: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().compute_cut_loop(panel)
+
+
+def set_edge_seam_allowance(panel: dict[str, Any], edge_name: str, allowance_mm: float) -> dict[str, Any]:
+    return get_bridge().set_edge_seam_allowance(panel, edge_name, allowance_mm)
+
+
+def propagate_symmetry(
+    panels: list[dict[str, Any]],
+    seams: list[dict[str, Any]],
+    edited_panel_id: str,
+    links: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return get_bridge().propagate_symmetry(panels, seams, edited_panel_id, links)
+
+
+def walk_pattern(
+    stationary: dict[str, Any],
+    stat_edge: str,
+    mobile: dict[str, Any],
+    mob_edge: str,
+    u_walk: float = 0.5,
+) -> dict[str, Any]:
+    return get_bridge().walk_pattern(stationary, stat_edge, mobile, mob_edge, u_walk=u_walk)
+
+
+def cut_by_polyline(
+    panel: dict[str, Any],
+    polyline: list[list[float]],
+    new_id_a: str,
+    new_id_b: str,
+    seam_id: str,
+    sew: bool = True,
+) -> dict[str, Any]:
+    return get_bridge().cut_by_polyline(panel, polyline, new_id_a, new_id_b, seam_id, sew=sew)
+
+
+def cut_and_sew(
+    panel: dict[str, Any],
+    cut_p0: list[float],
+    cut_p1: list[float],
+    new_id_a: str,
+    new_id_b: str,
+    seam_id: str,
+    sew: bool = True,
+) -> dict[str, Any]:
+    return get_bridge().cut_and_sew(panel, cut_p0, cut_p1, new_id_a, new_id_b, seam_id, sew=sew)
+
+
+def merge_panels(
+    panel_a: dict[str, Any],
+    edge_a: str,
+    panel_b: dict[str, Any],
+    edge_b: str,
+    merged_id: str,
+) -> dict[str, Any]:
+    return get_bridge().merge_panels(panel_a, edge_a, panel_b, edge_b, merged_id)
+
+
+def unfold_panel(panel: dict[str, Any], fold_edge_name: str, new_id: str) -> dict[str, Any]:
+    return get_bridge().unfold_panel(panel, fold_edge_name, new_id)
+
+
+def add_edge_dart(
+    panel: dict[str, Any],
+    edge_name: str,
+    center_u: float,
+    dart_width_m: float,
+    dart_depth_m: float,
+    dart_name: str,
+) -> dict[str, Any]:
+    return get_bridge().add_edge_dart(panel, edge_name, center_u, dart_width_m, dart_depth_m, dart_name)
+
+
+def add_internal_dart_native(
+    panel: dict[str, Any],
+    center_xy: list[float],
+    length_m: float,
+    width_m: float,
+    dart_id: str = "internal_dart",
+) -> dict[str, Any]:
+    return get_bridge().add_internal_dart(panel, center_xy, length_m, width_m, dart_id=dart_id)
+
+
+def rotate_dart(
+    panel: dict[str, Any],
+    dart_leg_a: str,
+    dart_leg_b: str,
+    pivot_xy: list[float],
+    target_edge_name: str,
+    target_u: float = 0.5,
+) -> dict[str, Any]:
+    return get_bridge().rotate_dart(panel, dart_leg_a, dart_leg_b, pivot_xy, target_edge_name, target_u=target_u)
+
+
+def slash_and_spread(
+    panel: dict[str, Any],
+    slash_edge_name: str,
+    slash_u: float,
+    hinge_xy: list[float],
+    amount: float,
+    mode: str = "pivot_angle_deg",
+) -> dict[str, Any]:
+    return get_bridge().slash_and_spread(panel, slash_edge_name, slash_u, hinge_xy, amount, mode=mode)
+
+
+def trace_internal_shape(panel: dict[str, Any], line_ids: list[str], new_panel_id: str) -> dict[str, Any]:
+    return get_bridge().trace_internal_shape(panel, line_ids, new_panel_id)
+
+
+def convert_line_to_hole(panel: dict[str, Any], line_id: str) -> dict[str, Any]:
+    return get_bridge().convert_line_to_hole(panel, line_id)
+
+
+def add_notch(panel: dict[str, Any], notch: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().add_notch(panel, notch)
+
+
+def grade_pointwise(
+    panel: dict[str, Any],
+    rules: list[dict[str, Any]],
+    size_steps: float = 1.0,
+) -> dict[str, Any]:
+    return get_bridge().grade_pointwise(panel, rules, size_steps=size_steps)
+
+
+def export_rul(panel_id: str, table: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().export_rul(panel_id, table)
+
+
+def import_rul(rul_text: str) -> dict[str, Any]:
+    return get_bridge().import_rul(rul_text)
+
+
+def remap_topology_after_edit(
+    seams: list[dict[str, Any]],
+    elastics: list[dict[str, Any]],
+    trims: list[dict[str, Any]],
+    remap_report: dict[str, Any],
+) -> dict[str, Any]:
+    return get_bridge().remap_topology_after_edit(seams, elastics, trims, remap_report)
+
+
+def sync_seam_anchors_from_notches(
+    panels: list[dict[str, Any]],
+    seam: dict[str, Any] | None = None,
+    seams: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return get_bridge().sync_seam_anchors_from_notches(panels, seam=seam, seams=seams)
 
 
 def run_pipeline(request: dict[str, Any]) -> dict[str, Any]:

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mrelay.dev/schemas/garment_spec_v2.schema.json",
-  "title": "MRelay Garment IR v2 (Marvelous Designer / CLO 3D + Houdini Vellum Aligned)",
+  "title": "MRelay Garment IR v2 (v0.3.0 Parametric B-Rep, Symmetry, Internal-Line Sewing & AVBD-Schur-PAA Solver)",
   "type": "object",
   "required": ["schema_version", "panels"],
   "properties": {
@@ -36,6 +36,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/PressureZoneSpec" }
     },
+    "symmetry_links": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SymmetryLinkSpec" }
+    },
     "solver": {
       "type": "object",
       "properties": {
@@ -50,9 +54,18 @@
         "deflate_offset_m": { "type": "number", "minimum": 0.0, "maximum": 0.05 },
         "damping": { "type": "number", "minimum": 0.0, "maximum": 0.99 }
       }
+    },
+    "solver_v3": {
+      "$ref": "#/$defs/SolverConfigV3"
     }
   },
   "$defs": {
+    "Point2D": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2
+    },
     "FabricPhysicsV2": {
       "type": "object",
       "required": [
@@ -99,7 +112,185 @@
         "panel": { "type": "string" },
         "edge": { "type": "string" },
         "t0": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
-        "t1": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+        "t1": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+        "target": {
+          "type": "string",
+          "enum": ["boundary_edge", "internal_line"],
+          "default": "boundary_edge"
+        }
+      }
+    },
+    "AnchorPoint2D": {
+      "type": "object",
+      "required": ["id", "pos"],
+      "properties": {
+        "id": { "type": "string" },
+        "pos": { "$ref": "#/$defs/Point2D" },
+        "corner": { "type": "boolean", "default": true }
+      }
+    },
+    "CurveSegmentKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "line" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "ctrl"],
+          "properties": {
+            "kind": { "const": "quadratic_bezier" },
+            "ctrl": { "$ref": "#/$defs/Point2D" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "ctrl1", "ctrl2"],
+          "properties": {
+            "kind": { "const": "cubic_bezier" },
+            "ctrl1": { "$ref": "#/$defs/Point2D" },
+            "ctrl2": { "$ref": "#/$defs/Point2D" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "bulge"],
+          "properties": {
+            "kind": { "const": "arc" },
+            "bulge": { "type": "number" }
+          }
+        }
+      ]
+    },
+    "CurveEdge": {
+      "type": "object",
+      "required": ["id", "name", "start_anchor", "end_anchor", "curve"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "start_anchor": { "type": "string" },
+        "end_anchor": { "type": "string" },
+        "curve": { "$ref": "#/$defs/CurveSegmentKind" },
+        "seam_allowance_mm": { "type": "number", "minimum": 0, "default": 0 }
+      }
+    },
+    "NotchSpec": {
+      "type": "object",
+      "required": ["id", "edge", "u"],
+      "properties": {
+        "id": { "type": "string" },
+        "edge": { "type": "string" },
+        "u": { "type": "number", "minimum": 0, "maximum": 1 },
+        "depth_mm": { "type": "number", "exclusiveMinimum": 0, "default": 4.0 },
+        "width_mm": { "type": "number", "minimum": 0, "default": 3.0 },
+        "count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
+        "shape": {
+          "type": "string",
+          "enum": ["slit", "v_notch", "t_notch", "castle"],
+          "default": "slit"
+        }
+      }
+    },
+    "PointGradeRule": {
+      "type": "object",
+      "required": ["anchor_or_vertex", "dx_mm_per_size", "dy_mm_per_size"],
+      "properties": {
+        "anchor_or_vertex": { "type": "string" },
+        "dx_mm_per_size": { "type": "number" },
+        "dy_mm_per_size": { "type": "number" }
+      }
+    },
+    "GradingTableSpec": {
+      "type": "object",
+      "required": ["base_size", "sizes", "rules"],
+      "properties": {
+        "base_size": { "type": "string" },
+        "sizes": { "type": "array", "items": { "type": "string" } },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/PointGradeRule" } }
+      }
+    },
+    "SymmetryRelationKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "instance_clone" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "symmetric_mirror_x" },
+            "axis_x": { "type": "number", "default": 0.0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "symmetric_mirror_y" },
+            "axis_y": { "type": "number", "default": 0.0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "axis_origin", "axis_dir"],
+          "properties": {
+            "kind": { "const": "symmetric_axis" },
+            "axis_origin": { "$ref": "#/$defs/Point2D" },
+            "axis_dir": { "$ref": "#/$defs/Point2D" }
+          }
+        }
+      ]
+    },
+    "SymmetryLinkSpec": {
+      "type": "object",
+      "required": ["id", "source_panel", "linked_panel", "relation"],
+      "properties": {
+        "id": { "type": "string" },
+        "source_panel": { "type": "string" },
+        "linked_panel": { "type": "string" },
+        "relation": { "$ref": "#/$defs/SymmetryRelationKind" },
+        "mirror_seams": { "type": "boolean", "default": true }
+      }
+    },
+    "SolverConfigV3": {
+      "type": "object",
+      "properties": {
+        "paradigm": {
+          "type": "string",
+          "enum": ["xpbd_legacy", "avbd_schur_paa"],
+          "default": "avbd_schur_paa"
+        },
+        "contact_mode": {
+          "type": "string",
+          "enum": [
+            "layer_shock_legacy",
+            "barrier_filtered_thickness",
+            "barrier_free_ccd",
+            "long_range_smooth_diff"
+          ],
+          "default": "barrier_filtered_thickness"
+        },
+        "strain_model": {
+          "type": "string",
+          "enum": ["hard_clamp_legacy", "cubic_inexact_i5"],
+          "default": "cubic_inexact_i5"
+        },
+        "avbd_iters": { "type": "integer", "minimum": 1, "maximum": 128, "default": 12 },
+        "schur_relaxation": { "type": "number", "minimum": 0.0, "maximum": 0.98, "default": 0.65 },
+        "paa_period_k": { "type": "integer", "minimum": 0, "maximum": 64, "default": 4 },
+        "paa_history_m": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
+        "chebyshev_rho": { "type": "number", "minimum": 0.0, "maximum": 0.999, "default": 0.92 },
+        "avbd_beta_init": { "type": "number", "exclusiveMinimum": 0.0, "default": 10000.0 },
+        "avbd_beta_max": { "type": "number", "exclusiveMinimum": 0.0, "default": 100000000.0 },
+        "avbd_gamma": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.99 },
+        "i5_strain_weight": { "type": "number", "minimum": 0.0, "default": 25000.0 },
+        "barrier_dhat_mm": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.5 },
+        "barrier_eta_mm": { "type": "number", "minimum": 0.0, "default": 0.6 },
+        "long_range_sigma_mm": { "type": "number", "exclusiveMinimum": 0.0, "default": 15.0 },
+        "enable_adjoint": { "type": "boolean", "default": false }
       }
     },
     "PanelSpecV2": {
@@ -115,7 +306,7 @@
         "outer_loop": {
           "type": "array",
           "minItems": 3,
-          "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+          "items": { "$ref": "#/$defs/Point2D" }
         },
         "named_edges": {
           "type": "array",
@@ -133,7 +324,7 @@
           "items": {
             "type": "array",
             "minItems": 3,
-            "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+            "items": { "$ref": "#/$defs/Point2D" }
           }
         },
         "internal_lines": {
@@ -146,7 +337,7 @@
               "points_2d": {
                 "type": "array",
                 "minItems": 2,
-                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                "items": { "$ref": "#/$defs/Point2D" }
               },
               "fold_angle_deg": { "type": ["number", "null"] },
               "fold_strength": { "type": "number" }
@@ -164,7 +355,7 @@
               "polygon_2d": {
                 "type": "array",
                 "minItems": 3,
-                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                "items": { "$ref": "#/$defs/Point2D" }
               },
               "stretch_scale": { "type": "number" },
               "bend_scale": { "type": "number" },
@@ -173,7 +364,29 @@
           }
         },
         "local_refinements": { "type": "array" },
-        "arrange": { "type": ["object", "null"] }
+        "arrange": { "type": ["object", "null"] },
+        "anchors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AnchorPoint2D" }
+        },
+        "curve_edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CurveEdge" }
+        },
+        "notches": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NotchSpec" }
+        },
+        "seam_allowance_default_mm": { "type": "number", "minimum": 0, "default": 0 },
+        "cut_loop": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Point2D" }
+        },
+        "symmetry_group": { "type": ["string", "null"] },
+        "grading_rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PointGradeRule" }
+        }
       }
     },
     "SeamSpecV2": {

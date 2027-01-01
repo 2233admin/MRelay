@@ -25,7 +25,16 @@ pub enum ReverseMode {
     Reversed,
 }
 
-/// Segment reference along a named panel boundary edge (`t0..t1` in normalized arc length `[0, 1]`).
+/// Whether an `EdgeRef` addresses a panel boundary `named_edge` or an interior `internal_line`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeTargetKind {
+    #[default]
+    BoundaryEdge,
+    InternalLine,
+}
+
+/// Segment reference along a named panel boundary edge or internal line (`t0..t1` in normalized arc length `[0, 1]`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EdgeRef {
     pub panel: String,
@@ -34,6 +43,75 @@ pub struct EdgeRef {
     pub t0: f32,
     #[serde(default = "default_one")]
     pub t1: f32,
+    #[serde(default)]
+    pub target: EdgeTargetKind,
+}
+
+impl Default for EdgeRef {
+    fn default() -> Self {
+        Self {
+            panel: String::new(),
+            edge: String::new(),
+            t0: 0.0,
+            t1: 1.0,
+            target: EdgeTargetKind::BoundaryEdge,
+        }
+    }
+}
+
+impl EdgeRef {
+    pub fn boundary(panel: impl Into<String>, edge: impl Into<String>, t0: f32, t1: f32) -> Self {
+        Self {
+            panel: panel.into(),
+            edge: edge.into(),
+            t0,
+            t1,
+            target: EdgeTargetKind::BoundaryEdge,
+        }
+    }
+
+    pub fn internal_line(panel: impl Into<String>, line_id: impl Into<String>, t0: f32, t1: f32) -> Self {
+        Self {
+            panel: panel.into(),
+            edge: line_id.into(),
+            t0,
+            t1,
+            target: EdgeTargetKind::InternalLine,
+        }
+    }
+}
+
+/// Mapping from a pre-edit edge segment to its post-edit destination(s) after `cut`, `merge`, `unfold`, `dart`, or `slash_and_spread`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EdgeRemapEntry {
+    pub old_panel: String,
+    pub old_edge: String,
+    /// Pre-edit normalized parameter span `[old_t0, old_t1]` covered by this fragment.
+    #[serde(default)]
+    pub old_t0: f32,
+    #[serde(default = "default_one")]
+    pub old_t1: f32,
+    pub new_panel: String,
+    pub new_edge: String,
+    /// Post-edit normalized parameter span `[new_t0, new_t1]` on `new_edge`.
+    #[serde(default)]
+    pub new_t0: f32,
+    #[serde(default = "default_one")]
+    pub new_t1: f32,
+    #[serde(default)]
+    pub reversed: bool,
+}
+
+/// Deterministic topological audit trail emitted by structural 2D pattern editing ops so `garment-seam` can remap seams, elastics, and trims automatically.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TopologyRemapReport {
+    pub op: String,
+    #[serde(default)]
+    pub remapped_edges: Vec<EdgeRemapEntry>,
+    #[serde(default)]
+    pub removed_edges: Vec<(String, String)>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 fn default_one() -> f32 {

@@ -139,7 +139,9 @@ def test_md_pattern_cad_suite_over_rust_ffi() -> None:
     assert any(line["id"] == "topstitch" for line in with_int["internal_lines"])
 
     with_sa = pattern_op({"op": "add_seam_allowance", "panel": p, "allowance_m": 0.01})
-    assert _polygon_area(with_sa["outer_loop"]) > orig_area * 1.10
+    assert _polygon_area(with_sa["outer_loop"]) == pytest.approx(orig_area, rel=1e-6)
+    assert with_sa.get("cut_loop") is not None
+    assert _polygon_area(with_sa["cut_loop"]) > orig_area * 1.10
 
     # 4. Unfold, Symmetric Clone, Edge Dart + Rotate Dart, Slash & Spread, Grading
     unfolded = pattern_op({"op": "unfold", "panel": p, "fold_edge_name": "left", "new_id": "front_full"})

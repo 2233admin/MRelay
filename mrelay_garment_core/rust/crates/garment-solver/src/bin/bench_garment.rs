@@ -40,6 +40,7 @@ fn make_grid_panel(target_verts: usize) -> PanelSpecV2 {
         zones: vec![],
         local_refinements: vec![],
         arrange: None,
+        ..Default::default()
     }
 }
 

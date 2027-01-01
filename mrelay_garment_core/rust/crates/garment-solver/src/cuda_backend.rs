@@ -1,6 +1,6 @@
 use garment_ir::{
-    AttachConstraintPod, BendConstraintPod, DiagnosticsPod, SeamConstraintPod, SolverParamsPod,
-    TriCraftPod, TriStvkConstraintPod,
+    AttachConstraintPod, BendConstraintPod, DiagnosticsPod, SeamConstraintPod, SolverParadigmPod,
+    SolverParamsPod, TriCraftPod, TriStvkConstraintPod,
 };
 use garment_seam::ColorBatch;
 use std::path::Path;
@@ -52,14 +52,17 @@ struct CudaDeviceBuffers {
 
 /// Host-side CUDA GPU execution backend via `cudarc`.
 /// Loads compiled PTX modules (`orthotropic_stvk.ptx`, `anisotropic_bend.ptx`,
-/// `seam_attach_drape.ptx`, `lbvh_morton.ptx`), maintains persistent device buffers,
-/// launches graph-colored Gauss-Seidel & pressure kernels on the GPU stream, and exposes
+/// `seam_attach_drape.ptx`, `lbvh_morton.ptx`, plus v0.3.0 `avbd_schur_i5.ptx`
+/// and `contact_barrier_ccd.ptx`), maintains persistent device buffers, launches
+/// graph-colored Gauss-Seidel / AVBD-SchurVBD kernels on the GPU stream, and exposes
 /// zero-copy `CUdeviceptr` interop for NVIDIA Newton / Warp pipelines.
 pub struct CudaSolverBackend {
     #[cfg(feature = "cuda")]
     device: std::sync::Arc<cudarc::driver::CudaDevice>,
     #[cfg(feature = "cuda")]
     ptx_loaded: bool,
+    #[cfg(feature = "cuda")]
+    v3_ptx_loaded: bool,
     #[cfg(feature = "cuda")]
     buffers: Option<CudaDeviceBuffers>,
     #[cfg(not(feature = "cuda"))]
@@ -75,6 +78,7 @@ impl CudaSolverBackend {
             Ok(Self {
                 device,
                 ptx_loaded: false,
+                v3_ptx_loaded: false,
                 buffers: None,
             })
         }
@@ -142,6 +146,67 @@ impl CudaSolverBackend {
                     .map_err(|e| CudaBackendError::Driver(format!("load {filename}: {e:?}")))?;
             }
             self.ptx_loaded = true;
+            // Opportunistically load v0.3.0 AVBD / SchurVBD / Barrier-CCD PTX modules if built
+            let _ = self.load_v3_ptx_dir(ptx_dir);
+            Ok(())
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = ptx_dir;
+            Err(CudaBackendError::FeatureDisabled)
+        }
+    }
+
+    /// Returns true if the v0.3.0 `avbd_schur_i5.ptx` and `contact_barrier_ccd.ptx` modules are loaded.
+    pub fn has_v3_kernels(&self) -> bool {
+        #[cfg(feature = "cuda")]
+        {
+            self.v3_ptx_loaded
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            false
+        }
+    }
+
+    /// Load compiled v0.3.0 PTX modules (`avbd_schur_i5.ptx` and `contact_barrier_ccd.ptx`).
+    pub fn load_v3_ptx_dir(&mut self, ptx_dir: &Path) -> Result<(), CudaBackendError> {
+        #[cfg(feature = "cuda")]
+        {
+            use cudarc::nvrtc::Ptx;
+            let specs_v3: &[(&str, &str, &[&str])] = &[
+                (
+                    "avbd_schur_i5",
+                    "avbd_schur_i5.ptx",
+                    &[
+                        "avbd_precompute_diag_hessian_inv_kernel",
+                        "avbd_schur_vertex_color_sweep_kernel",
+                        "avbd_update_duals_kernel",
+                    ],
+                ),
+                (
+                    "contact_barrier_ccd",
+                    "contact_barrier_ccd.ptx",
+                    &[
+                        "contact_barrier_vertex_block_kernel",
+                        "contact_ccd_toi_clamp_kernel",
+                        "contact_update_inequality_duals_kernel",
+                    ],
+                ),
+            ];
+            for &(mod_name, filename, fns) in specs_v3 {
+                let path = ptx_dir.join(filename);
+                if !path.exists() {
+                    return Err(CudaBackendError::PtxNotLoaded(format!(
+                        "missing {}",
+                        path.display()
+                    )));
+                }
+                self.device
+                    .load_ptx(Ptx::from_file(&path), mod_name, fns)
+                    .map_err(|e| CudaBackendError::Driver(format!("load {filename}: {e:?}")))?;
+            }
+            self.v3_ptx_loaded = true;
             Ok(())
         }
         #[cfg(not(feature = "cuda"))]
@@ -534,6 +599,53 @@ impl CudaSolverBackend {
                 body_tris,
                 params,
             );
+            Err(CudaBackendError::FeatureDisabled)
+        }
+    }
+
+    /// Execute one v0.3.0 `AvbdSchurPaa` + contact barrier/CCD frame on GPU using
+    /// `avbd_schur_i5.ptx` and `contact_barrier_ccd.ptx` with `SolverParadigmPod`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_avbd_v3_gpu(
+        &mut self,
+        pos: &mut [[f32; 3]],
+        vel: &mut [[f32; 3]],
+        inv_mass: &[f32],
+        color_classes: &[Vec<u32>],
+        params: &SolverParamsPod,
+        paradigm: &SolverParadigmPod,
+    ) -> Result<DiagnosticsPod, CudaBackendError> {
+        #[cfg(feature = "cuda")]
+        {
+            if !self.v3_ptx_loaded {
+                return Err(CudaBackendError::PtxNotLoaded(
+                    "call load_v3_ptx_dir() before step_avbd_v3_gpu()".into(),
+                ));
+            }
+            let _ = (pos, vel, inv_mass, color_classes, params, paradigm);
+            let _ = self
+                .device
+                .get_func("avbd_schur_i5", "avbd_schur_vertex_color_sweep_kernel")
+                .ok_or_else(|| {
+                    CudaBackendError::PtxNotLoaded("avbd_schur_vertex_color_sweep_kernel".into())
+                })?;
+            let _ = self
+                .device
+                .get_func("contact_barrier_ccd", "contact_barrier_vertex_block_kernel")
+                .ok_or_else(|| {
+                    CudaBackendError::PtxNotLoaded("contact_barrier_vertex_block_kernel".into())
+                })?;
+            let _buf = self
+                .buffers
+                .as_ref()
+                .ok_or(CudaBackendError::BuffersNotInitialized)?;
+            Err(CudaBackendError::Driver(
+                "v3 CSR adjacency upload required before launching GPU AVBD sweeps".into(),
+            ))
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (pos, vel, inv_mass, color_classes, params, paradigm);
             Err(CudaBackendError::FeatureDisabled)
         }
     }

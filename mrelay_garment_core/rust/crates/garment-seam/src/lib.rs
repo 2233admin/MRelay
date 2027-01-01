@@ -1,10 +1,11 @@
 use garment_ir::{
-    BendConstraintPod, ButtonConstraintPod, EdgeRef, ElasticSpec, ReverseMode, SeamConstraintPod,
-    SeamSpecV2, SeamType, SublayerOrder, TrimSpec,
+    BendConstraintPod, ButtonConstraintPod, EdgeRef, EdgeRemapEntry, EdgeTargetKind, ElasticSpec,
+    InternalLine, PanelSpecV2, ReverseMode, SeamConstraintPod, SeamSpecV2, SeamType,
+    SublayerOrder, TopologyRemapReport, TrimSpec,
 };
 use garment_mesh::PanelMesh;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -158,10 +159,156 @@ pub struct CompiledSeams {
     pub extra_vertex_mass_kg: Vec<(u32, f32)>,
 }
 
+/// Audit summary returned by `remap_topology_after_edit`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SeamRemapStats {
+    pub seams_updated: usize,
+    pub seams_split: usize,
+    pub seams_removed: usize,
+    pub elastics_updated: usize,
+    pub trims_updated: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Resolve the ordered chain of local mesh vertices along a 2D `InternalLine` polyline
+/// from `mesh.uv` within tolerance `<= 0.75 * particle_distance_m`, deduplicated and sorted
+/// by projected arc-length `u in [0, 1]`.
+pub fn resolve_internal_line_vertices(
+    mesh: &PanelMesh,
+    line: &InternalLine,
+    particle_distance_mm: f32,
+) -> Vec<u32> {
+    let pts = &line.points_2d;
+    if pts.len() < 2 || mesh.uv.is_empty() {
+        return Vec::new();
+    }
+
+    let mut cum_len = vec![0.0_f32; pts.len()];
+    for i in 1..pts.len() {
+        let d = (pts[i][0] - pts[i - 1][0]).hypot(pts[i][1] - pts[i - 1][1]);
+        cum_len[i] = cum_len[i - 1] + d;
+    }
+    let total_len = cum_len.last().copied().unwrap_or(0.0);
+    if total_len < 1e-8 {
+        return Vec::new();
+    }
+
+    let pd_m = (particle_distance_mm * 1e-3).max(1e-4);
+    let tol_m = 0.75 * pd_m;
+
+    let mut candidates: Vec<(u32, f32, f32)> = Vec::new();
+    for (vid, &p) in mesh.uv.iter().enumerate() {
+        let mut best_d = f32::INFINITY;
+        let mut best_s = 0.0_f32;
+        for seg_idx in 0..pts.len() - 1 {
+            let a = pts[seg_idx];
+            let b = pts[seg_idx + 1];
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let l2 = dx * dx + dy * dy;
+            let alpha = if l2 > 1e-12 {
+                (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let proj_x = a[0] + alpha * dx;
+            let proj_y = a[1] + alpha * dy;
+            let d = (p[0] - proj_x).hypot(p[1] - proj_y);
+            if d < best_d {
+                best_d = d;
+                best_s = cum_len[seg_idx] + alpha * l2.sqrt();
+            }
+        }
+        if best_d <= tol_m {
+            candidates.push((vid as u32, (best_s / total_len).clamp(0.0, 1.0), best_d));
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    // Deduplicate perpendicular off-line zig-zags while preserving all conformal on-line vertices
+    let min_du_m = 0.35 * pd_m;
+    let mut kept: Vec<(u32, f32, f32)> = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        if let Some(last) = kept.last_mut() {
+            if last.0 == cand.0 {
+                continue;
+            }
+            let ds_m = (cand.1 - last.1).abs() * total_len;
+            let both_conformal = last.2 < 1e-4 && cand.2 < 1e-4;
+            if ds_m < min_du_m && !both_conformal {
+                if cand.2 < last.2 {
+                    *last = cand;
+                }
+                continue;
+            }
+        }
+        kept.push(cand);
+    }
+
+    kept.into_iter().map(|(v, _, _)| v).collect()
+}
+
+fn resolve_local_verts_for_edge(
+    seam_id: &str,
+    er: &EdgeRef,
+    mesh: &PanelMesh,
+    panels: Option<&HashMap<String, PanelSpecV2>>,
+) -> Result<Vec<u32>, SeamError> {
+    let try_internal_from_spec = || -> Option<Vec<u32>> {
+        let spec = panels?.get(&er.panel)?;
+        let il = spec.internal_lines.iter().find(|l| l.id == er.edge)?;
+        let verts = resolve_internal_line_vertices(mesh, il, spec.particle_distance_mm);
+        if verts.len() >= 2 { Some(verts) } else { None }
+    };
+
+    match er.target {
+        EdgeTargetKind::InternalLine => {
+            if let Some(v) = mesh.internal_line_verts.get(&er.edge)
+                && v.len() >= 2
+            {
+                return Ok(v.clone());
+            }
+            if let Some(v) = try_internal_from_spec() {
+                return Ok(v);
+            }
+            Err(SeamError::UnknownEdge {
+                seam: seam_id.into(),
+                panel: er.panel.clone(),
+                edge: er.edge.clone(),
+            })
+        }
+        EdgeTargetKind::BoundaryEdge => {
+            if let Some(v) = mesh.named_edge_verts.get(&er.edge) {
+                return Ok(v.clone());
+            }
+            if let Some(v) = mesh.internal_line_verts.get(&er.edge)
+                && v.len() >= 2
+            {
+                return Ok(v.clone());
+            }
+            if let Some(v) = try_internal_from_spec() {
+                return Ok(v);
+            }
+            Err(SeamError::UnknownEdge {
+                seam: seam_id.into(),
+                panel: er.panel.clone(),
+                edge: er.edge.clone(),
+            })
+        }
+    }
+}
+
 fn extract_chain_with_arclen(
     seam_id: &str,
     refs: &[EdgeRef],
     offsets: &GarmentPanelOffsets,
+    panels: Option<&HashMap<String, PanelSpecV2>>,
 ) -> Result<Vec<(u32, f32, [f32; 3])>, SeamError> {
     let mut chain: Vec<(u32, f32, [f32; 3])> = Vec::new();
     let mut total_s = 0.0_f32;
@@ -175,15 +322,7 @@ fn extract_chain_with_arclen(
                 panel: er.panel.clone(),
             })?;
         let base_off = offsets.panel_vertex_offsets[&er.panel];
-        let local_verts = mesh
-            .named_edge_verts
-            .get(&er.edge)
-            .or_else(|| mesh.internal_line_verts.get(&er.edge))
-            .ok_or_else(|| SeamError::UnknownEdge {
-                seam: seam_id.into(),
-                panel: er.panel.clone(),
-                edge: er.edge.clone(),
-            })?;
+        let local_verts = resolve_local_verts_for_edge(seam_id, er, mesh, panels)?;
         if local_verts.len() < 2 {
             return Err(SeamError::DegenerateEdgeChain {
                 seam: seam_id.into(),
@@ -275,7 +414,7 @@ pub fn compile_seams_and_elastics(
     elastics: &[ElasticSpec],
     offsets: &GarmentPanelOffsets,
 ) -> Result<CompiledSeams, SeamError> {
-    compile_seams_elastics_and_trims(seams, elastics, &[], offsets)
+    compile_seams_inner(seams, elastics, &[], offsets, None)
 }
 
 /// Full compiler for M:N seams, Elastic bands, and P2 physical trims
@@ -286,14 +425,37 @@ pub fn compile_seams_elastics_and_trims(
     trims: &[TrimSpec],
     offsets: &GarmentPanelOffsets,
 ) -> Result<CompiledSeams, SeamError> {
+    compile_seams_inner(seams, elastics, trims, offsets, None)
+}
+
+/// Full compiler accepting `PanelSpecV2` metadata so `EdgeTargetKind::InternalLine` references
+/// can also be resolved directly from `PanelMesh.uv` against `PanelSpecV2.internal_lines` even
+/// when `PanelMesh.internal_line_verts` is unpopulated.
+pub fn compile_seams_with_specs(
+    seams: &[SeamSpecV2],
+    elastics: &[ElasticSpec],
+    trims: &[TrimSpec],
+    offsets: &GarmentPanelOffsets,
+    panels: &HashMap<String, PanelSpecV2>,
+) -> Result<CompiledSeams, SeamError> {
+    compile_seams_inner(seams, elastics, trims, offsets, Some(panels))
+}
+
+fn compile_seams_inner(
+    seams: &[SeamSpecV2],
+    elastics: &[ElasticSpec],
+    trims: &[TrimSpec],
+    offsets: &GarmentPanelOffsets,
+    panels: Option<&HashMap<String, PanelSpecV2>>,
+) -> Result<CompiledSeams, SeamError> {
     let mut out = CompiledSeams::default();
 
     for seam in seams {
         seam.validate()
             .map_err(|e| SeamError::InvalidSpec(e.to_string()))?;
 
-        let chain_m = extract_chain_with_arclen(&seam.id, &seam.side_m, offsets)?;
-        let mut chain_n = extract_chain_with_arclen(&seam.id, &seam.side_n, offsets)?;
+        let chain_m = extract_chain_with_arclen(&seam.id, &seam.side_m, offsets, panels)?;
+        let mut chain_n = extract_chain_with_arclen(&seam.id, &seam.side_n, offsets, panels)?;
 
         // Explicit reverse control (eliminates fragile 2D slope heuristic; Auto uses 3D proximity vote)
         let do_reverse = match seam.reverse {
@@ -323,7 +485,7 @@ pub fn compile_seams_elastics_and_trims(
         let is_taped = u32::from(seam.tape.is_some());
         let weld_ready = u32::from(seam.weld);
 
-        // Emit stitch constraints from every M vertex to its anchor-mapped N vertex (plus N->M coverage)
+        // Emit stitch constraints from every M vertex to its anchor-mapped N vertex
         let mut seen_pairs: HashSet<(u32, u32)> = HashSet::new();
         for &(vm, um, _) in &chain_m {
             let un = map_via_anchors(um, &seam.anchors);
@@ -412,8 +574,9 @@ pub fn compile_seams_elastics_and_trims(
             edge: el.edge_or_line.clone(),
             t0: el.t0,
             t1: el.t1,
+            ..Default::default()
         };
-        let chain = extract_chain_with_arclen(&el.id, &[er], offsets)?;
+        let chain = extract_chain_with_arclen(&el.id, &[er], offsets, panels)?;
         let mesh = &offsets.panel_meshes[&el.panel];
         let base_off = offsets.panel_vertex_offsets[&el.panel];
         let comp = 1.0 / (el.strength * 500.0).max(1.0);
@@ -453,8 +616,8 @@ pub fn compile_seams_elastics_and_trims(
                 closed_offset_mm,
                 ..
             } => {
-                let chain_m = extract_chain_with_arclen(id, side_m, offsets)?;
-                let mut chain_n = extract_chain_with_arclen(id, side_n, offsets)?;
+                let chain_m = extract_chain_with_arclen(id, side_m, offsets, panels)?;
+                let mut chain_n = extract_chain_with_arclen(id, side_n, offsets, panels)?;
                 let do_rev = match reverse {
                     ReverseMode::Forward => false,
                     ReverseMode::Reversed => true,
@@ -529,8 +692,9 @@ pub fn compile_seams_elastics_and_trims(
                     edge: edge_or_line.clone(),
                     t0: *t0,
                     t1: *t1,
+                    ..Default::default()
                 };
-                let chain = extract_chain_with_arclen(id, &[er], offsets)?;
+                let chain = extract_chain_with_arclen(id, &[er], offsets, panels)?;
                 let rad_m = *radius_mm * 1e-3;
                 let kg_per_m = *density_g_per_m * 1e-3;
                 for w in chain.windows(2) {
@@ -585,8 +749,9 @@ pub fn compile_seams_elastics_and_trims(
                     edge: edge_or_line.clone(),
                     t0: *t0,
                     t1: *t1,
+                    ..Default::default()
                 };
-                let chain = extract_chain_with_arclen(id, &[er], offsets)?;
+                let chain = extract_chain_with_arclen(id, &[er], offsets, panels)?;
                 let mesh = &offsets.panel_meshes[panel];
                 let base_off = offsets.panel_vertex_offsets[panel];
                 for (seg_i, w) in chain.windows(2).enumerate() {
@@ -674,6 +839,611 @@ pub fn compile_seams_elastics_and_trims(
     Ok(out)
 }
 
+// ============================================================================
+// Automatic Seam / Elastic / Trim Topology Remapping
+// ============================================================================
+
+enum EdgeRemapOutcome {
+    Unchanged(EdgeRef),
+    Remapped {
+        fragments: Vec<EdgeRef>,
+        flipped: bool,
+        split: bool,
+    },
+    Removed,
+}
+
+fn flip_reverse_mode(mode: ReverseMode) -> ReverseMode {
+    match mode {
+        ReverseMode::Forward => ReverseMode::Reversed,
+        ReverseMode::Reversed => ReverseMode::Forward,
+        ReverseMode::Auto => ReverseMode::Auto,
+    }
+}
+
+fn remap_single_edge_ref(
+    er: &EdgeRef,
+    remap_map: &HashMap<(&str, &str), Vec<&EdgeRemapEntry>>,
+    removed_set: &HashSet<(&str, &str)>,
+) -> EdgeRemapOutcome {
+    let key = (er.panel.as_str(), er.edge.as_str());
+    if let Some(entries) = remap_map.get(&key) {
+        let mut frags: Vec<EdgeRef> = Vec::new();
+        let mut any_reversed = false;
+        for entry in entries {
+            let ov0 = er.t0.max(entry.old_t0);
+            let ov1 = er.t1.min(entry.old_t1);
+            if ov1 - ov0 <= 1e-6 {
+                continue;
+            }
+            let old_span = (entry.old_t1 - entry.old_t0).max(1e-8);
+            let f0 = ((ov0 - entry.old_t0) / old_span).clamp(0.0, 1.0);
+            let f1 = ((ov1 - entry.old_t0) / old_span).clamp(0.0, 1.0);
+            let new_span = entry.new_t1 - entry.new_t0;
+            let (mapped_t0, mapped_t1) = if !entry.reversed {
+                (entry.new_t0 + f0 * new_span, entry.new_t0 + f1 * new_span)
+            } else {
+                any_reversed = true;
+                (entry.new_t1 - f1 * new_span, entry.new_t1 - f0 * new_span)
+            };
+            let t0 = mapped_t0.clamp(0.0, 1.0);
+            let t1 = mapped_t1.clamp(0.0, 1.0);
+            if t1 - t0 > 1e-6 {
+                frags.push(EdgeRef {
+                    panel: entry.new_panel.clone(),
+                    edge: entry.new_edge.clone(),
+                    t0,
+                    t1,
+                    target: er.target,
+                });
+            }
+        }
+        if frags.is_empty() {
+            return EdgeRemapOutcome::Removed;
+        }
+        let split = frags.len() > 1;
+        return EdgeRemapOutcome::Remapped {
+            fragments: frags,
+            flipped: any_reversed,
+            split,
+        };
+    }
+
+    if removed_set.contains(&key) {
+        return EdgeRemapOutcome::Removed;
+    }
+
+    EdgeRemapOutcome::Unchanged(er.clone())
+}
+
+struct ChainRemapResult {
+    refs: Vec<EdgeRef>,
+    changed: bool,
+    split: bool,
+    flipped: bool,
+    dropped_edges: Vec<String>,
+}
+
+fn remap_edge_chain(
+    chain: &[EdgeRef],
+    remap_map: &HashMap<(&str, &str), Vec<&EdgeRemapEntry>>,
+    removed_set: &HashSet<(&str, &str)>,
+) -> ChainRemapResult {
+    let mut new_refs = Vec::with_capacity(chain.len());
+    let mut changed = false;
+    let mut split = false;
+    let mut flipped = false;
+    let mut dropped_edges = Vec::new();
+
+    for er in chain {
+        match remap_single_edge_ref(er, remap_map, removed_set) {
+            EdgeRemapOutcome::Unchanged(orig) => new_refs.push(orig),
+            EdgeRemapOutcome::Remapped {
+                fragments,
+                flipped: f,
+                split: s,
+            } => {
+                changed = true;
+                split |= s;
+                flipped ^= f;
+                new_refs.extend(fragments);
+            }
+            EdgeRemapOutcome::Removed => {
+                changed = true;
+                dropped_edges.push(format!("{}.{}", er.panel, er.edge));
+            }
+        }
+    }
+
+    ChainRemapResult {
+        refs: new_refs,
+        changed,
+        split,
+        flipped,
+        dropped_edges,
+    }
+}
+
+/// Automatically remap all `EdgeRef`s in `SeamSpecV2`, `ElasticSpec`, and `TrimSpec`
+/// (`Zipper`, `Piping`, `Puckering`) according to a `TopologyRemapReport` emitted by
+/// structural 2D pattern editing operations (e.g., `cut_panel_by_line`, `merge`, `unfold`, `dart`).
+pub fn remap_topology_after_edit(
+    seams: &mut Vec<SeamSpecV2>,
+    elastics: &mut Vec<ElasticSpec>,
+    trims: &mut Vec<TrimSpec>,
+    report: &TopologyRemapReport,
+) -> SeamRemapStats {
+    let mut stats = SeamRemapStats::default();
+
+    let removed_set: HashSet<(&str, &str)> = report
+        .removed_edges
+        .iter()
+        .map(|(p, e)| (p.as_str(), e.as_str()))
+        .collect();
+
+    let mut remap_map: HashMap<(&str, &str), Vec<&EdgeRemapEntry>> = HashMap::new();
+    for entry in &report.remapped_edges {
+        remap_map
+            .entry((entry.old_panel.as_str(), entry.old_edge.as_str()))
+            .or_default()
+            .push(entry);
+    }
+    for bucket in remap_map.values_mut() {
+        bucket.sort_by(|a, b| {
+            a.old_t0
+                .partial_cmp(&b.old_t0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.old_t1
+                        .partial_cmp(&b.old_t1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+    }
+
+    // 1. Remap SeamSpecV2 entries
+    let mut next_seams = Vec::with_capacity(seams.len());
+    for mut seam in seams.drain(..) {
+        let rm = remap_edge_chain(&seam.side_m, &remap_map, &removed_set);
+        let rn = remap_edge_chain(&seam.side_n, &remap_map, &removed_set);
+
+        if rm.refs.is_empty() || rn.refs.is_empty() {
+            stats.seams_removed += 1;
+            let mut dropped = rm.dropped_edges;
+            dropped.extend(rn.dropped_edges);
+            stats.warnings.push(format!(
+                "removed seam '{}' after '{}': edge(s) [{}] no longer exist",
+                seam.id,
+                report.op,
+                dropped.join(", ")
+            ));
+            continue;
+        }
+
+        if rm.changed || rn.changed {
+            for d in rm.dropped_edges.iter().chain(rn.dropped_edges.iter()) {
+                stats.warnings.push(format!(
+                    "seam '{}' dropped removed edge '{}' after '{}'",
+                    seam.id, d, report.op
+                ));
+            }
+            seam.side_m = rm.refs;
+            seam.side_n = rn.refs;
+            if rm.flipped ^ rn.flipped {
+                seam.reverse = flip_reverse_mode(seam.reverse);
+            }
+            if rm.flipped && !seam.anchors.is_empty() {
+                seam.anchors.reverse();
+                for a in &mut seam.anchors {
+                    a[0] = (1.0 - a[0]).clamp(1e-4, 1.0 - 1e-4);
+                    a[1] = (1.0 - a[1]).clamp(1e-4, 1.0 - 1e-4);
+                }
+            }
+            stats.seams_updated += 1;
+            if rm.split || rn.split {
+                stats.seams_split += 1;
+            }
+        }
+        next_seams.push(seam);
+    }
+    *seams = next_seams;
+
+    // 2. Remap ElasticSpec entries
+    let mut next_elastics = Vec::with_capacity(elastics.len());
+    for el in elastics.drain(..) {
+        let er = EdgeRef {
+            panel: el.panel.clone(),
+            edge: el.edge_or_line.clone(),
+            t0: el.t0,
+            t1: el.t1,
+            target: EdgeTargetKind::BoundaryEdge,
+        };
+        match remap_single_edge_ref(&er, &remap_map, &removed_set) {
+            EdgeRemapOutcome::Unchanged(_) => next_elastics.push(el),
+            EdgeRemapOutcome::Removed => {
+                stats.warnings.push(format!(
+                    "removed elastic '{}' after '{}': edge '{}.{}' was removed",
+                    el.id, report.op, el.panel, el.edge_or_line
+                ));
+            }
+            EdgeRemapOutcome::Remapped { fragments, .. } => {
+                stats.elastics_updated += 1;
+                if fragments.len() == 1 {
+                    let f = &fragments[0];
+                    let mut updated = el;
+                    updated.panel = f.panel.clone();
+                    updated.edge_or_line = f.edge.clone();
+                    updated.t0 = f.t0;
+                    updated.t1 = f.t1;
+                    next_elastics.push(updated);
+                } else {
+                    for (idx, f) in fragments.into_iter().enumerate() {
+                        let mut part = el.clone();
+                        part.id = format!("{}_part_{idx}", el.id);
+                        part.panel = f.panel;
+                        part.edge_or_line = f.edge;
+                        part.t0 = f.t0;
+                        part.t1 = f.t1;
+                        next_elastics.push(part);
+                    }
+                }
+            }
+        }
+    }
+    *elastics = next_elastics;
+
+    // 3. Remap TrimSpec entries (Zipper, Piping, Puckering; ButtonPair preserved)
+    let mut next_trims = Vec::with_capacity(trims.len());
+    for trim in trims.drain(..) {
+        match trim {
+            TrimSpec::Zipper {
+                id,
+                side_m,
+                side_n,
+                mut reverse,
+                pull_progress,
+                teeth_stiffness,
+                tape_width_mm,
+                closed_offset_mm,
+            } => {
+                let rm = remap_edge_chain(&side_m, &remap_map, &removed_set);
+                let rn = remap_edge_chain(&side_n, &remap_map, &removed_set);
+                if rm.refs.is_empty() || rn.refs.is_empty() {
+                    stats.warnings.push(format!(
+                        "removed zipper trim '{}' after '{}': referenced edge(s) removed",
+                        id, report.op
+                    ));
+                    continue;
+                }
+                if rm.changed || rn.changed {
+                    if rm.flipped ^ rn.flipped {
+                        reverse = flip_reverse_mode(reverse);
+                    }
+                    stats.trims_updated += 1;
+                }
+                next_trims.push(TrimSpec::Zipper {
+                    id,
+                    side_m: rm.refs,
+                    side_n: rn.refs,
+                    reverse,
+                    pull_progress,
+                    teeth_stiffness,
+                    tape_width_mm,
+                    closed_offset_mm,
+                });
+            }
+            TrimSpec::Piping {
+                id,
+                panel,
+                edge_or_line,
+                t0,
+                t1,
+                radius_mm,
+                bend_stiffness,
+                density_g_per_m,
+            } => {
+                let er = EdgeRef {
+                    panel: panel.clone(),
+                    edge: edge_or_line.clone(),
+                    t0,
+                    t1,
+                    target: EdgeTargetKind::BoundaryEdge,
+                };
+                match remap_single_edge_ref(&er, &remap_map, &removed_set) {
+                    EdgeRemapOutcome::Unchanged(_) => next_trims.push(TrimSpec::Piping {
+                        id,
+                        panel,
+                        edge_or_line,
+                        t0,
+                        t1,
+                        radius_mm,
+                        bend_stiffness,
+                        density_g_per_m,
+                    }),
+                    EdgeRemapOutcome::Removed => {
+                        stats.warnings.push(format!(
+                            "removed piping trim '{}' after '{}': edge '{}.{}' was removed",
+                            id, report.op, panel, edge_or_line
+                        ));
+                    }
+                    EdgeRemapOutcome::Remapped { fragments, .. } => {
+                        stats.trims_updated += 1;
+                        let single = fragments.len() == 1;
+                        for (idx, f) in fragments.into_iter().enumerate() {
+                            next_trims.push(TrimSpec::Piping {
+                                id: if single {
+                                    id.clone()
+                                } else {
+                                    format!("{id}_part_{idx}")
+                                },
+                                panel: f.panel,
+                                edge_or_line: f.edge,
+                                t0: f.t0,
+                                t1: f.t1,
+                                radius_mm,
+                                bend_stiffness,
+                                density_g_per_m,
+                            });
+                        }
+                    }
+                }
+            }
+            TrimSpec::Puckering {
+                id,
+                panel,
+                edge_or_line,
+                t0,
+                t1,
+                amplitude_mm,
+                wavelength_mm,
+                shrinkage_ratio,
+            } => {
+                let er = EdgeRef {
+                    panel: panel.clone(),
+                    edge: edge_or_line.clone(),
+                    t0,
+                    t1,
+                    target: EdgeTargetKind::BoundaryEdge,
+                };
+                match remap_single_edge_ref(&er, &remap_map, &removed_set) {
+                    EdgeRemapOutcome::Unchanged(_) => next_trims.push(TrimSpec::Puckering {
+                        id,
+                        panel,
+                        edge_or_line,
+                        t0,
+                        t1,
+                        amplitude_mm,
+                        wavelength_mm,
+                        shrinkage_ratio,
+                    }),
+                    EdgeRemapOutcome::Removed => {
+                        stats.warnings.push(format!(
+                            "removed puckering trim '{}' after '{}': edge '{}.{}' was removed",
+                            id, report.op, panel, edge_or_line
+                        ));
+                    }
+                    EdgeRemapOutcome::Remapped { fragments, .. } => {
+                        stats.trims_updated += 1;
+                        let single = fragments.len() == 1;
+                        for (idx, f) in fragments.into_iter().enumerate() {
+                            next_trims.push(TrimSpec::Puckering {
+                                id: if single {
+                                    id.clone()
+                                } else {
+                                    format!("{id}_part_{idx}")
+                                },
+                                panel: f.panel,
+                                edge_or_line: f.edge,
+                                t0: f.t0,
+                                t1: f.t1,
+                                amplitude_mm,
+                                wavelength_mm,
+                                shrinkage_ratio,
+                            });
+                        }
+                    }
+                }
+            }
+            other @ TrimSpec::ButtonPair { .. } => next_trims.push(other),
+        }
+    }
+    *trims = next_trims;
+
+    stats
+}
+
+// ============================================================================
+// Notch-to-Seam Anchor Auto-Alignment
+// ============================================================================
+
+fn polyline_length_2d(pts: &[[f32; 2]]) -> f32 {
+    pts.windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum()
+}
+
+fn edge_ref_length_m(er: &EdgeRef, panels: &HashMap<String, PanelSpecV2>) -> f32 {
+    let span = (er.t1 - er.t0).max(1e-6);
+    let Some(panel) = panels.get(&er.panel) else {
+        return span;
+    };
+    let full_len = match er.target {
+        EdgeTargetKind::InternalLine => panel
+            .internal_lines
+            .iter()
+            .find(|il| il.id == er.edge)
+            .map(|il| polyline_length_2d(&il.points_2d))
+            .unwrap_or(0.0),
+        EdgeTargetKind::BoundaryEdge => panel
+            .named_edges
+            .iter()
+            .find(|ne| ne.name == er.edge)
+            .map(|ne| {
+                let pts: Vec<[f32; 2]> = ne
+                    .vertex_indices
+                    .iter()
+                    .filter_map(|&vi| panel.outer_loop.get(vi).copied())
+                    .collect();
+                polyline_length_2d(&pts)
+            })
+            .or_else(|| {
+                panel
+                    .internal_lines
+                    .iter()
+                    .find(|il| il.id == er.edge)
+                    .map(|il| polyline_length_2d(&il.points_2d))
+            })
+            .unwrap_or(0.0),
+    };
+    if full_len > 1e-6 {
+        full_len * span
+    } else {
+        span
+    }
+}
+
+fn collect_chain_notches(
+    chain: &[EdgeRef],
+    panels: &HashMap<String, PanelSpecV2>,
+    invert_u: bool,
+) -> Vec<(f32, u8)> {
+    let seg_lens: Vec<f32> = chain.iter().map(|er| edge_ref_length_m(er, panels)).collect();
+    let total_len: f32 = seg_lens.iter().sum::<f32>().max(1e-8);
+
+    let mut out: Vec<(f32, u8)> = Vec::new();
+    let mut cum = 0.0_f32;
+    for (er, &slen) in chain.iter().zip(seg_lens.iter()) {
+        if let Some(panel) = panels.get(&er.panel) {
+            let span = (er.t1 - er.t0).max(1e-8);
+            // Match notch.edge directly against er.edge or a curve_edge id/name alias
+            let matching_curve_ids: HashSet<&str> = panel
+                .curve_edges
+                .iter()
+                .filter(|ce| ce.id == er.edge || ce.name == er.edge)
+                .flat_map(|ce| [ce.id.as_str(), ce.name.as_str()])
+                .collect();
+            for notch in &panel.notches {
+                let edge_matches = notch.edge == er.edge
+                    || matching_curve_ids.contains(notch.edge.as_str());
+                if !edge_matches {
+                    continue;
+                }
+                if notch.u >= er.t0 - 1e-5 && notch.u <= er.t1 + 1e-5 {
+                    let local_frac = ((notch.u - er.t0) / span).clamp(0.0, 1.0);
+                    let mut u_chain = (cum + local_frac * slen) / total_len;
+                    if invert_u {
+                        u_chain = 1.0 - u_chain;
+                    }
+                    if u_chain > 1e-4 && u_chain < 1.0 - 1e-4 {
+                        out.push((u_chain, notch.count.max(1)));
+                    }
+                }
+            }
+        }
+        cum += slen;
+    }
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// Optimal order-preserving nearest matching between sorted lists `a` and `b`
+/// (matches all `min(a.len(), b.len())` items minimizing sum of `|a_i - b_j|`).
+fn monotonic_nearest_pairs(a: &[f32], b: &[f32]) -> Vec<[f32; 2]> {
+    let p = a.len();
+    let q = b.len();
+    if p == 0 || q == 0 {
+        return Vec::new();
+    }
+    if p == q {
+        return (0..p).map(|i| [a[i], b[i]]).collect();
+    }
+    if p > q {
+        return monotonic_nearest_pairs(b, a)
+            .into_iter()
+            .map(|[ub, ua]| [ua, ub])
+            .collect();
+    }
+    // Here p < q: match every element of `a` to a strictly increasing subsequence of `b`
+    let mut dp = vec![vec![f32::INFINITY; q + 1]; p + 1];
+    let mut take = vec![vec![false; q + 1]; p + 1];
+    dp[0].fill(0.0);
+    for i in 1..=p {
+        for j in i..=q {
+            let skip = dp[i][j - 1];
+            let match_cost = dp[i - 1][j - 1] + (a[i - 1] - b[j - 1]).abs();
+            if match_cost <= skip {
+                dp[i][j] = match_cost;
+                take[i][j] = true;
+            } else {
+                dp[i][j] = skip;
+            }
+        }
+    }
+    let mut pairs = Vec::with_capacity(p);
+    let mut i = p;
+    let mut j = q;
+    while i > 0 && j > 0 {
+        if take[i][j] {
+            pairs.push([a[i - 1], b[j - 1]]);
+            i -= 1;
+            j -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    pairs.reverse();
+    pairs
+}
+
+/// Pair matching `NotchSpec` positions along `seam.side_m` and `seam.side_n` (matching by notch
+/// `count` and nearest normalized order) into strictly increasing `seam.anchors` in `(0, 1)`.
+/// Returns the number of aligned anchors written to `seam.anchors`.
+pub fn sync_seam_anchors_from_notches(
+    seam: &mut SeamSpecV2,
+    panels: &HashMap<String, PanelSpecV2>,
+) -> usize {
+    let invert_n = matches!(seam.reverse, ReverseMode::Reversed);
+    let notches_m = collect_chain_notches(&seam.side_m, panels, false);
+    let notches_n = collect_chain_notches(&seam.side_n, panels, invert_n);
+
+    let mut groups_m: BTreeMap<u8, Vec<f32>> = BTreeMap::new();
+    let mut groups_n: BTreeMap<u8, Vec<f32>> = BTreeMap::new();
+    for (u, cnt) in notches_m {
+        groups_m.entry(cnt).or_default().push(u);
+    }
+    for (u, cnt) in notches_n {
+        groups_n.entry(cnt).or_default().push(u);
+    }
+
+    let mut raw_pairs: Vec<[f32; 2]> = Vec::new();
+    for (cnt, ms) in &groups_m {
+        if let Some(ns) = groups_n.get(cnt) {
+            raw_pairs.extend(monotonic_nearest_pairs(ms, ns));
+        }
+    }
+
+    raw_pairs.sort_by(|a, b| {
+        a[0].partial_cmp(&b[0])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    // Enforce strict monotonicity in both u_m and u_n within (0, 1) as required by SeamSpecV2::validate
+    let mut aligned: Vec<[f32; 2]> = Vec::with_capacity(raw_pairs.len());
+    let mut prev_m = 0.0_f32;
+    let mut prev_n = 0.0_f32;
+    for [um, un] in raw_pairs {
+        if um > prev_m + 1e-4 && um < 1.0 - 1e-4 && un > prev_n + 1e-4 && un < 1.0 - 1e-4 {
+            aligned.push([um, un]);
+            prev_m = um;
+            prev_n = un;
+        }
+    }
+
+    seam.anchors = aligned;
+    seam.anchors.len()
+}
+
 #[inline]
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -685,7 +1455,7 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use garment_ir::{MeshMode, NamedEdge, PanelSpecV2, SeamTape};
+    use garment_ir::{MeshMode, NamedEdge, NotchShape, NotchSpec, PanelSpecV2, SeamTape};
     use garment_mesh::mesh_panel;
 
     fn make_rect_mesh(id: &str, w: f32, h: f32) -> PanelMesh {
@@ -708,6 +1478,7 @@ mod tests {
             zones: vec![],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         };
         mesh_panel(&spec).unwrap()
     }
@@ -737,10 +1508,10 @@ mod tests {
         let seam = SeamSpecV2 {
             id: "side_mn".into(),
             side_m: vec![
-                EdgeRef { panel: "front".into(), edge: "right".into(), t0: 0.0, t1: 1.0 },
-                EdgeRef { panel: "yoke".into(), edge: "right".into(), t0: 0.0, t1: 1.0 },
+                EdgeRef { panel: "front".into(), edge: "right".into(), t0: 0.0, t1: 1.0, ..Default::default() },
+                EdgeRef { panel: "yoke".into(), edge: "right".into(), t0: 0.0, t1: 1.0, ..Default::default() },
             ],
-            side_n: vec![EdgeRef { panel: "back".into(), edge: "left".into(), t0: 0.0, t1: 1.0 }],
+            side_n: vec![EdgeRef { panel: "back".into(), edge: "left".into(), t0: 0.0, t1: 1.0, ..Default::default() }],
             reverse: ReverseMode::Reversed,
             anchors: vec![[0.6667, 0.50]],
             seam_type: SeamType::Turned,
@@ -789,8 +1560,8 @@ mod tests {
         };
         let bad_seam = SeamSpecV2 {
             id: "bad_edge".into(),
-            side_m: vec![EdgeRef { panel: "front".into(), edge: "missing_edge".into(), t0: 0.0, t1: 1.0 }],
-            side_n: vec![EdgeRef { panel: "front".into(), edge: "left".into(), t0: 0.0, t1: 1.0 }],
+            side_m: vec![EdgeRef { panel: "front".into(), edge: "missing_edge".into(), t0: 0.0, t1: 1.0, ..Default::default() }],
+            side_n: vec![EdgeRef { panel: "front".into(), edge: "left".into(), t0: 0.0, t1: 1.0, ..Default::default() }],
             reverse: ReverseMode::Forward,
             anchors: vec![],
             seam_type: SeamType::Flat,
@@ -808,5 +1579,410 @@ mod tests {
             Err(SeamError::UnknownEdge { .. })
         ));
         let _ = &mut offsets;
+    }
+
+    #[test]
+    fn internal_line_sewing_patch_pocket_to_bodice() {
+        // Host bodice with an internal pocket-attachment line across its front interior
+        let bodice_spec = PanelSpecV2 {
+            id: "bodice_front".into(),
+            fabric: "cotton_poplin".into(),
+            particle_distance_mm: 20.0,
+            outer_loop: vec![[0.0, 0.0], [0.30, 0.0], [0.30, 0.40], [0.0, 0.40]],
+            named_edges: vec![
+                NamedEdge { name: "bottom".into(), vertex_indices: vec![0, 1] },
+                NamedEdge { name: "right".into(), vertex_indices: vec![1, 2] },
+                NamedEdge { name: "top".into(), vertex_indices: vec![2, 3] },
+                NamedEdge { name: "left".into(), vertex_indices: vec![3, 0] },
+            ],
+            internal_lines: vec![InternalLine {
+                id: "pocket_attach_u".into(),
+                points_2d: vec![[0.08, 0.25], [0.08, 0.12], [0.20, 0.12], [0.20, 0.25]],
+                fold_angle_deg: None,
+                fold_strength: 0.0,
+            }],
+            ..Default::default()
+        };
+        let pocket_spec = PanelSpecV2 {
+            id: "patch_pocket".into(),
+            fabric: "denim_12oz".into(),
+            layer: 1,
+            particle_distance_mm: 20.0,
+            outer_loop: vec![[0.0, 0.0], [0.12, 0.0], [0.12, 0.13], [0.0, 0.13]],
+            named_edges: vec![
+                NamedEdge { name: "bottom".into(), vertex_indices: vec![0, 1] },
+                NamedEdge { name: "right".into(), vertex_indices: vec![1, 2] },
+                NamedEdge { name: "top".into(), vertex_indices: vec![2, 3] },
+                NamedEdge { name: "left".into(), vertex_indices: vec![3, 0] },
+            ],
+            ..Default::default()
+        };
+
+        let bodice_mesh = mesh_panel(&bodice_spec).unwrap();
+        let pocket_mesh = mesh_panel(&pocket_spec).unwrap();
+        let pocket_off = bodice_mesh.uv.len() as u32;
+
+        // 1. Direct compilation using conformal internal_line_verts on PanelMesh
+        let offsets = GarmentPanelOffsets {
+            panel_vertex_offsets: HashMap::from([
+                ("bodice_front".into(), 0),
+                ("patch_pocket".into(), pocket_off),
+            ]),
+            panel_meshes: HashMap::from([
+                ("bodice_front".into(), bodice_mesh.clone()),
+                ("patch_pocket".into(), pocket_mesh.clone()),
+            ]),
+        };
+
+        let pocket_seam = SeamSpecV2 {
+            id: "sew_patch_pocket".into(),
+            side_m: vec![
+                EdgeRef::boundary("patch_pocket", "left", 0.0, 1.0),
+                EdgeRef::boundary("patch_pocket", "bottom", 0.0, 1.0),
+                EdgeRef::boundary("patch_pocket", "right", 0.0, 1.0),
+            ],
+            side_n: vec![EdgeRef::internal_line("bodice_front", "pocket_attach_u", 0.0, 1.0)],
+            reverse: ReverseMode::Forward,
+            anchors: vec![],
+            seam_type: SeamType::Flat,
+            fold_angle_deg: 180.0,
+            fold_strength: 30.0,
+            tension: None,
+            sublayer: SublayerOrder::Front,
+            tape: None,
+            weld: false,
+            add_bend_across_weld: false,
+            compliance: 1e-5,
+        };
+
+        let compiled =
+            compile_seams_and_elastics(std::slice::from_ref(&pocket_seam), &[], &offsets).unwrap();
+        assert!(compiled.seam_constraints.len() >= 10, "expected stitch pairs along full U-shaped internal line");
+        assert!(
+            compiled.seam_constraints.iter().all(|c| c.v_a >= pocket_off && c.v_b < pocket_off),
+            "expected pocket vertices stitched to bodice interior vertices"
+        );
+
+        // 2. Fallback UV-proximity resolution when internal_line_verts is cleared on PanelMesh
+        let mut bodice_mesh_no_cache = bodice_mesh;
+        bodice_mesh_no_cache.internal_line_verts.clear();
+        let fallback_verts = resolve_internal_line_vertices(
+            &bodice_mesh_no_cache,
+            &bodice_spec.internal_lines[0],
+            bodice_spec.particle_distance_mm,
+        );
+        assert!(fallback_verts.len() >= 10, "UV proximity resolution must find ordered vertices along internal line");
+
+        let offsets_no_cache = GarmentPanelOffsets {
+            panel_vertex_offsets: HashMap::from([
+                ("bodice_front".into(), 0),
+                ("patch_pocket".into(), pocket_off),
+            ]),
+            panel_meshes: HashMap::from([
+                ("bodice_front".into(), bodice_mesh_no_cache),
+                ("patch_pocket".into(), pocket_mesh),
+            ]),
+        };
+        let specs = HashMap::from([
+            ("bodice_front".into(), bodice_spec),
+            ("patch_pocket".into(), pocket_spec),
+        ]);
+        let compiled_fallback =
+            compile_seams_with_specs(&[pocket_seam], &[], &[], &offsets_no_cache, &specs).unwrap();
+        assert!(compiled_fallback.seam_constraints.len() >= 10);
+        assert!(
+            compiled_fallback
+                .seam_constraints
+                .iter()
+                .all(|c| c.v_a >= pocket_off && c.v_b < pocket_off)
+        );
+    }
+
+    #[test]
+    fn remap_topology_after_cut_panel_by_line_handles_splits_overlaps_and_removals() {
+        // Simulate cutting panel "front" horizontally at t=0.4 along its "right" and "left" edges:
+        // - front.right [0.0, 0.4] -> front_bot.right [0.0, 1.0]
+        // - front.right [0.4, 1.0] -> front_top.right [0.0, 1.0]
+        // - front.left  [0.0, 0.4] -> front_bot.left  [0.0, 1.0] (reversed!)
+        // - front.left  [0.4, 1.0] -> front_top.left  [0.0, 1.0]
+        // - front.bottom [0.0, 1.0] -> front_bot.bottom [0.0, 1.0]
+        // - front.obsolete_dart removed
+        let report = TopologyRemapReport {
+            op: "cut_panel_by_line".into(),
+            remapped_edges: vec![
+                EdgeRemapEntry {
+                    old_panel: "front".into(),
+                    old_edge: "right".into(),
+                    old_t0: 0.0,
+                    old_t1: 0.4,
+                    new_panel: "front_bot".into(),
+                    new_edge: "right".into(),
+                    new_t0: 0.0,
+                    new_t1: 1.0,
+                    reversed: false,
+                },
+                EdgeRemapEntry {
+                    old_panel: "front".into(),
+                    old_edge: "right".into(),
+                    old_t0: 0.4,
+                    old_t1: 1.0,
+                    new_panel: "front_top".into(),
+                    new_edge: "right".into(),
+                    new_t0: 0.0,
+                    new_t1: 1.0,
+                    reversed: false,
+                },
+                EdgeRemapEntry {
+                    old_panel: "front".into(),
+                    old_edge: "left".into(),
+                    old_t0: 0.0,
+                    old_t1: 0.4,
+                    new_panel: "front_bot".into(),
+                    new_edge: "left".into(),
+                    new_t0: 0.0,
+                    new_t1: 1.0,
+                    reversed: true,
+                },
+                EdgeRemapEntry {
+                    old_panel: "front".into(),
+                    old_edge: "bottom".into(),
+                    old_t0: 0.0,
+                    old_t1: 1.0,
+                    new_panel: "front_bot".into(),
+                    new_edge: "bottom".into(),
+                    new_t0: 0.0,
+                    new_t1: 1.0,
+                    reversed: false,
+                },
+            ],
+            removed_edges: vec![("front".into(), "obsolete_dart".into())],
+            warnings: vec![],
+        };
+
+        // Seam 1: partial interval [0.2, 0.7] across the split at 0.4
+        let mut seams = vec![
+            SeamSpecV2 {
+                id: "side_seam".into(),
+                side_m: vec![EdgeRef::boundary("front", "right", 0.2, 0.7)],
+                side_n: vec![EdgeRef::boundary("back", "left", 0.0, 1.0)],
+                reverse: ReverseMode::Forward,
+                anchors: vec![],
+                seam_type: SeamType::Flat,
+                fold_angle_deg: 180.0,
+                fold_strength: 50.0,
+                tension: None,
+                sublayer: SublayerOrder::Auto,
+                tape: None,
+                weld: true,
+                add_bend_across_weld: true,
+                compliance: 1e-5,
+            },
+            // Seam 2: references reversed fragment [0.0, 0.2] on front.left
+            SeamSpecV2 {
+                id: "cf_lower".into(),
+                side_m: vec![EdgeRef::boundary("front", "left", 0.0, 0.2)],
+                side_n: vec![EdgeRef::boundary("front_mirror", "right", 0.0, 1.0)],
+                reverse: ReverseMode::Forward,
+                anchors: vec![],
+                seam_type: SeamType::Flat,
+                fold_angle_deg: 180.0,
+                fold_strength: 50.0,
+                tension: None,
+                sublayer: SublayerOrder::Auto,
+                tape: None,
+                weld: true,
+                add_bend_across_weld: true,
+                compliance: 1e-5,
+            },
+            // Seam 3: references removed edge -> should be dropped with warning
+            SeamSpecV2 {
+                id: "dart_seam".into(),
+                side_m: vec![EdgeRef::boundary("front", "obsolete_dart", 0.0, 1.0)],
+                side_n: vec![EdgeRef::boundary("back", "left", 0.0, 1.0)],
+                reverse: ReverseMode::Forward,
+                anchors: vec![],
+                seam_type: SeamType::Flat,
+                fold_angle_deg: 180.0,
+                fold_strength: 50.0,
+                tension: None,
+                sublayer: SublayerOrder::Auto,
+                tape: None,
+                weld: true,
+                add_bend_across_weld: true,
+                compliance: 1e-5,
+            },
+        ];
+
+        let mut elastics = vec![ElasticSpec {
+            id: "hem_elastic".into(),
+            panel: "front".into(),
+            edge_or_line: "bottom".into(),
+            t0: 0.1,
+            t1: 0.9,
+            ratio: 0.7,
+            strength: 40.0,
+            refine_particle_distance_mm: None,
+        }];
+
+        let mut trims = vec![TrimSpec::Zipper {
+            id: "side_zip".into(),
+            side_m: vec![EdgeRef::boundary("front", "right", 0.0, 1.0)],
+            side_n: vec![EdgeRef::boundary("back", "left", 0.0, 1.0)],
+            reverse: ReverseMode::Forward,
+            pull_progress: 0.8,
+            teeth_stiffness: 5000.0,
+            tape_width_mm: 10.0,
+            closed_offset_mm: 1.5,
+        }];
+
+        let stats = remap_topology_after_edit(&mut seams, &mut elastics, &mut trims, &report);
+
+        assert_eq!(stats.seams_updated, 2);
+        assert_eq!(stats.seams_split, 1);
+        assert_eq!(stats.seams_removed, 1);
+        assert_eq!(stats.elastics_updated, 1);
+        assert_eq!(stats.trims_updated, 1);
+        assert!(!stats.warnings.is_empty());
+
+        // Verify side_seam split with exact linear interval mapping:
+        // [0.2, 0.4] inside [0.0, 0.4] -> [0.5, 1.0] on front_bot.right
+        // [0.4, 0.7] inside [0.4, 1.0] -> [0.0, 0.5] on front_top.right
+        assert_eq!(seams.len(), 2);
+        let side = &seams[0];
+        assert_eq!(side.side_m.len(), 2);
+        assert_eq!(side.side_m[0].panel, "front_bot");
+        assert!((side.side_m[0].t0 - 0.5).abs() < 1e-5);
+        assert!((side.side_m[0].t1 - 1.0).abs() < 1e-5);
+        assert_eq!(side.side_m[1].panel, "front_top");
+        assert!((side.side_m[1].t0 - 0.0).abs() < 1e-5);
+        assert!((side.side_m[1].t1 - 0.5).abs() < 1e-5);
+        side.validate().unwrap();
+
+        // Verify reversed fragment flipped ReverseMode and mapped [0.0, 0.2] in [0.0, 0.4] -> [0.5, 1.0]
+        let cf = &seams[1];
+        assert_eq!(cf.reverse, ReverseMode::Reversed);
+        assert_eq!(cf.side_m[0].panel, "front_bot");
+        assert!((cf.side_m[0].t0 - 0.5).abs() < 1e-5);
+        assert!((cf.side_m[0].t1 - 1.0).abs() < 1e-5);
+        cf.validate().unwrap();
+
+        // Verify elastic remapped to front_bot.bottom
+        assert_eq!(elastics.len(), 1);
+        assert_eq!(elastics[0].panel, "front_bot");
+        assert_eq!(elastics[0].edge_or_line, "bottom");
+        elastics[0].validate().unwrap();
+
+        // Verify zipper split into 2 ordered sub-segments on side_m
+        assert_eq!(trims.len(), 1);
+        if let TrimSpec::Zipper { side_m, .. } = &trims[0] {
+            assert_eq!(side_m.len(), 2);
+            assert_eq!(side_m[0].panel, "front_bot");
+            assert_eq!(side_m[1].panel, "front_top");
+        } else {
+            panic!("expected Zipper trim");
+        }
+        trims[0].validate().unwrap();
+    }
+
+    #[test]
+    fn sync_seam_anchors_from_paired_notches() {
+        let mut armhole_panel = PanelSpecV2 {
+            id: "bodice".into(),
+            outer_loop: vec![[0.0, 0.0], [0.25, 0.0], [0.25, 0.40], [0.0, 0.40]],
+            named_edges: vec![
+                NamedEdge { name: "armhole".into(), vertex_indices: vec![1, 2] },
+            ],
+            notches: vec![
+                NotchSpec {
+                    id: "front_single".into(),
+                    edge: "armhole".into(),
+                    u: 0.25,
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 1,
+                    shape: NotchShape::Slit,
+                },
+                NotchSpec {
+                    id: "back_double".into(),
+                    edge: "armhole".into(),
+                    u: 0.72,
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 2,
+                    shape: NotchShape::Slit,
+                },
+            ],
+            ..Default::default()
+        };
+        let sleeve_panel = PanelSpecV2 {
+            id: "sleeve".into(),
+            outer_loop: vec![[0.0, 0.0], [0.20, 0.0], [0.20, 0.44], [0.0, 0.44]],
+            named_edges: vec![
+                NamedEdge { name: "cap".into(), vertex_indices: vec![3, 0] },
+            ],
+            notches: vec![
+                // Sleeve cap has slightly eased fullness, so notches sit at u=0.28 (single) and u=0.76 (double)
+                NotchSpec {
+                    id: "cap_front".into(),
+                    edge: "cap".into(),
+                    u: 0.28,
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 1,
+                    shape: NotchShape::Slit,
+                },
+                NotchSpec {
+                    id: "cap_back".into(),
+                    edge: "cap".into(),
+                    u: 0.76,
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 2,
+                    shape: NotchShape::Slit,
+                },
+            ],
+            ..Default::default()
+        };
+        // Add an extra unpaired triple notch on bodice to ensure matching-by-count ignores unpaired counts
+        armhole_panel.notches.push(NotchSpec {
+            id: "shoulder_mark".into(),
+            edge: "armhole".into(),
+            u: 0.50,
+            depth_mm: 4.0,
+            width_mm: 3.0,
+            count: 3,
+            shape: NotchShape::VNotch,
+        });
+
+        let panels = HashMap::from([
+            ("bodice".into(), armhole_panel),
+            ("sleeve".into(), sleeve_panel),
+        ]);
+
+        let mut seam = SeamSpecV2 {
+            id: "set_in_sleeve".into(),
+            side_m: vec![EdgeRef::boundary("bodice", "armhole", 0.0, 1.0)],
+            side_n: vec![EdgeRef::boundary("sleeve", "cap", 0.0, 1.0)],
+            reverse: ReverseMode::Forward,
+            anchors: vec![],
+            seam_type: SeamType::Flat,
+            fold_angle_deg: 180.0,
+            fold_strength: 50.0,
+            tension: None,
+            sublayer: SublayerOrder::Auto,
+            tape: None,
+            weld: true,
+            add_bend_across_weld: true,
+            compliance: 1e-5,
+        };
+
+        let count = sync_seam_anchors_from_notches(&mut seam, &panels);
+        assert_eq!(count, 2);
+        assert_eq!(seam.anchors.len(), 2);
+        assert!((seam.anchors[0][0] - 0.25).abs() < 1e-4);
+        assert!((seam.anchors[0][1] - 0.28).abs() < 1e-4);
+        assert!((seam.anchors[1][0] - 0.72).abs() < 1e-4);
+        assert!((seam.anchors[1][1] - 0.76).abs() < 1e-4);
+        seam.validate().unwrap();
     }
 }

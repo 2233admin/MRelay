@@ -495,7 +495,11 @@ pub fn apply_pressure_and_volume_constraints(
     if pressure_zones.is_empty() || tri_craft.is_empty() {
         return;
     }
-    // 1. Outward normal gauge pressure impulse (`F = P * A * n / 3`)
+    // 1. Outward normal gauge pressure impulse (`F = P * A * n / 3`) with unconditionally
+    //    stable semi-implicit air acoustic radiation impedance damping (`Z_air = rho * c = 413.2 Pa*s/m`).
+    //    At static equilibrium (`v_n = 0`), this reproduces the exact gauge pressure `P * A * n / 3`
+    //    while preventing thin unpinned panels with trim mass gradients from tumbling chaotically.
+    const Z_AIR_PA_S_PER_M: f32 = 413.2;
     for (ti, &[a, b, c]) in tris.iter().enumerate() {
         if ti >= tri_craft.len() {
             break;
@@ -506,12 +510,20 @@ pub fn apply_pressure_and_volume_constraints(
         }
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
         let area_vec = cross(sub(pos[ib], pos[ia]), sub(pos[ic], pos[ia]));
-        // area_vec has magnitude 2 * Area, so F_vert = (P * Area / 3) * n = (P / 6) * area_vec
-        let impulse_base = scale(area_vec, (p_pa / 6.0) * dt);
+        let two_area = norm(area_vec);
+        if two_area < 1e-12 {
+            continue;
+        }
+        let n_hat = scale(area_vec, 1.0 / two_area);
+        let area_third = two_area / 6.0;
         for &idx in &[ia, ib, ic] {
             let w = inv_mass[idx];
             if w > 0.0 {
-                let dv = scale(impulse_base, w);
+                let vn = dot(vel[idx], n_hat);
+                let coeff = w * area_third * dt;
+                let dvn = (coeff * (p_pa - Z_AIR_PA_S_PER_M * vn))
+                    / (1.0 + coeff * Z_AIR_PA_S_PER_M);
+                let dv = scale(n_hat, dvn);
                 vel[idx] = add(vel[idx], dv);
                 pos[idx] = add(pos[idx], scale(dv, dt));
             }

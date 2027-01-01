@@ -1,3 +1,12 @@
+mod brep_sample;
+mod ruppert;
+
+use crate::brep_sample::{sample_brep_boundary, should_use_brep_sampling};
+use crate::ruppert::{
+    ConstraintKind, RefinementBand, RuppertConfig, dist_f64, dist2_f64, local_h_at,
+    point_in_polygon_f64, point_to_segment_dist_f64, run_ruppert_cdt,
+    segment_intersection_strict_f64, triangle_angles_and_edges,
+};
 use garment_ir::{LocalZone, MeshMode, PanelSpecV2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -45,6 +54,20 @@ impl Default for TriangleZoneMod {
     }
 }
 
+/// Comprehensive geometric and topological quality summary for a meshed garment panel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MeshQualityReport {
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub min_angle_deg: f32,
+    pub max_angle_deg: f32,
+    pub sliver_count_lt_10deg: usize,
+    pub sliver_count_lt_20deg: usize,
+    pub max_aspect_ratio: f32,
+    pub euler_characteristic: i32,
+    pub internal_lines_conformal: bool,
+}
+
 /// Output 2D/3D-ready mesh for a single garment panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelMesh {
@@ -65,8 +88,11 @@ pub struct PanelMesh {
     pub tri_zone_mods: Vec<TriangleZoneMod>,
     /// Ordered vertex chains for each named boundary edge.
     pub named_edge_verts: HashMap<String, Vec<u32>>,
-    /// Ordered vertex chains for each internal line.
+    /// Ordered vertex chains for each internal line (`u32` indices).
     pub internal_line_verts: HashMap<String, Vec<u32>>,
+    /// Ordered vertex chains for each internal line (`usize` indices, conformal mesh edge chains).
+    #[serde(default)]
+    pub internal_line_vertices: HashMap<String, Vec<usize>>,
     /// Number of interior holes meshed.
     pub hole_count: usize,
 }
@@ -79,10 +105,115 @@ pub fn triangle_min_angle_deg(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     if ab < 1e-12 || bc < 1e-12 || ca < 1e-12 {
         return 0.0;
     }
-    let ang_a = ((ab * ab + ca * ca - bc * bc) / (2.0 * ab * ca)).clamp(-1.0, 1.0).acos();
-    let ang_b = ((ab * ab + bc * bc - ca * ca) / (2.0 * ab * bc)).clamp(-1.0, 1.0).acos();
-    let ang_c = ((bc * bc + ca * ca - ab * ab) / (2.0 * bc * ca)).clamp(-1.0, 1.0).acos();
+    let ang_a = ((ab * ab + ca * ca - bc * bc) / (2.0 * ab * ca))
+        .clamp(-1.0, 1.0)
+        .acos();
+    let ang_b = ((ab * ab + bc * bc - ca * ca) / (2.0 * ab * bc))
+        .clamp(-1.0, 1.0)
+        .acos();
+    let ang_c = ((bc * bc + ca * ca - ab * ab) / (2.0 * bc * ca))
+        .clamp(-1.0, 1.0)
+        .acos();
     ang_a.min(ang_b).min(ang_c).to_degrees() as f32
+}
+
+/// Inspect topological and angular quality metrics of a `PanelMesh`.
+pub fn inspect_mesh_quality(mesh: &PanelMesh) -> MeshQualityReport {
+    let mut min_angle = if mesh.triangles.is_empty() {
+        0.0_f64
+    } else {
+        180.0_f64
+    };
+    let mut max_angle = 0.0_f64;
+    let mut sliver_10 = 0usize;
+    let mut sliver_20 = 0usize;
+    let mut max_aspect = 1.0_f64;
+
+    let mut edge_set: HashSet<(u32, u32)> = HashSet::with_capacity(mesh.triangles.len() * 2);
+
+    for &[a, b, c] in &mesh.triangles {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            edge_set.insert(if u < v { (u, v) } else { (v, u) });
+        }
+        let pa = [mesh.uv[a as usize][0] as f64, mesh.uv[a as usize][1] as f64];
+        let pb = [mesh.uv[b as usize][0] as f64, mesh.uv[b as usize][1] as f64];
+        let pc = [mesh.uv[c as usize][0] as f64, mesh.uv[c as usize][1] as f64];
+        let (tri_min, tri_max, _, _, _) = triangle_angles_and_edges(pa, pb, pc);
+
+        min_angle = min_angle.min(tri_min);
+        max_angle = max_angle.max(tri_max);
+        if tri_min < 10.0 {
+            sliver_10 += 1;
+        }
+        if tri_min < 20.0 {
+            sliver_20 += 1;
+        }
+
+        // Normalized aspect ratio R / (2r) = (a * b * c * s) / (8 * Area^2) (>= 1.0; 1.0 for equilateral)
+        let la = dist_f64(pb, pc);
+        let lb = dist_f64(pc, pa);
+        let lc = dist_f64(pa, pb);
+        let s = 0.5 * (la + lb + lc);
+        let area = 0.5 * ruppert::orient2d_f64(pa, pb, pc).abs();
+        let aspect = if area > 1e-18 {
+            (la * lb * lc * s) / (8.0 * area * area)
+        } else {
+            f64::INFINITY
+        };
+        if aspect > max_aspect {
+            max_aspect = aspect;
+        }
+    }
+
+    let mut internal_lines_conformal = true;
+    for chain in mesh.internal_line_verts.values() {
+        if chain.len() < 2 {
+            internal_lines_conformal = false;
+            break;
+        }
+        for w in chain.windows(2) {
+            let key = if w[0] < w[1] { (w[0], w[1]) } else { (w[1], w[0]) };
+            if !edge_set.contains(&key) {
+                internal_lines_conformal = false;
+                break;
+            }
+        }
+        if !internal_lines_conformal {
+            break;
+        }
+    }
+    if internal_lines_conformal {
+        for chain in mesh.internal_line_vertices.values() {
+            if chain.len() < 2 {
+                internal_lines_conformal = false;
+                break;
+            }
+            for w in chain.windows(2) {
+                let u = w[0] as u32;
+                let v = w[1] as u32;
+                let key = if u < v { (u, v) } else { (v, u) };
+                if !edge_set.contains(&key) {
+                    internal_lines_conformal = false;
+                    break;
+                }
+            }
+            if !internal_lines_conformal {
+                break;
+            }
+        }
+    }
+
+    MeshQualityReport {
+        vertex_count: mesh.uv.len(),
+        triangle_count: mesh.triangles.len(),
+        min_angle_deg: min_angle as f32,
+        max_angle_deg: max_angle as f32,
+        sliver_count_lt_10deg: sliver_10,
+        sliver_count_lt_20deg: sliver_20,
+        max_aspect_ratio: max_aspect as f32,
+        euler_characteristic: mesh.euler_characteristic() as i32,
+        internal_lines_conformal,
+    }
 }
 
 impl PanelMesh {
@@ -119,7 +250,13 @@ impl PanelMesh {
     pub fn min_angle_deg(&self) -> f32 {
         self.triangles
             .iter()
-            .map(|&[a, b, c]| triangle_min_angle_deg(self.uv[a as usize], self.uv[b as usize], self.uv[c as usize]))
+            .map(|&[a, b, c]| {
+                triangle_min_angle_deg(
+                    self.uv[a as usize],
+                    self.uv[b as usize],
+                    self.uv[c as usize],
+                )
+            })
             .fold(180.0_f32, f32::min)
     }
 
@@ -128,9 +265,23 @@ impl PanelMesh {
         self.triangles
             .iter()
             .filter(|&&[a, b, c]| {
-                triangle_min_angle_deg(self.uv[a as usize], self.uv[b as usize], self.uv[c as usize]) < threshold_deg
+                triangle_min_angle_deg(
+                    self.uv[a as usize],
+                    self.uv[b as usize],
+                    self.uv[c as usize],
+                ) < threshold_deg
             })
             .count()
+    }
+
+    /// Return the conformal ordered mesh vertex chain for internal line `id`, if present.
+    pub fn internal_line_vertex_chain(&self, id: &str) -> Option<&[usize]> {
+        self.internal_line_vertices.get(id).map(Vec::as_slice)
+    }
+
+    /// Inspect comprehensive mesh quality metrics for this panel.
+    pub fn inspect_quality(&self) -> MeshQualityReport {
+        inspect_mesh_quality(self)
     }
 }
 
@@ -171,6 +322,20 @@ pub fn signed_area(loop_pts: &[[f32; 2]]) -> f64 {
     0.5 * sum
 }
 
+fn signed_area_f64(loop_pts: &[[f64; 2]]) -> f64 {
+    let n = loop_pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0_f64;
+    for i in 0..n {
+        let a = loop_pts[i];
+        let b = loop_pts[(i + 1) % n];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    0.5 * sum
+}
+
 pub fn point_in_polygon(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
     let n = poly.len();
     if n < 3 {
@@ -193,25 +358,6 @@ pub fn point_in_polygon(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
         j = i;
     }
     inside
-}
-
-fn point_to_segment_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f64 {
-    let px = p[0] as f64;
-    let py = p[1] as f64;
-    let ax = a[0] as f64;
-    let ay = a[1] as f64;
-    let bx = b[0] as f64;
-    let by = b[1] as f64;
-    let vx = bx - ax;
-    let vy = by - ay;
-    let len2 = vx * vx + vy * vy;
-    if len2 < 1e-24 {
-        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
-    }
-    let t = (((px - ax) * vx + (py - ay) * vy) / len2).clamp(0.0, 1.0);
-    let qx = ax + t * vx;
-    let qy = ay + t * vy;
-    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
 }
 
 /// Proper segment intersection test (excludes touching at shared endpoints when `strict = true`).
@@ -290,66 +436,74 @@ fn check_loop_valid(panel: &str, pts: &[[f32; 2]]) -> Result<(), MeshError> {
 }
 
 /// Evaluate cubic Bezier polyline with `samples` subdivisions.
-pub fn sample_cubic_bezier(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], samples: usize) -> Vec<[f32; 2]> {
+pub fn sample_cubic_bezier(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    samples: usize,
+) -> Vec<[f32; 2]> {
     let steps = samples.max(2);
     let mut out = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let u = 1.0 - t;
-        let x = u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0];
-        let y = u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1];
+        let x = u * u * u * p0[0]
+            + 3.0 * u * u * t * p1[0]
+            + 3.0 * u * t * t * p2[0]
+            + t * t * t * p3[0];
+        let y = u * u * u * p0[1]
+            + 3.0 * u * u * t * p1[1]
+            + 3.0 * u * t * t * p2[1]
+            + t * t * t * p3[1];
         out.push([x, y]);
     }
     out
 }
 
-/// Validate panel 2D loops (outer loop, holes, zones) before meshing.
-pub fn validate_panel_2d(spec: &PanelSpecV2) -> Result<(), MeshError> {
-    if !spec.particle_distance_mm.is_finite() || spec.particle_distance_mm < 1.0 || spec.particle_distance_mm > 500.0 {
-        return Err(MeshError::InvalidParticleDistance(
-            spec.particle_distance_mm,
-            spec.id.clone(),
-        ));
-    }
-    check_loop_valid(&spec.id, &spec.outer_loop)?;
+fn validate_outer_and_holes(
+    panel_id: &str,
+    outer_f32: &[[f32; 2]],
+    holes: &[Vec<[f32; 2]>],
+) -> Result<(), MeshError> {
+    check_loop_valid(panel_id, outer_f32)?;
 
-    for (h_idx, hole) in spec.holes.iter().enumerate() {
-        check_loop_valid(&spec.id, hole)?;
+    for (h_idx, hole) in holes.iter().enumerate() {
+        check_loop_valid(panel_id, hole)?;
         for &p in hole {
-            if !point_in_polygon(p, &spec.outer_loop) {
+            if !point_in_polygon(p, outer_f32) {
                 return Err(MeshError::HoleOutsideBoundary {
-                    panel: spec.id.clone(),
+                    panel: panel_id.to_string(),
                     hole_idx: h_idx,
                 });
             }
         }
-        // Check hole edges do not intersect outer edges
-        let no = spec.outer_loop.len();
+        let no = outer_f32.len();
         let nh = hole.len();
         for i in 0..no {
             for j in 0..nh {
                 if segments_intersect(
-                    spec.outer_loop[i],
-                    spec.outer_loop[(i + 1) % no],
+                    outer_f32[i],
+                    outer_f32[(i + 1) % no],
                     hole[j],
                     hole[(j + 1) % nh],
                     false,
                 ) {
                     return Err(MeshError::HoleOutsideBoundary {
-                        panel: spec.id.clone(),
+                        panel: panel_id.to_string(),
                         hole_idx: h_idx,
                     });
                 }
             }
         }
     }
-    for h0 in 0..spec.holes.len() {
-        for h1 in (h0 + 1)..spec.holes.len() {
-            let a = &spec.holes[h0];
-            let b = &spec.holes[h1];
+    for h0 in 0..holes.len() {
+        for h1 in (h0 + 1)..holes.len() {
+            let a = &holes[h0];
+            let b = &holes[h1];
             if point_in_polygon(a[0], b) || point_in_polygon(b[0], a) {
                 return Err(MeshError::OverlappingHoles {
-                    panel: spec.id.clone(),
+                    panel: panel_id.to_string(),
                     h0,
                     h1,
                 });
@@ -364,7 +518,7 @@ pub fn validate_panel_2d(spec: &PanelSpecV2) -> Result<(), MeshError> {
                         false,
                     ) {
                         return Err(MeshError::OverlappingHoles {
-                            panel: spec.id.clone(),
+                            panel: panel_id.to_string(),
                             h0,
                             h1,
                         });
@@ -376,309 +530,29 @@ pub fn validate_panel_2d(spec: &PanelSpecV2) -> Result<(), MeshError> {
     Ok(())
 }
 
-fn in_circumcircle(a: [f32; 2], b: [f32; 2], c: [f32; 2], p: [f32; 2]) -> bool {
-    let ax = a[0] as f64 - p[0] as f64;
-    let ay = a[1] as f64 - p[1] as f64;
-    let bx = b[0] as f64 - p[0] as f64;
-    let by = b[1] as f64 - p[1] as f64;
-    let cx = c[0] as f64 - p[0] as f64;
-    let cy = c[1] as f64 - p[1] as f64;
-
-    let det = (ax * ax + ay * ay) * (bx * cy - by * cx)
-        - (bx * bx + by * by) * (ax * cy - ay * cx)
-        + (cx * cx + cy * cy) * (ax * by - ay * bx);
-    let orient = orient2d(a, b, c);
-    if orient >= 0.0 {
-        det > 1e-12
+/// Validate panel 2D loops (outer loop or parametric curve B-Rep, holes, zones) before meshing.
+pub fn validate_panel_2d(spec: &PanelSpecV2) -> Result<(), MeshError> {
+    if !spec.particle_distance_mm.is_finite()
+        || spec.particle_distance_mm < 1.0
+        || spec.particle_distance_mm > 500.0
+    {
+        return Err(MeshError::InvalidParticleDistance(
+            spec.particle_distance_mm,
+            spec.id.clone(),
+        ));
+    }
+    let base_h_m = (spec.particle_distance_mm as f64) * 1e-3;
+    if should_use_brep_sampling(spec, base_h_m) {
+        let sampled = sample_brep_boundary(spec, base_h_m, &[], &[])?;
+        let outer_f32: Vec<[f32; 2]> = sampled
+            .outer_loop
+            .iter()
+            .map(|&[x, y]| [x as f32, y as f32])
+            .collect();
+        validate_outer_and_holes(&spec.id, &outer_f32, &spec.holes)
     } else {
-        det < -1e-12
+        validate_outer_and_holes(&spec.id, &spec.outer_loop, &spec.holes)
     }
-}
-
-/// Bowyer-Watson Delaunay triangulation in f64 precision.
-fn delaunay_bowyer_watson(points: &[[f32; 2]]) -> Vec<[usize; 3]> {
-    if points.len() < 3 {
-        return Vec::new();
-    }
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for &p in points {
-        min_x = min_x.min(p[0]);
-        min_y = min_y.min(p[1]);
-        max_x = max_x.max(p[0]);
-        max_y = max_y.max(p[1]);
-    }
-    let span = (max_x - min_x).max(max_y - min_y).max(1e-3);
-    let cx = 0.5 * (min_x + max_x);
-    let cy = 0.5 * (min_y + max_y);
-
-    let n = points.len();
-    let mut all_pts = Vec::with_capacity(n + 3);
-    all_pts.extend_from_slice(points);
-    all_pts.push([cx - 20.0 * span, cy - 10.0 * span]);
-    all_pts.push([cx + 20.0 * span, cy - 10.0 * span]);
-    all_pts.push([cx, cy + 25.0 * span]);
-
-    let mut tris: Vec<[usize; 3]> = vec![[n, n + 1, n + 2]];
-
-    for pi in 0..n {
-        let p = all_pts[pi];
-        let mut bad = Vec::new();
-        for (ti, &[a, b, c]) in tris.iter().enumerate() {
-            if in_circumcircle(all_pts[a], all_pts[b], all_pts[c], p) {
-                bad.push(ti);
-            }
-        }
-        let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut directed_edges: Vec<(usize, usize)> = Vec::new();
-        for &ti in &bad {
-            let [a, b, c] = tris[ti];
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                let key = if u < v { (u, v) } else { (v, u) };
-                *edge_count.entry(key).or_insert(0) += 1;
-                directed_edges.push((u, v));
-            }
-        }
-        let bad_set: HashSet<usize> = bad.into_iter().collect();
-        let mut next_tris = Vec::with_capacity(tris.len() + 2);
-        for (ti, t) in tris.into_iter().enumerate() {
-            if !bad_set.contains(&ti) {
-                next_tris.push(t);
-            }
-        }
-        for (u, v) in directed_edges {
-            let key = if u < v { (u, v) } else { (v, u) };
-            if edge_count[&key] == 1 {
-                if orient2d(all_pts[u], all_pts[v], p) >= 0.0 {
-                    next_tris.push([u, v, pi]);
-                } else {
-                    next_tris.push([v, u, pi]);
-                }
-            }
-        }
-        tris = next_tris;
-    }
-
-    tris.retain(|&[a, b, c]| a < n && b < n && c < n);
-    tris
-}
-
-fn has_edge(tris: &[[usize; 3]], u: usize, v: usize) -> bool {
-    tris.iter().any(|&[a, b, c]| {
-        (a == u && b == v)
-            || (b == u && a == v)
-            || (b == u && c == v)
-            || (c == u && b == v)
-            || (c == u && a == v)
-            || (a == u && c == v)
-    })
-}
-
-/// Triangulate a simple polygon cavity via ear-clipping (used during constrained edge enforcement).
-fn ear_clip_cavity(points: &[[f32; 2]], poly: &[usize]) -> Vec<[usize; 3]> {
-    let mut ring: Vec<usize> = poly.to_vec();
-    if ring.len() < 3 {
-        return Vec::new();
-    }
-    // Ensure CCW orientation of cavity ring
-    let area: f64 = (0..ring.len())
-        .map(|i| {
-            let a = points[ring[i]];
-            let b = points[ring[(i + 1) % ring.len()]];
-            (a[0] as f64) * (b[1] as f64) - (b[0] as f64) * (a[1] as f64)
-        })
-        .sum();
-    if area < 0.0 {
-        ring.reverse();
-    }
-    let mut out = Vec::with_capacity(ring.len().saturating_sub(2));
-    let mut guard = 0usize;
-    while ring.len() > 3 && guard < ring.len() * ring.len() + 16 {
-        guard += 1;
-        let m = ring.len();
-        let mut clipped = false;
-        for i in 0..m {
-            let prev = ring[(i + m - 1) % m];
-            let curr = ring[i];
-            let next = ring[(i + 1) % m];
-            if orient2d(points[prev], points[curr], points[next]) <= 1e-12 {
-                continue;
-            }
-            let tri = [points[prev], points[curr], points[next]];
-            let mut contains = false;
-            for &v in &ring {
-                if v == prev || v == curr || v == next {
-                    continue;
-                }
-                if point_in_polygon(points[v], &tri) {
-                    contains = true;
-                    break;
-                }
-            }
-            if !contains {
-                out.push([prev, curr, next]);
-                ring.remove(i);
-                clipped = true;
-                break;
-            }
-        }
-        if !clipped {
-            // Fallback: pick best positive-area ear
-            if let Some(best_i) = (0..m).max_by(|&i, &j| {
-                let oi = orient2d(
-                    points[ring[(i + m - 1) % m]],
-                    points[ring[i]],
-                    points[ring[(i + 1) % m]],
-                );
-                let oj = orient2d(
-                    points[ring[(j + m - 1) % m]],
-                    points[ring[j]],
-                    points[ring[(j + 1) % m]],
-                );
-                oi.partial_cmp(&oj).unwrap_or(std::cmp::Ordering::Equal)
-            }) {
-                let prev = ring[(best_i + m - 1) % m];
-                let curr = ring[best_i];
-                let next = ring[(best_i + 1) % m];
-                if orient2d(points[prev], points[curr], points[next]) > 1e-12 {
-                    out.push([prev, curr, next]);
-                }
-                ring.remove(best_i);
-            } else {
-                break;
-            }
-        }
-    }
-    if ring.len() == 3 && orient2d(points[ring[0]], points[ring[1]], points[ring[2]]) > 1e-12 {
-        out.push([ring[0], ring[1], ring[2]]);
-    }
-    out
-}
-
-/// Enforce constrained segments `(u, v)` into the triangulation by cavity re-triangulation.
-fn enforce_constrained_edges(points: &[[f32; 2]], tris: &mut Vec<[usize; 3]>, constraints: &[(usize, usize)]) {
-    for &(u, v) in constraints {
-        if u == v || has_edge(tris, u, v) {
-            continue;
-        }
-        let pu = points[u];
-        let pv = points[v];
-        // Find triangles whose edges strictly intersect segment (u, v)
-        let mut crossing: Vec<usize> = Vec::new();
-        for (ti, &[a, b, c]) in tris.iter().enumerate() {
-            if a == u || b == u || c == u || a == v || b == v || c == v {
-                // Check opposite edge
-                let opp = if a == u || a == v {
-                    (b, c)
-                } else if b == u || b == v {
-                    (c, a)
-                } else {
-                    (a, b)
-                };
-                if opp.0 != u && opp.0 != v && opp.1 != u && opp.1 != v
-                    && segments_intersect(pu, pv, points[opp.0], points[opp.1], true)
-                {
-                    crossing.push(ti);
-                }
-            } else if segments_intersect(pu, pv, points[a], points[b], true)
-                || segments_intersect(pu, pv, points[b], points[c], true)
-                || segments_intersect(pu, pv, points[c], points[a], true)
-            {
-                crossing.push(ti);
-            }
-        }
-        if crossing.is_empty() {
-            continue;
-        }
-        // Build boundary of the crossing cavity
-        let mut edge_cnt: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut dir_edges: Vec<(usize, usize)> = Vec::new();
-        for &ti in &crossing {
-            let [a, b, c] = tris[ti];
-            for (e0, e1) in [(a, b), (b, c), (c, a)] {
-                let k = if e0 < e1 { (e0, e1) } else { (e1, e0) };
-                *edge_cnt.entry(k).or_insert(0) += 1;
-                dir_edges.push((e0, e1));
-            }
-        }
-        let mut next_map: HashMap<usize, usize> = HashMap::new();
-        for (e0, e1) in dir_edges {
-            let k = if e0 < e1 { (e0, e1) } else { (e1, e0) };
-            if edge_cnt[&k] == 1 {
-                next_map.insert(e0, e1);
-            }
-        }
-        if !next_map.contains_key(&u) || !next_map.contains_key(&v) {
-            continue;
-        }
-        // Walk upper chain u -> ... -> v and lower chain v -> ... -> u
-        let mut upper = vec![u];
-        let mut cur = u;
-        let mut ok = true;
-        for _ in 0..=next_map.len() {
-            if let Some(&nx) = next_map.get(&cur) {
-                upper.push(nx);
-                cur = nx;
-                if cur == v {
-                    break;
-                }
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if !ok || *upper.last().unwrap_or(&usize::MAX) != v {
-            continue;
-        }
-        let mut lower = vec![v];
-        cur = v;
-        for _ in 0..=next_map.len() {
-            if let Some(&nx) = next_map.get(&cur) {
-                lower.push(nx);
-                cur = nx;
-                if cur == u {
-                    break;
-                }
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if !ok || *lower.last().unwrap_or(&usize::MAX) != u {
-            continue;
-        }
-
-        let cross_set: HashSet<usize> = crossing.into_iter().collect();
-        let mut next_tris = Vec::with_capacity(tris.len());
-        for (ti, t) in tris.iter().copied().enumerate() {
-            if !cross_set.contains(&ti) {
-                next_tris.push(t);
-            }
-        }
-        next_tris.extend(ear_clip_cavity(points, &upper));
-        next_tris.extend(ear_clip_cavity(points, &lower));
-        *tris = next_tris;
-    }
-}
-
-/// Evaluate local target spacing `h(p)` in meters considering local refinements along edges/lines.
-fn local_spacing_m(
-    p: [f32; 2],
-    base_h_m: f64,
-    refinement_segs: &[([f32; 2], [f32; 2], f64, f64)],
-) -> f64 {
-    let mut h = base_h_m;
-    for &(a, b, target_h, band_w) in refinement_segs {
-        let d = point_to_segment_dist(p, a, b);
-        if d < band_w {
-            let t = (d / band_w).clamp(0.0, 1.0);
-            let blended = target_h + (base_h_m - target_h) * t;
-            h = h.min(blended);
-        }
-    }
-    h.max(0.001)
 }
 
 /// Compute per-triangle `LocalZoneMod` by testing triangle centroid against panel crafting zones.
@@ -691,63 +565,69 @@ fn eval_zone_mod(centroid: [f32; 2], zones: &[LocalZone]) -> TriangleZoneMod {
             m.thickness_scale *= z.thickness_scale;
             m.shrinkage_warp *= z.shrinkage_warp * 0.01;
             m.shrinkage_weft *= z.shrinkage_weft * 0.01;
-            m.solidify_strength = m.solidify_strength.max(z.solidify_strength.clamp(0.0, 1.0));
+            m.solidify_strength = m
+                .solidify_strength
+                .max(z.solidify_strength.clamp(0.0, 1.0));
         }
     }
     m
 }
 
-/// Headless 2D pattern mesher supporting holes, local seam/shirring refinement,
-/// grain-aligned quad/tri modes, and local Bond/Skive/Steam/Solidify zones.
+/// Headless 2D pattern mesher supporting direct Parametric Curve B-Rep adaptive sampling,
+/// Ruppert-refined Constrained Delaunay Triangulation (`min_angle >= 20 deg`), holes,
+/// conformal internal lines, notches, local seam/shirring refinement, grain-aligned quad/tri modes,
+/// and local Bond/Skive/Steam/Solidify zones.
 pub fn mesh_panel(spec: &PanelSpecV2) -> Result<PanelMesh, MeshError> {
-    validate_panel_2d(spec)?;
-
-    let mut outer = spec.outer_loop.clone();
-    let outer_reversed = signed_area(&outer) < 0.0;
-    if outer_reversed {
-        outer.reverse();
+    if !spec.particle_distance_mm.is_finite()
+        || spec.particle_distance_mm < 1.0
+        || spec.particle_distance_mm > 500.0
+    {
+        return Err(MeshError::InvalidParticleDistance(
+            spec.particle_distance_mm,
+            spec.id.clone(),
+        ));
     }
-    let mut holes: Vec<Vec<[f32; 2]>> = spec
-        .holes
-        .iter()
-        .map(|h| {
-            let mut hc = h.clone();
-            if signed_area(&hc) > 0.0 {
-                hc.reverse();
-            }
-            hc
-        })
-        .collect();
 
     let base_h_m = (spec.particle_distance_mm as f64) * 1e-3;
+    let internal_pts_f64: Vec<[f64; 2]> = spec
+        .internal_lines
+        .iter()
+        .flat_map(|il| il.points_2d.iter().map(|&[x, y]| [x as f64, y as f64]))
+        .collect();
 
-    // Collect local refinement segments in meters
-    let mut refinement_segs: Vec<([f32; 2], [f32; 2], f64, f64)> = Vec::new();
+    // Check internal-line coordinates are finite
+    for &p in &internal_pts_f64 {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err(MeshError::NonFinite {
+                panel: spec.id.clone(),
+            });
+        }
+    }
+
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    let mut constraints: Vec<(usize, usize, ConstraintKind)> = Vec::new();
+    let mut named_edge_chains: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut refinement_bands: Vec<RefinementBand> = Vec::new();
+
+    // Add internal-line refinement bands upfront so boundary sampling respects them too
     for rf in &spec.local_refinements {
         let target_h = (rf.target_particle_distance_mm as f64 * 1e-3).max(0.001);
         let band_w = (rf.band_width_mm as f64 * 1e-3).max(target_h);
-        if let Some(ne) = spec.named_edges.iter().find(|e| e.name == rf.edge_or_line) {
-            for w in ne.vertex_indices.windows(2) {
-                let a = spec.outer_loop[w[0]];
-                let b = spec.outer_loop[w[1]];
-                refinement_segs.push((a, b, target_h, band_w));
-            }
-        }
         if let Some(il) = spec.internal_lines.iter().find(|l| l.id == rf.edge_or_line) {
             for w in il.points_2d.windows(2) {
-                refinement_segs.push((w[0], w[1], target_h, band_w));
+                refinement_bands.push(RefinementBand {
+                    a: [w[0][0] as f64, w[0][1] as f64],
+                    b: [w[1][0] as f64, w[1][1] as f64],
+                    target_h,
+                    band_w,
+                });
             }
         }
     }
 
-    let mut points: Vec<[f32; 2]> = Vec::new();
-    let mut constrained_edges: Vec<(usize, usize)> = Vec::new();
-    let mut boundary_vert_set: HashSet<usize> = HashSet::new();
-
-    // Helper to add or merge close vertex
-    let add_pt = |pts: &mut Vec<[f32; 2]>, p: [f32; 2]| -> usize {
+    let add_pt = |pts: &mut Vec<[f64; 2]>, p: [f64; 2]| -> usize {
         for (i, &q) in pts.iter().enumerate() {
-            if dist2(p, q) < 1e-12 {
+            if dist2_f64(p, q) < 1e-14 {
                 return i;
             }
         }
@@ -756,363 +636,496 @@ pub fn mesh_panel(spec: &PanelSpecV2) -> Result<PanelMesh, MeshError> {
         idx
     };
 
-    // Collect all internal-line endpoints so boundary segments split conformally where fold/pleat lines meet the perimeter
-    let internal_pts: Vec<[f32; 2]> = spec
-        .internal_lines
+    // 1. Acquire outer Sew Line boundary (either direct Parametric Curve B-Rep or outer_loop polyline)
+    let outer_ccw: Vec<[f64; 2]>;
+
+    if should_use_brep_sampling(spec, base_h_m) {
+        let sampled = sample_brep_boundary(spec, base_h_m, &refinement_bands, &internal_pts_f64)?;
+        let outer_f32: Vec<[f32; 2]> = sampled
+            .outer_loop
+            .iter()
+            .map(|&[x, y]| [x as f32, y as f32])
+            .collect();
+        validate_outer_and_holes(&spec.id, &outer_f32, &spec.holes)?;
+
+        // Add curve-edge refinement bands from sampled B-Rep polylines
+        for rf in &spec.local_refinements {
+            let target_h = (rf.target_particle_distance_mm as f64 * 1e-3).max(0.001);
+            let band_w = (rf.band_width_mm as f64 * 1e-3).max(target_h);
+            if let Some(poly) = sampled.edge_polylines.get(&rf.edge_or_line) {
+                for w in poly.windows(2) {
+                    refinement_bands.push(RefinementBand {
+                        a: w[0],
+                        b: w[1],
+                        target_h,
+                        band_w,
+                    });
+                }
+            }
+        }
+
+        let mut loop_pts = sampled.outer_loop;
+        let reversed = signed_area_f64(&loop_pts) < 0.0;
+        let n_loop = loop_pts.len();
+        if reversed {
+            loop_pts.reverse();
+        }
+        outer_ccw = loop_pts;
+
+        // Add sampled B-Rep boundary vertices & edges directly
+        let mut loop_to_mesh: Vec<usize> = Vec::with_capacity(n_loop);
+        for &p in &outer_ccw {
+            loop_to_mesh.push(add_pt(&mut points, p));
+        }
+        for i in 0..n_loop {
+            constraints.push((
+                loop_to_mesh[i],
+                loop_to_mesh[(i + 1) % n_loop],
+                ConstraintKind::Outer,
+            ));
+        }
+
+        for (name, chain) in sampled.named_edge_loops {
+            let mapped: Vec<usize> = chain
+                .into_iter()
+                .map(|orig_i| {
+                    let ccw_i = if reversed { n_loop - 1 - orig_i } else { orig_i };
+                    loop_to_mesh[ccw_i]
+                })
+                .collect();
+            named_edge_chains.push((name, mapped));
+        }
+    } else {
+        validate_outer_and_holes(&spec.id, &spec.outer_loop, &spec.holes)?;
+
+        // Add polyline named-edge refinement bands
+        for rf in &spec.local_refinements {
+            let target_h = (rf.target_particle_distance_mm as f64 * 1e-3).max(0.001);
+            let band_w = (rf.band_width_mm as f64 * 1e-3).max(target_h);
+            if let Some(ne) = spec.named_edges.iter().find(|e| e.name == rf.edge_or_line) {
+                for w in ne.vertex_indices.windows(2) {
+                    let a = spec.outer_loop[w[0]];
+                    let b = spec.outer_loop[w[1]];
+                    refinement_bands.push(RefinementBand {
+                        a: [a[0] as f64, a[1] as f64],
+                        b: [b[0] as f64, b[1] as f64],
+                        target_h,
+                        band_w,
+                    });
+                }
+            }
+        }
+
+        let mut outer_f64: Vec<[f64; 2]> = spec
+            .outer_loop
+            .iter()
+            .map(|&[x, y]| [x as f64, y as f64])
+            .collect();
+        let outer_reversed = signed_area_f64(&outer_f64) < 0.0;
+        if outer_reversed {
+            outer_f64.reverse();
+        }
+        let n_outer = outer_f64.len();
+        outer_ccw = outer_f64.clone();
+
+        // Map notch parameters `u in [0, 1]` on polyline `named_edges` to exact split anchors on outer segments
+        let mut notch_anchors: Vec<Vec<f64>> = vec![Vec::new(); n_outer];
+        for notch in &spec.notches {
+            if let Some(ne) = spec.named_edges.iter().find(|e| e.name == notch.edge) {
+                let mut seg_lens: Vec<(usize, usize, f64)> = Vec::new();
+                let mut total_len = 0.0_f64;
+                for w in ne.vertex_indices.windows(2) {
+                    let a = [
+                        spec.outer_loop[w[0]][0] as f64,
+                        spec.outer_loop[w[0]][1] as f64,
+                    ];
+                    let b = [
+                        spec.outer_loop[w[1]][0] as f64,
+                        spec.outer_loop[w[1]][1] as f64,
+                    ];
+                    let l = dist_f64(a, b);
+                    seg_lens.push((w[0], w[1], l));
+                    total_len += l;
+                }
+                if total_len > 1e-10 {
+                    let target_s = (notch.u.clamp(0.0, 1.0) as f64) * total_len;
+                    let mut acc = 0.0_f64;
+                    for (orig_u, orig_v, l) in seg_lens {
+                        if acc + l >= target_s - 1e-12 && l > 1e-12 {
+                            let local_t = ((target_s - acc) / l).clamp(0.0, 1.0);
+                            let idx0 = if outer_reversed {
+                                n_outer - 1 - orig_u
+                            } else {
+                                orig_u
+                            };
+                            let idx1 = if outer_reversed {
+                                n_outer - 1 - orig_v
+                            } else {
+                                orig_v
+                            };
+                            if (idx0 + 1) % n_outer == idx1 {
+                                notch_anchors[idx0].push(local_t);
+                            } else if (idx1 + 1) % n_outer == idx0 {
+                                notch_anchors[idx1].push(1.0 - local_t);
+                            }
+                            break;
+                        }
+                        acc += l;
+                    }
+                }
+            }
+        }
+
+        // Subdivide outer boundary loop with exact notch and internal-line split anchors
+        let mut outer_edge_chains: Vec<Vec<usize>> = Vec::with_capacity(n_outer);
+        for i in 0..n_outer {
+            let a = outer_f64[i];
+            let b = outer_f64[(i + 1) % n_outer];
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let seg_h = local_h_at(mid, base_h_m, &refinement_bands);
+            let len = dist_f64(a, b);
+
+            let mut anchors: Vec<f64> = vec![0.0, 1.0];
+            anchors.extend(notch_anchors[i].iter().copied());
+            if len > 1e-8 {
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let len2 = dx * dx + dy * dy;
+                for &ip in &internal_pts_f64 {
+                    if point_to_segment_dist_f64(ip, a, b) < 2e-4 {
+                        let t = ((ip[0] - a[0]) * dx + (ip[1] - a[1]) * dy) / len2;
+                        if t > 1e-5 && t < 1.0 - 1e-5 {
+                            anchors.push(t);
+                        }
+                    }
+                }
+                anchors.sort_by(|x, y| x.total_cmp(y));
+                anchors.dedup_by(|x, y| (*x - *y).abs() < 1e-5);
+            }
+
+            let mut chain = Vec::new();
+            for span in anchors.windows(2) {
+                let t0 = span[0];
+                let t1 = span[1];
+                let sub_len = len * (t1 - t0);
+                let divs = (sub_len / seg_h).ceil().max(1.0) as usize;
+                let start_s = usize::from(!chain.is_empty());
+                for s in start_s..=divs {
+                    let t = t0 + (t1 - t0) * (s as f64 / divs as f64);
+                    let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                    let vi = add_pt(&mut points, p);
+                    chain.push(vi);
+                }
+            }
+            for w in chain.windows(2) {
+                constraints.push((w[0], w[1], ConstraintKind::Outer));
+            }
+            outer_edge_chains.push(chain);
+        }
+
+        // Build named edge vertex chains
+        for ne in &spec.named_edges {
+            let mut verts: Vec<usize> = Vec::new();
+            for w in ne.vertex_indices.windows(2) {
+                let idx0 = if outer_reversed {
+                    n_outer - 1 - w[0]
+                } else {
+                    w[0]
+                };
+                let idx1 = if outer_reversed {
+                    n_outer - 1 - w[1]
+                } else {
+                    w[1]
+                };
+                if (idx0 + 1) % n_outer == idx1 {
+                    for &vi in &outer_edge_chains[idx0] {
+                        if verts.last().copied() != Some(vi) {
+                            verts.push(vi);
+                        }
+                    }
+                } else if (idx1 + 1) % n_outer == idx0 {
+                    for &vi in outer_edge_chains[idx1].iter().rev() {
+                        if verts.last().copied() != Some(vi) {
+                            verts.push(vi);
+                        }
+                    }
+                }
+            }
+            named_edge_chains.push((ne.name.clone(), verts));
+        }
+    }
+
+    // 2. Orient holes CW and subdivide hole boundaries
+    let holes_cw: Vec<Vec<[f64; 2]>> = spec
+        .holes
         .iter()
-        .flat_map(|il| il.points_2d.iter().copied())
+        .map(|h| {
+            let mut hc: Vec<[f64; 2]> = h.iter().map(|&[x, y]| [x as f64, y as f64]).collect();
+            if signed_area_f64(&hc) > 0.0 {
+                hc.reverse();
+            }
+            hc
+        })
         .collect();
 
-    // 1. Subdivide outer boundary and track original outer vertex -> subdivided segments
-    let n_outer = outer.len();
-    let mut outer_edge_chains: Vec<Vec<usize>> = Vec::with_capacity(n_outer);
-    let mut orig_to_mesh_idx: Vec<usize> = vec![0; n_outer];
-    for i in 0..n_outer {
-        let a = outer[i];
-        let b = outer[(i + 1) % n_outer];
-        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-        let seg_h = local_spacing_m(mid, base_h_m, &refinement_segs);
-        let len = dist(a, b);
-
-        // Find any internal-line vertices lying directly on segment (a, b) and use them as exact split anchors
-        let mut anchors: Vec<f64> = vec![0.0, 1.0];
-        if len > 1e-6 {
-            let dx = b[0] as f64 - a[0] as f64;
-            let dy = b[1] as f64 - a[1] as f64;
-            let len2 = dx * dx + dy * dy;
-            for &ip in &internal_pts {
-                if point_to_segment_dist(ip, a, b) < 1e-4 {
-                    let t = ((ip[0] as f64 - a[0] as f64) * dx + (ip[1] as f64 - a[1] as f64) * dy) / len2;
-                    if t > 1e-4 && t < 1.0 - 1e-4 {
-                        anchors.push(t);
-                    }
-                }
-            }
-            anchors.sort_by(|x, y| x.total_cmp(y));
-            anchors.dedup_by(|x, y| (*x - *y).abs() < 1e-4);
-        }
-
-        let mut chain = Vec::new();
-        for span in anchors.windows(2) {
-            let t0 = span[0];
-            let t1 = span[1];
-            let sub_len = len * (t1 - t0);
-            let divs = (sub_len / seg_h).ceil().max(1.0) as usize;
-            let start_s = usize::from(!chain.is_empty());
-            for s in start_s..=divs {
-                let t = (t0 + (t1 - t0) * (s as f64 / divs as f64)) as f32;
-                let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-                let vi = add_pt(&mut points, p);
-                boundary_vert_set.insert(vi);
-                chain.push(vi);
-            }
-        }
-        orig_to_mesh_idx[i] = chain[0];
-        for w in chain.windows(2) {
-            constrained_edges.push((w[0], w[1]));
-        }
-        outer_edge_chains.push(chain);
-    }
-
-    // Build named edge vertex chains
-    let mut named_edge_verts: HashMap<String, Vec<u32>> = HashMap::new();
-    for ne in &spec.named_edges {
-        let mut verts: Vec<u32> = Vec::new();
-        for w in ne.vertex_indices.windows(2) {
-            let idx0 = if outer_reversed { n_outer - 1 - w[0] } else { w[0] };
-            let idx1 = if outer_reversed { n_outer - 1 - w[1] } else { w[1] };
-            if (idx0 + 1) % n_outer == idx1 {
-                for &vi in &outer_edge_chains[idx0] {
-                    if verts.last().copied() != Some(vi as u32) {
-                        verts.push(vi as u32);
-                    }
-                }
-            } else if (idx1 + 1) % n_outer == idx0 {
-                for &vi in outer_edge_chains[idx1].iter().rev() {
-                    if verts.last().copied() != Some(vi as u32) {
-                        verts.push(vi as u32);
-                    }
-                }
-            }
-        }
-        named_edge_verts.insert(ne.name.clone(), verts);
-    }
-
-    // 2. Subdivide hole boundaries
-    for hole in &mut holes {
+    for hole in &holes_cw {
         let nh = hole.len();
         for i in 0..nh {
             let a = hole[i];
             let b = hole[(i + 1) % nh];
             let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-            let seg_h = local_spacing_m(mid, base_h_m, &refinement_segs);
-            let divs = (dist(a, b) / seg_h).ceil().max(1.0) as usize;
+            let seg_h = local_h_at(mid, base_h_m, &refinement_bands);
+            let len = dist_f64(a, b);
+
+            let mut anchors: Vec<f64> = vec![0.0, 1.0];
+            if len > 1e-8 {
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let len2 = dx * dx + dy * dy;
+                for &ip in &internal_pts_f64 {
+                    if point_to_segment_dist_f64(ip, a, b) < 2e-4 {
+                        let t = ((ip[0] - a[0]) * dx + (ip[1] - a[1]) * dy) / len2;
+                        if t > 1e-5 && t < 1.0 - 1e-5 {
+                            anchors.push(t);
+                        }
+                    }
+                }
+                anchors.sort_by(|x, y| x.total_cmp(y));
+                anchors.dedup_by(|x, y| (*x - *y).abs() < 1e-5);
+            }
+
             let mut prev = add_pt(&mut points, a);
-            boundary_vert_set.insert(prev);
-            for s in 1..=divs {
-                let t = s as f32 / divs as f32;
-                let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-                let cur = add_pt(&mut points, p);
-                boundary_vert_set.insert(cur);
-                constrained_edges.push((prev, cur));
-                prev = cur;
+            for span in anchors.windows(2) {
+                let t0 = span[0];
+                let t1 = span[1];
+                let sub_len = len * (t1 - t0);
+                let divs = (sub_len / seg_h).ceil().max(1.0) as usize;
+                for s in 1..=divs {
+                    let t = t0 + (t1 - t0) * (s as f64 / divs as f64);
+                    let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                    let cur = add_pt(&mut points, p);
+                    constraints.push((prev, cur, ConstraintKind::Hole));
+                    prev = cur;
+                }
             }
         }
     }
 
-    // 3. Subdivide internal lines strictly inside domain
-    let mut internal_line_verts: HashMap<String, Vec<u32>> = HashMap::new();
+    // 3. Subdivide internal lines as conformal constrained chains
+    let mut internal_line_chains: Vec<(String, Vec<usize>)> = Vec::new();
     for il in &spec.internal_lines {
-        let mut chain_u32: Vec<u32> = Vec::new();
+        let mut chain: Vec<usize> = Vec::new();
         for w in il.points_2d.windows(2) {
-            let a = w[0];
-            let b = w[1];
+            let a = [w[0][0] as f64, w[0][1] as f64];
+            let b = [w[1][0] as f64, w[1][1] as f64];
             let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-            let seg_h = local_spacing_m(mid, base_h_m, &refinement_segs);
-            let divs = (dist(a, b) / seg_h).ceil().max(1.0) as usize;
+            let seg_h = local_h_at(mid, base_h_m, &refinement_bands);
+            let divs = (dist_f64(a, b) / seg_h).ceil().max(1.0) as usize;
             let mut prev = add_pt(&mut points, a);
-            boundary_vert_set.insert(prev);
-            if chain_u32.last().copied() != Some(prev as u32) {
-                chain_u32.push(prev as u32);
+            if chain.last().copied() != Some(prev) {
+                chain.push(prev);
             }
             for s in 1..=divs {
-                let t = s as f32 / divs as f32;
+                let t = s as f64 / divs as f64;
                 let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
                 let cur = add_pt(&mut points, p);
-                boundary_vert_set.insert(cur);
-                constrained_edges.push((prev, cur));
-                if chain_u32.last().copied() != Some(cur as u32) {
-                    chain_u32.push(cur as u32);
+                constraints.push((prev, cur, ConstraintKind::Internal));
+                if chain.last().copied() != Some(cur) {
+                    chain.push(cur);
                 }
                 prev = cur;
             }
         }
-        internal_line_verts.insert(il.id.clone(), chain_u32);
+        internal_line_chains.push((il.id.clone(), chain));
     }
 
-    // Helper: distance to all constrained boundary/hole/internal segments
-    let all_boundary_segs: Vec<([f32; 2], [f32; 2])> = constrained_edges
-        .iter()
-        .map(|&(u, v)| (points[u], points[v]))
-        .collect();
-
-    let in_domain = |p: [f32; 2]| -> bool {
-        point_in_polygon(p, &outer) && !holes.iter().any(|h| point_in_polygon(p, h))
-    };
-
-    let min_dist_to_boundaries = |p: [f32; 2]| -> f64 {
-        all_boundary_segs
-            .iter()
-            .map(|&(a, b)| point_to_segment_dist(p, a, b))
-            .fold(f64::INFINITY, f64::min)
-    };
-
-    // 4. Generate grain-aligned interior Steiner points (with local refinement & optional Quad grid)
-    let grain_rad = (spec.grain_deg as f64).to_radians();
-    let cos_g = grain_rad.cos();
-    let sin_g = grain_rad.sin();
-    let to_grain = |p: [f32; 2]| -> [f64; 2] {
-        let x = p[0] as f64;
-        let y = p[1] as f64;
-        [x * cos_g + y * sin_g, -x * sin_g + y * cos_g]
-    };
-    let from_grain = |g: [f64; 2]| -> [f32; 2] {
-        [
-            (g[0] * cos_g - g[1] * sin_g) as f32,
-            (g[0] * sin_g + g[1] * cos_g) as f32,
-        ]
-    };
-
-    let mut min_u = f64::INFINITY;
-    let mut min_v = f64::INFINITY;
-    let mut max_u = f64::NEG_INFINITY;
-    let mut max_v = f64::NEG_INFINITY;
-    for &p in &outer {
-        let g = to_grain(p);
-        min_u = min_u.min(g[0]);
-        min_v = min_v.min(g[1]);
-        max_u = max_u.max(g[0]);
-        max_v = max_v.max(g[1]);
-    }
-
-    let mut quad_grid_idx: HashMap<(i32, i32), usize> = HashMap::new();
-    let mut quads: Vec<[u32; 4]> = Vec::new();
-
-    // Base grid aligned with fabric grain
-    let nu = ((max_u - min_u) / base_h_m).ceil().max(1.0) as i32;
-    let nv = ((max_v - min_v) / base_h_m).ceil().max(1.0) as i32;
-    let clearance = if spec.mesh_mode == MeshMode::QuadAligned { 0.35 } else { 0.45 };
-
-    for iv in 1..nv {
-        for iu in 1..nu {
-            let gu = min_u + (iu as f64) * base_h_m;
-            let gv = min_v + (iv as f64) * base_h_m;
-            let p = from_grain([gu, gv]);
-            if in_domain(p) {
-                let lh = local_spacing_m(p, base_h_m, &refinement_segs);
-                if min_dist_to_boundaries(p) > clearance * lh {
-                    let vi = add_pt(&mut points, p);
-                    if spec.mesh_mode == MeshMode::QuadAligned {
-                        quad_grid_idx.insert((iu, iv), vi);
-                    }
-                }
-            }
-        }
-    }
-
-    // Add extra fine Steiner points inside local refinement bands
-    for &(a, b, target_h, band_w) in &refinement_segs {
-        if target_h >= 0.85 * base_h_m {
-            continue;
-        }
-        let rmin_x = a[0].min(b[0]) as f64 - band_w;
-        let rmax_x = a[0].max(b[0]) as f64 + band_w;
-        let rmin_y = a[1].min(b[1]) as f64 - band_w;
-        let rmax_y = a[1].max(b[1]) as f64 + band_w;
-        let rnx = ((rmax_x - rmin_x) / target_h).ceil().max(1.0) as usize;
-        let rny = ((rmax_y - rmin_y) / target_h).ceil().max(1.0) as usize;
-        for iy in 0..=rny {
-            for ix in 0..=rnx {
-                let p = [
-                    (rmin_x + ix as f64 * target_h) as f32,
-                    (rmin_y + iy as f64 * target_h) as f32,
-                ];
-                if point_to_segment_dist(p, a, b) < band_w && in_domain(p) {
-                    let min_existing = points.iter().map(|&q| dist(p, q)).fold(f64::INFINITY, f64::min);
-                    if min_existing > 0.65 * target_h && min_dist_to_boundaries(p) > 0.45 * target_h {
-                        points.push(p);
-                    }
-                }
-            }
-        }
-    }
-
-    // If QuadAligned mode, record clean interior quad cells and constrain their edges
+    // 4. For QuadAligned mode, build safe grain-aligned interior quad grid strictly clearing
+    //    all outer/hole/internal-line constraints and fine refinement bands.
+    let mut quads: Vec<[usize; 4]> = Vec::new();
     if spec.mesh_mode == MeshMode::QuadAligned {
-        for iv in 1..nv {
-            for iu in 1..nu {
-                if let (Some(&v00), Some(&v10), Some(&v11), Some(&v01)) = (
-                    quad_grid_idx.get(&(iu, iv)),
-                    quad_grid_idx.get(&(iu + 1, iv)),
-                    quad_grid_idx.get(&(iu + 1, iv + 1)),
-                    quad_grid_idx.get(&(iu, iv + 1)),
-                ) {
-                    let c = [
-                        0.25 * (points[v00][0] + points[v10][0] + points[v11][0] + points[v01][0]),
-                        0.25 * (points[v00][1] + points[v10][1] + points[v11][1] + points[v01][1]),
-                    ];
-                    if in_domain(c) {
-                        quads.push([v00 as u32, v10 as u32, v11 as u32, v01 as u32]);
-                    }
+        let pslg_segs: Vec<([f64; 2], [f64; 2])> = constraints
+            .iter()
+            .map(|&(u, v, _)| (points[u], points[v]))
+            .collect();
+
+        let in_domain = |p: [f64; 2]| -> bool {
+            point_in_polygon_f64(p, &outer_ccw)
+                && !holes_cw.iter().any(|h| point_in_polygon_f64(p, h))
+        };
+        let min_dist_to_pslg = |p: [f64; 2]| -> f64 {
+            pslg_segs
+                .iter()
+                .map(|&(a, b)| point_to_segment_dist_f64(p, a, b))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let seg_crosses_pslg = |a: [f64; 2], b: [f64; 2]| -> bool {
+            pslg_segs
+                .iter()
+                .any(|&(c, d)| segment_intersection_strict_f64(a, b, c, d).is_some())
+        };
+
+        let grain_rad = (spec.grain_deg as f64).to_radians();
+        let cos_g = grain_rad.cos();
+        let sin_g = grain_rad.sin();
+        let to_grain = |p: [f64; 2]| -> [f64; 2] {
+            [p[0] * cos_g + p[1] * sin_g, -p[0] * sin_g + p[1] * cos_g]
+        };
+        let from_grain = |g: [f64; 2]| -> [f64; 2] {
+            [g[0] * cos_g - g[1] * sin_g, g[0] * sin_g + g[1] * cos_g]
+        };
+
+        let mut min_u = f64::INFINITY;
+        let mut min_v = f64::INFINITY;
+        let mut max_u = f64::NEG_INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for &p in &outer_ccw {
+            let g = to_grain(p);
+            min_u = min_u.min(g[0]);
+            min_v = min_v.min(g[1]);
+            max_u = max_u.max(g[0]);
+            max_v = max_v.max(g[1]);
+        }
+
+        let nu = ((max_u - min_u) / base_h_m).ceil().max(1.0) as i32;
+        let nv = ((max_v - min_v) / base_h_m).ceil().max(1.0) as i32;
+        let clearance = 0.55 * base_h_m;
+
+        // First collect valid grid nodes (without inserting into `points` yet so stray non-quad nodes are omitted)
+        let mut grid_pts: HashMap<(i32, i32), [f64; 2]> = HashMap::new();
+        for iv in 0..=nv {
+            for iu in 0..=nu {
+                let gu = min_u + (iu as f64) * base_h_m;
+                let gv = min_v + (iv as f64) * base_h_m;
+                let p = from_grain([gu, gv]);
+                if in_domain(p)
+                    && local_h_at(p, base_h_m, &refinement_bands) >= 0.85 * base_h_m
+                    && min_dist_to_pslg(p) >= clearance
+                {
+                    grid_pts.insert((iu, iv), p);
                 }
             }
         }
-    }
 
-    // 5. Run Bowyer-Watson Delaunay + Constrained Edge Enforcement
-    let mut tris = delaunay_bowyer_watson(&points);
-    enforce_constrained_edges(&points, &mut tris, &constrained_edges);
-
-    // 6. Filter triangles strictly inside domain (inside outer, outside all holes)
-    tris.retain(|&[a, b, c]| {
-        let centroid = [
-            (points[a][0] + points[b][0] + points[c][0]) / 3.0,
-            (points[a][1] + points[b][1] + points[c][1]) / 3.0,
-        ];
-        in_domain(centroid) && orient2d(points[a], points[b], points[c]).abs() > 1e-12
-    });
-    for t in &mut tris {
-        if orient2d(points[t[0]], points[t[1]], points[t[2]]) < 0.0 {
-            t.swap(1, 2);
-        }
-    }
-    if tris.is_empty() {
-        return Err(MeshError::TriangulationFailed {
-            panel: spec.id.clone(),
-            reason: "no interior triangles produced".into(),
-        });
-    }
-
-    // 6b. Lawson Constrained Delaunay edge flips on all unconstrained interior edges
-    // (maximizes minimum interior triangle angle and eliminates post-ear-clipping slivers).
-    let constrained_set: HashSet<(usize, usize)> = constrained_edges
-        .iter()
-        .map(|&(u, v)| if u < v { (u, v) } else { (v, u) })
-        .collect();
-    lawson_delaunay_flip(&points, &mut tris, &constrained_set, 8);
-
-    // 7. Area-preserving & min-angle-improving Laplacian smoothing for interior vertices (Tri mode)
-    if spec.mesh_mode == MeshMode::Tri {
-        let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
-        let mut neighbors: Vec<HashSet<usize>> = vec![HashSet::new(); points.len()];
-        for (ti, &[a, b, c]) in tris.iter().enumerate() {
-            vert_tris[a].push(ti);
-            vert_tris[b].push(ti);
-            vert_tris[c].push(ti);
-            neighbors[a].insert(b);
-            neighbors[a].insert(c);
-            neighbors[b].insert(a);
-            neighbors[b].insert(c);
-            neighbors[c].insert(a);
-            neighbors[c].insert(b);
-        }
-        for _ in 0..5 {
-            for vi in 0..points.len() {
-                if boundary_vert_set.contains(&vi) || neighbors[vi].is_empty() {
+        // Identify completely clean quad cells and insert only vertices used by valid quads
+        let mut grid_to_idx: HashMap<(i32, i32), usize> = HashMap::new();
+        for iv in 0..nv {
+            for iu in 0..nu {
+                let keys = [(iu, iv), (iu + 1, iv), (iu + 1, iv + 1), (iu, iv + 1)];
+                let (Some(&p00), Some(&p10), Some(&p11), Some(&p01)) = (
+                    grid_pts.get(&keys[0]),
+                    grid_pts.get(&keys[1]),
+                    grid_pts.get(&keys[2]),
+                    grid_pts.get(&keys[3]),
+                ) else {
+                    continue;
+                };
+                let c = [
+                    0.25 * (p00[0] + p10[0] + p11[0] + p01[0]),
+                    0.25 * (p00[1] + p10[1] + p11[1] + p01[1]),
+                ];
+                if !in_domain(c) || min_dist_to_pslg(c) < 0.45 * base_h_m {
                     continue;
                 }
-                let mut sx = 0.0_f32;
-                let mut sy = 0.0_f32;
-                for &nb in &neighbors[vi] {
-                    sx += points[nb][0];
-                    sy += points[nb][1];
-                }
-                let cnt = neighbors[vi].len() as f32;
-                let cand = [
-                    0.4 * points[vi][0] + 0.6 * (sx / cnt),
-                    0.4 * points[vi][1] + 0.6 * (sy / cnt),
+                let edges = [
+                    (p00, p10),
+                    (p10, p11),
+                    (p11, p01),
+                    (p01, p00),
+                    (p00, p11),
+                    (p10, p01),
                 ];
-                let old = points[vi];
-                let old_min_ang = vert_tris[vi]
-                    .iter()
-                    .map(|&ti| triangle_min_angle_deg(points[tris[ti][0]], points[tris[ti][1]], points[tris[ti][2]]))
-                    .fold(180.0_f32, f32::min);
-                points[vi] = cand;
-                let ok = vert_tris[vi]
-                    .iter()
-                    .all(|&ti| orient2d(points[tris[ti][0]], points[tris[ti][1]], points[tris[ti][2]]) > 1e-11);
-                let new_min_ang = if ok {
-                    vert_tris[vi]
-                        .iter()
-                        .map(|&ti| triangle_min_angle_deg(points[tris[ti][0]], points[tris[ti][1]], points[tris[ti][2]]))
-                        .fold(180.0_f32, f32::min)
-                } else {
-                    -1.0
-                };
-                if !ok || new_min_ang + 0.25 < old_min_ang {
-                    points[vi] = old;
+                let clean = edges.iter().all(|&(ea, eb)| {
+                    let mid = [0.5 * (ea[0] + eb[0]), 0.5 * (ea[1] + eb[1])];
+                    in_domain(mid)
+                        && min_dist_to_pslg(mid) >= 0.45 * base_h_m
+                        && !seg_crosses_pslg(ea, eb)
+                });
+                if !clean {
+                    continue;
                 }
+
+                let mut qv = [0usize; 4];
+                for (slot, (&gk, pt)) in qv
+                    .iter_mut()
+                    .zip(keys.iter().zip([p00, p10, p11, p01]))
+                {
+                    *slot = *grid_to_idx.entry(gk).or_insert_with(|| add_pt(&mut points, pt));
+                }
+                quads.push(qv);
             }
         }
-        // Final Lawson flip pass after smoothing to lock in optimal Delaunay quality
-        lawson_delaunay_flip(&points, &mut tris, &constrained_set, 4);
     }
 
-    let triangles_u32: Vec<[u32; 3]> = tris
+    // 5. Run Ruppert-refined Constrained Delaunay Triangulation + Smoothing
+    let area_est = signed_area_f64(&outer_ccw).abs().max(1e-4);
+    let min_h_est = refinement_bands
+        .iter()
+        .map(|b| b.target_h)
+        .fold(base_h_m, f64::min)
+        .max(0.001);
+    let budget = ((area_est / (0.20 * min_h_est * min_h_est)) as usize).clamp(3_000, 16_000);
+
+    let cfg = RuppertConfig {
+        base_h_m,
+        min_angle_deg: if spec.mesh_mode == MeshMode::QuadAligned {
+            21.0
+        } else {
+            23.0
+        },
+        max_edge_ratio: 1.75,
+        encroach_min_seg_ratio: 0.25,
+        acute_min_seg_ratio: 0.20,
+        acute_corner_deg: 35.0,
+        max_steiner_points: budget,
+        smoothing_passes: 5,
+        is_quad_mode: spec.mesh_mode == MeshMode::QuadAligned,
+    };
+
+    let out = run_ruppert_cdt(
+        points,
+        constraints,
+        named_edge_chains,
+        internal_line_chains,
+        quads,
+        &outer_ccw,
+        &holes_cw,
+        &refinement_bands,
+        &cfg,
+    )
+    .map_err(|reason| MeshError::TriangulationFailed {
+        panel: spec.id.clone(),
+        reason,
+    })?;
+
+    let triangles_u32: Vec<[u32; 3]> = out
+        .triangles
         .iter()
         .map(|&[a, b, c]| [a as u32, b as u32, c as u32])
         .collect();
-    let tri_zone_mods: Vec<TriangleZoneMod> = tris
+    let tri_zone_mods: Vec<TriangleZoneMod> = out
+        .triangles
         .iter()
         .map(|&[a, b, c]| {
             let centroid = [
-                (points[a][0] + points[b][0] + points[c][0]) / 3.0,
-                (points[a][1] + points[b][1] + points[c][1]) / 3.0,
+                (out.points[a][0] + out.points[b][0] + out.points[c][0]) / 3.0,
+                (out.points[a][1] + out.points[b][1] + out.points[c][1]) / 3.0,
             ];
             eval_zone_mod(centroid, &spec.zones)
         })
         .collect();
-    let pos_3d: Vec<[f32; 3]> = points.iter().map(|&[u, v]| [u, v, 0.0]).collect();
+    let pos_3d: Vec<[f32; 3]> = out.points.iter().map(|&[u, v]| [u, v, 0.0]).collect();
+
+    let mut named_edge_verts: HashMap<String, Vec<u32>> = HashMap::new();
+    for (name, chain) in out.named_edge_chains {
+        named_edge_verts.insert(name, chain.into_iter().map(|v| v as u32).collect());
+    }
+
+    let mut internal_line_verts: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut internal_line_vertices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (id, chain) in out.internal_line_chains {
+        internal_line_verts.insert(id.clone(), chain.iter().map(|&v| v as u32).collect());
+        internal_line_vertices.insert(id, chain);
+    }
 
     Ok(PanelMesh {
         panel_id: spec.id.clone(),
@@ -1120,69 +1133,16 @@ pub fn mesh_panel(spec: &PanelSpecV2) -> Result<PanelMesh, MeshError> {
         layer: spec.layer,
         grain_deg: spec.grain_deg,
         mesh_mode: spec.mesh_mode,
-        uv: points,
+        uv: out.points,
         pos_3d,
         triangles: triangles_u32,
-        quads,
+        quads: out.quads,
         tri_zone_mods,
         named_edge_verts,
         internal_line_verts,
-        hole_count: holes.len(),
+        internal_line_vertices,
+        hole_count: holes_cw.len(),
     })
-}
-
-/// Lawson iterative Constrained Delaunay edge flipping over all unconstrained shared interior edges.
-/// Flips diagonal `(u, v)` to `(op0, op1)` whenever the quad is strictly convex and flipping
-/// strictly increases the minimum interior angle of the two adjacent triangles.
-fn lawson_delaunay_flip(
-    points: &[[f32; 2]],
-    tris: &mut [[usize; 3]],
-    constrained: &HashSet<(usize, usize)>,
-    max_passes: usize,
-) {
-    for _ in 0..max_passes {
-        let mut edge_adj: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::with_capacity(tris.len() * 2);
-        for (ti, &[a, b, c]) in tris.iter().enumerate() {
-            for (u, v, opp) in [(a, b, c), (b, c, a), (c, a, b)] {
-                let k = if u < v { (u, v) } else { (v, u) };
-                edge_adj.entry(k).or_default().push((ti, opp));
-            }
-        }
-        let mut touched: HashSet<usize> = HashSet::new();
-        let mut flipped = 0usize;
-        for ((u, v), adj) in edge_adj {
-            if constrained.contains(&(u, v)) || adj.len() != 2 {
-                continue;
-            }
-            let (t0, op0) = adj[0];
-            let (t1, op1) = adj[1];
-            if touched.contains(&t0) || touched.contains(&t1) || op0 == op1 {
-                continue;
-            }
-            let (pu, pv, p0, p1) = (points[u], points[v], points[op0], points[op1]);
-            // Ensure quad (u, op0, v, op1) or (u, op1, v, op0) is strictly convex
-            let (new_a, new_b) = if orient2d(p0, p1, pu) > 1e-11 && orient2d(p1, p0, pv) > 1e-11 {
-                ([op0, op1, u], [op1, op0, v])
-            } else if orient2d(p1, p0, pu) > 1e-11 && orient2d(p0, p1, pv) > 1e-11 {
-                ([op1, op0, u], [op0, op1, v])
-            } else {
-                continue;
-            };
-            let old_min = triangle_min_angle_deg(pu, pv, p0).min(triangle_min_angle_deg(pu, pv, p1));
-            let new_min = triangle_min_angle_deg(points[new_a[0]], points[new_a[1]], points[new_a[2]])
-                .min(triangle_min_angle_deg(points[new_b[0]], points[new_b[1]], points[new_b[2]]));
-            if new_min > old_min + 0.5 {
-                tris[t0] = new_a;
-                tris[t1] = new_b;
-                touched.insert(t0);
-                touched.insert(t1);
-                flipped += 1;
-            }
-        }
-        if flipped == 0 {
-            break;
-        }
-    }
 }
 
 /// Mesh a batch of garment panels in parallel across all CPU threads via `rayon`.
@@ -1193,7 +1153,11 @@ pub fn mesh_panels_parallel(specs: &[PanelSpecV2]) -> Result<Vec<PanelMesh>, Mes
 #[cfg(test)]
 mod tests {
     use super::*;
-    use garment_ir::{LocalRefinement, LocalZoneKind, NamedEdge};
+    use crate::brep_sample::eval_curve_at_arc_u;
+    use garment_ir::{
+        AnchorPoint2D, CurveEdge, CurveSegmentKind, InternalLine, LocalRefinement, LocalZoneKind,
+        NamedEdge, NotchShape, NotchSpec,
+    };
 
     fn rect_panel(id: &str, w: f32, h: f32, pd_mm: f32, mode: MeshMode) -> PanelSpecV2 {
         PanelSpecV2 {
@@ -1205,16 +1169,29 @@ mod tests {
             mesh_mode: mode,
             outer_loop: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]],
             named_edges: vec![
-                NamedEdge { name: "bottom".into(), vertex_indices: vec![0, 1] },
-                NamedEdge { name: "right".into(), vertex_indices: vec![1, 2] },
-                NamedEdge { name: "top".into(), vertex_indices: vec![2, 3] },
-                NamedEdge { name: "left".into(), vertex_indices: vec![3, 0] },
+                NamedEdge {
+                    name: "bottom".into(),
+                    vertex_indices: vec![0, 1],
+                },
+                NamedEdge {
+                    name: "right".into(),
+                    vertex_indices: vec![1, 2],
+                },
+                NamedEdge {
+                    name: "top".into(),
+                    vertex_indices: vec![2, 3],
+                },
+                NamedEdge {
+                    name: "left".into(),
+                    vertex_indices: vec![3, 0],
+                },
             ],
             holes: vec![],
             internal_lines: vec![],
             zones: vec![],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         }
     }
 
@@ -1258,12 +1235,17 @@ mod tests {
             }],
             local_refinements: vec![],
             arrange: None,
+            ..Default::default()
         };
         let mesh = mesh_panel(&p).expect("concave panel with 2 holes should mesh");
+        let q = inspect_mesh_quality(&mesh);
         assert_eq!(mesh.hole_count, 2);
         assert_eq!(mesh.inverted_triangle_count(), 0);
         // Planar mesh with 2 holes: Euler characteristic V - E + F = 1 - 2 = -1
         assert_eq!(mesh.euler_characteristic(), -1);
+        assert_eq!(q.euler_characteristic, -1);
+        assert_eq!(q.sliver_count_lt_10deg, 0);
+        assert!(q.min_angle_deg >= 20.0, "min_angle={}", q.min_angle_deg);
 
         // Verify no triangle centroid falls inside either hole
         for &[a, b, c] in &mesh.triangles {
@@ -1275,7 +1257,11 @@ mod tests {
             assert!(!point_in_polygon(cen, &p.holes[1]));
         }
         // Verify Bond zone tagged some triangles
-        let bonded = mesh.tri_zone_mods.iter().filter(|m| m.bend_scale > 2.5).count();
+        let bonded = mesh
+            .tri_zone_mods
+            .iter()
+            .filter(|m| m.bend_scale > 2.5)
+            .count();
         assert!(bonded > 0, "expected bonded triangles in placket zone");
 
         // Verify negative test: moving hole outside outer loop returns HoleOutsideBoundary
@@ -1295,9 +1281,11 @@ mod tests {
             band_width_mm: 50.0,
         });
         let mesh = mesh_panel(&p).expect("quad aligned with local refinement");
+        let q = inspect_mesh_quality(&mesh);
         assert_eq!(mesh.inverted_triangle_count(), 0);
         assert_eq!(mesh.euler_characteristic(), 1);
         assert!(!mesh.quads.is_empty(), "expected interior grain-aligned quads");
+        assert!(q.min_angle_deg >= 15.0, "min_angle={}", q.min_angle_deg);
         let top_verts = &mesh.named_edge_verts["top"];
         let bot_verts = &mesh.named_edge_verts["bottom"];
         assert!(
@@ -1321,7 +1309,10 @@ mod tests {
         // NaN coordinate
         let mut nan_p = rect_panel("nan", 0.2, 0.2, 20.0, MeshMode::Tri);
         nan_p.outer_loop[1][0] = f32::NAN;
-        assert!(matches!(mesh_panel(&nan_p), Err(MeshError::NonFinite { .. })));
+        assert!(matches!(
+            mesh_panel(&nan_p),
+            Err(MeshError::NonFinite { .. })
+        ));
 
         // Degenerate 2-point loop
         let mut deg = rect_panel("deg", 0.2, 0.2, 20.0, MeshMode::Tri);
@@ -1330,5 +1321,490 @@ mod tests {
             mesh_panel(&deg),
             Err(MeshError::DegenerateLoop { .. })
         ));
+    }
+
+    #[test]
+    fn curved_bodice_armhole_bezier_deep_v_dart_and_princess_line() {
+        // Realistic front bodice block defined purely via Parametric Curve B-Rep:
+        // - Deep V-shaped waist dart (depth 13 cm, mouth 4 cm)
+        // - CubicBezier armhole curve
+        // - QuadraticBezier side shaping
+        // - Circular Arc neckline (DXF bulge)
+        // - Internal princess seam line from shoulder through bust to dart apex
+        // - Armhole notch at u = 0.45
+        let armhole_curve = CurveSegmentKind::CubicBezier {
+            ctrl1: [0.21, 0.26],
+            ctrl2: [0.19, 0.35],
+        };
+        let panel = PanelSpecV2 {
+            id: "front_bodice_brep".into(),
+            fabric: "cotton_poplin".into(),
+            layer: 0,
+            grain_deg: 0.0,
+            particle_distance_mm: 18.0,
+            mesh_mode: MeshMode::Tri,
+            outer_loop: vec![], // Directly sampled from curve_edges B-Rep
+            anchors: vec![
+                AnchorPoint2D { id: "cf_waist".into(), pos: [0.00, 0.00], corner: true },
+                AnchorPoint2D { id: "dart_left".into(), pos: [0.09, 0.00], corner: true },
+                AnchorPoint2D { id: "dart_apex".into(), pos: [0.11, 0.13], corner: true },
+                AnchorPoint2D { id: "dart_right".into(), pos: [0.13, 0.00], corner: true },
+                AnchorPoint2D { id: "side_waist".into(), pos: [0.25, 0.00], corner: true },
+                AnchorPoint2D { id: "side_arm".into(), pos: [0.27, 0.24], corner: true },
+                AnchorPoint2D { id: "shoulder_outer".into(), pos: [0.18, 0.43], corner: true },
+                AnchorPoint2D { id: "shoulder_neck".into(), pos: [0.075, 0.455], corner: true },
+                AnchorPoint2D { id: "cf_neck".into(), pos: [0.00, 0.38], corner: true },
+            ],
+            curve_edges: vec![
+                CurveEdge {
+                    id: "e_waist_l".into(),
+                    name: "waist_left".into(),
+                    start_anchor: "cf_waist".into(),
+                    end_anchor: "dart_left".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 10.0,
+                },
+                CurveEdge {
+                    id: "e_dart_l".into(),
+                    name: "dart_leg_left".into(),
+                    start_anchor: "dart_left".into(),
+                    end_anchor: "dart_apex".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 0.0,
+                },
+                CurveEdge {
+                    id: "e_dart_r".into(),
+                    name: "dart_leg_right".into(),
+                    start_anchor: "dart_apex".into(),
+                    end_anchor: "dart_right".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 0.0,
+                },
+                CurveEdge {
+                    id: "e_waist_r".into(),
+                    name: "waist_right".into(),
+                    start_anchor: "dart_right".into(),
+                    end_anchor: "side_waist".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 10.0,
+                },
+                CurveEdge {
+                    id: "e_side".into(),
+                    name: "side_seam".into(),
+                    start_anchor: "side_waist".into(),
+                    end_anchor: "side_arm".into(),
+                    curve: CurveSegmentKind::QuadraticBezier {
+                        ctrl: [0.268, 0.12],
+                    },
+                    seam_allowance_mm: 12.0,
+                },
+                CurveEdge {
+                    id: "e_armhole".into(),
+                    name: "armhole".into(),
+                    start_anchor: "side_arm".into(),
+                    end_anchor: "shoulder_outer".into(),
+                    curve: armhole_curve.clone(),
+                    seam_allowance_mm: 10.0,
+                },
+                CurveEdge {
+                    id: "e_shoulder".into(),
+                    name: "shoulder".into(),
+                    start_anchor: "shoulder_outer".into(),
+                    end_anchor: "shoulder_neck".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 10.0,
+                },
+                CurveEdge {
+                    id: "e_neckline".into(),
+                    name: "neckline".into(),
+                    start_anchor: "shoulder_neck".into(),
+                    end_anchor: "cf_neck".into(),
+                    // Negative bulge bows inward toward center-lower torso
+                    curve: CurveSegmentKind::Arc { bulge: -0.22 },
+                    seam_allowance_mm: 8.0,
+                },
+                CurveEdge {
+                    id: "e_cf".into(),
+                    name: "center_front".into(),
+                    start_anchor: "cf_neck".into(),
+                    end_anchor: "cf_waist".into(),
+                    curve: CurveSegmentKind::Line,
+                    seam_allowance_mm: 0.0,
+                },
+            ],
+            notches: vec![NotchSpec {
+                id: "armhole_front_notch".into(),
+                edge: "armhole".into(),
+                u: 0.45,
+                depth_mm: 4.0,
+                width_mm: 3.0,
+                count: 1,
+                shape: NotchShape::Slit,
+            }],
+            internal_lines: vec![InternalLine {
+                id: "princess_line".into(),
+                points_2d: vec![
+                    [0.1275, 0.4425], // Midpoint of shoulder seam
+                    [0.125, 0.30],    // Upper bust
+                    [0.115, 0.21],    // Bust apex
+                    [0.11, 0.13],     // Meets dart apex exactly
+                ],
+                fold_angle_deg: None,
+                fold_strength: 0.0,
+            }],
+            ..Default::default()
+        };
+
+        let mesh = mesh_panel(&panel).expect("curved bodice B-Rep panel should mesh cleanly");
+        let q = inspect_mesh_quality(&mesh);
+
+        eprintln!(
+            "[bodice_brep] V={} F={} min_ang={:.2} max_ang={:.2} slivers<10={} slivers<20={} max_ar={:.2} euler={} conformal={}",
+            q.vertex_count,
+            q.triangle_count,
+            q.min_angle_deg,
+            q.max_angle_deg,
+            q.sliver_count_lt_10deg,
+            q.sliver_count_lt_20deg,
+            q.max_aspect_ratio,
+            q.euler_characteristic,
+            q.internal_lines_conformal
+        );
+
+        assert_eq!(mesh.inverted_triangle_count(), 0);
+        assert_eq!(q.euler_characteristic, 1);
+        assert_eq!(q.sliver_count_lt_10deg, 0);
+        assert!(
+            q.min_angle_deg >= 20.0,
+            "expected min_angle_deg >= 20.0, got {:.3}",
+            q.min_angle_deg
+        );
+        assert!(
+            q.internal_lines_conformal,
+            "princess internal line must be 100% represented by conformal mesh edges"
+        );
+
+        // Verify internal line chain populated & conformal
+        let chain = mesh
+            .internal_line_vertex_chain("princess_line")
+            .expect("princess_line vertex chain should exist");
+        assert!(chain.len() >= 10, "expected subdivided princess line chain");
+        assert_eq!(chain.len(), mesh.internal_line_verts["princess_line"].len());
+
+        // Verify exact armhole notch coordinate exists on armhole named edge
+        let expected_notch = eval_curve_at_arc_u([0.27, 0.24], [0.18, 0.43], &armhole_curve, 0.45);
+        let armhole_verts = &mesh.named_edge_verts["armhole"];
+        assert!(armhole_verts.len() >= 8);
+        let min_notch_err = armhole_verts
+            .iter()
+            .map(|&vi| {
+                let p = mesh.uv[vi as usize];
+                dist_f64([p[0] as f64, p[1] as f64], expected_notch)
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_notch_err < 1e-5,
+            "expected exact armhole notch vertex within 1e-5 m, got err={min_notch_err}"
+        );
+    }
+
+    #[test]
+    fn concave_panel_with_hole_local_refinement_and_notches() {
+        // Concave U-neck panel with a central cutout hole, local refinement band on neckline,
+        // and two exact notches on boundary edges.
+        let panel = PanelSpecV2 {
+            id: "concave_hole_notch".into(),
+            fabric: "cotton_poplin".into(),
+            layer: 0,
+            grain_deg: 0.0,
+            particle_distance_mm: 24.0,
+            mesh_mode: MeshMode::Tri,
+            outer_loop: vec![
+                [0.00, 0.00], // 0
+                [0.36, 0.00], // 1
+                [0.36, 0.44], // 2
+                [0.24, 0.44], // 3
+                [0.18, 0.36], // 4 (concave neck dip)
+                [0.12, 0.44], // 5
+                [0.00, 0.44], // 6
+            ],
+            named_edges: vec![
+                NamedEdge {
+                    name: "hem".into(),
+                    vertex_indices: vec![0, 1],
+                },
+                NamedEdge {
+                    name: "side_right".into(),
+                    vertex_indices: vec![1, 2],
+                },
+                NamedEdge {
+                    name: "neckline".into(),
+                    vertex_indices: vec![3, 4, 5],
+                },
+                NamedEdge {
+                    name: "side_left".into(),
+                    vertex_indices: vec![6, 0],
+                },
+            ],
+            holes: vec![vec![
+                [0.12, 0.12],
+                [0.24, 0.12],
+                [0.24, 0.24],
+                [0.12, 0.24],
+            ]],
+            local_refinements: vec![LocalRefinement {
+                edge_or_line: "neckline".into(),
+                target_particle_distance_mm: 10.0,
+                band_width_mm: 45.0,
+            }],
+            notches: vec![
+                NotchSpec {
+                    id: "hem_center".into(),
+                    edge: "hem".into(),
+                    u: 0.37, // Non-grid fraction: [0.37 * 0.36, 0.0] = [0.1332, 0.0]
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 1,
+                    shape: NotchShape::VNotch,
+                },
+                NotchSpec {
+                    id: "side_balance".into(),
+                    edge: "side_right".into(),
+                    u: 0.63, // Non-grid fraction: [0.36, 0.63 * 0.44] = [0.36, 0.2772]
+                    depth_mm: 4.0,
+                    width_mm: 3.0,
+                    count: 1,
+                    shape: NotchShape::Slit,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mesh = mesh_panel(&panel).expect("concave panel with hole, refinement, notches");
+        let q = inspect_mesh_quality(&mesh);
+
+        eprintln!(
+            "[concave_hole_notch] V={} F={} min_ang={:.2} max_ang={:.2} slivers<10={} slivers<20={} max_ar={:.2} euler={}",
+            q.vertex_count,
+            q.triangle_count,
+            q.min_angle_deg,
+            q.max_angle_deg,
+            q.sliver_count_lt_10deg,
+            q.sliver_count_lt_20deg,
+            q.max_aspect_ratio,
+            q.euler_characteristic
+        );
+
+        assert_eq!(mesh.hole_count, 1);
+        assert_eq!(mesh.inverted_triangle_count(), 0);
+        // Planar mesh with 1 hole: V - E + F = 1 - 1 = 0
+        assert_eq!(q.euler_characteristic, 0);
+        assert_eq!(q.sliver_count_lt_10deg, 0);
+        assert!(
+            q.min_angle_deg >= 20.0,
+            "expected min_angle_deg >= 20.0, got {:.3}",
+            q.min_angle_deg
+        );
+
+        // Verify exact notch coordinates exist as boundary vertices on their respective named edges
+        let expected_hem_notch = [0.37_f64 * 0.36, 0.0];
+        let hem_err = mesh.named_edge_verts["hem"]
+            .iter()
+            .map(|&vi| {
+                let p = mesh.uv[vi as usize];
+                dist_f64([p[0] as f64, p[1] as f64], expected_hem_notch)
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            hem_err < 1e-5,
+            "hem notch must exist as an exact boundary vertex, got err={hem_err}"
+        );
+
+        let expected_side_notch = [0.36_f64, 0.63 * 0.44];
+        let side_err = mesh.named_edge_verts["side_right"]
+            .iter()
+            .map(|&vi| {
+                let p = mesh.uv[vi as usize];
+                dist_f64([p[0] as f64, p[1] as f64], expected_side_notch)
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            side_err < 1e-5,
+            "side_right notch must exist as an exact boundary vertex, got err={side_err}"
+        );
+
+        // Verify neckline local refinement produced denser sampling
+        assert!(
+            mesh.named_edge_verts["neckline"].len() >= 18,
+            "expected dense refined neckline vertices, got {}",
+            mesh.named_edge_verts["neckline"].len()
+        );
+    }
+
+    #[test]
+    fn quad_aligned_bias_cut_45_deg() {
+        let mut p = rect_panel("bias_slip_panel", 0.36, 0.44, 24.0, MeshMode::QuadAligned);
+        p.grain_deg = 45.0;
+        p.internal_lines.push(InternalLine {
+            id: "bias_seam_guide".into(),
+            points_2d: vec![[0.06, 0.12], [0.30, 0.32]],
+            fold_angle_deg: None,
+            fold_strength: 0.0,
+        });
+
+        let mesh = mesh_panel(&p).expect("bias-cut 45 deg QuadAligned panel should mesh cleanly");
+        let q = inspect_mesh_quality(&mesh);
+
+        eprintln!(
+            "[quad_bias_45] V={} F={} Q={} min_ang={:.2} max_ang={:.2} slivers<10={} slivers<20={} max_ar={:.2} euler={} conformal={}",
+            q.vertex_count,
+            q.triangle_count,
+            mesh.quads.len(),
+            q.min_angle_deg,
+            q.max_angle_deg,
+            q.sliver_count_lt_10deg,
+            q.sliver_count_lt_20deg,
+            q.max_aspect_ratio,
+            q.euler_characteristic,
+            q.internal_lines_conformal
+        );
+
+        assert_eq!(mesh.inverted_triangle_count(), 0);
+        assert_eq!(q.euler_characteristic, 1);
+        assert_eq!(q.sliver_count_lt_10deg, 0);
+        assert!(
+            q.min_angle_deg >= 15.0,
+            "expected QuadAligned min_angle_deg >= 15.0, got {:.3}",
+            q.min_angle_deg
+        );
+        assert!(
+            q.internal_lines_conformal,
+            "internal line in QuadAligned panel must remain conformal"
+        );
+        assert!(
+            !mesh.quads.is_empty(),
+            "expected grain-aligned interior quads at 45 deg bias"
+        );
+
+        // Verify interior quads are rotated at ~45 deg to panel axes
+        let q0 = mesh.quads[0];
+        let p0 = mesh.uv[q0[0] as usize];
+        let p1 = mesh.uv[q0[1] as usize];
+        let dx = (p1[0] - p0[0]).abs();
+        let dy = (p1[1] - p0[1]).abs();
+        assert!(
+            (dx - dy).abs() < 1e-3 && dx > 0.01,
+            "expected 45-degree grain-aligned quad edge, got dx={dx}, dy={dy}"
+        );
+    }
+
+    #[test]
+    fn acute_corner_guard_terminates_cleanly_without_sliver_blowup() {
+        // Pointed collar panel with an explicit ~18.4 deg acute tip at (0.30, 0.05)
+        let panel = PanelSpecV2 {
+            id: "sharp_collar_tip".into(),
+            fabric: "cotton_poplin".into(),
+            layer: 0,
+            grain_deg: 0.0,
+            particle_distance_mm: 18.0,
+            mesh_mode: MeshMode::Tri,
+            outer_loop: vec![
+                [0.00, 0.00],
+                [0.30, 0.05], // ~18.4 deg acute tip
+                [0.00, 0.10],
+            ],
+            ..Default::default()
+        };
+        let mesh = mesh_panel(&panel).expect("sharp acute corner panel should terminate cleanly");
+        let q = inspect_mesh_quality(&mesh);
+        eprintln!(
+            "[acute_collar] V={} F={} min_ang={:.2} max_ang={:.2} slivers<10={} euler={}",
+            q.vertex_count,
+            q.triangle_count,
+            q.min_angle_deg,
+            q.max_angle_deg,
+            q.sliver_count_lt_10deg,
+            q.euler_characteristic
+        );
+        assert_eq!(mesh.inverted_triangle_count(), 0);
+        assert_eq!(q.euler_characteristic, 1);
+        assert_eq!(q.sliver_count_lt_10deg, 0);
+        assert!(q.vertex_count < 2000, "acute corner guard must prevent runaway splitting");
+    }
+
+    #[test]
+    fn crossing_internal_lines_and_quad_aligned_with_hole() {
+        // 1. Tri mode with two crossing internal lines + hole
+        let mut p_tri = rect_panel("cross_lines_tri", 0.36, 0.36, 20.0, MeshMode::Tri);
+        p_tri.holes.push(vec![
+            [0.22, 0.22],
+            [0.30, 0.22],
+            [0.30, 0.30],
+            [0.22, 0.30],
+        ]);
+        p_tri.internal_lines.push(InternalLine {
+            id: "diag_a".into(),
+            points_2d: vec![[0.04, 0.04], [0.20, 0.20]],
+            fold_angle_deg: None,
+            fold_strength: 0.0,
+        });
+        p_tri.internal_lines.push(InternalLine {
+            id: "diag_b".into(),
+            points_2d: vec![[0.04, 0.20], [0.20, 0.04]],
+            fold_angle_deg: None,
+            fold_strength: 0.0,
+        });
+        let m_tri = mesh_panel(&p_tri).expect("crossing internal lines + hole should mesh");
+        let q_tri = inspect_mesh_quality(&m_tri);
+        eprintln!(
+            "[cross_lines_tri] V={} F={} min_ang={:.2} slivers<10={} slivers<20={} euler={} conformal={}",
+            q_tri.vertex_count,
+            q_tri.triangle_count,
+            q_tri.min_angle_deg,
+            q_tri.sliver_count_lt_10deg,
+            q_tri.sliver_count_lt_20deg,
+            q_tri.euler_characteristic,
+            q_tri.internal_lines_conformal
+        );
+        assert_eq!(m_tri.inverted_triangle_count(), 0);
+        assert_eq!(q_tri.euler_characteristic, 0);
+        assert_eq!(q_tri.sliver_count_lt_10deg, 0);
+        assert!(q_tri.min_angle_deg >= 20.0, "min_ang={}", q_tri.min_angle_deg);
+        assert!(q_tri.internal_lines_conformal);
+
+        // 2. QuadAligned with hole + internal line + 30 deg grain
+        let mut p_quad = rect_panel("quad_hole_line", 0.40, 0.40, 22.0, MeshMode::QuadAligned);
+        p_quad.grain_deg = 30.0;
+        p_quad.holes.push(vec![
+            [0.24, 0.24],
+            [0.32, 0.24],
+            [0.32, 0.32],
+            [0.24, 0.32],
+        ]);
+        p_quad.internal_lines.push(InternalLine {
+            id: "pocket_stitch".into(),
+            points_2d: vec![[0.06, 0.08], [0.18, 0.08], [0.18, 0.20]],
+            fold_angle_deg: None,
+            fold_strength: 0.0,
+        });
+        let m_quad = mesh_panel(&p_quad).expect("QuadAligned with hole + internal line should mesh");
+        let q_quad = inspect_mesh_quality(&m_quad);
+        eprintln!(
+            "[quad_hole_line] V={} F={} Q={} min_ang={:.2} slivers<10={} slivers<20={} euler={} conformal={}",
+            q_quad.vertex_count,
+            q_quad.triangle_count,
+            m_quad.quads.len(),
+            q_quad.min_angle_deg,
+            q_quad.sliver_count_lt_10deg,
+            q_quad.sliver_count_lt_20deg,
+            q_quad.euler_characteristic,
+            q_quad.internal_lines_conformal
+        );
+        assert_eq!(m_quad.inverted_triangle_count(), 0);
+        assert_eq!(q_quad.euler_characteristic, 0);
+        assert_eq!(q_quad.sliver_count_lt_10deg, 0);
+        assert!(q_quad.min_angle_deg >= 15.0, "min_ang={}", q_quad.min_angle_deg);
+        assert!(q_quad.internal_lines_conformal);
+        assert!(!m_quad.quads.is_empty());
     }
 }
