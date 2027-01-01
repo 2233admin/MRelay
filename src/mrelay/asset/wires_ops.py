@@ -17,7 +17,7 @@ from ..blender import prefs
 from ..character.ops import ASSETS
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import checks, given, outline, steps, walk, wires
+from . import checks, eyes, given, outline, steps, walk, wires
 from .ops import _folder
 
 SIZE = 720
@@ -175,6 +175,7 @@ def measure(home, folder, told, height, parts):
             skins += objects
     if head and (at := marks(home, folder, told, height, np.concatenate([p for p, _ in head.values()]))):
         out += of_head(head, skins, at) + like_drawing(home, folder, told, head, skins, at)
+        out += of_eyes(skins)
     return out
 
 
@@ -310,6 +311,34 @@ def eye_back(objects, at):
     return float(min(depths)) if depths else None
 
 
+EYE_PARTS = ("eyewhite", "iris", "pupil", "highlight", "lashup", "lashlow", "brow")
+
+
+def eye_part(obj):
+    """Which part of an eye an object was reported as, if any."""
+    kind = obj.get(walk.PART, "").removesuffix("_L").removesuffix("_R")
+    return kind if kind in EYE_PARTS else None
+
+
+def of_eyes(objects):
+    """Whether the eyes are built the way games do, from the objects reported as parts of an eye."""
+    own = {}
+    for obj in objects:
+        if kind := eye_part(obj):
+            shapes = walk._gathered([obj])[0]
+            for side, label in ((1, "左眼"), (-1, "右眼")):
+                here = shapes[shapes[..., 0].mean(1) * side > 0]
+                if len(here):
+                    own.setdefault(label, []).append((obj.get(eyes.MADE) or kind, here))
+    out = []
+    for label, parts in own.items():
+        iris = [s.reshape(-1, 3) for kind, s in parts if kind in ("iris", "pupil")]
+        if iris:
+            out.append(checks.found("IRIS_CARVED", eyes.carved(np.concatenate(iris)), label))
+        out.append(checks.found("EYE_HEAVY", float(sum(len(s) for _, s in parts)), label))
+    return out
+
+
 def hollow(objects, at):
     """`wires.sunk` of a face as it is seen, smoothed, over the middle and the outer part of the eyes."""
     shapes = walk._gathered(objects)[0]
@@ -423,6 +452,7 @@ def _wires(ctx, v):
         out["face"], out["mine"] = skin(mine, at)
         found = [checks.found("MESH_QUADS", out["mine"]["quads"]), *of_head(mine, objects, at)]
         found += like_drawing(home, folder, told, mine, objects, at)
+        found += of_eyes(objects)
         out["checks"] = checks.row(found)
         out["wrong"] = checks.judged(found, kind)
         said += f"。最下面是自己的：{out['mine']['faces']} 面，左眼 {out['mine']['eye_L']} 圈，右眼 {out['mine']['eye_R']} 圈，嘴 {out['mine']['mouth']} 圈"

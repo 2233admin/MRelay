@@ -266,6 +266,30 @@ TABLE = (
         level=TELL,
         show=".0f",
     ),
+    Check(
+        "IRIS_CARVED",
+        "head",
+        "虹膜偏离平面多少（占虹膜高）",
+        0.2,
+        "游戏的虹膜是一张浅碟，瞳孔画在贴图上，别雕：用 asset.eyes 照分层图重做",
+        {"37 颗成品头的中位数": 0.077, "鲸鱼娘第 11 版": 0.055},
+        {"鲸鱼娘第 10 版": 0.501},
+        kind="anime",
+        crowd=(37, 0.128),
+    ),
+    Check(
+        "EYE_HEAVY",
+        "head",
+        "一只眼的三角面数",
+        1500,
+        "眼睛不用细分，面数留给轮廓：用 asset.eyes 照分层图重做",
+        {"36 颗成品头的中位数": 550, "鲸鱼娘第 11 版": 410},
+        {"鲸鱼娘第 10 版": 12992},
+        level=TELL,
+        kind="anime",
+        show=".0f",
+        crowd=(36, 828),
+    ),
 )
 BY_CODE = {c.code: c for c in TABLE}
 
