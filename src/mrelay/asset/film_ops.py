@@ -87,6 +87,12 @@ def _written(strips, text, at, size, colour, start, length, channel):
     strip.alignment_x, strip.anchor_x, strip.anchor_y = "LEFT", "LEFT", "TOP"
 
 
+def _drawn(home, row):
+    """Steps that were done again may have been kept without pictures."""
+    files = row.get("pictures", {}).values()
+    return files and all((home / moments.FOLDER / f).is_file() for f in files)
+
+
 def _words(row, rows, said):
     """[(text, colour)]: the note, then what a person said or what failed."""
     out = [(row.get("note", ""), INK)]
@@ -101,7 +107,8 @@ def _words(row, rows, said):
 
 def _film(ctx, v):
     home = _folder(v["name"])
-    rows = [r for r in moments.read(home) if r.get("pictures")]
+    rows = moments.read(home)
+    rows = [r for r in moments.path(rows, moments.here(home, rows)["number"]) if _drawn(home, r)]
     if not rows:
         raise ValueError("时间轴还是空的，用 asset.walk 看一次，或用 asset.keep 存一步")
     moments_ops.drawing(home)

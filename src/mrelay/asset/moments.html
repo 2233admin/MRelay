@@ -24,6 +24,9 @@ button:hover,select:hover{border-color:#5a6169}button:disabled,select:disabled{o
 .clip{position:absolute;top:3px;bottom:3px;background:var(--clip);border-radius:3px;cursor:pointer}.clip.now{background:#7d9fbd}.clip.now.cut{background:var(--on)}
 .row.top{height:36px;position:sticky;top:0;background:var(--bg);z-index:3}.row.top>span{height:35px;line-height:34px}
 .tick{position:absolute;top:0;height:35px;padding:2px 0;border:0;background:none;font-size:11px;line-height:15px;text-align:center;color:var(--dim)}.tick.now{color:var(--on);font-weight:700}.tick i{display:block;font-style:normal;font-weight:700}
+#lines{overflow:auto;max-height:84px;flex:none;border-top:1px solid var(--line);margin-top:4px}#lines .row{min-width:0;height:20px;border:0}#lines .row>button{height:20px;line-height:18px;border:0;border-radius:0;text-align:left}
+#lines .lane i{position:absolute;background:var(--clip)}#lines .lane::before{display:none}.dot{position:absolute;top:5px;width:10px;height:10px;margin-left:-5px;padding:0;border:0;border-radius:50%;background:var(--clip)}.mine .dot{background:#7d9fbd}#lines .dot.now{background:var(--on)}
+#say{display:flex;gap:6px;padding:0 12px 6px}#words{flex:1;min-width:0;height:30px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:0 8px;font:inherit}#heard{padding:0 12px 6px;font-size:12px;overflow-wrap:anywhere}
 #more{width:100%;height:24px;border:0;border-radius:0;font-size:12px;color:var(--dim);text-align:left;position:sticky;left:0}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:16px;width:min(360px,calc(100vw - 32px))}dialog::backdrop{background:#0009}
 dialog p{margin:0 0 12px}dialog div{display:flex;gap:8px;justify-content:flex-end}#ask code{display:block;background:var(--bg);padding:8px;border-radius:5px;margin-bottom:12px;overflow-wrap:anywhere;user-select:all}
@@ -52,6 +55,8 @@ body[data-low=log] #tracks,body[data-low=tracks] #log{display:none}
 <button id="back">回到这一步</button>
 </div>
 <div id="note"></div>
+<form id="say" hidden><input id="words" maxlength="1000" placeholder="给 AI 留句话" aria-label="给 AI 留句话"><button>留话</button></form><div id="heard" class="dim" hidden></div>
+<div id="lines" aria-label="几条线" hidden></div>
 <div id="tabs"><button id="to-tracks" aria-pressed="true">零件</button><button id="to-log" aria-pressed="false">做过的事</button></div>
 <div id="tracks"></div></main><aside id="log" aria-label="做过的事"></aside>
 <dialog id="ask"><p id="asked"></p><code id="order" hidden></code><div><button id="no">取消</button><button id="yes"></button></div></dialog>
@@ -59,7 +64,7 @@ body[data-low=log] #tracks,body[data-low=tracks] #log{display:none}
 "use strict";
 const SAVED=/*DATA*/null,$=q=>document.getElementById(q),KEY=location.hash.slice(1),SIDES=["正面","侧面","背面","斜侧"],STEP=2000,ON=[224,138,40];
 const PLAY="M3 1v12l9-6z",PAUSE="M3 1h3v12H3zM8 1h3v12H8z",CALM=matchMedia("(prefers-reduced-motion: reduce)").matches;
-let D=null,M=[],N=0,i=0,pin=null,part=null,cut=.5,playing=false,once=false,spent=0,last=0,live=!SAVED,all=false,busy=false,shown=0;
+let D=null,L=null,M=[],N=0,i=0,pin=null,part=null,cut=.5,playing=false,once=false,spent=0,last=0,live=!SAVED,all=false,busy=false,shown=0;
 const say=(el,text,kind)=>{const d=document.createElement("div");d.textContent=text;if(kind)d.className=kind;el.append(d)};
 const name=p=>D.names[p]||p,pressed=q=>$(q).getAttribute("aria-pressed")==="true",toggle=(q,on=!pressed(q))=>$(q).setAttribute("aria-pressed",on);
 
@@ -117,14 +122,16 @@ shown=i;if(playing&&i+1<N){paint(i+1,null,wire,kindOf(i+1)).catch(()=>{});if(mar
 function tell(){const m=M[i],el=$("note");el.replaceChildren();$("at").value=i;$("tracks").style.setProperty("--i",i);
 $("what").textContent=`第 ${m.number} 步 / ${M[N-1].number}　${D.steps[m.step]||""}`;
 if(m.note)say(el,m.note);
+for(const q of m.did)say(el,q,"dim");
 if(i){const c=changed(m,M[i-1]),t=[c.now.length&&"改了 "+c.now.map(name).join("、"),c.gone.length&&"拿掉了 "+c.gone.map(name).join("、")].filter(Boolean).join("；");if(t)say(el,(m.from?`从第 ${m.from} 步取回。`:"")+t,"dim")}
 if(m.said)say(el,(m.said.good?"✓ 人说好：":"✗ 人说不对：")+m.said.words,m.said.good?"good":"bad");
 if(m.outside)say(el,"工具之外改过："+m.outside.map(name).join("、"),"bad");if(m.strayed)say(el,"说好不动的也变了："+m.strayed.map(name).join("、"),"bad");
 if(m.failed.length)say(el,"没过："+m.failed.join("；"),"bad");else if(m.checked)say(el,"检查全过","dim");
-const old=!m.marks[m.pictures[kindOf(i)]];$("wire").disabled=old;if(old&&pressed("wire"))say(el,"这一步是旧的，没存线框；asset.play 带 fill 可以补","dim");
+const none=!m.pictures[kindOf(i)],old=!m.marks[m.pictures[kindOf(i)]];$("empty").hidden=!none;if(none)$("empty").textContent="这一步重做时没画图；asset.play 带 fill 可以补";$("wire").disabled=old;if(old&&!none&&pressed("wire"))say(el,"这一步是旧的，没存线框；asset.play 带 fill 可以补","dim");
 document.querySelectorAll(".clip").forEach(c=>{c.classList.toggle("now",+c.dataset.from<=i&&i<=+c.dataset.to);c.classList.toggle("cut",i>0&&+c.dataset.from===i)});
 document.querySelectorAll(".tick").forEach((t,q)=>{t.classList.toggle("now",q===i);if(q===i){const a=t.getBoundingClientRect(),b=$("tracks").getBoundingClientRect(),w=$("tracks").querySelector("span").offsetWidth;if(a.right>b.right||a.left<b.left+w)$("tracks").scrollLeft+=a.left-b.left-w-(b.width-w)/2}});
-document.querySelectorAll(".row>button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.part===part));
+document.querySelectorAll(".dot").forEach(b=>b.classList.toggle("now",D.moments[+b.dataset.at]===m));
+document.querySelectorAll("#tracks .row>button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.part===part));
 $("back").textContent=part?`只退“${name(part)}”`:"回到这一步";$("fresh").hidden=!(shown<N-1&&$("fresh").textContent&&i<N-1)}
 function pick(p){part=part===p?null:p;tell();draw()}
 function tracks(){const box=$("tracks"),n=N;box.replaceChildren();box.style.setProperty("--n",n);
@@ -132,23 +139,34 @@ const row=(title,cls)=>{const r=document.createElement("div"),l=document.createE
 const s=document.createElement("span");s.textContent="步";const top=row(s,"top");
 M.forEach((m,q)=>{const t=document.createElement("button"),f=document.createElement("i");t.className="tick";t.textContent=m.number;t.style.left=q/n*100+"%";t.style.width=100/n+"%";t.onclick=()=>{stop();go(q)};
 const marks=[m.said&&(m.said.good?["✓","good","人说好"]:["✗","bad","人说不对"]),m.failed.length&&["!","bad","检查没过"],(m.outside||m.strayed)&&["?","bad",m.outside?"工具之外改过":"说好不动的也变了"],m.from&&["↩","dim","从第 "+m.from+" 步取回"]].filter(Boolean);for(const[c,k]of marks){const q=document.createElement("span");q.textContent=c;q.className=k;f.append(q)}t.title=["第 "+m.number+" 步",m.note,...marks.map(q=>q[2])].filter(Boolean).join("，");t.append(f);top.append(t)});
-const lanes=Object.entries(D.lanes).sort((a,b)=>b[1].length-a[1].length),still=([,c])=>c.length===1&&c[0][1]===0&&c[0][2]===n-1,quiet=lanes.filter(still);
+const lanes=Object.entries(L.lanes).sort((a,b)=>b[1].length-a[1].length),still=([,c])=>c.length===1&&c[0][1]===0&&c[0][2]===n-1,quiet=lanes.filter(still);
 for(const[p,clips]of lanes){if(!all&&p!==part&&quiet.length<lanes.length&&still([p,clips]))continue;const b=document.createElement("button");b.textContent=name(p);b.title="只看 "+name(p);b.dataset.part=p;b.onclick=()=>pick(p);const l=row(b);
 for(const[,a,z]of clips){const c=document.createElement("div");c.className="clip";c.dataset.from=a;c.dataset.to=z;c.style.left=`calc(${a/n*100}% + 1px)`;c.style.width=`calc(${(z-a+1)/n*100}% - 2px)`;c.title=`${name(p)}，第 ${M[a].number}～${M[z].number} 步`;c.onclick=()=>{stop();go(a)};l.append(c)}}
 if(quiet.length&&quiet.length<lanes.length){const b=document.createElement("button");b.id="more";b.textContent=all?"收起没动过的":`另外 ${quiet.length} 件一直没动`;b.onclick=()=>{all=!all;tracks();tell()};box.append(b)}}
 
+// the lines: one row each, a dot for every moment, in the order in which they were made
+function graph(){const box=$("lines");box.hidden=D.lines.length<2;box.replaceChildren();if(box.hidden)return;const A=D.moments.length,at=q=>(q+.5)/A*100;
+const rowOf=q=>D.lines.findIndex(l=>l.own.includes(q));
+D.lines.forEach((l,y)=>{const r=document.createElement("div"),b=document.createElement("button");r.className="row"+(l===L?" mine":"");
+b.textContent=(l.name===D.here.line?"● ":"")+l.name;b.title=l.name+(l.from?`，从第 ${l.from} 步分出`:"");b.setAttribute("aria-pressed",l===L);b.onclick=()=>{stop();show(l);go(N-1)};
+const w=document.createElement("div");w.className="lane";const bar=(x,y,wide,high)=>{const e=document.createElement("i");e.style.cssText=`left:${x}%;top:${y}px;width:${wide};height:${high}`;w.append(e)};
+const a=at(l.from?l.from-1:l.own[0]),up=l.from?rowOf(l.from-1)-y:0;bar(a,9,at(l.own[l.own.length-1])-a+"%","2px");if(up)bar(a,Math.min(10,10+20*up),"2px",20*Math.abs(up)+"px");
+for(const q of l.own){const c=document.createElement("button");c.className="dot";c.dataset.at=q;c.style.left=(q+.5)/A*100+"%";c.title=c.ariaLabel="第 "+(q+1)+" 步";c.onclick=()=>{stop();show(l);go(M.indexOf(D.moments[q]))};w.append(c)}
+r.append(b,w);box.append(r)})}
+function show(l){L=l;M=l.moments.map(q=>D.moments[q]);N=M.length;pin=null;toggle("pin",false);kept.clear();$("at").max=Math.max(0,N-1);graph();tracks();list();marked=null}
+
 // what was done, in the order of the moments it led to
 const brief=q=>Object.entries(q.params||{}).filter(([k,v])=>k!=="name"&&v!==""&&v!==false&&v!==null).map(([k,v])=>k+"="+(typeof v==="object"?JSON.stringify(v):v)).join(" ");
 function list(){const box=$("log");box.replaceChildren();const head=(at,text)=>{const d=document.createElement("section"),h=document.createElement("h2");d.dataset.at=at;h.textContent=text;h.onclick=()=>{if(at<N){stop();go(at)}};d.append(h);box.append(d);return d};
-const by=new Map();for(const q of D.done){if(!by.has(q.at))by.set(q.at,[]);by.get(q.at).push(q)}
+const by=new Map();for(const q of D.done){const at=q.at<D.moments.length?M.indexOf(D.moments[q.at]):L.name===D.here.line?N:-1;if(at<0)continue;if(!by.has(at))by.set(at,[]);by.get(at).push(q)}
 for(let n=0;n<=N;n++){const own=by.get(n)||[];if(n===N&&!own.length)break;const d=head(n,n<N?`第 ${M[n].number} 步　${M[n].note||""}`:"还没存成一步");
-if(!own.length)say(d,"没有记录","dim");for(const q of own){const b=document.createElement("button"),l=document.createElement("span"),t=brief(q);
+if(n<N)for(const q of M[n].did)say(d,q);if(!own.length&&!(n<N&&M[n].did.length))say(d,"没有记录","dim");for(const q of own){const b=document.createElement("button"),l=document.createElement("span"),t=brief(q);
 l.textContent=(q.ok?"":"✗ ")+q.label;if(!q.ok)l.className="bad";b.append(l);
 const more=(k,c)=>{const e=document.createElement("span");e.textContent="　"+k;e.className=c||"dim";b.append(e)};
 if(q.op==="asset.said")more("“"+q.params.words+"”",q.params.good?"good":"bad");else if(t)more(t.length>90?t.slice(0,90)+"…":t);
 if(!q.ok)more(q.said,"bad");if(q.changed.length)more("改了 "+q.changed.map(name).join("、"));if(q.ms>=100)more((q.ms/1000).toFixed(1)+" 秒");
 b.style.paddingLeft=12+12*q.deep+"px";b.title=[q.op,new Date(q.ts).toLocaleString(),t,q.said].filter(Boolean).join("\n");b.onclick=()=>{stop();go(Math.min(n,N-1))};d.append(b)}}
-for(const d of box.querySelectorAll("section>.dim"))d.style.padding="3px 12px"}
+for(const d of box.querySelectorAll("section>div"))d.style.padding="3px 12px"}
 let marked=null;
 function follow(){const box=$("log"),d=box.children[i];if(!d)return;const own=d.querySelectorAll("button"),q=own[playing?Math.min(own.length-1,Math.floor(spent/STEP*1.25*own.length)):-1]||d;if(marked===q)return;marked=q;
 for(const e of box.querySelectorAll(".at,.now"))e.classList.remove("at","now");d.classList.add("now");if(q!==d)q.classList.add("at");
@@ -167,10 +185,13 @@ drawing=true;try{await draw()}finally{drawing=false}},33);
 
 // what comes from Blender
 function lost(){live=false;$("state").textContent=SAVED?"":"和 Blender 断开了";}
-function take(d){const first=!D,end=i===N-1,was=N;D=d;M=d.moments;N=M.length;$("name").textContent=d.name;document.title=d.name+" 回放";$("at").max=Math.max(0,N-1);$("empty").hidden=N>0;
+function heard(){const q=D.notes[D.notes.length-1];$("say").hidden=!!SAVED;$("heard").hidden=!q;if(q)$("heard").textContent=`“${q.words}”　`+(q.reply?"AI 回："+q.reply:q.shown?"AI 看到了，还没回":"等 AI 做完手上这一下就会看到")}
+$("say").onsubmit=async e=>{e.preventDefault();const words=$("words").value.trim();if(!words)return;try{const r=await ask("/say",{method:"POST",body:JSON.stringify({words})});if(!r.ok)throw 0;$("words").value=""}catch{$("heard").hidden=false;$("heard").textContent="没留成，Blender 没有回应"}};
+function take(d){const first=!D,end=i===N-1,was=N,on=L&&L.name,home=!D||on===D.here.line;D=d;const l=d.lines.find(q=>q.name===d.here.line),jump=!first&&home&&l&&l.name!==on;L=(home?l:d.lines.find(q=>q.name===on))||d.lines[0];if(L){M=L.moments.map(q=>d.moments[q])}N=M.length;$("name").textContent=d.name;document.title=d.name+" 回放";$("at").max=Math.max(0,N-1);$("empty").hidden=N>0;heard();
 if(!N){$("empty").textContent="还没有第一步。asset.walk 每看一次会自己存一步";return}
 for(const b of document.querySelectorAll("button,select,#at"))if(b.id!=="wire")b.disabled=false;
-tracks();list();marked=null;
+graph();tracks();list();marked=null;
+if(jump){pin=null;toggle("pin",false);kept.clear();i=Math.min(i,N-1);if(end&&!playing){go(N-1);return}}
 if(first){$("sheet").disabled=!d.drawing.whole;toggle("sheet",!!d.drawing.whole);go(N-1)}else if(N>was&&end&&!playing){go(N-1);if(!CALM&&N>1){start();spent=0;once=true}}else{if(N>was&&i<N-1)$("fresh").textContent=`新到第 ${M[N-1].number} 步`;$("sheet").disabled=!d.drawing.whole;kept.clear();tell();follow();draw()}}
 async function poll(){if(SAVED)return;try{const r=await ask("/history?"+(D?D.stamp:""));if(r.status===200)take(await r.json());else if(r.status!==204)throw Error(r.status);if(!live||!$("state").textContent){live=true;$("state").textContent="跟着 Blender"}}catch{lost();if(!D)$("empty").textContent=KEY?"连不上 Blender。再跑一次 asset.watch 拿新地址":"地址不全，要用 asset.watch 给的整个地址"}
 setTimeout(poll,document.hidden?4000:1200)}

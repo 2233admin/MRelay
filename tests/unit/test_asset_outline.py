@@ -6,7 +6,7 @@ from mrelay.asset import outline
 
 
 def ball(wide=1.0, deep=1.2, around=48, rows=32, chin=5.0, far=2.0):
-    """A head like an egg from its chin to 2.5 above, its axes in distances from eye to chin; the front is -y."""
+    """A head like an egg from its chin to 2.5 above, sized by the way from eye to chin; the front is -y."""
     a, b = np.meshgrid(np.linspace(0, 2 * np.pi, around), np.linspace(0, np.pi, rows), indexing="ij")
     across, along = wide * np.sin(b) * np.sin(a), -deep * np.sin(b) * np.cos(a)
     p = np.stack([across, along, 1.25 - 1.25 * np.cos(b)], -1)

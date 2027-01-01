@@ -29,7 +29,8 @@ def figures():
 def _rows(home):
     stamp = moments.stamp(home)
     if _read.get(home, ("",))[0] != stamp:
-        _read[home] = stamp, moments.read(home)
+        rows = moments.read(home)
+        _read[home] = stamp, moments.path(rows, moments.here(home, rows)["number"])
     return _read[home][1]
 
 
@@ -131,7 +132,7 @@ class MRELAY_PT_production_history(Sidebar, bpy.types.Panel):
         if icon := _icon(home, row):
             layout.template_icon(icon, scale=9)
         what = {name: label for name, label, _ in steps.STEPS}.get(row.get("step"), "")
-        layout.label(text=f"第 {row['number']} 步 / {len(rows)} · {what}")
+        layout.label(text=f"第 {row['number']} 步 / {rows[-1]['number']} · {what}")
         if row.get("note"):
             layout.label_multiline(text=row["note"], max_lines=2)
         line = layout.row(align=True)

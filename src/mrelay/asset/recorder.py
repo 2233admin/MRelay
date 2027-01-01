@@ -4,20 +4,35 @@ operations was done without the tool; that is told at the next moment."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
 import time
 
 import bpy
 import numpy as np
 
+from ..blender import prefs
 from ..core.ops import REGISTRY
-from . import moments, record, walk
+from . import loop, moments, record, story, walk
 from .ops import _folder
 
 QUIET = {"asset.watch", "asset.unwatch", "asset.play", "asset.film"}  # only show what there is
+KEEPERS = {
+    "asset.walk",
+    "asset.keep",
+    "asset.back",
+    "asset.only",
+    "asset.line",
+    "asset.change",
+    "asset.again",
+}
+# these look, or write what led to a moment themselves
 _open: list = []  # the operations that are running, the outer one first
 _left: dict = {}  # folder -> the parts as the last operation left them
 _strange: dict = {}  # folder -> parts that changed between operations, until the next moment
+_broken: dict = {}  # folder -> parts that an operation changed before it failed, until the next moment
+_made: dict = {}  # folder -> names of objects that operations made, which may become parts later
 
 
 def _plain(thing):
@@ -98,15 +113,87 @@ def _home(op, values):
     return home if home and (home / "walk.json").is_file() else None
 
 
+def _loose(home):
+    """What operations made that is no part yet."""
+    have = bpy.context.scene.objects
+    return {n: _print(have[n]) for n in _made.get(home, ()) if n in have and walk.PART not in have[n]}
+
+
+def _on():
+    """What an operation works on when no name is given."""
+    here = bpy.context.view_layer.objects
+    return {"active": here.active.name if here.active else "", "selected": [o.name for o in here.selected]}
+
+
 def _before(op, actor, values):
     home = None if op.id in QUIET else _home(op, values)
+    if op.id == "asset.cover" and home is None:  # the one that begins a figure
+        with contextlib.suppress(ValueError):
+            home = _folder(values["name"])
     now = _here(home) if home else None
     if home in _left and now is not None:
         _strange.setdefault(home, set()).update(_differ(_left[home], now))
     _open.append(
         {"values": values, "home": home, "was": now, "from": time.perf_counter(),
          "count": len(moments.read(home)) if home else 0}
+        | ({"again": story.portable(values, prefs.project_root()), "on": _on(), "loose": _loose(home),
+            "names": {o.name for o in bpy.context.scene.objects}} if home and not _open else {})
     )  # fmt: skip
+
+
+def _again(op, result, ran, changed, home):
+    """What is needed to run this operation once more; None if it did nothing to the figure or what may become it."""
+    have = {o.name for o in bpy.context.scene.objects}
+    new = sorted(have - ran["names"])
+    _made.setdefault(home, set()).update(new)
+    if op.id in KEEPERS or not (changed or new or ran["loose"] != {
+        n: q for n, q in _loose(home).items() if n not in new
+    }):  # fmt: skip
+        return None
+    if (
+        not result.ok
+    ):  # it broke off in the middle: what it did is there, but cannot be had again by running it
+        _broken.setdefault(home, set()).update(changed)
+        return None
+    params, lost, files = ran["again"]
+    out = {"do": "op", "op": op.id, "params": params}
+    if op.id == story.SCRIPT:
+        told = result.outputs
+        params, lost, files = story.portable(told["numbers"], prefs.project_root())
+        out = {k: told[k] for k in ("file", "function", "text")} | {"do": "script", "params": params}
+    more = {"on": ran["on"], "changed": changed, "new": new, "lost": lost, "files": files}
+    return out | {k: q for k, q in more.items() if q}
+
+
+def did(home, number, before, now):
+    """The steps that led from the moment before to this one: operations as they were run, then what a look took for
+    a part, then what was done by hand. Called while the moment is being kept."""
+    differ = set(_differ(before, now))
+    steps = [q["again"] for q in record.read(home) if q["to"] == number and "again" in q and not q["deep"]]
+    touched = {p for q in steps for p in q.get("changed", ())}
+    if _open and _open[0]["values"] and _open[0]["home"] == home and "made" in _open[0]["values"]:
+        made = json.loads(_open[0]["values"]["made"] or "{}")
+        made = {p: [q] if isinstance(q, str) else list(q) for p, q in made.items()}
+        ours = _made.get(home, set())
+        if tags := {p: q for p, q in made.items() if p in differ and ours.issuperset(q)}:
+            steps.append({"do": "tag", "made": tags, "parts": sorted(tags)})
+            touched |= tags.keys()
+    mixed = (_strange.get(home, set()) | _broken.pop(home, set())) & touched
+    if hand := (differ - touched) | mixed:
+        steps.append(story.by_hand(hand, mixed))
+    return steps
+
+
+def _steer(op, actor, result, home):
+    """What the person says goes into the next answer that an agent gets about the figure."""
+    if actor == "human":
+        if op.id == "asset.said" and result.ok:
+            loop.say(home, result.outputs["words"][: loop.LONGEST])
+        return
+    words, new = loop.remind(home)
+    result.message += words
+    if new:
+        result.outputs["person"] = new
 
 
 def _after(op, actor, values, result):
@@ -115,6 +202,9 @@ def _after(op, actor, values, result):
     if home is None:
         return
     count, now = len(moments.read(home)), _here(home)
+    changed = _differ(ran["was"] or {}, now) if ran and now is not None else []
+    again = _again(op, result, ran, changed, home) if ran and "again" in ran else None
+    kept = ran and count > ran["count"] and op.id != "asset.cover"  # that one keeps what was there before
     row = {
         "op": op.id,
         "label": op.label,
@@ -123,21 +213,24 @@ def _after(op, actor, values, result):
         "ok": result.ok,
         "said": result.message,
         "ms": round((time.perf_counter() - ran["from"]) * 1000) if ran else 0,
-        "to": count if ran and count > ran["count"] else count + 1,
-        "changed": _differ(ran["was"] or {}, now) if ran and now is not None else [],
+        "to": count if kept else count + 1,
+        "changed": changed,
         "deep": len(_open),
     }
-    record.add(home, row)
+    record.add(home, row, again)
+    if not _open:
+        _steer(op, actor, result, home)
     if now is not None:
         _left[home] = now
 
 
-def strange(home, before, now):
-    """The parts that came to be as they are now without an operation, since the moment `before` was kept."""
+def strange(home, before, now, number):
+    """The parts that came to be as they are now without an operation, since the moment `before`; `number`: of the
+    moment that is being kept."""
     log, apart = record.read(home), _strange.pop(home, set())
     if not log or not before:  # nobody was listening yet
         return sorted(apart)
-    explained = record.since(log, before["number"] + 1)
+    explained = record.since(log, number)
     if _open and _open[0]["was"] is not None:
         explained |= set(_differ(_open[0]["was"], prints()))
     return sorted(apart | set(record.outside(before["parts"], now, explained)))
@@ -147,6 +240,8 @@ def strange(home, before, now):
 def _forget(*_):
     _left.clear()
     _strange.clear()
+    _broken.clear()
+    _made.clear()
 
 
 def register():

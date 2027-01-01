@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import re
 import time
 
 import bpy
 import numpy as np
+from mathutils.bvhtree import BVHTree
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import parcel, photo
-from . import moments, recorder, steps, tries, walk
+from . import checks, loop, moments, recorder, steps, tries, walk, wires_ops
 from .ops import _folder
 
 PANE = 520, 430  # one view of a picture of the playback
@@ -73,16 +76,18 @@ def _drawn(figure, whose, shown, near, parts):
     return np.concatenate(seen["clay"], 1)[..., 0], np.concatenate(marks, 1)
 
 
-def _pictures(home, number, state, have):
+def _pictures(home, number, state, have, draw=True):
+    """{kind: file}; without `draw` they are only named, and asset.play with fill draws them later."""
     """Draws a moment; kinds that would show the same share one picture."""
     out, made, shown = {}, {}, _shown(have)
     if not any(shown.values()):
         return out
-    figure = _figure(shown, state["height"])
+    figure = _figure(shown, state["height"]) if draw else None
     for kind, what in _kinds(state["step"], shown).items():
         if what not in made:
             made[what] = f"{number:04d}_{kind}.png"
-            _write(home, made[what], *_drawn(*figure, shown, *what))
+            if draw:
+                _write(home, made[what], *_drawn(*figure, shown, *what))
         out[kind] = made[what]
     return out
 
@@ -94,35 +99,78 @@ def _write(home, file, clay, marks):
         (folder / file).write_bytes(photo.encode_png(clay, level=6, above=True))
 
 
-def _marked(home, state):
-    """Draws the marks that older moments lack, out of their archives, in a scene that is gone afterwards."""
+@contextlib.contextmanager
+def _as_it_was(row, files):
+    """{part: objects} of a moment in a scene of its own, that is gone afterwards; names may have a number behind."""
+    before = set(bpy.data.user_map())
+    scene = bpy.data.scenes.new("MRelay replay")
+    try:
+        have = {}
+        for part, file in zip(row["parts"], files, strict=True):
+            with bpy.data.libraries.load(str(file)) as (source, target):
+                target.objects = list(source.objects)
+            have[part] = [o for o in target.objects if o.get(walk.PART) == part]
+            for obj in have[part]:
+                scene.collection.objects.link(obj)
+        with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+            scene.view_layers[0].update()
+            yield have
+    finally:
+        bpy.data.batch_remove([q for q in bpy.data.user_map() if q not in before])
+
+
+def _archives(home, row):
+    files = [home / moments.FOLDER / f"{p}-{q}.blend" for p, q in row["parts"].items()]
+    return files if all(f.is_file() for f in files) else None
+
+
+def _step_of(row):
+    """The step whose parts were measured: later steps still said what was found on the head."""
+    parts = [k.partition("/")[2] for k in row["checks"] if k.startswith("MESH_QUADS/")]
+    return next((s for p in parts if (s := steps.step_of(p))), row["step"])
+
+
+def measure_again(home, state, number, seconds=15):
+    """Measures the moments on the way to this one that were measured with another set of checks; how many are left
+    when the time is up."""
+    rows = moments.read(home)
+    todo = [r for r in moments.path(rows, number) if r.get("checks") and r.get("set") != checks.version()]
+    began, left = time.monotonic(), len(todo)
+    folder, told = walk._pack(state["pack"])
+    for row in reversed(todo):
+        if time.monotonic() - began > seconds:
+            break
+        left -= 1
+        if (files := _archives(home, row)) is None:
+            continue
+        with _as_it_was(row, files) as have:
+            found = walk._found(home, folder, told, {**state, "step": _step_of(row)}, have, [])
+        if not found:
+            continue
+        for q in found or ():
+            q["of"] = re.sub(r"\.\d{3}$", "", q["of"])
+        moments.measured(home, row["number"], checks.row(found))
+    return left
+
+
+def _marked(home, state, only=()):
+    """Draws the marks, and the pictures, that moments lack, out of their archives, in a scene that is gone afterwards."""
     done = 0
     for row in moments.read(home):
         lacking = {k: f for k, f in row.get("pictures", {}).items()
                    if not (home / moments.FOLDER / moments.marks_of(f)).is_file()}  # fmt: skip
-        files = [home / moments.FOLDER / f"{p}-{q}.blend" for p, q in row["parts"].items()]
-        if not lacking or not all(f.is_file() for f in files):
+        files = _archives(home, row)
+        if not lacking or (only and row["number"] not in only) or files is None:
             continue
-        before = set(bpy.data.user_map())
-        scene = bpy.data.scenes.new("MRelay replay")
-        try:
-            have = {}
-            for part, file in zip(row["parts"], files, strict=True):
-                with bpy.data.libraries.load(str(file)) as (source, target):
-                    target.objects = list(source.objects)
-                have[part] = [o for o in target.objects if o.get(walk.PART) == part]
-                for obj in have[part]:
-                    scene.collection.objects.link(obj)
-            with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
-                scene.view_layers[0].update()
-                shown = _shown(have)
-                figure, kinds, made = _figure(shown, state["height"]), _kinds(row["step"], shown), {}
-                for kind, file in lacking.items():
-                    what = kinds[kind]
-                    made[what] = made[what] if what in made else _drawn(*figure, shown, *what)[1]
-                    _write(home, file, None, made[what])
-        finally:
-            bpy.data.batch_remove([q for q in bpy.data.user_map() if q not in before])
+        with _as_it_was(row, files) as have:
+            shown = _shown(have)
+            figure, kinds, made = _figure(shown, state["height"]), _kinds(row["step"], shown), {}
+            for kind, file in lacking.items():
+                what = kinds[kind]
+                made[what] = made[what] if what in made else _drawn(*figure, shown, *what)
+                clay, marks = made[what]
+                there = (home / moments.FOLDER / file).is_file()
+                _write(home, file, None if there else clay, marks)
         done += 1
     return done
 
@@ -152,15 +200,81 @@ def drawing(home):
     moments.lay(home, {"source": source, "pictures": pictures, "sides": sides})
 
 
-def keep(home, state, note, **more):
-    """Adds the scene as it is to the history; None if nothing has changed since the newest moment."""
+def _world(obj):
+    """Where an object is, without asking the scene: one from an archive is in none."""
+    own = obj.matrix_basis.copy()
+    return _world(obj.parent) @ obj.matrix_parent_inverse @ own if obj.parent else own
+
+
+def _spread(objects):
+    """{name: (its points in the scene, its faces)}: as it is built, before any modifier."""
+    out = {}
+    for obj in objects:
+        turn = np.array(_world(obj))
+        if obj.type == "MESH":
+            items, faces = obj.data.vertices, [tuple(p.vertices) for p in obj.data.polygons]
+        else:
+            items = [
+                p for s in obj.data.splines for p in (s.bezier_points if s.type == "BEZIER" else s.points)
+            ]
+            faces = [len(s.bezier_points) or len(s.points) for s in obj.data.splines]
+        points = np.array([tuple(p.co)[:3] for p in items], float).reshape(-1, 3)
+        out[re.sub(r"\.\d{3}$", "", obj.name)] = points @ turn[:3, :3].T + turn[:3, 3], faces
+    return out
+
+
+def moved(home, state, was, parts, have):
+    """{part: loop.travel} of what is not as in the moment before. Where the points are the same ones they are
+    compared one by one, else each with the nearest place of the surface that was there."""
+    out = {}
+    changed = [p for p, v in parts.items() if was["parts"].get(p, v) != v]
+    at, unit = None, state["height"] * 0.13
+    if "head" in have:
+        try:
+            folder, told = walk._pack(state["pack"])
+            points = np.concatenate([p for p, _ in _spread(have["head"]).values()])
+            at = wires_ops.marks(home, folder, told, state["height"], points)
+            unit = float(points[:, 2].max() - at["chin"]) if at else unit
+        except (ValueError, KeyError, OSError):
+            pass  # no drawing of the head: then it is not told which place of it moved
+    for part in changed:
+        file = home / moments.FOLDER / f"{part}-{was['parts'][part]}.blend"
+        if not file.is_file():
+            continue
+        row = {"parts": {part: was["parts"][part]}}
+        with _as_it_was(row, [file]) as then:
+            before = _spread(then[part])
+        far, where = [], []
+        for name, (points, faces) in _spread(have[part]).items():
+            old, built = before.get(name, (np.zeros((0, 3)), []))
+            if built == faces and len(old) == len(points):
+                far.append(np.linalg.norm(points - old, axis=1))
+            else:
+                rest = [(p, f) for p, f in before.values() if f and isinstance(f[0], tuple)]
+                if not rest or not len(points):
+                    continue
+                trees = [BVHTree.FromPolygons(p.tolist(), f) for p, f in rest]
+                near = [[t.find_nearest(q)[3] for t in trees] for q in points.tolist()]
+                far.append(np.min(np.array([[d if d is not None else np.inf for d in q] for q in near]), 1))
+            where.append(loop.regions(points, at) if at and part == "head" else np.zeros(len(points), int))
+        if far:
+            places = np.concatenate(where) if at and part == "head" else None
+            out[part] = loop.travel(np.concatenate(far) / unit, places)
+    return out
+
+
+def keep(home, state, note, draw=True, **more):
+    """Adds the scene as it is to the history; None if nothing has changed since the moment where the work stands.
+    `by`: the steps that led here, if the caller knows; else it is what was recorded."""
     have = walk._tagged()[0]
     if not have:
         raise ValueError("场景里没有零件，先用 asset.cover")
     rows, folder = moments.read(home), home / moments.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     parts = {p: _version(objects) for p, objects in have.items()}
-    if rows and rows[-1]["parts"] == parts:
+    at = moments.here(home, rows)["number"]
+    was = moments.find(rows, at) if at else None
+    if was and was["parts"] == parts:
         return None
     for part, version in parts.items():
         file = folder / f"{part}-{version}.blend"
@@ -168,7 +282,16 @@ def keep(home, state, note, **more):
             bpy.data.libraries.write(str(file), set(walk._with_needs(have[part])), compress=True)
     only = state.get("only")
     strayed = moments.strayed([*rows, {"parts": parts}], only)
-    strange = recorder.strange(home, rows[-1] if rows else None, parts)
+    known = "by" in more
+    if not known:
+        more["by"] = recorder.did(home, len(rows) + 1, was["parts"] if was else {}, parts)
+    strange = recorder.strange(home, was, parts, len(rows) + 1)
+    if known:
+        strange = []
+    elif was:
+        more["moved"] = moved(home, state, was, parts, have)
+    if more.get("checks"):
+        more["set"] = checks.version()
     more |= {k: q for k, q in (("outside", strange), ("strayed", strayed)) if q}
     return moments.add(
         home,
@@ -178,7 +301,7 @@ def keep(home, state, note, **more):
             "round": state.get("round", 0),
             "note": note,
             "parts": parts,
-            "pictures": _pictures(home, len(rows) + 1, state, have),
+            "pictures": _pictures(home, len(rows) + 1, state, have, draw),
             **more,
         },
     )
@@ -239,6 +362,22 @@ def _fetch(home, part, version):
             obj.name = name
 
 
+def _turn(home, have, now, after):
+    """Makes the scene hold these versions; what is the same already stays. Gives the parts that were changed."""
+    change = [p for p in {**now, **after} if now.get(p) != after.get(p)]
+    if lost := [
+        p for p in change if p in after and not (home / moments.FOLDER / f"{p}-{after[p]}.blend").is_file()
+    ]:
+        raise ValueError(f"存档不见了：{'、'.join(lost)}")
+    for part in change:
+        if part in after:
+            _fetch(home, part, after[part])
+        else:
+            for obj in have[part]:
+                walk._drop(obj)
+    return change
+
+
 def _state(home):
     path = home / "walk.json"
     if not path.is_file():
@@ -250,11 +389,14 @@ def _keep(ctx, v):
     home = _folder(v["name"])
     ctx.view_layer.update()
     state = _state(home)[1]
-    row = keep(home, state, v["note"])
+    loop.reply(home, v["reply"])
+    row = keep(home, state, v["note"], **({"aim": v["aim"]} if v["aim"] else {}))
     ctx.scene[walk.ASSET] = v["name"]
     out = news(home, state)
     said = f"存成第 {row['number']} 步" if row else "和最新一步一样，没有新存"
-    return Result(True, said + say(out), {"number": len(moments.read(home)), **out})
+    at = moments.here(home, moments.read(home))["number"]
+    words, fields = loop.news(home, row and row.get("moved", {}), v["aim"], state.get("budget"), at)
+    return Result(True, said + say(out) + words, {"number": at, **out, **fields})
 
 
 def _only(ctx, v):
@@ -294,17 +436,7 @@ def _back(ctx, v):
         keep(home, state, "退回之前自动存的")
     now = {p: _version(q) for p, q in have.items()}
     after = moments.mixed(now, row["parts"], parts)
-    change = [p for p in {**now, **after} if now.get(p) != after.get(p)]
-    if lost := [
-        p for p in change if p in after and not (home / moments.FOLDER / f"{p}-{after[p]}.blend").is_file()
-    ]:
-        raise ValueError(f"存档不见了：{'、'.join(lost)}")
-    for part in change:
-        if part in after:
-            _fetch(home, part, after[part])
-        else:
-            for obj in have[part]:
-                walk._drop(obj)
+    change = _turn(home, have, now, after)
     ctx.view_layer.update()
     if not parts:
         state |= {"step": row["step"], "round": row["round"]}
@@ -314,7 +446,8 @@ def _back(ctx, v):
         state |= {"step": first, "round": len(steps.ROUNDS) - 1}
     state.pop("drawn", None)
     what = "、".join(parcel.label(p) for p in parts) if parts else "整个人"
-    more = {"from": row["number"]}
+    taken = {"do": "take", "from": row["number"], "parts": sorted(change)}
+    more = {"from": row["number"], "by": [taken]}
     if not parts:
         more |= {k: row[k] for k in ("checks", "kind") if k in row}  # the same figure, the same findings
     keep(home, state, f"{what}退回第 {row['number']} 步", **more)
@@ -351,7 +484,7 @@ def _play(ctx, v):
     file.write_text(moments.page(home, v["name"], PANE), "utf-8")
     return Result(
         True,
-        f"{len(rows)} 步，用浏览器打开 {file}" + (f"。给 {filled} 步补了线框" if filled else ""),
+        f"{len(rows)} 步，用浏览器打开 {file}" + (f"。给 {filled} 步补了图" if filled else ""),
         {
             "page": str(file),
             "moments": [{k: r.get(k) for k in ("number", "step", "round", "note", "from")} for r in rows],
@@ -359,6 +492,8 @@ def _play(ctx, v):
     )
 
 
+AIM = Param("aim", "str", "这次要改哪里：额头、眼睛、鼻子、嘴、下巴和脸颊、耳朵、脖子，或零件名", default="")
+REPLY = Param("reply", "str", "人刚说的话，你怎么做", default="")
 _NAME = Param("name", "str", "资产名", required=True)
 for operation in (
     Operation(
@@ -366,7 +501,7 @@ for operation in (
         label="在时间轴上存一步",
         description="Keeps the figure as it is as a moment of its history, each part as its own version. asset.walk does it by itself "
         "whenever something has changed; use this before a risky change or at a state worth naming.",
-        params=(_NAME, Param("note", "str", "这一步做了什么", required=True)),
+        params=(_NAME, Param("note", "str", "这一步做了什么", required=True), AIM, REPLY),
         run=_keep,
         effect="writes_files",
     ),

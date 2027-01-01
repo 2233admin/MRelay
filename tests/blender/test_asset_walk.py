@@ -270,9 +270,7 @@ def test_history_goes_back_by_parts_and_keeps_everything(pack):
     for file in (pack / "assets" / "doll" / "moments").glob("*_marks.png"):
         file.rename(file.with_suffix(".old"))  # as if kept before there were marks
     size = len(bpy.data.user_map())
-    assert (
-        "补了线框" in run("asset.play", name="doll", fill=True).message and len(bpy.data.user_map()) == size
-    )
+    assert "补了图" in run("asset.play", name="doll", fill=True).message and len(bpy.data.user_map()) == size
     for file in (pack / "assets" / "doll" / "moments").glob("*_marks.old"):
         assert file.read_bytes() == file.with_suffix(".png").read_bytes()
     assert (

@@ -16,23 +16,100 @@ from . import checks, record, steps, tries
 FOLDER = "moments"
 MOST = 3000  # operations the page lists
 ORANGE = 224, 138, 40  # what changed
+HERE = Path(FOLDER) / "here.json"  # only there when the work does not stand at the newest moment
+AGAIN = Path(FOLDER) / "checks.jsonl"  # moments that were measured again
+NOTES = Path(FOLDER) / "notes.jsonl"
+MAIN = "主线"
 KINDS = "own", "whole", "head"  # what is being worked on, all of it, the head close
 PAGE = Path(__file__).with_name("moments.html")
 
 
 def read(home):
-    path = home / FOLDER / "moments.jsonl"
-    return [json.loads(q) for q in path.read_text("utf-8").splitlines()] if path.is_file() else []
+    """All moments. Where one was measured again with a newer set of checks, that is what it says."""
+    path, newer = home / FOLDER / "moments.jsonl", home / AGAIN
+    rows = [json.loads(q) for q in path.read_text("utf-8").splitlines()] if path.is_file() else []
+    for line in newer.read_text("utf-8").splitlines() if newer.is_file() else ():
+        found = json.loads(line)
+        rows[found["number"] - 1] |= found
+    return rows
+
+
+def measured(home, number, found, **more):
+    """Remembers what the present set of checks says of an older moment; what was said then stays in its own row."""
+    with (home / AGAIN).open("a", encoding="utf-8", newline="\n") as file:
+        row = {"number": number, "set": checks.version(), "checks": found, **more}
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def add(home, row):
-    """Adds a moment after the newest one. `row`: parts {part: version}, and whatever is to be remembered."""
+    """Adds a moment after the one where the work stands. `row`: parts {part: version}, and whatever is to be
+    remembered. Work that started anew from an older moment is a line of its own."""
     rows = read(home)
-    row = {"number": len(rows) + 1, **row}
+    at = here(home, rows)
+    line = {"line": at["line"]} if at["line"] != MAIN else {}
+    row = {"number": len(rows) + 1, "came": at["number"], **line, **row}
     (home / FOLDER).mkdir(parents=True, exist_ok=True)
+    (home / HERE).unlink(missing_ok=True)  # the newest one is where the work stands
     with (home / FOLDER / "moments.jsonl").open("a", encoding="utf-8", newline="\n") as file:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
     return row
+
+
+def line_of(row):
+    return row.get("line", MAIN)
+
+
+def came(rows, row):
+    """The moment that this one was made from; None for the first. Old histories are one line without a word of it."""
+    number = row.get("came", row["number"] - 1)
+    return find(rows, number) if number else None
+
+
+def path(rows, number):
+    """All moments that led to this one, and it."""
+    out, row = [], find(rows, number) if number else None
+    while row:
+        out.append(row)
+        row = came(rows, row)
+    return out[::-1]
+
+
+def lines(rows):
+    """{name: {"from": the moment it left the other line at, 0 for the first, "first", "last"}}"""
+    out = {}
+    for row in rows:
+        at = out.setdefault(
+            line_of(row), {"from": row.get("came", row["number"] - 1) or 0, "first": row["number"]}
+        )
+        at["last"] = row["number"]
+    return out
+
+
+def here(home, rows):
+    """Where the work stands: {"number", "line"}. That is the newest moment, unless an older one was gone to."""
+    path = home / HERE
+    if path.is_file():
+        at = json.loads(path.read_text("utf-8"))
+        if at["number"] <= len(rows):
+            return at
+    return {"number": rows[-1]["number"], "line": line_of(rows[-1])} if rows else {"number": 0, "line": MAIN}
+
+
+def go(home, number, line):
+    """From now on the work stands at this moment, and what comes next belongs to the line."""
+    (home / HERE).write_text(json.dumps({"number": number, "line": line}, ensure_ascii=False), "utf-8")
+
+
+def compared(rows, one, other):
+    """Two moments next to each other: the checks of both, and the parts that are not the same."""
+    a, b = find(rows, one), find(rows, other)
+    was, now = a.get("checks") or {}, b.get("checks") or {}
+    return {
+        "parts": [p for p in {**a["parts"], **b["parts"]} if a["parts"].get(p) != b["parts"].get(p)],
+        "better": checks.better(was, now),
+        "worse": checks.worse(was, now),
+        "failed": [failed(a) if was else None, failed(b) if now else None],
+    }
 
 
 def find(rows, number):
@@ -207,17 +284,20 @@ def lay(home, told):
 def stamp(home):
     """Changes when there is something new to show."""
     names = f"{FOLDER}/moments.jsonl", f"{FOLDER}/drawing.json", record.FILE, tries.FILE
-    files = [home / n for n in names]
+    files = [home / n for n in (*names, HERE, AGAIN, NOTES)]
     return "-".join(f"{q.stat().st_mtime_ns:x}.{q.stat().st_size:x}" if q.is_file() else "0" for q in files)
 
 
 def told(home, name, pane):
     """Everything the page shows but the pictures, which are named only."""
+    from . import loop, story  # they are made of moments
+
     rows, sheet, looks = read(home), drawing(home), tries.read(home)
     said = spoken(rows, looks)
     shown = []
-    for row, was in zip(rows, [None, *rows], strict=False):
-        pictures = row.get("pictures", {})
+    for row in rows:
+        was = came(rows, row)
+        pictures = {k: f for k, f in row.get("pictures", {}).items() if (home / FOLDER / f).is_file()}
         marks = {f: marks_of(f) for f in pictures.values() if (home / FOLDER / marks_of(f)).is_file()}
         close = {k: near(k, row.get("step"), row["parts"]) for k in pictures}
         shown.append(
@@ -233,6 +313,9 @@ def told(home, name, pane):
                 "show": show(row, was),
                 "checked": bool(row.get("checks")),
                 "failed": failed(row),
+                "did": [story.brief(q, story.usual(q), False) for q in story.steps_of(rows, row)]
+                if "by" in row
+                else [],
                 "said": said.get(row["number"]),
             }
         )
@@ -240,7 +323,19 @@ def told(home, name, pane):
         "name": name,
         "pane": pane,
         "moments": shown,
-        "lanes": lanes(rows),
+        "here": here(home, rows),
+        "notes": loop.notes(home)[-3:],
+        "lines": [
+            {
+                "name": n,
+                "from": q["from"],
+                "moments": [r["number"] - 1 for r in way],
+                "own": [r["number"] - 1 for r in way if line_of(r) == n],
+                "lanes": lanes(way),
+            }
+            for n, q in lines(rows).items()
+            for way in (path(rows, q["last"]),)
+        ],
         "done": done(rows, record.read(home), looks),
         "names": {p: parcel.label(p) for row in rows for p in row["parts"]},
         "steps": {n: what for n, what, _ in steps.STEPS},

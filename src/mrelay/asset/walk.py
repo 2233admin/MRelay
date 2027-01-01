@@ -28,6 +28,9 @@ CLOSE = {"front": "face", "left": "faceleft"}  # the larger drawings of the head
 LIGHT = np.array([-0.35, -0.75, 0.55]) / np.linalg.norm([-0.35, -0.75, 0.55])
 
 
+replaying = False  # while the steps of a history are run again
+
+
 def _pack(path):
     folder = prefs.project_file(path)
     folder = folder if folder.is_dir() else folder.parent
@@ -96,6 +99,10 @@ def _started(ctx, v, home, have, covers):
     if not path.is_file():
         return have, covers, None
     state = json.loads(path.read_text("utf-8"))
+    if replaying:  # the history itself is being done again: nothing is lost, and nobody has to be asked
+        for obj in [o for q in have.values() for o in q] if v["anew"] else ():
+            _drop(obj)
+        return ({}, [], None) if v["anew"] else (have, covers, None)
     if not v["anew"]:
         good = moments.good(moments.read(home), tries.read(home), state.get("anew", 0))
         if good and len(covers) == len(have):
@@ -454,6 +461,29 @@ def _parts_drawn(home, folder, told, frame):
     return out
 
 
+def _found(home, folder, told, state, have, rest):
+    """What is measured on the parts that are being made at this step; None while covers are left among them."""
+    if state["step"] not in steps.MADE or rest:
+        return None
+    from . import wires_ops  # it draws with this module
+
+    own = [p for p in have if p in told["ids"] and steps.step_of(p) == state["step"]]
+    own = [p for p in own if any(not o.hide_render for o in have[p])]
+    return wires_ops.measure(home, folder, told, state["height"], {p: have[p] for p in own})
+
+
+def _taken(real):
+    """From now on these objects are the parts, {part: objects}; a cover that they stand for goes."""
+    for part, objects in real.items():
+        for obj in _tagged()[0].get(part, ()):
+            if COVER in obj and obj not in objects:
+                _drop(obj)
+        for obj in objects:
+            obj[PART] = part
+            if COVER in obj:  # the cover itself was worked on until it is the thing
+                del obj[COVER]
+
+
 def _walk(ctx, v):
     home = _folder(v["name"])
     path = home / "walk.json"
@@ -474,14 +504,7 @@ def _walk(ctx, v):
         raise ValueError(f"场景里没有 {'、'.join(lost)}")
     if empty := [k for k, q in real.items() if not q or any(o.type not in {"MESH", "CURVE"} for o in q)]:
         raise ValueError(f"{'、'.join(empty)}要给网格或曲线")
-    for part, objects in real.items():
-        for obj in _tagged()[0].get(part, ()):
-            if COVER in obj and obj not in objects:
-                _drop(obj)
-        for obj in objects:
-            obj[PART] = part
-            if COVER in obj:  # the cover itself was worked on until it is the thing
-                del obj[COVER]
+    _taken(real)
     ctx.view_layer.update()
     have, covers = _tagged()
     shown = [o for q in have.values() for o in q if not o.hide_render]
@@ -498,12 +521,9 @@ def _walk(ctx, v):
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
-    if state["step"] in steps.MADE and not rest:
-        from . import wires_ops  # it draws with this module
-
-        own = [p for p in here if steps.step_of(p) == state["step"]]
+    found = _found(home, folder, told, state, have, rest)
+    if found is not None:
         kind = state.get("kind", "anime")
-        found = wires_ops.measure(home, folder, told, state["height"], {p: have[p] for p in own})
         out |= {"wires": checks.judged(found, kind), "checks": checks.row(found)}
         last = next((t["checks"] for t in reversed(tries.read(home)) if t.get("checks")), {})
         out["worse"] = checks.worse(last, out["checks"])
@@ -579,22 +599,39 @@ def _walk(ctx, v):
             out |= {"near": str(beside), "near_parts": look}
             row |= {"near": look, "near_met": close_met}
         tries.add(home, row)
-        from . import moments_ops  # it draws with this module
+        from . import loop, moments, moments_ops  # it draws with this module
 
         ctx.scene[ASSET] = v["name"]
-        moments_ops.keep(
+        if v["rounds"]:
+            state["budget"] = {"rounds": v["rounds"], "from": len(tries.read(home))}
+        loop.reply(home, v["reply"])
+        aim = {"aim": v["aim"]} if v["aim"] else {}
+        kept = moments_ops.keep(
             home,
             state,
             state["seen"][-1]["seen"] if state.get("seen") else "",
+            **aim,
             **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
         )
         out |= moments_ops.news(home, state)
+        at = moments.here(home, moments.read(home))["number"]
+        if kept is None and not moments.find(moments.read(home), at).get("checks") and out.get("checks"):
+            moments.measured(  # it was kept before it was looked at
+                home, at, out["checks"], **{"try": number, "kind": state.get("kind", "anime")}
+            )
+        left = moments_ops.measure_again(home, state, at)
+        went = (kept or moments.find(moments.read(home), at)).get(
+            "moved"
+        )  # kept just before the look: as it was
+        words, fields = loop.news(home, went, v["aim"], state.get("budget"), at)
+        out |= fields
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
-        said += moments_ops.say(out)
+        said += moments_ops.say(out) + words
+        said += f"。检查换过，还有 {left} 步没重量完，下次接着量" if left else ""
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
@@ -685,6 +722,14 @@ for operation in (
             Param("made", "str", '做好的零件：{"hair_front": ["物体名"]}', default=""),
             Param("seen", "str", "看图后写看到了什么，才进下一步；空着只出图", default=""),
             Param("near", "str", "近景看哪几件，用逗号隔开；空着按这一步自己选", default=""),
+            Param(
+                "aim",
+                "str",
+                "这次要改哪里：额头、眼睛、鼻子、嘴、下巴和脸颊、耳朵、脖子，或零件名；没动到会说",
+                default="",
+            ),
+            Param("reply", "str", "人刚说的话，你怎么做", default=""),
+            Param("rounds", "int", "从现在起最多做几轮，到了会提醒停下给人看；0 是不变", default=0, min=0),
         ),
         run=_walk,
         effect="writes_files",
