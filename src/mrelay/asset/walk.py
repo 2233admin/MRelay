@@ -12,7 +12,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo, pixels, raster, sheaf, stack
-from . import checks, cover, steps, tries
+from . import checks, cover, given, steps, tries
 from .ops import _folder
 
 PART, COVER = "mrelay_part", "mrelay_cover"
@@ -492,15 +492,15 @@ def _walk(ctx, v):
     state = json.loads(path.read_text("utf-8"))
     folder, told = _pack(state["pack"])
     try:
-        given = json.loads(v["made"] or "{}")
-        given = {k: [q] if isinstance(q, str) else list(q) for k, q in given.items()}
+        handed = json.loads(v["made"] or "{}")
+        handed = {k: [q] if isinstance(q, str) else list(q) for k, q in handed.items()}
     except (AttributeError, TypeError, json.JSONDecodeError):
         raise ValueError('made 写成 {"零件": ["物体名", ...]}') from None
     wanted = _wanted(told)
-    if strange := [k for k in given if k not in wanted]:
+    if strange := [k for k in handed if k not in wanted]:
         raise ValueError(f"素材包里没有 {'、'.join(strange)}；有 {'、'.join(wanted)}")
-    real = {k: [ctx.scene.objects.get(n) for n in q] for k, q in given.items()}
-    if lost := [n for k, q in given.items() for n, o in zip(q, real[k], strict=True) if o is None]:
+    real = {k: [ctx.scene.objects.get(n) for n in q] for k, q in handed.items()}
+    if lost := [n for k, q in handed.items() for n, o in zip(q, real[k], strict=True) if o is None]:
         raise ValueError(f"场景里没有 {'、'.join(lost)}")
     if empty := [k for k, q in real.items() if not q or any(o.type not in {"MESH", "CURVE"} for o in q)]:
         raise ValueError(f"{'、'.join(empty)}要给网格或曲线")
@@ -521,7 +521,7 @@ def _walk(ctx, v):
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
-    found = _found(home, folder, told, state, have, rest)
+    found = _found(home, folder, told, state, have, rest) if given.has("checks") else None
     if found is not None:
         kind = state.get("kind", "anime")
         out |= {"wires": checks.judged(found, kind), "checks": checks.row(found)}
@@ -551,7 +551,7 @@ def _walk(ctx, v):
             drawing, ink = _drawings(home, folder, told, frame, head)
             laid, met = _laid_over(seen["clay"], seen["lines"], ink)
             rows = [drawing, *([np.concatenate(seen["colour"], 1)] if coloured else [])]
-            rows += [np.concatenate(seen["clay"], 1), laid]
+            rows += [np.concatenate(seen["clay"], 1), *([laid] if given.has("pictures") else [])]
             if wires:
                 rows.append(
                     np.concatenate(
@@ -590,7 +590,7 @@ def _walk(ctx, v):
         look = [p.strip() for p in v["near"].split(",") if p.strip()] or steps.near(
             state["step"], wanted, out["off"]
         )
-        if close := _close(told["cards"], look):
+        if given.has("pictures") and (close := _close(told["cards"], look)):
             head = _head_at(home, folder, told) if all(steps.step_of(p) == "head" for p in look) else None
             bare = np.isin(owner, [told["ids"][p] for p in look]) if head else slice(None)
             beside = file.with_name(f"{file.stem}_near.png")
@@ -599,42 +599,46 @@ def _walk(ctx, v):
             out |= {"near": str(beside), "near_parts": look}
             row |= {"near": look, "near_met": close_met}
         tries.add(home, row)
-        from . import loop, moments, moments_ops  # it draws with this module
-
-        ctx.scene[ASSET] = v["name"]
-        if v["rounds"]:
-            state["budget"] = {"rounds": v["rounds"], "from": len(tries.read(home))}
-        loop.reply(home, v["reply"])
-        aim = {"aim": v["aim"]} if v["aim"] else {}
-        kept = moments_ops.keep(
-            home,
-            state,
-            state["seen"][-1]["seen"] if state.get("seen") else "",
-            **aim,
-            **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
-        )
-        out |= moments_ops.news(home, state)
-        at = moments.here(home, moments.read(home))["number"]
-        if kept is None and not moments.find(moments.read(home), at).get("checks") and out.get("checks"):
-            moments.measured(  # it was kept before it was looked at
-                home, at, out["checks"], **{"try": number, "kind": state.get("kind", "anime")}
-            )
-        left = moments_ops.measure_again(home, state, at)
-        went = (kept or moments.find(moments.read(home), at)).get(
-            "moved"
-        )  # kept just before the look: as it was
-        words, fields = loop.news(home, went, v["aim"], state.get("budget"), at)
-        out |= fields
+        words = _kept(ctx, home, state, v, number, out) if given.has("history") else ""
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
-        said += moments_ops.say(out) + words
-        said += f"。检查换过，还有 {left} 步没重量完，下次接着量" if left else ""
+        said += words
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
+
+
+def _kept(ctx, home, state, v, number, out):
+    """Keeps a moment of this look, adds to `out` what the history has to say, and returns it in words."""
+    from . import loop, moments, moments_ops  # it draws with this module
+
+    ctx.scene[ASSET] = v["name"]
+    if v["rounds"]:
+        state["budget"] = {"rounds": v["rounds"], "from": len(tries.read(home))}
+    loop.reply(home, v["reply"])
+    aim = {"aim": v["aim"]} if v["aim"] else {}
+    kept = moments_ops.keep(
+        home,
+        state,
+        state["seen"][-1]["seen"] if state.get("seen") else "",
+        **aim,
+        **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
+    )
+    out |= moments_ops.news(home, state)
+    at = moments.here(home, moments.read(home))["number"]
+    if kept is None and not moments.find(moments.read(home), at).get("checks") and out.get("checks"):
+        moments.measured(  # it was kept before it was looked at
+            home, at, out["checks"], **{"try": number, "kind": state.get("kind", "anime")}
+        )
+    left = moments_ops.measure_again(home, state, at)
+    went = (kept or moments.find(moments.read(home), at)).get("moved")  # kept just before the look: as it was
+    words, fields = loop.news(home, went, v["aim"], state.get("budget"), at)
+    out |= fields
+    said = moments_ops.say(out) + words
+    return said + (f"。检查换过，还有 {left} 步没重量完，下次接着量" if left else "")
 
 
 def _join(ctx, v):

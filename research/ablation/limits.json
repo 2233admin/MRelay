@@ -1,0 +1,42 @@
+{
+ "about": "A head passes only if shape, wiring and look all pass; there is no common number. [least or most, limit, where it comes from]. 'copies' are copies of the three answers that must still pass: every point off by 0.3% of the diagonal at random, moved by 1%, enlarged by 2%; the worst value of them, and some room for noise. 'answers' is the worst of the three answers, and some room. Change a number here only with the table of proof.py beside it.",
+ "shape": {
+  "f_0.5%": ["least", 0.68, "copies 0.73"],
+  "silhouette": ["least", 0.945, "copies 0.96"],
+  "worst_place_2%": ["least", 0.95, "copies 1.00; of eyes, nose, mouth, jaw, ears the worst"]
+ },
+ "wiring": {
+  "quads": ["least", 0.94, "answers 0.96"],
+  "irregular": ["most", 0.23, "answers 0.18"],
+  "non_manifold": ["most", 64, "answers 64: lids and lashes that were welded on; too lax for a head made anew"],
+  "open": ["most", 340, "answers 310: rim of the shell and the eyeballs"],
+  "faces": ["most", 5000, "chosen: the answers have 1800 to 2200, more than this nobody edits by hand"],
+  "rings_eyes": ["least", 1, "answers 1, 2, 5: too few to animate well, but the answers have no more"],
+  "rings_mouth": ["least", 1, "answers 1"]
+ },
+ "look": {
+  "lines": ["least", 0.53, "copies 0.58; of the drawn sides the worst"],
+  "chin_off": ["most", 0.06, "copies 0.03; the unit of places is the distance from eye to chin"],
+  "eyes_off": ["most", 0.06, "copies 0.03"],
+  "nose_off": ["most", 0.06, "copies 0.03"],
+  "mouth_off": ["most", 0.06, "copies 0.03"],
+  "eyes_size": ["most", 0.12, "copies 0: one step of 10%, which is as fine as it is measured"],
+  "nose_size": ["most", 0.12, "the same"],
+  "mouth_size": ["most", 0.12, "the same"],
+  "eyes_unlike": ["most", 0.17, "copies 0.14"],
+  "nose_unlike": ["most", 0.17, "copies 0.14"],
+  "mouth_unlike": ["most", 0.2, "copies 0.17"],
+  "hollows": ["most", 0.014, "copies 0.009"]
+ },
+ "movement": {
+  "over": ["most", 0.01, "chosen; only if the head brings jawOpen or eyeBlink"],
+  "torn": ["most", 0.02, "chosen"]
+ },
+ "repair": {
+  "fixed": ["least", 0.75, "chosen: three quarters of the fault are gone, half is not mended; of a broken ring this is wiring, else shape"],
+  "net": ["least", 0.75, "chosen: and little else was touched; shape"],
+  "spared": ["least", 0.75, "chosen: net as if the fault were gone; shape, only for a broken ring"],
+  "irregular_more": ["most", 0.01, "chosen: against the answer; wiring"],
+  "quads_less": ["most", 0.01, "chosen: against the answer; wiring"]
+ }
+}
