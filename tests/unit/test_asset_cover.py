@@ -64,7 +64,12 @@ def test_the_way_asks_for_the_whole_figure_but_locks_nothing():
         steps.on(state, "比例和原画一致", "b", "a")
     with pytest.raises(ValueError, match="看到了什么"):
         steps.on(state, "可以", "a", "a")
-    assert steps.on(state, "比例和原画一致", "a", "a")["step"] == "head"
+    state = steps.on(state, "比例和原画一致", "a", "a")
+    assert state["step"] == "head" and "整块" in steps.told(state)
+    state = steps.on(state, "外轮廓对上了", "a", "a")
+    assert state["step"] == "head" and "分层" in steps.told(state)
+    state = steps.on(steps.on(state, "眼皮压着眼睛", "a", "a"), "鼻尖和嘴角对了", "a", "a")
+    assert state["step"] == "hair" and state["round"] == 0
 
 
 def test_only_what_is_grossly_off_is_named():

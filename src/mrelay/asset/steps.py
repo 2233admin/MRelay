@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The way through a whole figure. The first step covers everything; each later one replaces some covers by the
-real thing, and the whole figure is looked at after every step. No step locks another part away: what looks
+real thing, and the whole figure is looked at after every step. Until `surface` it is looked at in clay only:
+colour hides a shape that is wrong. No step locks another part away: what looks
 worst may be taken up again at any time."""
 
 from __future__ import annotations
@@ -17,6 +18,13 @@ STEPS = (  # name, what it is called, what to look at when it is done
     ("last", "回头修", "站远看哪里最难看，就回去改哪一件"),
 )
 NAMES = [name for name, *_ in STEPS]
+ROUNDS = (  # each of the steps that make parts goes over them three times, from far to near
+    ("整块", "只看外轮廓和体积，先不分细件；正面、侧面、背面的边都落在原画的线上"),
+    ("分层", "谁在上谁在下、在哪里断开、压着哪里；每一层的边对原画的线"),
+    ("细节", "转折、褶、厚度、尖怎么收；只看灰模也读得出来，再看布线顺不顺"),
+)
+MADE = ("head", "hair", "clothes", "extras")
+COLOURED = ("surface", "last")
 HAIR, CLOTHES, WORN = "头发", "衣服", "鞋袜"
 OFF = 0.008  # of the figure's height: an edge this near the drawn one counts as on it
 SHARE = 0.15  # of what is drawn of a part: more than this lacking or too much is named
@@ -37,7 +45,7 @@ def step_of(part):
 
 
 def new():
-    return {"step": NAMES[0], "seen": []}
+    return {"step": NAMES[0], "round": 0, "seen": []}
 
 
 def left(step, covers):
@@ -91,6 +99,17 @@ def on(state, seen, print_, drawn):
         raise ValueError("seen 要写看到了什么，不要只写“可以”")
     if print_ != drawn:
         raise ValueError("出图以后又改过，先不带 seen 再跑一次，看新图")
-    i = NAMES.index(state["step"])
-    done = [*state["seen"], {"step": state["step"], "seen": seen.strip()}]
-    return state | {"step": NAMES[min(i + 1, len(NAMES) - 1)], "seen": done}
+    step, turn = state["step"], state.get("round", 0)
+    done = [*state["seen"], {"step": step, "round": turn, "seen": seen.strip()}]
+    if step in MADE and turn + 1 < len(ROUNDS):
+        return state | {"round": turn + 1, "seen": done}
+    return state | {"step": NAMES[min(NAMES.index(step) + 1, len(NAMES) - 1)], "round": 0, "seen": done}
+
+
+def told(state):
+    """What the step is called and what to look at now."""
+    _, name, look = STEPS[NAMES.index(state["step"])]
+    if state["step"] not in MADE:
+        return f"{name}：{look}"
+    turn, what = ROUNDS[state.get("round", 0)]
+    return f"{name}，第 {state.get('round', 0) + 1} 遍{turn}：{what}。{look}"

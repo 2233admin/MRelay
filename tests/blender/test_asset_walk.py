@@ -86,7 +86,8 @@ def test_a_figure_is_covered_and_then_made_real(pack):
     bpy.context.object.name = "Real"
     after = run("asset.walk", name="doll", made='{"head": ["Real"]}')
     assert after.ok and after.outputs["covers"] == ["skirt"] and "Cover.head" not in bpy.data.objects
-    assert run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对").outputs["step"] == "hair"
+    for step in ("head", "head", "hair"):
+        assert run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对").outputs["step"] == step
     again = run("asset.cover", name="doll", pack="pack", height=2.0)
     assert again.outputs["made"] == ["skirt"]  # the real head stays
 
@@ -100,7 +101,7 @@ def test_painted_vertices_and_the_close_look_are_shown(pack):
     assert shown.outputs["off"] == [] and shown.outputs["near_parts"] == ["head"]
     before = photo.load(shown.outputs["near"])[..., :3]
     size = walk.NEAR
-    assert before.shape[:2] == (3 * size, 4 * size)
+    assert before.shape[:2] == (4 * size, 4 * size)
     drawn, made = (before[k * size : (k + 1) * size, :size].min(2) < 0.9 for k in (0, 1))
     assert (drawn != made).mean() < 0.03  # the same place at the same scale
 
@@ -109,6 +110,10 @@ def test_painted_vertices_and_the_close_look_are_shown(pack):
     layer.data.foreach_set("color", np.tile([1.0, 0, 0, 1], len(obj.data.vertices)))
     material = obj.data.materials[0]
     material.node_tree.nodes.new("ShaderNodeVertexColor").layer_name = "Paint"
+    grey = photo.load(run("asset.walk", name="doll", near="head").outputs["near"])[..., :3]
+    assert np.ptp(grey[size + size // 2, size // 2]) < 0.01  # no colour until the clay is right
+    state = pack / "assets" / "doll" / "walk.json"
+    state.write_text(json.dumps(json.loads(state.read_text("utf-8")) | {"step": "surface"}), "utf-8")
     after = photo.load(run("asset.walk", name="doll", near="head").outputs["near"])[..., :3]
     middle = after[size + size // 2, size // 2]
     assert middle[0] > 0.5 and middle[1] < 0.05
@@ -116,3 +121,26 @@ def test_painted_vertices_and_the_close_look_are_shown(pack):
     obj.scale = 0.4, 1, 1
     worst = run("asset.walk", name="doll").outputs["off"][0]
     assert worst[0] == "head" and worst[2] > 0.3
+
+
+def test_the_large_drawing_of_the_head_is_laid_on_the_figure(tmp_path, monkeypatch):
+    """The head of the figure has a neck, the large one has none; from the side the large one is less deep."""
+    y, x = np.mgrid[:1000, :400] + 0.5
+    head = np.hypot((x - 200) / 0.8, y - 100) < 60
+    deep = np.hypot((x - 210) / 1.1, y - 100) < 60
+    neck = (abs(x - 200) < 20) & (y > 100) & (y < 200)
+    v, u = np.mgrid[:900, :900] + 0.5
+    skins = {
+        "front": head | neck,
+        "left": deep | neck,
+        "face": np.hypot((u - 450) / 0.8, v - 450) < 400,
+        "faceleft": np.hypot((u - 450) / 0.9, v - 450) < 400,
+    }
+    body = {"ground": 1000.0, "top": 0.0, "middle": 200.0, "high": 1000.0}
+    near = {"ground": 850.0, "top": 50.0, "middle": 450.0, "high": 800.0}
+    told = {"views": {q: {"frame": near if "face" in q else body} for q in skins}}
+    monkeypatch.setattr(walk, "_flat", lambda home, folder, told, side: (None, None, skins[side]))
+    at = walk._head_at(None, None, told)
+    size, chin, shift = at["front"]
+    assert (size, chin, shift) == (pytest.approx(0.12, abs=0.003), pytest.approx(0.84, abs=0.004), 0)
+    assert at["left"][2] == pytest.approx((210 - 66 - 200) / 1000 + 0.9 * 0.06, abs=0.003)

@@ -11,7 +11,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from ..vision import photo, raster, sheaf, stack
+from ..vision import photo, pixels, raster, sheaf, stack
 from . import cover, steps
 from .ops import _folder
 
@@ -19,6 +19,8 @@ PART, COVER = "mrelay_part", "mrelay_cover"
 VIEWS = (("front", 0), ("left", -90), ("back", 180), ("front45", -40))
 PANE = 880, 720  # pixels of one view, high and wide
 FILL = 0.92  # of the height of a pane is the figure
+BEND = 0.5  # cosine of the angle from which a fold reads as a line
+STEP = 0.008  # of the height of the figure: a step in depth that reads as a line
 NEAR = 720  # pixels of one view of the close picture, square
 CLOSE = {"front": "face", "left": "faceleft"}  # the larger drawings of the head; its height is their unit
 LIGHT = np.array([-0.35, -0.75, 0.55]) / np.linalg.norm([-0.35, -0.75, 0.55])
@@ -124,10 +126,11 @@ def _cover(ctx, v):
 
 
 def _gathered(objects):
-    """Triangles of the objects as they are drawn, with the plain colour of each."""
+    """What the objects look like as triangles: (corners, plain colour, number of the object, which of the three
+    edges are edges of a face)."""
     graph = bpy.context.evaluated_depsgraph_get()
-    shapes, paints = [], []
-    for obj in objects:
+    shapes, paints, things, edges = [], [], [], []
+    for number, obj in enumerate(objects):
         own = obj.evaluated_get(graph)
         mesh = own.to_mesh()
         if mesh is None:
@@ -135,9 +138,12 @@ def _gathered(objects):
         mesh.calc_loop_triangles()
         n = len(mesh.loop_triangles)
         spots, index, kind = np.empty(len(mesh.vertices) * 3), np.empty(n * 3, int), np.empty(n, int)
+        loops, start = np.empty(n * 3, int), np.empty(len(mesh.polygons), int)
         mesh.vertices.foreach_get("co", spots)
         mesh.loop_triangles.foreach_get("vertices", index)
+        mesh.loop_triangles.foreach_get("loops", loops)
         mesh.loop_triangles.foreach_get("material_index", kind)
+        mesh.polygons.foreach_get("loop_start", start)
         turn = np.array(own.matrix_world)
         world = spots.reshape(-1, 3) @ turn[:3, :3].T + turn[:3, 3]
         shapes.append(world[index].reshape(-1, 3, 3))
@@ -145,11 +151,17 @@ def _gathered(objects):
         kind = np.clip(kind, 0, len(materials) - 1)
         colour = np.array([_plain(m) for m in materials])[kind]
         for i, material in enumerate(materials):
-            if (own_colour := _painted(mesh, material, index)) is not None:
+            if (own_colour := _painted(mesh, material, index, loops)) is not None:
                 colour[kind == i] = own_colour[kind == i]
         paints.append(colour)
+        things.append(np.full(n, number))
+        after = np.arange(len(mesh.loops)) + 1
+        after[np.append(start[1:], len(mesh.loops)) - 1] = start
+        a = loops.reshape(-1, 3)
+        b = np.roll(a, -1, 1)
+        edges.append((after[a] == b) | (after[b] == a))
         own.to_mesh_clear()
-    return np.concatenate(shapes), np.concatenate(paints)
+    return tuple(np.concatenate(q) for q in (shapes, paints, things, edges))
 
 
 def _plain(material):
@@ -165,7 +177,7 @@ def _plain(material):
     return _screen(np.array(colour))
 
 
-def _painted(mesh, material, index):
+def _painted(mesh, material, index, loops):
     """The colours painted on the vertices, one for each triangle, if the material uses them."""
     for node in material.node_tree.nodes if material and material.node_tree else ():
         name = {"VERTEX_COLOR": "layer_name", "ATTRIBUTE": "attribute_name"}.get(node.type)
@@ -175,8 +187,7 @@ def _painted(mesh, material, index):
         colours = np.empty(len(layer.data) * 4)
         layer.data.foreach_get("color", colours)
         if layer.domain == "CORNER":
-            index = np.empty(len(mesh.loop_triangles) * 3, int)
-            mesh.loop_triangles.foreach_get("loops", index)
+            index = loops
         return _screen(colours.reshape(-1, 4)[index.reshape(-1, 3), :3].mean(1))
     return None
 
@@ -211,64 +222,156 @@ def _aside(frame, angle):
     return np.cos(a) * frame[0] - np.sin(a) * frame[1]
 
 
-def _seen(shapes, paints, frame):
-    """The figure from every side, in its colours and in clay, and which triangle is seen at each pixel."""
+def _seen(figure, frame):
+    """The figure from every side. {colour, clay, lines: where a viewer sees an edge, wires: the edges of the faces,
+    top: which triangle is seen at each pixel}, each a list with one picture for a side."""
+    shapes, paints, things, edges = figure
     _, _, level, k, high, wide = frame
-    rows, tops = ([], []), []
+    out = {q: [] for q in ("colour", "clay", "lines", "wires", "top")}
+    y, x = np.mgrid[:high, :wide]
     for _, angle in VIEWS:
         a = np.radians(angle)
         turned = shapes @ np.array([[np.cos(a), np.sin(a), 0], [-np.sin(a), np.cos(a), 0], [0, 0, 1]])
         normal = np.cross(turned[:, 1] - turned[:, 0], turned[:, 2] - turned[:, 0])
         normal /= np.linalg.norm(normal, axis=1)[:, None] + 1e-12
         across = (turned[..., 0] - _aside(frame, angle)) * k + wide / 2
-        first, _ = raster.frontmost(
-            np.stack([across, high / 2 + (level - turned[..., 2]) * k, turned[..., 1]], 2), high, wide
-        )
+        flat = np.stack([across, high / 2 + (level - turned[..., 2]) * k, turned[..., 1]], 2)
+        top, deep = raster.frontmost(flat, high, wide)
+        there = top >= 0
         light = np.clip(0.62 + 0.38 * normal @ LIGHT, 0.35, 1)[:, None]
         # the colours are to be compared with the drawing: less shade on them than on the clay
-        for row, lit in zip(rows, (paints * (0.65 + 0.35 * light), 0.8 * light.repeat(3, 1)), strict=True):
-            row.append(np.where((first >= 0)[..., None], lit[first], 0.96))
-        tops.append(first)
-    return [np.concatenate(row, 1) for row in rows], tops
+        for q, lit in (("colour", paints * (0.65 + 0.35 * light)), ("clay", 0.8 * light.repeat(3, 1))):
+            out[q].append(np.where(there[..., None], lit[top], 0.96))
+        thing = np.where(there, things[top], -1)
+        deep = np.where(there, deep, 9.0)
+        line = np.zeros_like(there)
+        for axis in (0, 1):
+            one, two = [slice(None, -1) if i == axis else slice(None) for i in (0, 1)], None
+            two = [slice(1, None) if i == axis else slice(None) for i in (0, 1)]
+            one, two = tuple(one), tuple(two)
+            bent = (normal[top[one]] * normal[top[two]]).sum(-1) < BEND
+            edge = (thing[one] != thing[two]) | (abs(deep[one] - deep[two]) > STEP) | (bent & there[one])
+            line[one] |= edge
+        out["lines"].append(line)
+        p = flat[top][..., :2]
+        q = np.roll(p, -1, 2) - p
+        far = abs(q[..., 0] * (y[..., None] - p[..., 1]) - q[..., 1] * (x[..., None] - p[..., 0]))
+        far = np.where(edges[top], far / (np.hypot(q[..., 0], q[..., 1]) + 1e-9), 9)
+        out["wires"].append(there & (far.min(-1) < 0.6))
+        out["top"].append(top)
+    return out
 
 
-def _drawings(folder, told, frame, head=False):
-    """The drawings of the same sides at the same scale; empty where there is none. `head`: take the larger
-    drawings of the head where the package has them."""
+def _flat(home, folder, told, side):
+    """(number of the part at each pixel, strength of the drawn line, where the whole bare head is) of a view; 0 is
+    paper, -1 is drawn but belongs to no part. Kept beside the walk: the file with everything takes seconds to read."""
+    source, kept = folder / told["views"][side]["exr"], home / "drawn" / f"{side}.npz"
+    mark = np.array([source.stat().st_mtime_ns, source.stat().st_size])
+    if kept.is_file():
+        with np.load(kept) as q:
+            if (q["mark"] == mark).all():
+                return q["ids"], q["line"], q["skin"]
+    seen = sheaf.Sheaf(source.read_bytes()).channels
+    ids = np.where((seen["id.part"] == 0) & (seen["A"] > 0.5), -1, seen["id.part"]).astype(np.int16)
+    line = np.asarray(seen.get("line", np.zeros(ids.shape)), np.float32).clip(0, 1)
+    bare = next((seen[f"{n}.A"] for n in ("head", "face") if f"{n}.A" in seen), np.zeros(ids.shape))
+    skin = np.asarray(bare) > 0.5
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(kept, ids=ids, line=line, skin=skin, mark=mark)
+    return ids, line, skin
+
+
+def _head_at(home, folder, told):
+    """{side: (height of the head, height of its chin over the ground, shift to the right)} in heights of the figure:
+    where the larger drawing of the bare head lies on the figure. The head cut out of the figure has a neck, and
+    perhaps a collar, so it is not measured but laid on: same crown, the size at which the outlines agree best.
+    From the side the tip of the nose is laid on; how deep the back of the head is drawn differs."""
+    if not {"front", CLOSE["front"]} <= set(told["views"]):
+        return {}
+    at, near = told["views"]["front"]["frame"], told["views"][CLOSE["front"]]["frame"]
+    body, face = (_flat(home, folder, told, q)[2] for q in ("front", CLOSE["front"]))
+    if not (body.any() and face.any()):
+        return {}
+    crown = np.flatnonzero(body.any(1))[0]
+    column = np.arange(body.shape[1]) + 0.5 - at["middle"]
+    best = 0, 0
+    for size in np.linspace(0.06, 0.3, 121):
+        k = near["high"] / (size * at["high"])  # pixels of the large drawing to one of the small
+        own = body[crown : crown + int(size * at["high"])]
+        row = (near["top"] + (np.arange(len(own)) + 0.5) * k).astype(int).clip(0, len(face) - 1)
+        x = np.floor(near["middle"] + column * k).astype(int)
+        laid = face[row][:, x.clip(0, face.shape[1] - 1)] & (x >= 0) & (x < face.shape[1])
+        best = max(best, ((laid & own).sum() / max((laid | own).sum(), 1), size))
+    size = float(best[1])
+    chin = float((at["ground"] - crown) / at["high"] - size)
+    out = {"front": (size, chin, 0.0)}
+    if {"left", CLOSE["left"]} <= set(told["views"]):
+        nose = []
+        for q, unit in (("left", 1), (CLOSE["left"], size)):
+            skin, at = _flat(home, folder, told, q)[2], told["views"][q]["frame"]
+            if skin.any():
+                nose.append((np.flatnonzero(skin.any(0))[0] - at["middle"]) / at["high"] * unit)
+        if len(nose) == 2:
+            out["left"] = size, chin, float(nose[0] - nose[1])
+    return out
+
+
+def _drawings(home, folder, told, frame, head=None):
+    """The drawings of the same sides at the same scale, and their lines; empty where there is none. `head`: where
+    the larger drawings of the bare head lie, to take those."""
     _, _, level, k, high, wide = frame
-    row = []
+    row, lines = [], []
     for side, angle in VIEWS:
-        pane = np.full((high, wide, 3), 0.96)
-        view, unit, foot, aside = told["views"].get(side), 1, 0, _aside(frame, angle)
-        if head and told["views"].get(CLOSE.get(side), {}).get("frame"):
-            view, unit = told["views"][CLOSE[side]], told["cards"]["head"]["size"]["z"]
-            foot = told["cards"]["head"]["at"]["z"] - unit / 2
+        pane, line = np.full((high, wide, 3), 0.96), np.zeros((high, wide))
+        unit, foot, aside = 1, 0, _aside(frame, angle)
+        if head:
+            unit, foot, shift = head.get(side, (1, 0, 0))
+            side, aside = CLOSE.get(side) if side in head else None, aside - shift
+        view = told["views"].get(side)
         if view and view.get("frame"):
             at = view["frame"]
             sheet = photo.on_paper(photo.load(folder / view["picture"]))
             more = k * unit / at["high"]
-            moved = stack.moved(
-                np.dstack([sheet, np.ones(sheet.shape[:2])]),
-                more,
-                (level - foot) * k - (at["ground"] - sheet.shape[0] / 2) * more,
-                (sheet.shape[1] / 2 - at["middle"]) * more - aside * k,
-                (high, wide),
-            )
+
+            def put(layer, at=at, more=more, foot=foot, aside=aside):
+                down = (level - foot) * k - (at["ground"] - layer.shape[0] / 2) * more
+                right = (layer.shape[1] / 2 - at["middle"]) * more - aside * k
+                return stack.moved(layer, more, down, right, (high, wide))
+
+            moved = put(np.dstack([sheet, np.ones(sheet.shape[:2])]))
             pane = moved[..., :3] * moved[..., 3:] + pane * (1 - moved[..., 3:])
+            if "exr" in view:
+                ink = _flat(home, folder, told, side)[1]
+                if more < 1:  # thin lines would fall between the pixels
+                    ink = np.maximum(ink, pixels.grown(ink > 0.5, 1))
+                line = put(np.dstack([np.zeros((*ink.shape, 3)), ink]))[..., 3]
         row.append(pane)
-    return np.concatenate(row, 1).clip(0, 1)
+        lines.append(line)
+    return np.concatenate(row, 1).clip(0, 1), lines
 
 
-def _parts_drawn(folder, told, frame):
-    """{side: the number of the part drawn at each pixel}: 0 is paper, -1 is drawn but belongs to no part."""
+def _laid_over(clay, lines, drawn):
+    """The lines of the drawing over the clay: red where the model has no edge there, grey where it has one.
+    Blue are edges of the model that are not drawn."""
+    out = []
+    for body, own, ink in zip(clay, lines, drawn, strict=True):
+        pane = 0.55 + 0.45 * body
+        pane[own & ~pixels.grown(ink > 0.3, 3)] = 0.35, 0.5, 0.95
+        met = pixels.grown(own, 3)[..., None]
+        pane = pane * (1 - ink[..., None]) + np.where(met, 0.35, [0.9, 0.05, 0.05]) * ink[..., None]
+        out.append(pane)
+    return np.concatenate(out, 1)
+
+
+def _parts_drawn(home, folder, told, frame):
+    """{side: the number of the part drawn at each pixel}, as in `_flat`."""
     _, _, level, k, high, wide = frame
     out = {}
     for side, angle in VIEWS:
         view = told["views"].get(side, {})
         if "exr" not in view:
             continue
-        seen = sheaf.Sheaf((folder / view["exr"]).read_bytes()).channels
-        ids = np.where((seen["id.part"] == 0) & (seen["A"] > 0.5), -1, seen["id.part"]).astype(int)
+        ids = _flat(home, folder, told, side)[0]
         at, way = view["frame"], _aside(frame, angle)
         down = at["ground"] - (level - (np.arange(high) + 0.5 - high / 2) / k) * at["high"]
         right = at["middle"] + (way + (np.arange(wide) + 0.5 - wide / 2) / k) * at["high"]
@@ -314,29 +417,48 @@ def _walk(ctx, v):
     here = [p for p, q in have.items() if p in told["ids"] and any(not o.hide_render for o in q)]
     missing, rest = steps.missing(wanted, here), steps.left(state["step"], covers)
     many = [_gathered([o for o in have[p] if not o.hide_render]) for p in here]
-    shapes, paints = (np.concatenate(q) for q in zip(*many, strict=True))
-    shapes = shapes / state["height"]
+    ahead = np.cumsum([0, *(len(have[p]) for p in here)])
+    figure = [np.concatenate(q) for q in zip(*many, strict=True)]
+    figure[0] = figure[0] / state["height"]
+    figure[2] = np.concatenate([q[2] + n for q, n in zip(many, ahead, strict=False)])
+    shapes, paints = figure[:2]
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
-    label = {k: (a, b) for k, a, b in steps.STEPS}
     if v["seen"]:
         if missing or rest:
             raise ValueError(
-                f"{label[state['step']][0]}还没完："
+                f"{steps.told(state).split('：')[0]}还没完："
                 + "；".join(
                     f"{what} {'、'.join(q)}" for what, q in (("缺", missing), ("还是罩子", rest)) if q
                 )
             )
-        before = state["step"]
         state = steps.on(state, v["seen"], print_, state.get("drawn"))
-        said = f"{label[before][0]}看过了，下一步：{label[state['step']][0]}。{label[state['step']][1]}"
+        said = f"看过了。接着做{steps.told(state)}"
     else:
         number = state.get("pictures", 0) + 1
         frame = _whole()
-        rows, tops = _seen(shapes, paints, frame)
-        picture = np.concatenate([_drawings(folder, told, frame), *rows], 0)
-        drawn = _parts_drawn(folder, told, frame)
+        coloured = state["step"] in steps.COLOURED
+
+        def sheet(figure, frame, head=None, wires=False):
+            seen = _seen(figure, frame)
+            drawing, ink = _drawings(home, folder, told, frame, head)
+            rows = [drawing, *([np.concatenate(seen["colour"], 1)] if coloured else [])]
+            rows += [np.concatenate(seen["clay"], 1), _laid_over(seen["clay"], seen["lines"], ink)]
+            if wires:
+                rows.append(
+                    np.concatenate(
+                        [
+                            np.where(w[..., None], 0.15, c)
+                            for w, c in zip(seen["wires"], seen["clay"], strict=True)
+                        ],
+                        1,
+                    )
+                )
+            return np.concatenate(rows, 0), seen["top"]
+
+        picture, tops = sheet(figure, frame)
+        drawn = _parts_drawn(home, folder, told, frame)
         made = {side: np.where(top >= 0, owner[top], 0) for (side, _), top in zip(VIEWS, tops, strict=True)}
         out["off"] = steps.off({n: told["ids"][n] for n in here}, drawn, made, frame[3])[:12]
         file = home / "walk" / f"{number:03d}_{state['step']}.png"
@@ -348,13 +470,13 @@ def _walk(ctx, v):
             state["step"], wanted, out["off"]
         )
         if close := _close(told["cards"], look):
-            head = all(steps.step_of(p) == "head" for p in look)
-            rows, _ = _seen(shapes, paints, close)
+            head = _head_at(home, folder, told) if all(steps.step_of(p) == "head" for p in look) else None
+            bare = np.isin(owner, [told["ids"][p] for p in look]) if head else slice(None)
             beside = file.with_name(f"{file.stem}_near.png")
-            picture = np.concatenate([_drawings(folder, told, close, head), *rows], 0)
+            picture, _ = sheet([q[bare] for q in figure], close, head, wires=True)
             beside.write_bytes(photo.encode_png(picture, color=True))
             out |= {"near": str(beside), "near_parts": look}
-        said = f"现在是{label[state['step']][0]}：{label[state['step']][1]}"
+        said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
@@ -380,11 +502,13 @@ for operation in (
     Operation(
         id="asset.walk",
         label="一步步做完整个人",
-        description="Walk through the whole figure: cover, head, hair, clothes, extras, surface, last. Without `seen` it draws "
-        "the figure from four sides beside the drawings, in colour and in clay, and tells what is missing, still a cover, or "
-        "not where the drawings show it. A second picture, `near`, is a close look at what the step is about. Pass `made` when a part has been modelled: its cover goes. Look at the picture, mend what a viewer "
-        "notices first, call again, then pass `seen` with what you saw to get to the next step. The numbers only catch gross "
-        "errors; whether it looks good is for the eye.",
+        description="Walk through the whole figure: cover, head, hair, clothes, extras, surface, last; the four that make "
+        "parts go three rounds, big shape, layers, detail. Without `seen` it draws the figure from four sides in one scale "
+        "with the drawings. Rows: drawing, clay, the drawn lines over the clay (red: no edge of the model there; grey: met; "
+        "blue: an edge that is not drawn). Colour is shown only from `surface` on, so the clay has to be right by itself. "
+        "`near` is the same close up, with the wires below. It tells what is missing, still a cover, or not where the "
+        "drawings show it. Pass `made` when a part has been modelled: its cover goes. Mend what a viewer notices first, call "
+        "again, then pass `seen` with what you saw to go on. Numbers and lines only show where to look.",
         params=(
             _NAME,
             Param("made", "str", '做好的零件：{"hair_front": ["物体名"]}', default=""),
