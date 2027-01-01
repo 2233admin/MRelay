@@ -52,7 +52,7 @@ def pack(tmp_path, monkeypatch):
         n: {"unit": "身高", "size": {"z": h}, "at": {"z": z}, "colours": {"paints": [{"base": c}]}}
         for n, h, z, c in (("head", 0.3, 0.85, "#E6B399"), ("skirt", 0.7, 0.35, "#1A1A66"))
     }
-    told = {"views": views, "cards": cards}
+    told = {"views": views, "cards": cards, "ids": {"head": 1, "skirt": 2}}
     (tmp_path / "pack" / "manifest.json").write_text(json.dumps(told, ensure_ascii=False), "utf-8")
     return tmp_path
 
@@ -92,3 +92,27 @@ def test_a_figure_is_covered_and_then_made_real(pack):
 
     bpy.data.objects.remove(bpy.data.objects["Real"])
     assert run("asset.walk", name="doll").outputs["missing"] == ["head"]
+
+
+def test_painted_vertices_and_the_close_look_are_shown(pack):
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    shown = run("asset.walk", name="doll", near="head")
+    assert shown.outputs["off"] == [] and shown.outputs["near_parts"] == ["head"]
+    before = photo.load(shown.outputs["near"])[..., :3]
+    size = walk.NEAR
+    assert before.shape[:2] == (3 * size, 4 * size)
+    drawn, made = (before[k * size : (k + 1) * size, :size].min(2) < 0.9 for k in (0, 1))
+    assert (drawn != made).mean() < 0.03  # the same place at the same scale
+
+    obj = bpy.data.objects["Cover.head"]
+    layer = obj.data.color_attributes.new("Paint", "FLOAT_COLOR", "POINT")
+    layer.data.foreach_set("color", np.tile([1.0, 0, 0, 1], len(obj.data.vertices)))
+    material = obj.data.materials[0]
+    material.node_tree.nodes.new("ShaderNodeVertexColor").layer_name = "Paint"
+    after = photo.load(run("asset.walk", name="doll", near="head").outputs["near"])[..., :3]
+    middle = after[size + size // 2, size // 2]
+    assert middle[0] > 0.5 and middle[1] < 0.05
+
+    obj.scale = 0.4, 1, 1
+    worst = run("asset.walk", name="doll").outputs["off"][0]
+    assert worst[0] == "head" and worst[2] > 0.3

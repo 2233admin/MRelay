@@ -68,8 +68,22 @@ def test_the_way_asks_for_the_whole_figure_but_locks_nothing():
 
 
 def test_only_what_is_grossly_off_is_named():
-    card = {"unit": "身高", "size": {"x": 0.2, "z": 0.3}, "at": {"x": 0.0, "z": 0.5}}
-    here = np.array([-0.1, 0, 0.35]), np.array([0.105, 1, 0.65])
-    assert steps.off({"skirt": card}, {"skirt": here}) == []
-    low = here[0] - [0, 0, 0.1], here[1] - [0, 0, 0.1]
-    assert steps.off({"skirt": card}, {"skirt": low}) == [("skirt", "z 方向的位置", -0.1)]
+    drawn = np.zeros((200, 200), int)
+    drawn[50:150, 50:150] = 7
+    drawn[150:, 50:150] = -1  # drawn, but no part of it was cut out
+    near, thin, long = np.zeros((3, 200, 200), int)
+    near[51:151, 51:151] = 7
+    thin[50:150, 50:90] = 7
+    long[50:200, 50:150] = 7
+    ids = {"skirt": 7}
+    assert steps.off(ids, {"left": drawn}, {"left": near}, 180) == []
+    assert steps.off(ids, {"left": drawn}, {"left": long}, 180) == []
+    ((part, side, lack, much),) = steps.off(ids, {"left": drawn}, {"left": thin}, 180)
+    assert (part, side, much) == ("skirt", "侧面", 0) and lack == pytest.approx(0.59, abs=0.02)
+
+
+def test_the_close_look_goes_where_the_step_is():
+    wanted = ["head", "hair_back", "skirt", "hand_L", "shoe_L"]
+    assert steps.near("head", wanted) == ["head"]
+    assert steps.near("clothes", wanted) == ["skirt"]
+    assert steps.near("last", wanted, [("shoe_L", "侧面", 0.5, 0)]) == ["shoe_L"]

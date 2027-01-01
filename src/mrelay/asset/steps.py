@@ -5,7 +5,7 @@ worst may be taken up again at any time."""
 
 from __future__ import annotations
 
-from ..vision import parcel
+from ..vision import parcel, pixels
 
 STEPS = (  # name, what it is called, what to look at when it is done
     ("cover", "大形", "头身比例、每件的位置和大小；远看认不认得出是她"),
@@ -18,7 +18,9 @@ STEPS = (  # name, what it is called, what to look at when it is done
 )
 NAMES = [name for name, *_ in STEPS]
 HAIR, CLOTHES, WORN = "头发", "衣服", "鞋袜"
-OFF = 0.02  # of the figure's height: a part further off or that much larger or smaller is named
+OFF = 0.008  # of the figure's height: an edge this near the drawn one counts as on it
+SHARE = 0.15  # of what is drawn of a part: more than this lacking or too much is named
+SIDES = {"front": "正面", "left": "侧面", "back": "背面", "front45": "斜侧"}
 
 
 def step_of(part):
@@ -50,24 +52,36 @@ def missing(wanted, have):
     return [p for p in wanted if p not in have]
 
 
-def off(cards, boxes):
-    """[(part, what is off, by how much)], the worst first. `boxes` {part: (low corner, high corner)} in
-    heights of the figure."""
-    out = []
-    for part, (low, high) in boxes.items():
-        card = cards.get(part)
-        if not card or card.get("unit") != "身高":
-            continue
-        for i, axis in enumerate("xyz"):
-            if axis not in card["size"] or axis not in card["at"]:
+def near(step, wanted, away=()):
+    """The parts to look at closely after this step; in the last one those that are furthest off the drawings."""
+    if step == "head":
+        return [p for p in wanted if p in ("head", "face")]
+    if step in ("cover", "surface"):
+        return [p for p in wanted if step_of(p) == "head" or p == "headwear"]
+    if step == "last":
+        return list(dict.fromkeys(q[0] for q in away))[:1]
+    if step == "clothes":
+        return [p for p in wanted if step_of(p) == step and p[:-2] not in ("hand", "sleeve")]
+    return [p for p in wanted if step_of(p) == step]
+
+
+def off(ids, drawn, made, scale):
+    """[(part, side, share lacking, share too much)], the worst first: where the drawings show a part against
+    where the figure shows it. `drawn`, `made` {side: number of the part at each pixel}, `ids` {part: number},
+    `scale` pixels to the height of the figure. Edges may be a little off; where the drawing shows something
+    that belongs to no part (-1) nothing is said."""
+    slack, out = max(1, round(OFF * scale)), []
+    for side in drawn:
+        for part, number in ids.items():
+            should, is_ = drawn[side] == number, made[side] == number
+            if should.sum() < (4 * slack) ** 2:
                 continue
-            for what, is_, should in (
-                ("大小", high[i] - low[i], card["size"][axis]),
-                ("位置", (high[i] + low[i]) / 2, card["at"][axis]),
-            ):
-                if abs(is_ - should) > OFF:
-                    out.append((part, f"{axis} 方向的{what}", round(float(is_ - should), 3)))
-    return sorted(out, key=lambda q: -abs(q[2]))
+            lack = should & ~pixels.grown(is_, slack)
+            much = is_ & (drawn[side] >= 0) & ~pixels.grown(should, slack)
+            lack, much = (round(float(q.sum() / should.sum()), 2) for q in (lack, much))
+            if max(lack, much) > SHARE:
+                out.append((part, SIDES[side], lack, much))
+    return sorted(out, key=lambda q: -max(q[2:]))
 
 
 def on(state, seen, print_, drawn):
