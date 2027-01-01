@@ -304,9 +304,14 @@ LOOKS = (
 )  # turn, tilt: two rows of four
 
 
-def clay(shapes, chin, far, turn, tilt=0.0, high=440):
+WHOLE = (-0.5, 3.4, 0.0, 4.2)  # lowest, highest, middle, how wide
+CLOSE = {45: (-0.08, 1.02, -0.1, 1.5), 90: (-0.08, 1.02, -0.55, 1.5)}  # one cheek
+
+
+def clay(shapes, chin, far, turn, tilt=0.0, high=440, window=WHOLE, ear=None):
     """(high, wide, 3) the head as grey clay, lit low from the side that the face is turned to. Turned the other way the
-    light is mirrored too, so that two like cheeks look alike."""
+    light is mirrored too, so that two like cheeks look alike. With `ear`, where the ears stand in y, the heights and the
+    degrees round the head are painted on the skin: that is how a place on a cheek is told."""
     about = (shapes - np.array([0, 0, chin])) / far
     # one normal for all corners at one place, or every polygon would stand out
     spots, same = np.unique(np.round(about.reshape(-1, 3), 5), axis=0, return_inverse=True)
@@ -317,9 +322,13 @@ def clay(shapes, chin, far, turn, tilt=0.0, high=440):
         np.add.at(smooth, same[:, k], flat)
     smooth = smooth @ view(turn, tilt).T
     smooth /= np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
-    scale, wide = high / 3.9, int(4.2 * high / 3.9)
+    low, top_, middle, broad = window
+    scale = high / (top_ - low)
+    wide = int(broad * scale)
     q = seen(about, turn, tilt)
-    corners = np.stack([(q[..., 0] + 2.1) * scale, high - 1 - (q[..., 2] + 0.5) * scale, q[..., 1]], 2)
+    corners = np.stack(
+        [(q[..., 0] - middle + broad / 2) * scale, high - 1 - (q[..., 2] - low) * scale, q[..., 1]], 2
+    )
     top, _ = raster.frontmost(corners, high, wide)
     row, column = np.nonzero(top >= 0)
     hit = top[row, column]
@@ -337,7 +346,72 @@ def clay(shapes, chin, far, turn, tilt=0.0, high=440):
     page = np.ones((high, wide, 3))
     # never quite black: a dent in a flat shadow is not seen
     page[row, column] = 0.08 + 0.86 * (0.5 + 0.5 * lean @ light / np.linalg.norm(light))[:, None] ** 1.5
+    if ear is not None:
+        at = (about[hit] * share[..., None]).sum(1) - [0, ear / far, 0]
+        up, round_ = (np.full((high, wide), np.nan) for _ in range(2))
+        up[row, column], round_[row, column] = at[:, 2], np.degrees(np.arctan2(np.abs(at[:, 0]), -at[:, 1]))
+        _ruled(page, up, round_)
     return page
+
+
+SIGNS = {  # 3 by 5 dots each
+    "0": "111101101101111",
+    "1": "010110010010111",
+    "2": "111001111100111",
+    "3": "111001111001111",
+    "4": "101101111001001",
+    "5": "111100111001111",
+    "6": "111100111101111",
+    "7": "111001001001001",
+    "8": "111101111101111",
+    "9": "111101111001111",
+    ".": "000000000000010",
+}
+
+
+def _write(page, row, column, text, colour, size=3):
+    for sign in text:
+        dots = np.array([int(d) for d in SIGNS[sign]], bool).reshape(5, 3)
+        dots = dots.repeat(size, 0).repeat(size, 1)
+        h, w = dots.shape
+        if row >= 0 and column >= 0 and row + h <= page.shape[0] and column + w <= page.shape[1]:
+            page[row : row + h, column : column + w][dots] = colour
+        column += w + size
+
+
+def _ruled(page, up, round_):
+    """Heights in blue and degrees round the head in orange, painted on the skin and numbered."""
+    lines = [(round_, v, 6, str(v), (0.9, 0.3, 0.1)) for v in range(15, 91, 15)]
+    lines += [(up, v / 10, 0.06, f"{v / 10:.1f}", (0.1, 0.4, 0.95)) for v in range(1, 10)]
+    shown = (up > 0.02) & (up < 0.95) & (round_ < 100)
+    for field, value, jump, text, colour in lines:
+        one, two = field[:-1, :-1], field[1:, 1:]
+        on = np.zeros(field.shape, bool)
+        on[:-1, :-1] = ((one - value) * (two - value) <= 0) & (np.abs(one - two) < jump)
+        on &= shown
+        page[on] = page[on] * 0.35 + np.array(colour) * 0.65
+        row, column = np.nonzero(on)
+        if not len(row):
+            continue
+        if field is up:
+            k = column.argmin()
+            _write(page, max(row[k] - 7, 0), max(column[k] - 42, 0), text, colour)
+        else:
+            k = row.argmax()
+            _write(page, min(row[k] + 4, page.shape[0] - 16), max(column[k] - 10, 0), text, colour)
+
+
+def cheek(shapes, chin, far, ear, high=520):
+    """One cheek large, from 45 degrees and from the side; below the same with heights and degrees painted on it."""
+    return np.concatenate(
+        [
+            np.concatenate(
+                [clay(shapes, chin, far, t, 0.0, high, CLOSE[t], ear if ruled else None) for t in CLOSE], 1
+            )
+            for ruled in (False, True)
+        ],
+        0,
+    )
 
 
 def look(shapes, chin, far, views, high=440):

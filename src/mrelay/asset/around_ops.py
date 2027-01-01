@@ -11,7 +11,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import around, checks, eyes, mend, push, steps, walk, wires_ops
+from . import around, checks, eyes, fill, mend, push, steps, walk, wires_ops
 from .eyes_ops import _folder
 
 
@@ -62,7 +62,16 @@ def _around(ctx, v):
     look = home / "around_look.png"
     page = around.look(shapes, at["chin"], at["eye"][2] - at["chin"], views)
     look.write_bytes(photo.encode_png(page.astype(np.float32), color=True))
-    told = {"checks": checks.row(found), "wrong": wrong, "tell": tell, "image": str(image), "look": str(look)}
+    close = home / "around_cheek.png"
+    close.write_bytes(
+        photo.encode_png(
+            around.cheek(shapes, at["chin"], at["eye"][2] - at["chin"], at["ear"][1]).astype(np.float32),
+            color=True,
+        )
+    )
+    told = {"checks": checks.row(found), "wrong": wrong, "tell": tell, "image": str(image)}
+    told |= {"look": str(look), "cheek": str(close)}
+    bent, high = fill.bent(*_cheek(bpy.data.objects[face], at, masks))
     told["turn"] = views["turn"]["turn"] if "turn" in views else None
     bad = len(wrong) + len(tell)
     said = f"绕头量了 {len(found)} 项，" + (f"{len(wrong)} 项不过：{'；'.join(wrong)}" if wrong else "都过了")
@@ -85,7 +94,13 @@ def _around(ctx, v):
             )
         else:
             said += "。整段推救不了，要照说的角度和位置去改那一块的点"
-        said += f"。动手前先看灰模 {look.name}，说出是哪一种：{KINDS}"
+        said += f"。动手前先看灰模 {look.name} 和脸颊放大图 {close.name}，说出是哪一种：{KINDS}"
+    if abs(bent) > CHEEK_BENT:
+        told["bent"] = {"much": bent, "high": high}
+        said += (
+            f"。45 度的脸颊边在高 {high:.2f} 一带比图{'凹' if bent < 0 else '鼓'}了 {abs(bent):.3f}：缓的坑和包看灰模不显眼，"
+            "照这个高度再看一遍脸颊放大图"
+        )
     now = {k: value for k, (_, value) in around.named(measured).items()}
     if moved := [
         f"{k} {last['values'][k]:.3f}→{x:.3f}"
@@ -107,7 +122,7 @@ def _around(ctx, v):
 
 
 # what the numbers cannot tell apart and a look can: a dent on both sides pulls at the outline as a moved face does
-KINDS = "整段挪了位用 asset.push；只有一边坏用 asset.mend；两边都有凹坑或鼓包，别推整段，改那一块的点"
+KINDS = "整段挪了位用 asset.push；只有一边坏用 asset.mend；两边都有凹坑或鼓包，照脸颊放大图上的格线量出范围，用 asset.fill"
 
 
 def _measured(home, face, at):
@@ -180,7 +195,7 @@ def _mend(ctx, v):
         raise ValueError(f"{face} 上有形态键，改了表情会散：在做表情之前补")
     if any(m.type == "MIRROR" and m.show_viewport for m in obj.modifiers):
         raise ValueError(
-            f"{face} 挂着镜像修改器，只有半边网格，不会只坏一边：有坑或包就是两边都有，改那一块的点"
+            f"{face} 挂着镜像修改器，只有半边网格，不会只坏一边：有坑或包就是两边都有，用 asset.fill"
         )
     turn = np.array(obj.matrix_world)
     own = np.empty(3 * len(obj.data.vertices), np.float32)
@@ -222,6 +237,77 @@ def _mend(ctx, v):
     }
     said += _told(before, _measured(home, face, at), told)
     return Result(True, said, told)
+
+
+CHEEK_BENT = 0.015  # good cheeks against an unsteady drawing stay below this
+
+
+def _cheek(obj, at, masks):
+    """(polygons of the face in units, its chart, what the drawing says of the cheek's edge)."""
+    chin, far = at["chin"], at["eye"][2] - at["chin"]
+    world = walk._gathered([obj])[0]
+    shapes = (world - np.array([0, at["ear"][1], chin])) / far
+    left, right = fill.chart(shapes), fill.chart(shapes, -1)
+    own = np.where(np.isfinite(left) & np.isfinite(right), (left + right) / 2, np.nan)
+    if "turn" not in masks:
+        return own, ()
+    seen = around.against(world, chin, far, masks, around.placed(world, chin, far, masks))["turn"]
+    real = around.edges(world, chin, far, seen["turn"])[0]
+    drawn = seen["drawn"][0] + np.nanmean(real - seen["own"][0])
+    # the ears stand at 0 in the chart and not in the world
+    shift = at["ear"][1] / far * np.sin(np.radians(seen["turn"]))
+
+    def read(edge):
+        good = np.isfinite(edge)
+        return np.interp(fill.HIGH, around.UP[good], shift - edge[good], left=np.nan, right=np.nan)
+
+    return own, fill.line(own, read(real), read(drawn), seen["turn"])
+
+
+def _fill(ctx, v):
+    home, _, face, at = _head(v["name"])
+    obj, far = bpy.data.objects[face], at["eye"][2] - at["chin"]
+    if obj.data.shape_keys:
+        raise ValueError(f"{face} 上有形态键，改了表情会散：在做表情之前补")
+    box = v["turn_from"], v["turn_to"], v["high_from"], v["high_to"]
+    if box[1] - box[0] < 5 or box[3] - box[2] < 0.05:
+        raise ValueError("范围太小或者前后颠倒了：看 around_cheek.png 的格线，从开始凹的地方量到平回来的地方")
+    own, seen = _cheek(obj, at, wires_ops.views_of(home)[1])
+    much = fill.hurt(own, box, seen) * v["strength"]
+    deep = float(much.flat[np.abs(much).argmax()])
+    if abs(deep) < fill.LEAST:
+        raise ValueError(
+            f"这个范围里只量出 {abs(deep):.3f}（好脸颊也会量出 0.01～0.03），没动。再看一遍 around_cheek.png：范围指对了吗，真有坑或包吗"
+        )
+    turn = np.array(obj.matrix_world)
+    old = np.empty(3 * len(obj.data.vertices), np.float32)
+    obj.data.vertices.foreach_get("co", old)
+    points = old.reshape(-1, 3) @ turn[:3, :3].T + turn[:3, 3]
+    middle = np.array([0, at["ear"][1], at["chin"]])
+    new = (points - middle) / far
+    for side in (1, -1):
+        new = fill.filled(new, own, much, side)
+    new = new * far + middle
+    before = _measured(home, face, at)
+    gap = np.linalg.norm(new - points, axis=1) / far
+    obj.data.vertices.foreach_set(
+        "co", ((new - turn[:3, 3]) @ np.linalg.inv(turn[:3, :3]).T).astype(np.float32).ravel()
+    )
+    obj.data.update()
+    ctx.view_layer.update()
+    kind, moved = ("坑" if deep < 0 else "包"), int((gap > 1e-4).sum())
+    said = f"两边脸颊的{kind}补平了：动了 {moved} 个点，最多 {gap.max():.3f}（下巴到眼为 1）"
+    if not len(seen):
+        said += "。没有 45 度的图，深浅只按标准脸估"
+    told = {"kind": kind, "points": moved, "most": float(gap.max()), "better": [], "worse": []}
+    said += _told(before, _measured(home, face, at), told)
+    close = home / "around_cheek.png"
+    shapes = walk._gathered([obj])[0]
+    close.write_bytes(
+        photo.encode_png(around.cheek(shapes, at["chin"], far, at["ear"][1]).astype(np.float32), color=True)
+    )
+    told["cheek"] = str(close)
+    return Result(True, f"{said}。存之前看一眼 {close.name}", told)
 
 
 REGISTRY.add(
@@ -284,6 +370,32 @@ REGISTRY.add(
             ),
         ),
         run=_mend,
+        effect="undoable",
+    )
+)
+
+
+REGISTRY.add(
+    Operation(
+        id="asset.fill",
+        label="补两边脸颊的坑或包",
+        description="Takes a hollow, a crease or a swelling off both cheeks at once. Look at around_cheek.png of asset.around, "
+        "read the box it covers off the painted lines, from where it starts to where the cheek is even again: degrees round "
+        "the head and heights. In or out, and how deep, is worked out from the 45 degree drawing and from how good cheeks "
+        "are formed; it refuses where nothing is found. It gives a cheek without the flaw, not the very one of before: if "
+        "an earlier step was good, asset.back is better. For one side only use asset.mend. Afterwards asset.keep or "
+        "asset.back.",
+        params=(
+            Param("name", "str", "人物名，和 asset.cover 里一样", required=True),
+            Param(
+                "turn_from", "float", "从绕头几度（0 正脸中间，90 耳朵那边）", required=True, min=0, max=90
+            ),
+            Param("turn_to", "float", "到绕头几度", required=True, min=0, max=90),
+            Param("high_from", "float", "从多高（下巴 0，眼睛 1）", required=True, min=0, max=1),
+            Param("high_to", "float", "到多高", required=True, min=0, max=1),
+            Param("strength", "float", "补多少：1 是算出来的量", default=1.0, min=0.2, max=1.5),
+        ),
+        run=_fill,
         effect="undoable",
     )
 )
