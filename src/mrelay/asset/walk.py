@@ -606,6 +606,10 @@ def _walk(ctx, v):
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
         said += words
+        from . import wires_ops  # it draws with this module
+
+        if where := wires_ops.views_of(home)[0]:
+            said += f"。轮廓离画多远改由 asset.around 对 {where} 里的四视图量；图上的红线是素材包里的旧画，不一样时以四视图为准"
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})

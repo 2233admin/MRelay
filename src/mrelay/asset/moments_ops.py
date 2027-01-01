@@ -393,7 +393,11 @@ def _keep(ctx, v):
     row = keep(home, state, v["note"], **({"aim": v["aim"]} if v["aim"] else {}))
     ctx.scene[walk.ASSET] = v["name"]
     out = news(home, state)
-    said = f"存成第 {row['number']} 步" if row else "和最新一步一样，没有新存"
+    said = (
+        f"存成第 {row['number']} 步"
+        if row
+        else f"现在的样子已经是第 {moments.here(home, moments.read(home))['number']} 步，不用再存（asset.walk 看图时会自己存）"
+    )
     at = moments.here(home, moments.read(home))["number"]
     words, fields = loop.news(home, row and row.get("moved", {}), v["aim"], state.get("budget"), at)
     return Result(True, said + say(out) + words, {"number": at, **out, **fields})

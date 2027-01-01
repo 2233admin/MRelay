@@ -113,3 +113,17 @@ def test_places_are_seen_the_right_way_round(tilt):
     assert around.seen(nose, 90, tilt)[0, 0, 0] == pytest.approx(-1)  # a side view looks to the left
     below = around.seen(nose, 0, tilt)[0, 0, 2]
     assert np.sign(round(below, 6)) == -np.sign(tilt)  # from above, what is in front lies lower
+
+
+def test_a_crease_in_a_cheek_is_found_without_other_heads():
+    def creased(p):
+        p = p.copy()
+        up = np.exp(-(((p[..., 2] - 0.4) / 0.12) ** 2) - ((np.abs(p[..., 0]) - 0.55) / 0.2) ** 2)
+        p[..., 1] += 0.2 * up * (p[..., 1] < 0)
+        return p
+
+    gate = checks.BY_CODE["CHEEK_DENT"]
+    assert not gate.fails(around.dented(head(), CHIN, FAR)[0])
+    bend, height, across = around.dented(head(creased), CHIN, FAR)
+    assert gate.fails(bend)
+    assert height == pytest.approx(0.4, abs=0.2) and abs(across) == pytest.approx(0.55, abs=0.25)

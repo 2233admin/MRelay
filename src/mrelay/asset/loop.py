@@ -65,7 +65,7 @@ def _named(name):
 def told_moved(moved, aim=""):
     """(what moved in a few words, what is wrong with it if `aim`, regions or parts, was meant)"""
     if not moved:
-        return "", f"说要改{aim}，什么都没动" if aim else ""
+        return "", f"说要改{aim}，可从上次存档到现在什么都没动" if aim else ""
     spots = {}
     for part, q in moved.items():
         for name, (most, share) in q["regions"].items() if "regions" in q else [(part, (q["most"], 1))]:

@@ -408,10 +408,10 @@ def build(points, quads, marks, layers, lids_too=True):
     return points, out
 
 
-def both(points, quads, marks, layers):
+def both(points, quads, marks, layers, lids_too=True):
     """(the head, the sheets at x > 0, those at x < 0), each eye from its own half of the picture. The lids are made
     from the right half and mirrored."""
-    points, right = build(points, quads, marks, layers)
+    points, right = build(points, quads, marks, layers, lids_too)
     wide = next(iter(layers.values())).shape[1]
     _, other = build(points, quads, marks, {n: a[:, ::-1] for n, a in layers.items()}, lids_too=False)
     left = {

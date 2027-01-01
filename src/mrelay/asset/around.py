@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..vision import raster
-from . import outline
+from . import outline, push
 
 EIGHT = tuple(range(0, 360, 45))
 TILTS = (-40, 0, 40)  # from below, level, from above
@@ -39,9 +39,24 @@ def seen(shapes, turn, tilt=0.0):
 
 
 def edges(shapes, chin, far, turn, tilt=0.0, up=UP):
-    """(2, heights): the left and right edge of the outline."""
-    about = shapes - np.array([0, 0, chin])
-    return outline.of_shape(seen(about, turn, tilt), 0.0, far, 0, up)[1:]
+    """(2, heights): the left and right edge of the outline. `up` rises in even steps."""
+    about = seen(shapes - np.array([0, 0, chin]), turn, tilt) / far
+    step = (up[-1] - up[0]) / (len(up) - 1)
+    one, two = about.reshape(-1, 3), about[:, (1, 2, 0)].reshape(-1, 3)
+    a, b = (one[:, 2] - up[0]) / step, (two[:, 2] - up[0]) / step
+    first = np.maximum(np.ceil(np.minimum(a, b)), 0).astype(int)
+    many = np.minimum(np.ceil(np.maximum(a, b)), len(up)).astype(int) - first  # the heights each side crosses
+    use = np.flatnonzero(many > 0)
+    which = np.repeat(use, many[use])
+    start = np.repeat(np.cumsum(many[use]) - many[use], many[use])
+    level = first[which] + np.arange(len(which)) - start
+    t = (level - a[which]) / (b[which] - a[which])
+    x = one[which, 0] + t * (two[which, 0] - one[which, 0])
+    low, high = np.full(len(up), np.inf), np.full(len(up), -np.inf)
+    np.minimum.at(low, level, x)
+    np.maximum.at(high, level, x)
+    out = np.array([low, high])
+    return np.where(np.isfinite(out), out, np.nan)
 
 
 def drawn(mask, chin, far, up=UP):
@@ -78,7 +93,7 @@ def placed(shapes, chin, far, masks):
     return best[1], best[2]
 
 
-def against(shapes, chin, far, masks, place=None):
+def against(shapes, chin, far, masks, place=None, turn=None):
     """{view: {"turn", "off": {part: how far apart, in units}, "nape", "own", "drawn"}} for the views given."""
     row, unit = place or placed(shapes, chin, far, masks)
     out = {}
@@ -87,16 +102,16 @@ def against(shapes, chin, far, masks, place=None):
         skull = (UP > 1.3) & np.isfinite(want).all(0)
         best = None
         # nobody draws 45 degrees exactly: the angle is looked for
-        for turn in range(25, 61, 5) if name == "turn" else (DRAWN[name],):
-            own = edges(shapes, chin, far, turn)
+        for angle in ([turn] if turn else range(25, 61, 5)) if name == "turn" else (DRAWN[name],):
+            own = edges(shapes, chin, far, angle)
             there = skull & np.isfinite(own).all(0)
             own = _slid(own, want, there)
             gap = np.abs(own - want)
             face = (UP > 0) & (UP < 2.3)
             score = np.nanmean(gap[0, face])
             if best is None or score < best[0]:
-                best = score, turn, own, gap
-        _, turn, own, gap = best
+                best = score, angle, own, gap
+        _, angle, own, gap = best
         off = {}
         for part, (a, b) in PARTS.items():
             at = (a <= UP) & (b > UP)
@@ -111,7 +126,7 @@ def against(shapes, chin, far, masks, place=None):
             if name in ("turn", "side") and np.isfinite(gap[1, at]).any()
             else None
         )
-        out[name] = {"turn": turn, "off": off, "nape": nape, "own": own, "drawn": want}
+        out[name] = {"turn": angle, "off": off, "nape": nape, "own": own, "drawn": want}
     return out
 
 
@@ -137,6 +152,47 @@ def relief(shapes, chin, far):
         eye = (high > 0.7) & (high < 1.4) & (side > 0.1) & (side < 0.9) & (met[..., 1] < 0.2)
         out.append(np.where((top >= 0) & ~eye, deep, np.nan))
     return np.array(out)
+
+
+def dented(shapes, chin, far, step=3):
+    """(how far a cheek bends inwards over a short way, height, distance from the middle). Cheeks of finished heads
+    bulge everywhere, so this needs no other heads to compare with. Both sides are looked at."""
+    row, column = np.mgrid[:GRID, :GRID]
+    c, best = slice(step, -step), (-1.0, 0.0, 0.0)
+    for turn in (45, -45):
+        about = (shapes - np.array([0, shapes[..., 1].min() + 1.2 * far, chin])) / far
+        q = seen(about, turn)
+        flat = np.stack([(q[..., 0] + 1.5) / CELL, (2.3 - q[..., 2]) / CELL, q[..., 1]], 2)
+        top, deep = raster.frontmost(flat, GRID, GRID)
+        met = np.stack([column * CELL - 1.5, np.where(top >= 0, deep, 0), 2.3 - row * CELL], -1) @ view(turn)
+        side, high = np.abs(met[..., 0]), met[..., 2]
+        cheek = (
+            (top >= 0) & (high > 0.2) & (high < 0.62) & (side > 0.38) & (side < 0.8) & (met[..., 1] < -0.2)
+        )
+        z = np.where(cheek, deep, np.nan)
+        for i, j in ((step, 0), (0, step), (step, step), (step, -step)):
+            one, two = np.full_like(z, np.nan), np.full_like(z, np.nan)
+            one[c, c] = z[step - i : GRID - step - i, step - j : GRID - step - j]
+            two[c, c] = z[step + i : GRID - step + i, step + j : GRID - step + j]
+            slope = (one - two) / (2 * np.hypot(i, j) * CELL)
+            bend = (z - (one + two) / 2) / np.sqrt(1 + slope**2)
+            if np.isfinite(bend).any():
+                k = np.unravel_index(np.nanargmax(bend), bend.shape)
+                best = max(best, (float(bend[k]), float(high[k]), float(met[k][0])))
+    return best
+
+
+def as_drawn(shapes, chin, far, masks):
+    """{"front", "left"} of the cleaned views as `outline.of_mask` gives them, brought onto the polygons by the skull."""
+    row, unit = placed(shapes, chin, far, masks)
+    out = {}
+    for name, called in (("front", "front"), ("side", "left")):
+        middle = masks[name].shape[1] / 2
+        skull = UP > 1.3
+        own, want = edges(shapes, chin, far, DRAWN[name]), drawn(masks[name], row, unit)
+        gap = np.nanmean((own - want)[:, skull & np.isfinite(own).all(0) & np.isfinite(want).all(0)])
+        out[called] = outline.of_mask(masks[name], row, unit, middle - gap * unit)
+    return out
 
 
 def _odd(own, family, ways=8):
@@ -200,9 +256,9 @@ def uneven(shapes, chin, far):
 NAMED = {"front": "正面", "turn": "45 度", "side": "侧面", "back": "背面"}
 
 
-def measures(shapes, chin, far, masks, family=None):
+def measures(shapes, chin, far, masks, family=None, often=None, place=None, turn=None):
     """([(code, value, where)], what `against` gave) for asset.checks."""
-    views = against(shapes, chin, far, masks)
+    views = against(shapes, chin, far, masks, place, turn)
     out = []
     for name, seen_ in views.items():
         face = {q: x for q, x in seen_["off"].items() if q != "脖子"}
@@ -213,11 +269,22 @@ def measures(shapes, chin, far, masks, family=None):
         if neck:
             out.append(("AROUND_NECK", max(neck), NAMED[name]))
     out.append(("LOWER_FACE", lower(shapes, chin, far), "侧面"))
-    gap, turn, tilt = uneven(shapes, chin, far)
-    out.append(("AROUND_EVEN", gap, f"转 {turn} 度、{_tilted(tilt)}"))
-    if family is not None and (found := odd(relief(shapes, chin, far), family)):
-        times, tilt, turn, height, across = found
-        out.append(("AROUND_ODD", times, f"转 {turn} 度、{_tilted(tilt)}，高 {height:.1f}、横 {across:+.1f}"))
+    if turn is None:  # a given turn is that of a try, which leaves both sides as they are
+        bend, height, across = dented(shapes, chin, far)
+        out.append(
+            (
+                "CHEEK_DENT",
+                max(0.0, bend),
+                f"{'左' if across > 0 else '右'}脸颊，高 {height:.1f}、离中线 {abs(across):.1f}",
+            )
+        )
+        gap, angle, tilt = uneven(shapes, chin, far)
+        out.append(("AROUND_EVEN", gap, f"转 {angle} 度、{_tilted(tilt)}"))
+    if family is not None and (found := odd(relief(shapes, chin, far), family, often)):
+        times, tilt, angle, height, across = found
+        out.append(
+            ("AROUND_ODD", times, f"转 {angle} 度、{_tilted(tilt)}，高 {height:.1f}、横 {across:+.1f}")
+        )
     return [q for q in out if np.isfinite(q[1])], views
 
 
@@ -243,3 +310,82 @@ def picture(views, high=480):
                 page[r, c] = page[r, c + 1] = colour
         out.append(page)
     return np.concatenate(out, 1)
+
+
+UNPUSHED = ("AROUND_EVEN", "CHEEK_DENT")  # no push of a whole stretch mends these
+
+
+def named(measured):
+    """{name: (code, value)}: the same name however the place of what was found wanders."""
+    wanders = (*UNPUSHED, "AROUND_ODD")
+    return {code if code in wanders else f"{code} {of}": (code, value) for code, value, of in measured}
+
+
+def _strain(made, gates):
+    """One number for a head: how near it is to every gate, far ones counting most."""
+    out = 0.0
+    for code, value, _ in made:
+        # the mouth of finished heads lies 0.09 behind the forehead; both ways from there are worse
+        share = abs(value - 0.09) / 0.11 if code == "LOWER_FACE" else abs(value) / gates[code]
+        out += share**4
+    return out
+
+
+def _wanted(views):
+    """[(stretch, way, how much the drawing asks for)], read off the front and the side."""
+    out = []
+    side, front = views.get("side"), views.get("front")
+
+    def middle(gap, low, high):
+        here = gap[(low <= UP) & (high > UP)]
+        return float(np.nanmean(here)) if np.isfinite(here).any() else 0.0
+
+    if side:
+        gap = side["own"] - side["drawn"]  # above 0: the head lies behind the drawing
+        for stretch, low, high in (
+            ("下半张脸", 0.0, 0.85),
+            ("下巴", 0.0, 0.3),
+            ("嘴和鼻子", 0.3, 0.85),
+            ("额头", 1.3, 2.3),
+        ):
+            out.append((stretch, "前后", middle(gap[0], low, high)))
+        out.append(("脖子", "前后", (middle(gap[0], -0.3, 0.0) + middle(gap[1], -0.3, 0.0)) / 2))
+    if front:
+        gap = (front["drawn"][1] - front["drawn"][0] - front["own"][1] + front["own"][0]) / 2
+        for stretch, low, high in (("下巴", 0.0, 0.3), ("额头", 1.5, 2.3), ("脖子", -0.25, 0.0)):
+            out.append((stretch, "宽窄", middle(gap, low, high)))
+    return [(a, b, float(np.clip(c, -push.MOST, push.MOST))) for a, b, c in out if abs(c) > 0.02]
+
+
+def advice(shapes, at, masks, gates, family=None, foot=None, most=3):
+    """What to push, and by how much: [(stretch, way, amount)], and the measures after it. Each change the drawing asks
+    for is tried at a quarter, a half, three quarters and the whole, and kept only if all the checks together are the
+    better for it: a drawing that is wrong somewhere is then followed only as far as the rest allows."""
+    chin, far = at["chin"], at["eye"][2] - at["chin"]
+    often = None if family is None else usual(family)
+    place = placed(shapes, chin, far, masks)
+    done = []
+    made, views = measures(shapes, chin, far, masks, family, often, place)
+    best = _strain([q for q in made if q[0] not in UNPUSHED], gates)
+    turn = views["turn"]["turn"] if "turn" in views else 45
+    for _ in range(most):
+        if all(abs(v) <= gates[c] for c, v, _ in made if c not in UNPUSHED):
+            break
+        tries = []
+        for stretch, way, whole in _wanted(views):
+            for share in (0.25, 0.5, 0.75, 1.0):
+                amount = round(whole * share, 3)
+                new = push.pushed(shapes.reshape(-1, 3), at, stretch, way, amount, foot).reshape(shapes.shape)
+                after, seen_ = measures(new, chin, far, masks, family, often, place, turn)
+                tries.append((_strain(after, gates), stretch, way, amount, new, after, seen_))
+        if not tries:
+            break
+        found = min(tries, key=lambda t: t[0])
+        if found[0] > 0.95 * best:
+            break
+        _, stretch, way, amount, shapes, _, _ = found
+        made, views = measures(shapes, chin, far, masks, family, often, place)  # the angle looked for afresh
+        made = [q for q in made if q[0] not in UNPUSHED]
+        best, turn = _strain(made, gates), views["turn"]["turn"] if "turn" in views else 45
+        done.append((stretch, way, amount))
+    return done, made

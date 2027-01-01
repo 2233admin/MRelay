@@ -11,7 +11,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import checks, eyes, steps, walk, wires_ops
+from . import checks, eyes, steps, walk, wires, wires_ops
 from .ops import _folder
 
 TAG = {"eyewhite": "eyewhite", "iris": "iris", "highlight": "iris", "lashup": "lashup", "lashlow": "lashlow"}
@@ -66,6 +66,20 @@ def _moved(obj, before, now, far):
     obj.data.update()
 
 
+def _old_eye(obj, at):
+    """Is this an eyeball or lashes from before: told by where it is, since it may be reported as just a head."""
+    if (kind := wires_ops.eye_part(obj)) is not None:
+        return kind != "brow"
+    points = walk._gathered([obj])[0].reshape(-1, 3)
+    if not len(points):
+        return False
+    high = (points[:, 2] - at["chin"]) / (at["eye"][2] - at["chin"])
+    aside = np.abs(points[:, 0]) / (at["eye"][2] - at["chin"])
+    return bool(
+        0.7 < np.median(high) < 1.28 and high.min() > 0.5 and high.max() < 1.5 and np.median(aside) < 1.0
+    )
+
+
 def _eyes(ctx, v):
     home = _folder(v["name"])
     if not (home / "walk.json").is_file():
@@ -93,6 +107,9 @@ def _eyes(ctx, v):
     if flat := [n for n, a in layers.items() if a.shape[2] < 4]:
         raise ValueError(f"{'、'.join(flat)} 没有透明通道")
     now, right, left = eyes.both(points, quads, at, layers)
+    folds = [len(wires.flaws(p, quads).get("MESH_FOLD", ())) for p in (points, now)]
+    if kept := folds[1] > folds[0]:  # lids that were brought to the drawing before do not take it twice
+        now, right, left = eyes.both(points, quads, at, layers, lids_too=False)
     _moved(bpy.data.objects[face], points, now, at["eye"][2] - at["chin"])
     for old in [o for o in ctx.scene.objects if o.get(eyes.MADE)]:
         walk._drop(old)
@@ -113,9 +130,16 @@ def _eyes(ctx, v):
         for label, s in (("左眼", right), ("右眼", left))
         for c, q in eyes.measures(s).items()
     ]
-    others = [o.name for o in heads if o.name != face and wires_ops.eye_part(o) not in (None, "brow")]
-    said = f"两只眼各 {sum(2 * len(q) for _, q, _ in right.values())} 个三角面，眼眶照画上的睫毛和眼白对齐了"
-    said += f"。旧的眼睛零件还在，确认后自己删：{'、'.join(others)}" if others else ""
+    others = []
+    for old in [
+        o for o in heads if o.name != face and _old_eye(o, at)
+    ]:  # kept in the file, no longer of the figure
+        others.append(old.name)
+        old.hide_render = old.hide_viewport = True
+        del old[walk.PART]
+    said = f"两只眼各 {sum(2 * len(q) for _, q, _ in right.values())} 个三角面，"
+    said += "眼眶早先对好了，这次没动，只重做了眼睛" if kept else "眼眶照画上的睫毛和眼白对齐了"
+    said += f"。旧的眼睛零件收起来了，不再算这个人的一部分：{'、'.join(others)}" if others else ""
     wrong = checks.judged(found)
     said += f"。{'；'.join(wrong)}" if wrong else ""
     return Result(

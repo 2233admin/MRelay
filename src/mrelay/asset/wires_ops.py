@@ -17,7 +17,7 @@ from ..blender import prefs
 from ..character.ops import ASSETS
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import checks, eyes, given, outline, steps, walk, wires
+from . import around, checks, eyes, given, outline, steps, walk, wires
 from .ops import _folder
 
 SIZE = 720
@@ -182,9 +182,30 @@ def measure(home, folder, told, height, parts):
             head |= made
             skins += objects
     if head and (at := marks(home, folder, told, height, np.concatenate([p for p, _ in head.values()]))):
-        out += of_head(head, skins, at) + like_drawing(home, folder, told, head, skins, at)
+        against = like_drawing(home, folder, told, head, skins, at)
+        if views_of(home)[
+            1
+        ]:  # asset.around measures the outline then: two rulers set differently would quarrel
+            against = [q for q in against if q["code"] not in OUTLINE]
+        out += of_head(head, skins, at) + against
         out += of_eyes(skins)
     return out
+
+
+OUTLINE = ("HEAD_WIDTH", "NECK_WIDTH", "HEAD_HIGH", "HEAD_PROFILE")
+
+
+def views_of(home):
+    """(folder, {view: mask}) of the cleaned views `asset.around` was given for this figure, if any."""
+    kept = home / "around.json"
+    if not kept.is_file():
+        return "", {}
+    where = json.loads(kept.read_text("utf-8")).get("views", "")
+    files = {n: prefs.project_file(where) / f"{n}.png" for n in around.DRAWN}
+    files = {n: f for n, f in files.items() if f.is_file()}
+    if "front" not in files or "side" not in files:
+        return where, {}
+    return where, {n: photo.load(f)[..., 3] > 0.5 for n, f in files.items()}
 
 
 def like_drawing(home, folder, told, made, objects, at):
@@ -202,6 +223,8 @@ def like_drawing(home, folder, told, made, objects, at):
         )
     name = skin(made, at)[0]
     shapes = walk._gathered([o for o in objects if o.name == name])[0]
+    if sheet := views_of(home)[1]:  # one reference for all checks: the cleaned views, once they are given
+        drawn = around.as_drawn(shapes, at["chin"], far, sheet)
     front, side = (outline.of_shape(shapes, at["chin"], far, axis) for axis in (0, 1))
     wide = outline.widths(front, drawn["front"], outline.ears(shapes, at["chin"], far, at["ear"][1]))
     out = [checks.found("NECK_WIDTH" if n == "脖子" else "HEAD_WIDTH", v, n) for n, v in wide.items()]
