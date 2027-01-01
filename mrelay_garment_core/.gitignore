@@ -1,0 +1,16 @@
+# Compiled shared libraries and Rust build outputs
+rust/build/*.so
+rust/build/*.dylib
+rust/build/*.dll
+rust/target/
+
+# Compiled CUDA PTX outputs
+cuda/ptx/
+*.ptx
+
+# Python caches
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/

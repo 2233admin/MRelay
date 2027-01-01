@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mrelay.dev/schemas/harness_actions_v1.schema.json",
+  "title": "TailorCraft-Harness v1 Bounded Agent Action Schema (8 Tools)",
+  "type": "object",
+  "required": ["action", "params"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "draft_garment",
+        "edit_panel",
+        "set_seam",
+        "set_fabric",
+        "arrange",
+        "simulate_and_verify",
+        "inspect_diagnostic",
+        "snapshot_or_rollback"
+      ]
+    },
+    "params": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "action": { "const": "draft_garment" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["template"],
+            "properties": {
+              "template": {
+                "type": "string",
+                "enum": [
+                  "bodice_skirt", "tailored_jacket_shirt",
+                  "trousers_shirred_blouse", "legacy_v1"
+                ]
+              },
+              "profile": {
+                "type": "string",
+                "enum": ["womens_bunka", "mens", "knit_negative_ease", "stylized_anime"]
+              },
+              "size": { "type": "string", "enum": ["XS", "S", "M", "L", "XL"] },
+              "overrides": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "edit_panel" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["panel_id", "op"],
+            "properties": {
+              "panel_id": { "type": "string" },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "scale_ease", "set_particle_distance", "set_mesh_mode",
+                  "set_layer", "add_local_zone", "add_internal_dart",
+                  "add_pleats", "add_local_refinement", "translate_loop",
+                  "cut_and_sew", "merge_panels", "unfold", "symmetric_clone",
+                  "add_edge_dart", "rotate_dart", "slash_and_spread",
+                  "walk_edge", "true_edge", "round_corner",
+                  "offset_internal_line", "add_seam_allowance", "grade_panel",
+                  "export_aama_dxf", "import_aama_dxf", "flatten_3d_patch"
+                ]
+              },
+              "args": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "set_seam" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["seam_id"],
+            "properties": {
+              "seam_id": { "type": "string" },
+              "seam_type": { "type": "string", "enum": ["flat", "turned", "custom"] },
+              "reverse": { "type": "string", "enum": ["auto", "forward", "reversed"] },
+              "fold_angle_deg": { "type": "number", "minimum": 0, "maximum": 360 },
+              "fold_strength": { "type": "number", "minimum": 0, "maximum": 100 },
+              "anchors": { "type": "array" },
+              "tape_stiffness": { "type": "number", "minimum": 0 },
+              "weld": { "type": "boolean" },
+              "compliance": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "set_fabric" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["panel_id", "preset_or_params"],
+            "properties": {
+              "panel_id": { "type": "string" },
+              "preset_or_params": { "type": ["string", "object"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "arrange" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["panel_id", "arrange_spec"],
+            "properties": {
+              "panel_id": { "type": "string" },
+              "arrange_spec": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "simulate_and_verify" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "properties": {
+              "frames": { "type": "integer", "minimum": 1, "maximum": 120, "default": 12 },
+              "two_stage_weld": { "type": "boolean", "default": true },
+              "substeps": { "type": "integer", "minimum": 1, "maximum": 32, "default": 4 },
+              "layer_shock": { "type": "number", "minimum": 1.0, "maximum": 20.0, "default": 4.0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "inspect_diagnostic" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "properties": {
+              "mode": { "type": "string", "enum": ["stress", "strain", "fit", "seam", "layer"], "default": "fit" },
+              "output_png": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "snapshot_or_rollback" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "required": ["op"],
+            "properties": {
+              "op": { "type": "string", "enum": ["snapshot", "rollback", "list"] },
+              "label": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

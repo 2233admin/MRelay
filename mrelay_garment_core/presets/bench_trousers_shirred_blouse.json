@@ -1,0 +1,950 @@
+{
+  "schema_version": "2.0",
+  "name": "trousers_shirred_blouse_benchmark",
+  "profile": "womens_bunka",
+  "fabrics": {},
+  "panels": [
+    {
+      "id": "trouser_front_left",
+      "fabric": "denim_12oz",
+      "layer": 0,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "quad_aligned",
+      "outer_loop": [
+        [
+          0.13,
+          0.3952
+        ],
+        [
+          0.1375,
+          0.76
+        ],
+        [
+          0.1,
+          1.06
+        ],
+        [
+          -0.1,
+          1.06
+        ],
+        [
+          -0.2175,
+          0.76
+        ],
+        [
+          -0.13,
+          0.3952
+        ],
+        [
+          -0.105,
+          0.0
+        ],
+        [
+          0.105,
+          0.0
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "outseam",
+          "vertex_indices": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "name": "waist",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "crotch_fly",
+          "vertex_indices": [
+            4,
+            5
+          ]
+        },
+        {
+          "name": "inseam",
+          "vertex_indices": [
+            5,
+            6,
+            7
+          ]
+        },
+        {
+          "name": "hem",
+          "vertex_indices": [
+            7,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "waist_dart_front_left_left",
+          "points_2d": [
+            [
+              0.0,
+              0.915
+            ],
+            [
+              -0.009,
+              0.97
+            ],
+            [
+              0.0,
+              1.025
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "waist_dart_front_left_right",
+          "points_2d": [
+            [
+              0.0,
+              0.915
+            ],
+            [
+              0.009,
+              0.97
+            ],
+            [
+              0.0,
+              1.025
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "waist_dart_front_left_crease",
+          "points_2d": [
+            [
+              0.0,
+              0.915
+            ],
+            [
+              0.0,
+              1.025
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        }
+      ],
+      "zones": [],
+      "local_refinements": [
+        {
+          "edge_or_line": "crotch_fly",
+          "target_particle_distance_mm": 22.75,
+          "band_width_mm": 35.0
+        }
+      ],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "leg_l",
+        "h_norm": 0.5,
+        "theta_deg": 0.0,
+        "offset_mm": 10.0,
+        "curvature_ratio": 0.55
+      }
+    },
+    {
+      "id": "trouser_back_left",
+      "fabric": "denim_12oz",
+      "layer": 0,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "quad_aligned",
+      "outer_loop": [
+        [
+          -0.1166,
+          0.0
+        ],
+        [
+          0.1166,
+          0.0
+        ],
+        [
+          0.1431,
+          0.3952
+        ],
+        [
+          0.26615,
+          0.76
+        ],
+        [
+          0.1025,
+          1.085
+        ],
+        [
+          -0.1025,
+          1.065
+        ],
+        [
+          -0.14575,
+          0.76
+        ],
+        [
+          -0.1431,
+          0.3952
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "hem",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "inseam",
+          "vertex_indices": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "name": "crotch_seat",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "waist",
+          "vertex_indices": [
+            4,
+            5
+          ]
+        },
+        {
+          "name": "outseam",
+          "vertex_indices": [
+            5,
+            6,
+            7,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "waist_dart_back_left_left",
+          "points_2d": [
+            [
+              0.0,
+              0.91
+            ],
+            [
+              -0.011,
+              0.975
+            ],
+            [
+              0.0,
+              1.04
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "waist_dart_back_left_right",
+          "points_2d": [
+            [
+              0.0,
+              0.91
+            ],
+            [
+              0.011,
+              0.975
+            ],
+            [
+              0.0,
+              1.04
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "waist_dart_back_left_crease",
+          "points_2d": [
+            [
+              0.0,
+              0.91
+            ],
+            [
+              0.0,
+              1.04
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        }
+      ],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "leg_l",
+        "h_norm": 0.5,
+        "theta_deg": 180.0,
+        "offset_mm": 10.0,
+        "curvature_ratio": 0.55
+      }
+    },
+    {
+      "id": "blouse_front",
+      "fabric": "silk_satin",
+      "layer": 1,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.315
+        ],
+        [
+          0.2,
+          0.388
+        ],
+        [
+          0.072,
+          0.42
+        ],
+        [
+          0.0,
+          0.3552
+        ],
+        [
+          -0.072,
+          0.42
+        ],
+        [
+          -0.2,
+          0.388
+        ],
+        [
+          -0.24,
+          0.315
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "dart_right_left",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.097,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_right",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.119,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_crease",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        },
+        {
+          "id": "dart_left_left",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.119,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_right",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.097,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_crease",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        }
+      ],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 0.0,
+        "offset_mm": 14.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "blouse_back",
+      "fabric": "silk_satin",
+      "layer": 1,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.3
+        ],
+        [
+          0.2,
+          0.374
+        ],
+        [
+          0.072,
+          0.4
+        ],
+        [
+          0.0,
+          0.378
+        ],
+        [
+          -0.072,
+          0.4
+        ],
+        [
+          -0.2,
+          0.374
+        ],
+        [
+          -0.24,
+          0.3
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 180.0,
+        "offset_mm": 14.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "blouse_peplum",
+      "fabric": "silk_satin",
+      "layer": 1,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "quad_aligned",
+      "outer_loop": [
+        [
+          -0.30135,
+          0.0
+        ],
+        [
+          0.30135,
+          0.0
+        ],
+        [
+          0.287,
+          0.22
+        ],
+        [
+          -0.287,
+          0.22
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "hem",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "waist",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            3,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "blouse_peplum_pleat_1",
+          "points_2d": [
+            [
+              -0.22601,
+              0.0
+            ],
+            [
+              -0.21525,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 10.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_2",
+          "points_2d": [
+            [
+              -0.15068,
+              0.0
+            ],
+            [
+              -0.1435,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 10.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_3",
+          "points_2d": [
+            [
+              -0.07534,
+              0.0
+            ],
+            [
+              -0.07175,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 350.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_4",
+          "points_2d": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 350.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_5",
+          "points_2d": [
+            [
+              0.07534,
+              0.0
+            ],
+            [
+              0.07175,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 10.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_6",
+          "points_2d": [
+            [
+              0.15068,
+              0.0
+            ],
+            [
+              0.1435,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 10.0,
+          "fold_strength": 85.0
+        },
+        {
+          "id": "blouse_peplum_pleat_7",
+          "points_2d": [
+            [
+              0.22601,
+              0.0
+            ],
+            [
+              0.21525,
+              0.22
+            ]
+          ],
+          "fold_angle_deg": 350.0,
+          "fold_strength": 85.0
+        }
+      ],
+      "zones": [],
+      "local_refinements": [
+        {
+          "edge_or_line": "waist",
+          "target_particle_distance_mm": 22.75,
+          "band_width_mm": 40.0
+        }
+      ],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "pelvis",
+        "h_norm": 0.45,
+        "theta_deg": 0.0,
+        "offset_mm": 18.0,
+        "curvature_ratio": 0.55
+      }
+    }
+  ],
+  "seams": [
+    {
+      "id": "trouser_left_outseam",
+      "side_m": [
+        {
+          "panel": "trouser_front_left",
+          "edge": "outseam"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "trouser_back_left",
+          "edge": "outseam"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "trouser_left_inseam",
+      "side_m": [
+        {
+          "panel": "trouser_front_left",
+          "edge": "inseam"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "trouser_back_left",
+          "edge": "inseam"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "blouse_side_right",
+      "side_m": [
+        {
+          "panel": "blouse_front",
+          "edge": "side_right"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "blouse_back",
+          "edge": "side_right"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "blouse_side_left",
+      "side_m": [
+        {
+          "panel": "blouse_front",
+          "edge": "side_left"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "blouse_back",
+          "edge": "side_left"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "blouse_peplum_waist",
+      "side_m": [
+        {
+          "panel": "blouse_front",
+          "edge": "waist"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "blouse_peplum",
+          "edge": "waist"
+        }
+      ],
+      "reverse": "auto",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    }
+  ],
+  "elastics": [
+    {
+      "id": "blouse_waist_shirring",
+      "panel": "blouse_front",
+      "edge_or_line": "waist",
+      "t0": 0.0,
+      "t1": 1.0,
+      "ratio": 0.72,
+      "strength": 65.0
+    }
+  ],
+  "solver": {
+    "frames": 10,
+    "two_stage_weld": true,
+    "substeps": 4,
+    "gs_iters": 4,
+    "jacobi_iters": 1,
+    "post_collision_passes": 4,
+    "polish_passes": 2,
+    "layer_shock": 4.0,
+    "deflate_offset_m": 0.008
+  }
+}

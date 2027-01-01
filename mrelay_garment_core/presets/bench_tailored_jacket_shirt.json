@@ -1,0 +1,1349 @@
+{
+  "schema_version": "2.0",
+  "name": "tailored_jacket_shirt_benchmark",
+  "profile": "womens_bunka",
+  "fabrics": {},
+  "panels": [
+    {
+      "id": "shirt_front",
+      "fabric": "cotton_poplin",
+      "layer": 0,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.315
+        ],
+        [
+          0.2,
+          0.388
+        ],
+        [
+          0.072,
+          0.42
+        ],
+        [
+          0.0,
+          0.3552
+        ],
+        [
+          -0.072,
+          0.42
+        ],
+        [
+          -0.2,
+          0.388
+        ],
+        [
+          -0.24,
+          0.315
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "dart_right_left",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.097,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_right",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.119,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_crease",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        },
+        {
+          "id": "dart_left_left",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.119,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_right",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.097,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_crease",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        }
+      ],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 0.0,
+        "offset_mm": 8.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "shirt_back",
+      "fabric": "cotton_poplin",
+      "layer": 0,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.3
+        ],
+        [
+          0.2,
+          0.374
+        ],
+        [
+          0.072,
+          0.4
+        ],
+        [
+          0.0,
+          0.378
+        ],
+        [
+          -0.072,
+          0.4
+        ],
+        [
+          -0.2,
+          0.374
+        ],
+        [
+          -0.24,
+          0.3
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 180.0,
+        "offset_mm": 8.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "jacket_front",
+      "fabric": "wool_melton",
+      "layer": 2,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.315
+        ],
+        [
+          0.2,
+          0.388
+        ],
+        [
+          0.072,
+          0.42
+        ],
+        [
+          0.0,
+          0.3552
+        ],
+        [
+          -0.072,
+          0.42
+        ],
+        [
+          -0.2,
+          0.388
+        ],
+        [
+          -0.24,
+          0.315
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "dart_right_left",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.097,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_right",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.119,
+              0.1512
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_right_crease",
+          "points_2d": [
+            [
+              0.108,
+              0.0714
+            ],
+            [
+              0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        },
+        {
+          "id": "dart_left_left",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.119,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_right",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.097,
+              0.1512
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 180.0,
+          "fold_strength": 0.0
+        },
+        {
+          "id": "dart_left_crease",
+          "points_2d": [
+            [
+              -0.108,
+              0.0714
+            ],
+            [
+              -0.108,
+              0.231
+            ]
+          ],
+          "fold_angle_deg": 0.0,
+          "fold_strength": 75.0
+        }
+      ],
+      "zones": [
+        {
+          "id": "front_fusible_interfacing",
+          "kind": "bond",
+          "polygon_2d": [
+            [
+              -0.08,
+              0.05
+            ],
+            [
+              0.08,
+              0.05
+            ],
+            [
+              0.08,
+              0.36
+            ],
+            [
+              -0.08,
+              0.36
+            ]
+          ],
+          "stretch_scale": 1.5,
+          "bend_scale": 2.8,
+          "thickness_scale": 1.2
+        }
+      ],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 0.0,
+        "offset_mm": 20.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "jacket_back",
+      "fabric": "wool_melton",
+      "layer": 2,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.3
+        ],
+        [
+          0.2,
+          0.374
+        ],
+        [
+          0.072,
+          0.4
+        ],
+        [
+          0.0,
+          0.378
+        ],
+        [
+          -0.072,
+          0.4
+        ],
+        [
+          -0.2,
+          0.374
+        ],
+        [
+          -0.24,
+          0.3
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "torso",
+        "h_norm": 0.55,
+        "theta_deg": 180.0,
+        "offset_mm": 20.0,
+        "curvature_ratio": 0.65
+      }
+    },
+    {
+      "id": "jacket_lining_back",
+      "fabric": "silk_satin",
+      "layer": 1,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.18,
+          0.0
+        ],
+        [
+          0.18,
+          0.0
+        ],
+        [
+          0.24,
+          0.3
+        ],
+        [
+          0.2,
+          0.374
+        ],
+        [
+          0.072,
+          0.4
+        ],
+        [
+          0.0,
+          0.378
+        ],
+        [
+          -0.072,
+          0.4
+        ],
+        [
+          -0.2,
+          0.374
+        ],
+        [
+          -0.24,
+          0.3
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "waist",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "side_left",
+          "vertex_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "name": "armhole_left",
+          "vertex_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "name": "shoulder_left",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "neckline",
+          "vertex_indices": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "name": "shoulder_right",
+          "vertex_indices": [
+            6,
+            7
+          ]
+        },
+        {
+          "name": "armhole_right",
+          "vertex_indices": [
+            7,
+            8
+          ]
+        },
+        {
+          "name": "side_right",
+          "vertex_indices": [
+            8,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "layer_clone",
+        "source_panel": "jacket_back",
+        "mode": "under",
+        "turned_seam": true
+      }
+    },
+    {
+      "id": "jacket_lapel_collar",
+      "fabric": "wool_melton",
+      "layer": 3,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.22,
+          0.0
+        ],
+        [
+          0.22,
+          0.0
+        ],
+        [
+          0.255,
+          0.095
+        ],
+        [
+          0.143,
+          0.11
+        ],
+        [
+          -0.143,
+          0.11
+        ],
+        [
+          -0.255,
+          0.095
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "neck_attach",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "outer_edge",
+          "vertex_indices": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [
+        {
+          "id": "jacket_lapel_collar_roll_line",
+          "points_2d": [
+            [
+              -0.22,
+              0.03
+            ],
+            [
+              0.22,
+              0.03
+            ]
+          ],
+          "fold_angle_deg": 25.0,
+          "fold_strength": 85.0
+        }
+      ],
+      "zones": [
+        {
+          "id": "jacket_lapel_collar_interfacing",
+          "kind": "bond",
+          "polygon_2d": [
+            [
+              -0.22,
+              0.0
+            ],
+            [
+              0.22,
+              0.0
+            ],
+            [
+              0.22,
+              0.095
+            ],
+            [
+              -0.22,
+              0.095
+            ]
+          ],
+          "stretch_scale": 1.6,
+          "bend_scale": 3.0,
+          "thickness_scale": 1.25
+        }
+      ],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "neck",
+        "h_norm": 0.4,
+        "theta_deg": 180.0,
+        "offset_mm": 26.0,
+        "curvature_ratio": 0.75
+      }
+    },
+    {
+      "id": "jacket_top_sleeve_left",
+      "fabric": "wool_melton",
+      "layer": 2,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.0768,
+          0.0
+        ],
+        [
+          0.0768,
+          0.0
+        ],
+        [
+          0.11929,
+          0.252
+        ],
+        [
+          0.1147,
+          0.415
+        ],
+        [
+          0.0,
+          0.56
+        ],
+        [
+          -0.1147,
+          0.415
+        ],
+        [
+          -0.11011,
+          0.252
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "cuff",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "elbow_back",
+          "vertex_indices": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "name": "cap",
+          "vertex_indices": [
+            3,
+            4,
+            5
+          ]
+        },
+        {
+          "name": "elbow_front",
+          "vertex_indices": [
+            5,
+            6,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "arm_l",
+        "h_norm": 0.5,
+        "theta_deg": 0.0,
+        "offset_mm": 24.0,
+        "curvature_ratio": 0.6
+      }
+    },
+    {
+      "id": "jacket_under_sleeve_left",
+      "fabric": "wool_melton",
+      "layer": 2,
+      "grain_deg": 0.0,
+      "particle_distance_mm": 35.0,
+      "mesh_mode": "tri",
+      "outer_loop": [
+        [
+          -0.0432,
+          0.0
+        ],
+        [
+          0.0432,
+          0.0
+        ],
+        [
+          0.0703,
+          0.252
+        ],
+        [
+          0.0703,
+          0.43675
+        ],
+        [
+          -0.0703,
+          0.43675
+        ],
+        [
+          -0.0703,
+          0.252
+        ]
+      ],
+      "named_edges": [
+        {
+          "name": "cuff",
+          "vertex_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "elbow_front",
+          "vertex_indices": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "name": "underarm_cap",
+          "vertex_indices": [
+            3,
+            4
+          ]
+        },
+        {
+          "name": "elbow_back",
+          "vertex_indices": [
+            4,
+            5,
+            0
+          ]
+        }
+      ],
+      "holes": [],
+      "internal_lines": [],
+      "zones": [],
+      "local_refinements": [],
+      "arrange": {
+        "kind": "bv_wrap",
+        "group": "arm_l",
+        "h_norm": 0.5,
+        "theta_deg": 180.0,
+        "offset_mm": 24.0,
+        "curvature_ratio": 0.45
+      }
+    }
+  ],
+  "seams": [
+    {
+      "id": "shirt_side_right",
+      "side_m": [
+        {
+          "panel": "shirt_front",
+          "edge": "side_right"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "shirt_back",
+          "edge": "side_right"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "shirt_side_left",
+      "side_m": [
+        {
+          "panel": "shirt_front",
+          "edge": "side_left"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "shirt_back",
+          "edge": "side_left"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "shirt_shoulder_right",
+      "side_m": [
+        {
+          "panel": "shirt_front",
+          "edge": "shoulder_right"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "shirt_back",
+          "edge": "shoulder_right"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "tape": {
+        "stiffness": 60.0,
+        "width_mm": 8.0
+      },
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "shirt_shoulder_left",
+      "side_m": [
+        {
+          "panel": "shirt_front",
+          "edge": "shoulder_left"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "shirt_back",
+          "edge": "shoulder_left"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "tape": {
+        "stiffness": 60.0,
+        "width_mm": 8.0
+      },
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "jacket_side_right",
+      "side_m": [
+        {
+          "panel": "jacket_front",
+          "edge": "side_right"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_back",
+          "edge": "side_right"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "jacket_side_left",
+      "side_m": [
+        {
+          "panel": "jacket_front",
+          "edge": "side_left"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_back",
+          "edge": "side_left"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "flat",
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "jacket_shoulder_right",
+      "side_m": [
+        {
+          "panel": "jacket_front",
+          "edge": "shoulder_right"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_back",
+          "edge": "shoulder_right"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "turned",
+      "fold_angle_deg": 180.0,
+      "fold_strength": 60.0,
+      "tape": {
+        "stiffness": 80.0,
+        "width_mm": 10.0
+      },
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "jacket_shoulder_left",
+      "side_m": [
+        {
+          "panel": "jacket_front",
+          "edge": "shoulder_left"
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_back",
+          "edge": "shoulder_left"
+        }
+      ],
+      "reverse": "reversed",
+      "seam_type": "turned",
+      "fold_angle_deg": 180.0,
+      "fold_strength": 60.0,
+      "tape": {
+        "stiffness": 80.0,
+        "width_mm": 10.0
+      },
+      "weld": true,
+      "add_bend_across_weld": true
+    },
+    {
+      "id": "sleeve_front_seam_left",
+      "side_m": [
+        {
+          "panel": "jacket_top_sleeve_left",
+          "edge": "elbow_front",
+          "t0": 0.0,
+          "t1": 1.0
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_under_sleeve_left",
+          "edge": "elbow_front",
+          "t0": 0.0,
+          "t1": 1.0
+        }
+      ],
+      "reverse": "reversed",
+      "anchors": [
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "seam_type": "flat",
+      "fold_angle_deg": 180.0,
+      "fold_strength": 0.0,
+      "weld": true,
+      "add_bend_across_weld": true,
+      "compliance": 1e-06
+    },
+    {
+      "id": "sleeve_back_seam_left",
+      "side_m": [
+        {
+          "panel": "jacket_top_sleeve_left",
+          "edge": "elbow_back",
+          "t0": 0.0,
+          "t1": 1.0
+        }
+      ],
+      "side_n": [
+        {
+          "panel": "jacket_under_sleeve_left",
+          "edge": "elbow_back",
+          "t0": 0.0,
+          "t1": 1.0
+        }
+      ],
+      "reverse": "reversed",
+      "anchors": [
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "seam_type": "flat",
+      "fold_angle_deg": 180.0,
+      "fold_strength": 0.0,
+      "weld": true,
+      "add_bend_across_weld": true,
+      "compliance": 1e-06
+    }
+  ],
+  "elastics": [],
+  "solver": {
+    "frames": 10,
+    "two_stage_weld": true,
+    "substeps": 4,
+    "gs_iters": 4,
+    "jacobi_iters": 1,
+    "post_collision_passes": 5,
+    "polish_passes": 2,
+    "layer_shock": 5.0,
+    "deflate_offset_m": 0.008
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "garment-solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cuda = ["dep:cudarc"]
+
+[dependencies]
+bytemuck.workspace = true
+garment-ir = { path = "../garment-ir" }
+garment-mesh = { path = "../garment-mesh" }
+garment-seam = { path = "../garment-seam" }
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+cudarc = { version = "0.13", optional = true, default-features = false, features = ["driver", "nvrtc"] }
+
+[[bin]]
+name = "bench_garment"
+path = "src/bin/bench_garment.rs"
+
+[lints]
+workspace = true

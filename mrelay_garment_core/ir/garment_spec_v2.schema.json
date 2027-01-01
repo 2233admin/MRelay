@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mrelay.dev/schemas/garment_spec_v2.schema.json",
+  "title": "MRelay Garment IR v2 (Marvelous Designer / CLO 3D + Houdini Vellum Aligned)",
+  "type": "object",
+  "required": ["schema_version", "panels"],
+  "properties": {
+    "schema_version": { "const": "2.0" },
+    "name": { "type": "string" },
+    "profile": {
+      "type": "string",
+      "enum": ["womens_bunka", "mens", "knit_negative_ease", "stylized_anime"]
+    },
+    "fabrics": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/FabricPhysicsV2" }
+    },
+    "panels": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/PanelSpecV2" }
+    },
+    "seams": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SeamSpecV2" }
+    },
+    "elastics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ElasticSpec" }
+    },
+    "trims": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/TrimSpec" }
+    },
+    "pressure_zones": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/PressureZoneSpec" }
+    },
+    "solver": {
+      "type": "object",
+      "properties": {
+        "frames": { "type": "integer", "minimum": 1, "maximum": 600 },
+        "two_stage_weld": { "type": "boolean" },
+        "substeps": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "gs_iters": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "jacobi_iters": { "type": "integer", "minimum": 0, "maximum": 32 },
+        "post_collision_passes": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "polish_passes": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "layer_shock": { "type": "number", "minimum": 1.0, "maximum": 20.0 },
+        "deflate_offset_m": { "type": "number", "minimum": 0.0, "maximum": 0.05 },
+        "damping": { "type": "number", "minimum": 0.0, "maximum": 0.99 }
+      }
+    }
+  },
+  "$defs": {
+    "FabricPhysicsV2": {
+      "type": "object",
+      "required": [
+        "name", "density_gsm", "thickness_collision_mm", "thickness_render_mm",
+        "skin_offset_mm", "stretch_warp", "stretch_weft", "shear", "poisson_ratio",
+        "compression_stiffness", "strain_limit_warp", "strain_limit_weft",
+        "bend_warp", "bend_weft", "buckling_ratio", "buckling_stiffness",
+        "internal_damping", "friction_static", "friction_dynamic",
+        "shrinkage_warp", "shrinkage_weft",
+        "plasticity_threshold_deg", "plasticity_rate", "plasticity_hardening", "grain_deg"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "density_gsm": { "type": "number", "exclusiveMinimum": 0 },
+        "thickness_collision_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "thickness_render_mm": { "type": "number", "minimum": 0 },
+        "skin_offset_mm": { "type": "number", "minimum": 0 },
+        "stretch_warp": { "type": "number", "exclusiveMinimum": 0 },
+        "stretch_weft": { "type": "number", "exclusiveMinimum": 0 },
+        "shear": { "type": "number", "exclusiveMinimum": 0 },
+        "poisson_ratio": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.49 },
+        "compression_stiffness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "strain_limit_warp": { "type": "number", "exclusiveMinimum": 0 },
+        "strain_limit_weft": { "type": "number", "exclusiveMinimum": 0 },
+        "bend_warp": { "type": "number", "minimum": 0 },
+        "bend_weft": { "type": "number", "minimum": 0 },
+        "buckling_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "buckling_stiffness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "internal_damping": { "type": "number", "minimum": 0, "maximum": 1 },
+        "friction_static": { "type": "number", "minimum": 0 },
+        "friction_dynamic": { "type": "number", "minimum": 0 },
+        "shrinkage_warp": { "type": "number", "exclusiveMinimum": 0 },
+        "shrinkage_weft": { "type": "number", "exclusiveMinimum": 0 },
+        "plasticity_threshold_deg": { "type": "number", "minimum": 0, "maximum": 180 },
+        "plasticity_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "plasticity_hardening": { "type": "number", "minimum": 0 },
+        "grain_deg": { "type": "number" }
+      }
+    },
+    "EdgeRef": {
+      "type": "object",
+      "required": ["panel", "edge"],
+      "properties": {
+        "panel": { "type": "string" },
+        "edge": { "type": "string" },
+        "t0": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "t1": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+      }
+    },
+    "PanelSpecV2": {
+      "type": "object",
+      "required": ["id", "fabric", "outer_loop"],
+      "properties": {
+        "id": { "type": "string" },
+        "fabric": { "type": "string" },
+        "layer": { "type": "integer", "minimum": 0, "maximum": 16, "default": 0 },
+        "grain_deg": { "type": "number", "default": 0 },
+        "particle_distance_mm": { "type": "number", "minimum": 2.0, "maximum": 100.0, "default": 12.0 },
+        "mesh_mode": { "type": "string", "enum": ["tri", "quad_aligned"], "default": "tri" },
+        "outer_loop": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+        },
+        "named_edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "vertex_indices"],
+            "properties": {
+              "name": { "type": "string" },
+              "vertex_indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2 }
+            }
+          }
+        },
+        "holes": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+          }
+        },
+        "internal_lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "points_2d"],
+            "properties": {
+              "id": { "type": "string" },
+              "points_2d": {
+                "type": "array",
+                "minItems": 2,
+                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+              },
+              "fold_angle_deg": { "type": ["number", "null"] },
+              "fold_strength": { "type": "number" }
+            }
+          }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "polygon_2d"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "enum": ["bond", "skive", "steam", "solidify"] },
+              "polygon_2d": {
+                "type": "array",
+                "minItems": 3,
+                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+              },
+              "stretch_scale": { "type": "number" },
+              "bend_scale": { "type": "number" },
+              "thickness_scale": { "type": "number" }
+            }
+          }
+        },
+        "local_refinements": { "type": "array" },
+        "arrange": { "type": ["object", "null"] }
+      }
+    },
+    "SeamSpecV2": {
+      "type": "object",
+      "required": ["id", "side_m", "side_n"],
+      "properties": {
+        "id": { "type": "string" },
+        "side_m": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/EdgeRef" } },
+        "side_n": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/EdgeRef" } },
+        "reverse": { "type": "string", "enum": ["auto", "forward", "reversed"], "default": "auto" },
+        "anchors": {
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }, "minItems": 2, "maxItems": 2 }
+        },
+        "seam_type": { "type": "string", "enum": ["flat", "turned", "custom"], "default": "flat" },
+        "fold_angle_deg": { "type": "number", "minimum": 0, "maximum": 360, "default": 180 },
+        "fold_strength": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+        "sublayer": { "type": "string", "enum": ["auto", "front", "back"], "default": "auto" },
+        "weld": { "type": "boolean", "default": true },
+        "add_bend_across_weld": { "type": "boolean", "default": true },
+        "compliance": { "type": "number", "minimum": 0, "default": 1e-6 }
+      }
+    },
+    "ElasticSpec": {
+      "type": "object",
+      "required": ["id", "panel", "edge_or_line", "ratio", "strength"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel": { "type": "string" },
+        "edge_or_line": { "type": "string" },
+        "t0": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "t1": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+        "ratio": { "type": "number", "minimum": 0.15, "maximum": 1.0 },
+        "strength": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 }
+      }
+    },
+    "TrimSpec": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["zipper", "piping", "puckering", "button_pair"] },
+        "id": { "type": "string" }
+      }
+    },
+    "PressureZoneSpec": {
+      "type": "object",
+      "required": ["id", "panel_ids"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "pressure_pa": { "type": "number" },
+        "rest_volume_scale": { "type": "number", "minimum": 0 },
+        "volume_compliance": { "type": "number", "minimum": 0 }
+      }
+    }
+  }
+}

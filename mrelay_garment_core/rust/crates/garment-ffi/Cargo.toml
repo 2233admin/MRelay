@@ -1,0 +1,21 @@
+[package]
+name = "garment-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+garment-arrange = { path = "../garment-arrange" }
+garment-ir = { path = "../garment-ir" }
+garment-mesh = { path = "../garment-mesh" }
+garment-pattern = { path = "../garment-pattern" }
+garment-seam = { path = "../garment-seam" }
+garment-solver = { path = "../garment-solver" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
