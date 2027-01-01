@@ -58,6 +58,10 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
         _e("geometry.add_modifier#array", "线性阵列", "MOD_ARRAY", kind="ARRAY"),
         _e("geometry.add_modifier#boolean", "添加布尔", "MOD_BOOLEAN", kind="BOOLEAN"),
     ),
+    "history": (
+        _e("asset.back", "回到这一步", "LOOP_BACK"),
+        _e("asset.watch", "打开回放页", "WINDOW", browser=True),
+    ),
     "viewport": (
         _e("geometry.place_on_surface", "贴附到表面", "SNAP_FACE"),
         _e("geometry.align_view#Align_Left_Up", "左上", "NONE", mode="Align_Left_Up"),
@@ -375,6 +379,8 @@ SECTIONS: dict[str, tuple[Entry, ...]] = {
 
 # Parameters the panels fill in at draw time from the scene, a list selection or the runs log.
 PASSED: dict[str, tuple[str, ...]] = {
+    "asset.back": ("name", "number"),
+    "asset.watch": ("name",),
     "project.import_result": ("job",),
     **{
         f"library.{name}": ("ids",)
@@ -468,6 +474,7 @@ MODULE_OF_PREFIX = {
 UI_LOCAL = frozenset(
     {
         "mrelay.logs_refresh",
+        "mrelay.playback",
         "mrelay.unavailable",
         "mrelay.copy_client_config",
         "mrelay.arrange",

@@ -16,19 +16,23 @@ def _chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
 
-def encode_png(data, color: bool = False, bits: int = 8) -> bytes:
-    """PNG of 1 to 4 channels, 8 or 16 bits each, without view transforms; ``color`` adds an sRGB chunk."""
+def encode_png(data, color: bool = False, bits: int = 8, level: int = 3, above: bool = False) -> bytes:
+    """PNG of 1 to 4 channels, 8 or 16 bits each, without view transforms; ``color`` adds an sRGB chunk.
+    ``above`` stores each row as the difference from the one above it: smaller for soft shading."""
     height, width = data.shape[:2]
     channels = 1 if data.ndim == 2 else data.shape[2]
     samples = np.rint(np.clip(data, 0, 1) * (2.0**bits - 1)).astype(f">u{bits // 8}")
     samples = np.frombuffer(samples.tobytes(), np.uint8).reshape(height, -1)
     filtered = np.zeros((height, 1 + samples.shape[1]), dtype=np.uint8)
     filtered[:, 1:] = samples
+    if above:
+        filtered[1:, 1:] -= samples[:-1]
+        filtered[:, 0] = 2
     header = struct.pack(">IIBBBBB", width, height, bits, _KIND[channels], 0, 0, 0)
     out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
     if color:
         out += _chunk(b"sRGB", b"\x00")
-    return out + _chunk(b"IDAT", zlib.compress(filtered.tobytes(), 3)) + _chunk(b"IEND", b"")
+    return out + _chunk(b"IDAT", zlib.compress(filtered.tobytes(), level)) + _chunk(b"IEND", b"")
 
 
 def srgb(linear):

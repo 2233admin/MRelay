@@ -8,9 +8,13 @@ import base64
 import json
 from pathlib import Path
 
-from . import checks
+import numpy as np
+
+from ..vision import parcel
+from . import checks, steps, tries
 
 FOLDER = "moments"
+KINDS = "own", "whole", "head"  # what is being worked on, all of it, the head close
 PAGE = Path(__file__).with_name("moments.html")
 
 
@@ -76,19 +80,84 @@ def failed(row):
     return out
 
 
-def page(home, name, pane, heads=()):
-    """One file that plays the whole history, with its pictures inside. `heads`: what the tries say, by moment."""
-    rows = read(home)
+def own(parts, step):
+    return [p for p in parts if steps.step_of(p) == step]
+
+
+def near(kind, step, parts):
+    """Whether a picture shows only the head of the figure."""
+    return kind == "head" or (kind == "own" and step in ("head", "hair") and bool(own(parts, step)))
+
+
+def marks_of(file):
+    return file.removesuffix(".png") + "_marks.png"
+
+
+def marked(whose, top, wires):
+    """Two things in one grey picture: whose part is seen at each pixel, and where the edge of a face runs. 0 is
+    paper, else twice the number of the part in the moment, from 1, and one more on an edge."""
+    there = np.where(top >= 0, np.minimum(whose[top], 125) + 1, 0)
+    return (there * 2 + ((there > 0) & wires)).astype(np.uint8)
+
+
+def drawing(home):
+    """What is known of the original drawing: pictures {whole, head, bare}, and for each which sides are drawn."""
+    path = home / FOLDER / "drawing.json"
+    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+def lay(home, told):
+    (home / FOLDER / "drawing.json").write_text(json.dumps(told, ensure_ascii=False), "utf-8")
+
+
+def stamp(home):
+    """Changes when there is something new to show."""
+    files = home / FOLDER / "moments.jsonl", home / FOLDER / "drawing.json", home / tries.FILE
+    return "-".join(f"{q.stat().st_mtime_ns:x}.{q.stat().st_size:x}" if q.is_file() else "0" for q in files)
+
+
+def told(home, name, pane):
+    """Everything the page shows but the pictures, which are named only."""
+    rows, sheet = read(home), drawing(home)
+    said = {
+        t["try"]: {"good": t["good"], "words": t["words"]} for t in tries.read(home) if t["good"] is not None
+    }
     shown = []
     for row in rows:
-        pictures = {}
-        for kind, file in row.get("pictures", {}).items():
-            data = (home / FOLDER / file).read_bytes()
-            pictures[kind] = "data:image/png;base64," + base64.b64encode(data).decode()
+        pictures = row.get("pictures", {})
+        marks = {f: marks_of(f) for f in pictures.values() if (home / FOLDER / marks_of(f)).is_file()}
+        close = {k: near(k, row.get("step"), row["parts"]) for k in pictures}
         shown.append(
-            {**row, "pictures": pictures, "failed": failed(row), "said": dict(heads).get(row.get("try"))}
+            {
+                **{k: row[k] for k in ("number", "at", "step", "note", "parts", "from") if k in row},
+                "pictures": pictures,
+                "marks": marks,
+                "near": close,
+                "checked": bool(row.get("checks")),
+                "failed": failed(row),
+                "said": said.get(row.get("try")),
+            }
         )
-    data = json.dumps(
-        {"name": name, "moments": shown, "lanes": lanes(rows), "pane": pane}, ensure_ascii=False
+    return {
+        "name": name,
+        "pane": pane,
+        "moments": shown,
+        "lanes": lanes(rows),
+        "names": {p: parcel.label(p) for row in rows for p in row["parts"]},
+        "steps": {n: what for n, what, _ in steps.STEPS},
+        "drawing": sheet.get("pictures", {}),
+        "sides": sheet.get("sides", {}),
+    }
+
+
+def page(home, name, pane):
+    """One file that plays the whole history, with its pictures inside."""
+    data = told(home, name, pane)
+    files = {f for m in data["moments"] for q in (m["pictures"], m["marks"]) for f in q.values()}
+    data["files"] = {
+        f: "data:image/png;base64," + base64.b64encode((home / FOLDER / f).read_bytes()).decode()
+        for f in sorted(files | set(data["drawing"].values()))
+    }
+    return PAGE.read_text("utf-8").replace(
+        "/*DATA*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     )
-    return PAGE.read_text("utf-8").replace("/*DATA*/null", data.replace("</", "<\\/"))

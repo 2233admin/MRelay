@@ -265,10 +265,89 @@ def test_history_goes_back_by_parts_and_keeps_everything(pack):
     assert moments_ops._version(both) == moments_ops._version(both[::-1])
     page = run("asset.play", name="doll")
     text = (pack / "assets" / "doll" / "回放.html").read_text("utf-8")
-    assert len(page.outputs["moments"]) == 5 and "/*DATA*/" not in text and text.count("data:image/png") == 15
+    assert len(page.outputs["moments"]) == 5 and "/*DATA*/" not in text and text.count("data:image/png") >= 15
+    for file in (pack / "assets" / "doll" / "moments").glob("*_marks.png"):
+        file.rename(file.with_suffix(".old"))  # as if kept before there were marks
+    size = len(bpy.data.user_map())
+    assert (
+        "补了线框" in run("asset.play", name="doll", fill=True).message and len(bpy.data.user_map()) == size
+    )
+    for file in (pack / "assets" / "doll" / "moments").glob("*_marks.old"):
+        assert file.read_bytes() == file.with_suffix(".png").read_bytes()
     assert (
         not run("asset.back", name="doll", number=99).ok
         and not run("asset.back", name="doll", number=1, parts="x").ok
     )
     cuts = run("asset.section", name="doll", parts="head", against=1)
     assert cuts.ok and len(bpy.data.objects) == count and cuts.outputs["sizes"]["50% up"][0] > 0
+
+
+def test_the_live_page_goes_back_on_the_main_thread(pack):
+    import json
+    import threading
+    import time
+    import urllib.request
+
+    from mrelay.agent import mcp_ops
+    from mrelay.asset import live_ops
+
+    assert not run("asset.watch", name="doll").ok
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    head = next(o for o in bpy.data.objects if o["mrelay_part"] == "head")
+    name, before = head.name, head.data.vertices[0].co.x
+    head.data.vertices[0].co.x += 0.3
+    url = run("asset.watch", name="doll").outputs["url"]
+    assert run("asset.watch", name="doll").outputs["url"] == url  # the page that is open stays good
+    address, token = url.split("#")
+    got = []
+
+    def page():
+        call = urllib.request.Request(
+            address + "back", b'{"number": 1}', {"Authorization": f"Bearer {token}"}
+        )
+        got.append(json.loads(urllib.request.urlopen(call, timeout=30).read()))
+
+    asking = threading.Thread(target=page)
+    asking.start()
+    until = time.monotonic() + 20
+    while asking.is_alive() and time.monotonic() < until:
+        mcp_ops._runner.drain()
+        time.sleep(0.01)
+    assert got and got[0]["ok"], got
+    assert abs(bpy.data.objects[name].data.vertices[0].co.x - before) < 1e-6
+    assert run("asset.unwatch").ok and live_ops._service is None
+    with pytest.raises(OSError):
+        urllib.request.urlopen(address, timeout=2)
+    run("asset.watch", name="doll")
+    bpy.ops.wm.read_homefile(use_factory_startup=True)
+    assert live_ops._service is None  # another file, another figure
+
+
+def test_the_sidebar_plays_without_touching_the_scene(pack, enabled):
+    from types import SimpleNamespace
+
+    from test_ui import Layout, new_log
+
+    from mrelay.ui import history
+
+    def drawn():
+        log = new_log()
+        history.MRELAY_PT_production_history.draw(SimpleNamespace(layout=Layout(log)), bpy.context)
+        return log
+
+    assert drawn()["labels"] == ["还没有存过的步"]
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    head = next(o for o in bpy.data.objects if o["mrelay_part"] == "head")
+    head.data.vertices[0].co.x += 0.3
+    run("asset.keep", name="doll", note="拉宽")
+    assert "拉宽" in drawn()["labels"]
+    (shown,) = history._previews[0].values()  # icons have no number without a window, the picture is there
+    assert tuple(shown.image_size) == (215, 260) and len(set(shown.image_pixels_float[:])) > 4
+    bpy.ops.mrelay.playback(action="PREV")
+    log = drawn()
+    back = next(p for i, _, p in log["ops"] if i == "mrelay.asset_back")
+    assert back.values == {"name": "doll", "number": 1} and history.now()[2] == 0
+    bpy.ops.mrelay.playback(action="PLAY")
+    assert history._beat() is None and history.now()[2] == 1 and not history._shown["playing"]

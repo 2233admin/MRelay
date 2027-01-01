@@ -97,8 +97,52 @@ FINDERS = (
 )
 
 
-class Gateway:
-    """Auth, Host and Origin checks, body cap and JSON-RPC dispatch. Socket-free."""
+class Door:
+    """Who may come in: Host, Origin, the one-session token and the size of the body. Socket-free."""
+
+    def __init__(self, origins: frozenset[str] = frozenset()):
+        self.origins = origins
+        self.token = ""
+        self.hosts: frozenset[str] = frozenset()
+
+    def arm(self, token: str, port: int) -> None:
+        self.token = token
+        self.hosts = frozenset({f"127.0.0.1:{port}", f"localhost:{port}"})
+
+    def local(self, head: Mapping[str, str]) -> Reply | None:
+        """The refusal of a request from another site, None if it may go on."""
+        if head.get("host") not in self.hosts:
+            return _error(403, "forbidden host")
+        origin = head.get("origin")
+        if origin is not None and origin not in self.origins:
+            return _error(403, "forbidden origin")
+        return None
+
+    def known(self, head: Mapping[str, str]) -> Reply | None:
+        """The refusal of a request without the token, None if it has it."""
+        scheme, _, value = head.get("authorization", "").partition(" ")
+        if (
+            not self.token
+            or scheme != "Bearer"
+            or not hmac.compare_digest(value.encode("utf-8"), self.token.encode("utf-8"))
+        ):
+            return _error(401, "unauthorized", (("WWW-Authenticate", "Bearer"),))
+        return None
+
+    def body(self, head: Mapping[str, str], read_body: Callable[[int], bytes]) -> Reply | bytes:
+        length = head.get("content-length")
+        if length is None:
+            return _error(411, "length required")
+        if not length.isdigit():
+            return _error(400, "bad content length")
+        if int(length) > MAX_BODY:
+            return _error(413, "body too large")
+        body = read_body(int(length))
+        return body if len(body) == int(length) else _error(400, "short body")
+
+
+class Gateway(Door):
+    """The door of the MCP service, and its JSON-RPC dispatch."""
 
     def __init__(
         self,
@@ -112,20 +156,14 @@ class Gateway:
         core: tuple[str, ...] | None = None,
         presenter: Callable[[dict, Callable[[str, dict], Result]], Result] | None = None,
     ):
+        super().__init__(origins)
         self.registry = registry
         self.root = root
         self.scope = scope
         self.executor = executor
         self.skills_root = skills_root
-        self.origins = origins
         self.presenter = presenter  # plays builtin.run visibly, on this worker thread
         self.core = core  # None lists every tool up front
-        self.token = ""
-        self.hosts: frozenset[str] = frozenset()
-
-    def arm(self, token: str, port: int) -> None:
-        self.token = token
-        self.hosts = frozenset({f"127.0.0.1:{port}", f"localhost:{port}"})
 
     @property
     def log_path(self) -> Path:
@@ -162,28 +200,11 @@ class Gateway:
             return _error(404, "not found")
         if method != "POST":
             return _error(405, "method not allowed", (("Allow", "POST"),))
-        if head.get("host") not in self.hosts:
-            return _error(403, "forbidden host")
-        origin = head.get("origin")
-        if origin is not None and origin not in self.origins:
-            return _error(403, "forbidden origin")
-        scheme, _, value = head.get("authorization", "").partition(" ")
-        if (
-            not self.token
-            or scheme != "Bearer"
-            or not hmac.compare_digest(value.encode("utf-8"), self.token.encode("utf-8"))
-        ):
-            return _error(401, "unauthorized", (("WWW-Authenticate", "Bearer"),))
-        length = head.get("content-length")
-        if length is None:
-            return _error(411, "length required")
-        if not length.isdigit():
-            return _error(400, "bad content length")
-        if int(length) > MAX_BODY:
-            return _error(413, "body too large")
-        body = read_body(int(length))
-        if len(body) != int(length):
-            return _error(400, "short body")
+        if refused := self.local(head) or self.known(head):
+            return refused
+        body = self.body(head, read_body)
+        if isinstance(body, Reply):
+            return body
         try:
             message = json.loads(body)
         except ValueError:
@@ -453,10 +474,13 @@ class _Httpd(ThreadingHTTPServer):
 
 
 class Ingress:
-    """Binds 127.0.0.1, serves the gateway, and owns the descriptor file until stop()."""
+    """Binds 127.0.0.1, serves the gateway, and owns the descriptor file until stop().
 
-    def __init__(self, gateway: Gateway):
+    Without `described` no file is written; the one who starts it passes the address on."""
+
+    def __init__(self, gateway: Door, *, name: str = "mrelay-mcp", path: str = ENDPOINT, described=True):
         self.gateway = gateway
+        self.name, self.path, self.described = name, path, described
         self._httpd: _Httpd | None = None
         self._thread: threading.Thread | None = None
         self._descriptor: Path | None = None
@@ -471,11 +495,11 @@ class Ingress:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}{ENDPOINT}"
+        return f"http://127.0.0.1:{self.port}{self.path}"
 
     def start(self, port: int = 0) -> str:
         if self._httpd is not None:
-            raise RuntimeError("MCP service is already running")
+            raise RuntimeError("the service is already running")
         if not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
         httpd = _Httpd(("127.0.0.1", port), _Handler)
@@ -484,11 +508,12 @@ class Ingress:
         self.gateway.arm(token, httpd.server_address[1])
         self._httpd = httpd
         self._thread = threading.Thread(
-            target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name="mrelay-mcp", daemon=True
+            target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, name=self.name, daemon=True
         )
         self._thread.start()
-        self._descriptor = self.gateway.root / DESCRIPTOR
-        _write_descriptor(self._descriptor, self.url, token)
+        if self.described:
+            self._descriptor = self.gateway.root / DESCRIPTOR
+            _write_descriptor(self._descriptor, self.url, token)
         return self.url
 
     def stop(self) -> None:

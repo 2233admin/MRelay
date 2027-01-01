@@ -12,7 +12,7 @@ import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import moments, steps, tries, walk
+from . import moments, steps, walk
 from .ops import _folder
 
 PANE = 520, 430  # one view of a picture of the playback
@@ -41,25 +41,115 @@ def _version(objects):
     return sign.hexdigest()[:12]
 
 
+def _shown(have):
+    return {p: [o for o in q if not o.hide_render] for p, q in have.items()}
+
+
+def _kinds(step, shown):
+    """{kind of picture: (only the head of the figure?, the parts on it)}"""
+    everything = [p for p, q in shown.items() if q]
+    own = moments.own(everything, step) or everything
+    return {
+        k: (moments.near(k, step, everything), tuple(own if k == "own" else everything))
+        for k in moments.KINDS
+    }
+
+
+def _figure(shown, height):
+    """Everything that is shown as triangles for walk._seen, and the number of the part of each."""
+    objects = [(n, o) for n, q in enumerate(shown.values()) for o in q]
+    shapes, _, things, edges = walk._gathered([o for _, o in objects])
+    return [shapes / height, np.full((len(shapes), 3), 0.8), things, edges], np.array(
+        [n for n, _ in objects]
+    )[things]
+
+
+def _drawn(figure, whose, shown, near, parts):
+    """(clay, marks) from a camera that never moves, so that playing them shows only what changed."""
+    here = np.isin(whose, [n for n, p in enumerate(shown) if p in parts])
+    level, high = FRAMES["head" if near else "whole"]
+    seen = walk._seen([q[here] for q in figure], (0.0, 0.0, level, PANE[0] / high, *PANE))
+    marks = [moments.marked(whose[here], *q) for q in zip(seen["top"], seen["wires"], strict=True)]
+    return np.concatenate(seen["clay"], 1)[..., 0], np.concatenate(marks, 1)
+
+
 def _pictures(home, number, state, have):
-    """Small clay pictures from a camera that never moves, so that playing them shows only what changed."""
-    out = {}
-    shown = {p: [o for o in q if not o.hide_render] for p, q in have.items()}
-    own = [o for p, q in shown.items() if steps.step_of(p) == state["step"] for o in q]
-    everything = [o for q in shown.values() for o in q]
-    for kind, objects in (("own", own or everything), ("whole", everything), ("head", everything)):
-        if not objects:
-            continue
-        shapes, _, *rest = walk._gathered(objects)
-        figure = [shapes / state["height"], np.full((len(shapes), 3), 0.8), *rest]
-        near = kind == "head" or (kind == "own" and own and state["step"] in ("head", "hair"))
-        level, high = FRAMES["head" if near else "whole"]
-        seen = walk._seen(figure, (0.0, 0.0, level, PANE[0] / high, *PANE))
-        file = f"{number:04d}_{kind}.png"
-        grey = np.concatenate(seen["clay"], 1)[..., 0]
-        (home / moments.FOLDER / file).write_bytes(photo.encode_png(grey))
-        out[kind] = file
+    """Draws a moment; kinds that would show the same share one picture."""
+    out, made, shown = {}, {}, _shown(have)
+    if not any(shown.values()):
+        return out
+    figure = _figure(shown, state["height"])
+    for kind, what in _kinds(state["step"], shown).items():
+        if what not in made:
+            made[what] = f"{number:04d}_{kind}.png"
+            _write(home, made[what], *_drawn(*figure, shown, *what))
+        out[kind] = made[what]
     return out
+
+
+def _write(home, file, clay, marks):
+    folder = home / moments.FOLDER
+    (folder / moments.marks_of(file)).write_bytes(photo.encode_png(marks / 255, level=6))
+    if clay is not None:
+        (folder / file).write_bytes(photo.encode_png(clay, level=6, above=True))
+
+
+def _marked(home, state):
+    """Draws the marks that older moments lack, out of their archives, in a scene that is gone afterwards."""
+    done = 0
+    for row in moments.read(home):
+        lacking = {k: f for k, f in row.get("pictures", {}).items()
+                   if not (home / moments.FOLDER / moments.marks_of(f)).is_file()}  # fmt: skip
+        files = [home / moments.FOLDER / f"{p}-{q}.blend" for p, q in row["parts"].items()]
+        if not lacking or not all(f.is_file() for f in files):
+            continue
+        before = set(bpy.data.user_map())
+        scene = bpy.data.scenes.new("MRelay replay")
+        try:
+            have = {}
+            for part, file in zip(row["parts"], files, strict=True):
+                with bpy.data.libraries.load(str(file)) as (source, target):
+                    target.objects = list(source.objects)
+                have[part] = [o for o in target.objects if o.get(walk.PART) == part]
+                for obj in have[part]:
+                    scene.collection.objects.link(obj)
+            with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+                scene.view_layers[0].update()
+                shown = _shown(have)
+                figure, kinds, made = _figure(shown, state["height"]), _kinds(row["step"], shown), {}
+                for kind, file in lacking.items():
+                    what = kinds[kind]
+                    made[what] = made[what] if what in made else _drawn(*figure, shown, *what)[1]
+                    _write(home, file, None, made[what])
+        finally:
+            bpy.data.batch_remove([q for q in bpy.data.user_map() if q not in before])
+        done += 1
+    return done
+
+
+def drawing(home):
+    """Lays the original drawing out like the pictures of the moments, once; nothing if the pack is not there."""
+    try:
+        state = _state(home)[1]
+        folder, told = walk._pack(state["pack"])
+    except (ValueError, KeyError):
+        return
+    source = (folder / "manifest.json").stat().st_mtime_ns
+    if moments.drawing(home).get("source") == source:
+        return
+    frames = {}
+    for kind, (level, high) in FRAMES.items():
+        frames[kind] = (0.0, 0.0, level, PANE[0] / high, *PANE), None
+    if bare := walk._head_at(home, folder, told):
+        frames["bare"] = frames["head"][0], bare
+    (home / moments.FOLDER).mkdir(parents=True, exist_ok=True)
+    pictures, sides = {}, {}
+    for kind, (frame, head) in frames.items():
+        pictures[kind] = f"drawing_{kind}.png"
+        sheet = walk._drawings(home, folder, told, frame, head)[0]
+        (home / moments.FOLDER / pictures[kind]).write_bytes(photo.encode_png(sheet, color=True))
+        sides[kind] = [view in (head or told["views"]) for view, _ in walk.VIEWS]
+    moments.lay(home, {"source": source, "pictures": pictures, "sides": sides})
 
 
 def keep(home, state, note, **more):
@@ -186,14 +276,13 @@ def _play(ctx, v):
     rows = moments.read(home)
     if not rows:
         raise ValueError("时间轴还是空的，用 asset.walk 看一次，或用 asset.keep 存一步")
-    said = {
-        t["try"]: {"good": t["good"], "words": t["words"]} for t in tries.read(home) if t["good"] is not None
-    }
+    drawing(home)
+    filled = _marked(home, _state(home)[1]) if v["fill"] else 0
     file = home / "回放.html"
-    file.write_text(moments.page(home, v["name"], PANE, said), "utf-8")
+    file.write_text(moments.page(home, v["name"], PANE), "utf-8")
     return Result(
         True,
-        f"{len(rows)} 步，用浏览器打开 {file}",
+        f"{len(rows)} 步，用浏览器打开 {file}" + (f"。给 {filled} 步补了线框" if filled else ""),
         {
             "page": str(file),
             "moments": [{k: r.get(k) for k in ("number", "step", "round", "note", "from")} for r in rows],
@@ -224,13 +313,18 @@ for operation in (
         ),
         run=_back,
         effect="destructive",
+        ask=True,
     ),
     Operation(
         id="asset.play",
         label="回放建模过程",
         description="Writes one page that plays the history like a cutting program: a track for every part, a slider, two moments "
-        "side by side under a wipe, what a person said of each. It lists the moments too.",
-        params=(_NAME,),
+        "side by side under a wipe, what changed, wires, the drawing, what a person said of each. It lists the moments too. "
+        "asset.watch shows the same page live, and can go back from there.",
+        params=(
+            _NAME,
+            Param("fill", "bool", "给以前没存线框的步补上，每步要几秒", default=False),
+        ),
         run=_play,
         effect="writes_files",
     ),

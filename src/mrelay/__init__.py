@@ -15,6 +15,7 @@ from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .agent.squad import ops as _squad_ops  # noqa: F401  registers operations
 from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
 from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
+from .asset import live_ops as _asset_live
 from .asset import moments_ops as _asset_moments  # noqa: F401  registers operations
 from .asset import ops as _asset_ops  # noqa: F401  registers operations
 from .asset import sections_ops as _asset_sections  # noqa: F401  registers operations
@@ -143,6 +144,7 @@ def register():
 
 def unregister():
     global _infheart
+    _asset_live.unregister()
     mcp_ops.shutdown()
     rust_host.unregister()
     ui.unregister()

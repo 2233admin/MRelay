@@ -44,7 +44,7 @@ def show(name, mcp_ops, speed):
     if not bpy.app.use_event_simulate:
         print("没有 --enable-event-simulate：只移动光标，不展示搜索框和菜单", flush=True)
     pointer.prepare()
-    mcp_ops.presenter = pointer.Pointer(mcp_ops._execute, speed).run
+    mcp_ops.presenter = pointer.Pointer(mcp_ops.on_main, speed).run
 
 
 def finish(mcp_ops, save):
