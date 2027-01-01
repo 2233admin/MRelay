@@ -142,6 +142,12 @@ def _tip(edges):
     return float(edges[1, near].min()) if near.any() else None
 
 
+def forehead(side):
+    """How far the forehead stands out before the tip of the nose; less than nothing when it lies behind it."""
+    tip, high = _tip(side), (side[0] > 1.2) & (side[0] < 1.9) & np.isfinite(side[1])
+    return float(tip - side[1, high].min()) if tip is not None and high.any() else None
+
+
 def _stretches(table, own, drawn, skip=None):
     both = np.isfinite(own[1:]).all(0) & np.isfinite(drawn[1:]).all(0)
     if skip is not None:

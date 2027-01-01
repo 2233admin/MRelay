@@ -197,7 +197,15 @@ def like_drawing(home, folder, told, made, objects, at):
     wide = outline.widths(front, drawn["front"], outline.ears(shapes, at["chin"], far, at["ear"][1]))
     out = [checks.found("NECK_WIDTH" if n == "脖子" else "HEAD_WIDTH", v, n) for n, v in wide.items()]
     out.append(checks.found("HEAD_HIGH", outline.crown(front) - outline.crown(drawn["front"])))
-    out += [checks.found("HEAD_PROFILE", v, n) for n, v in outline.profile(side, drawn["left"]).items()]
+    guessed = ()
+    if (own := outline.forehead(side)) is not None:
+        out.append(checks.found("FOREHEAD", own))
+    if (ahead := outline.forehead(drawn["left"])) is not None:
+        out.append(checks.found("DRAWN_FOREHEAD", ahead))
+        if checks.BY_CODE["DRAWN_FOREHEAD"].fails(ahead):  # not a drawing to follow there
+            guessed = ("鼻根", "额头", "头顶前")
+    kept = {n: v for n, v in outline.profile(side, drawn["left"]).items() if n not in guessed}
+    out += [checks.found("HEAD_PROFILE", v, n) for n, v in kept.items()]
     points, faces = made[name]
     lids = wires.openings(points, faces, at)
     whites = [told["cards"].get(f"eyewhite_{q}") for q in "LR"]

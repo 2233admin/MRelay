@@ -80,3 +80,12 @@ def test_a_flat_crown_is_seen_on_a_large_head():
     assert max(map(abs, outline.profile(good, good).values())) == 0
     found = outline.profile(bad, good)
     assert found["头顶前"] > 0.05 and found["头顶后"] > 0.05 and abs(found["后脑"]) < 0.01
+
+
+def test_a_forehead_before_the_nose_is_found():
+    up = outline.UP
+    nose = -0.3 * np.exp(-(((up - 0.65) / 0.05) ** 2))
+    flat, bulge = (
+        np.array([up, nose - b * np.exp(-(((up - 1.5) / 0.3) ** 2)), up * 0 + 1]) for b in (0.1, 0.4)
+    )
+    assert outline.forehead(flat) < -0.15 and outline.forehead(bulge) > 0.05
