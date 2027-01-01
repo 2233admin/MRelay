@@ -292,24 +292,90 @@ def _tilted(tilt):
     return "平视" if not tilt else f"俯拍 {tilt} 度" if tilt > 0 else f"仰拍 {-tilt} 度"
 
 
+LOOKS = (
+    (0, 0),
+    (45, 0),
+    (-45, 0),
+    (180, 0),
+    (90, 0),
+    (-90, 0),
+    (45, -30),
+    (-45, -30),
+)  # turn, tilt: two rows of four
+
+
+def clay(shapes, chin, far, turn, tilt=0.0, high=440):
+    """(high, wide, 3) the head as grey clay, lit low from the side that the face is turned to. Turned the other way the
+    light is mirrored too, so that two like cheeks look alike."""
+    about = (shapes - np.array([0, 0, chin])) / far
+    # one normal for all corners at one place, or every polygon would stand out
+    spots, same = np.unique(np.round(about.reshape(-1, 3), 5), axis=0, return_inverse=True)
+    same = same.reshape(-1, 3)
+    flat = np.cross(about[:, 1] - about[:, 0], about[:, 2] - about[:, 0])
+    smooth = np.zeros_like(spots)
+    for k in range(3):
+        np.add.at(smooth, same[:, k], flat)
+    smooth = smooth @ view(turn, tilt).T
+    smooth /= np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
+    scale, wide = high / 3.9, int(4.2 * high / 3.9)
+    q = seen(about, turn, tilt)
+    corners = np.stack([(q[..., 0] + 2.1) * scale, high - 1 - (q[..., 2] + 0.5) * scale, q[..., 1]], 2)
+    top, _ = raster.frontmost(corners, high, wide)
+    row, column = np.nonzero(top >= 0)
+    hit = top[row, column]
+    a, b, c = (corners[hit, k, :2] for k in range(3))
+    x = np.stack([column, row], 1)
+
+    def area(u, v, w):
+        return (v[:, 0] - u[:, 0]) * (w[:, 1] - u[:, 1]) - (w[:, 0] - u[:, 0]) * (v[:, 1] - u[:, 1])
+
+    share = np.stack([area(b, c, x), area(c, a, x), area(a, b, x)], 1) / area(a, b, c)[:, None]
+    lean = (smooth[same[hit]] * share[..., None]).sum(1)
+    lean /= np.maximum(np.linalg.norm(lean, axis=1, keepdims=True), 1e-12)
+    lean = np.where(lean[:, 1:2] > 0, -lean, lean)  # towards the camera, whichever way the polygon is wound
+    light = np.array([0.8 if turn < 0 else -0.8, -0.5, 0.35])
+    page = np.ones((high, wide, 3))
+    # never quite black: a dent in a flat shadow is not seen
+    page[row, column] = 0.08 + 0.86 * (0.5 + 0.5 * lean @ light / np.linalg.norm(light))[:, None] ** 1.5
+    return page
+
+
+def look(shapes, chin, far, views, high=440):
+    """The page to judge by. Above: front, 45 degrees from both sides, back. Below: both sides, 45 degrees from both sides
+    from below. Where there is a drawing its outline is over it in blue, the head's own in red."""
+    drawn_at = {shown: name for name, shown in DRAWN.items()}
+    made = []
+    for turn, tilt in LOOKS:
+        given = views.get(drawn_at.get(turn)) if not tilt else None
+        angle = given.get("turn", turn) if given else turn
+        page = clay(shapes, chin, far, angle, tilt, high)
+        if given:  # `against` slid the outlines onto the drawing: back to where the clay is
+            back = np.nanmean(edges(shapes, chin, far, angle) - given["own"])
+            page = _lined(page, {k: given[k] + back for k in ("drawn", "own")})
+        made.append(page)
+    return np.concatenate([np.concatenate(made[:4], 1), np.concatenate(made[4:], 1)], 0)
+
+
+def _lined(page, seen_):
+    """The outlines over a page: blue as drawn, red as made."""
+    scale = page.shape[0] / 3.9
+    fine = np.arange(UP[0], UP[-1], 0.5 / scale)
+    for key, colour in (("drawn", (0.1, 0.45, 1.0)), ("own", (1.0, 0.25, 0.15))):
+        for edge in seen_[key]:
+            good = np.isfinite(edge)
+            if good.sum() < 2:
+                continue
+            x = np.interp(fine, UP[good], edge[good], left=np.nan, right=np.nan)
+            row, column = page.shape[0] - 1 - (fine + 0.5) * scale, (x + 2.1) * scale
+            there = np.isfinite(column) & (row >= 0) & (column >= 0) & (column < page.shape[1] - 2)
+            r, c = row[there].astype(int), column[there].astype(int)
+            page[r, c] = page[r, c + 1] = colour
+    return page
+
+
 def picture(views, high=480):
     """The outlines side by side: blue as drawn, red as made."""
-    scale, out = high / 3.9, []
-    fine = np.arange(UP[0], UP[-1], 0.5 / scale)
-    for seen_ in views.values():
-        page = np.ones((high, int(4.2 * scale), 3))
-        for key, colour in (("drawn", (0.1, 0.45, 1.0)), ("own", (1.0, 0.25, 0.15))):
-            for edge in seen_[key]:
-                good = np.isfinite(edge)
-                if good.sum() < 2:
-                    continue
-                x = np.interp(fine, UP[good], edge[good], left=np.nan, right=np.nan)
-                row, column = high - 1 - (fine + 0.5) * scale, (x + 2.1) * scale
-                there = np.isfinite(column) & (row >= 0) & (column >= 0) & (column < page.shape[1] - 2)
-                r, c = row[there].astype(int), column[there].astype(int)
-                page[r, c] = page[r, c + 1] = colour
-        out.append(page)
-    return np.concatenate(out, 1)
+    return np.concatenate([_lined(np.ones((high, int(4.2 * high / 3.9), 3)), q) for q in views.values()], 1)
 
 
 UNPUSHED = ("AROUND_EVEN", "CHEEK_DENT")  # no push of a whole stretch mends these

@@ -11,7 +11,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import around, checks, eyes, push, steps, walk, wires_ops
+from . import around, checks, eyes, mend, push, steps, walk, wires_ops
 from .eyes_ops import _folder
 
 
@@ -59,7 +59,10 @@ def _around(ctx, v):
     wrong, tell = checks.judged(found), checks.judged(found, level=checks.TELL)
     image = home / "around.png"
     image.write_bytes(photo.encode_png(around.picture(views).astype(np.float32), color=True))
-    told = {"checks": checks.row(found), "wrong": wrong, "tell": tell, "image": str(image)}
+    look = home / "around_look.png"
+    page = around.look(shapes, at["chin"], at["eye"][2] - at["chin"], views)
+    look.write_bytes(photo.encode_png(page.astype(np.float32), color=True))
+    told = {"checks": checks.row(found), "wrong": wrong, "tell": tell, "image": str(image), "look": str(look)}
     told["turn"] = views["turn"]["turn"] if "turn" in views else None
     bad = len(wrong) + len(tell)
     said = f"绕头量了 {len(found)} 项，" + (f"{len(wrong)} 项不过：{'；'.join(wrong)}" if wrong else "都过了")
@@ -82,6 +85,7 @@ def _around(ctx, v):
             )
         else:
             said += "。整段推救不了，要照说的角度和位置去改那一块的点"
+        said += f"。动手前先看灰模 {look.name}，说出是哪一种：{KINDS}"
     now = {k: value for k, (_, value) in around.named(measured).items()}
     if moved := [
         f"{k} {last['values'][k]:.3f}→{x:.3f}"
@@ -102,17 +106,48 @@ def _around(ctx, v):
     )
 
 
+# what the numbers cannot tell apart and a look can: a dent on both sides pulls at the outline as a moved face does
+KINDS = "整段挪了位用 asset.push；只有一边坏用 asset.mend；两边都有凹坑或鼓包，别推整段，改那一块的点"
+
+
+def _measured(home, face, at):
+    """What the face measures now against the cleaned views, by name; nothing where there are none yet."""
+    masks = wires_ops.views_of(home)[1]
+    if not masks:
+        return {}
+    shapes = walk._gathered([bpy.data.objects[face]])[0]
+    return around.named(around.measures(shapes, at["chin"], at["eye"][2] - at["chin"], masks)[0])
+
+
+def _compared(before, after):
+    """(better, worse): what moved by more than a twentieth of its gate."""
+    better, worse = [], []
+    for key, (code, value) in after.items():
+        was = before.get(key, (0, None))[1]
+        if was is None or abs(value - was) < 0.05 * (gate := checks.BY_CODE[code].gate):
+            continue
+        wrong = "，超线了" if abs(value) > gate else ""
+        (better if abs(value) < abs(was) else worse).append(f"{key} {was:.3f}→{value:.3f}{wrong}")
+    return better, worse
+
+
+def _told(before, after, told):
+    if not after:
+        return "。跑一遍 asset.around 看数，好了用 asset.keep 存一步；不好用 asset.back 退回去"
+    told["better"], told["worse"] = _compared(before, after)
+    return (
+        f"。变好：{'，'.join(told['better']) or '没有'}。变差：{'，'.join(told['worse']) or '没有'}"
+        "。值得就用 asset.keep 存一步，不值得用 asset.back 退回去"
+    )
+
+
 def _push(ctx, v):
     home, objects, face, at = _head(v["name"])
     if keyed := [o.name for o in objects if getattr(o.data, "shape_keys", None)]:
         raise ValueError(f"{'、'.join(keyed)} 上有形态键，推了表情会散：在做表情之前推")
     foot = float(walk._gathered([bpy.data.objects[face]])[0][..., 2].min())
     far, most, done = at["eye"][2] - at["chin"], 0.0, []
-    masks = wires_ops.views_of(home)[1]
-    before = {}
-    if masks:
-        shapes = walk._gathered([bpy.data.objects[face]])[0]
-        before = around.named(around.measures(shapes, at["chin"], far, masks)[0])
+    before = _measured(home, face, at)
     for obj in objects:
         if obj.type != "MESH":
             continue
@@ -134,18 +169,58 @@ def _push(ctx, v):
     ctx.view_layer.update()
     said = f"{v['stretch']}{v['way']}推了 {v['amount']:+.3f}（下巴到眼为 1），一起动的有 {'、'.join(done)}"
     told = {"objects": done, "most": most, "better": [], "worse": []}
-    if masks:
-        shapes = walk._gathered([bpy.data.objects[face]])[0]
-        for key, (code, value) in around.named(around.measures(shapes, at["chin"], far, masks)[0]).items():
-            was = before.get(key, (0, None))[1]
-            if was is None or abs(value - was) < 0.05 * (gate := checks.BY_CODE[code].gate):
-                continue
-            wrong = "，超线了" if abs(value) > gate else ""
-            told["better" if abs(value) < abs(was) else "worse"].append(f"{key} {was:.3f}→{value:.3f}{wrong}")
-        said += f"。变好：{'，'.join(told['better']) or '没有'}。变差：{'，'.join(told['worse']) or '没有'}"
-        said += "。值得就用 asset.keep 存一步，不值得用 asset.back 退回去"
-    else:
-        said += "。跑一遍 asset.around 看数，好了用 asset.keep 存一步；不好用 asset.back 退回去"
+    said += _told(before, _measured(home, face, at), told)
+    return Result(True, said, told)
+
+
+def _mend(ctx, v):
+    home, _, face, at = _head(v["name"])
+    obj, far = bpy.data.objects[face], at["eye"][2] - at["chin"]
+    if obj.data.shape_keys:
+        raise ValueError(f"{face} 上有形态键，改了表情会散：在做表情之前补")
+    if any(m.type == "MIRROR" and m.show_viewport for m in obj.modifiers):
+        raise ValueError(
+            f"{face} 挂着镜像修改器，只有半边网格，不会只坏一边：有坑或包就是两边都有，改那一块的点"
+        )
+    turn = np.array(obj.matrix_world)
+    own = np.empty(3 * len(obj.data.vertices), np.float32)
+    obj.data.vertices.foreach_get("co", own)
+    points = own.reshape(-1, 3) @ turn[:3, :3].T + turn[:3, 3]
+    faces = [tuple(p.vertices) for p in obj.data.polygons]
+    like, where = mend.uneven(points, faces, far)
+    before, masks = _measured(home, face, at), wires_ops.views_of(home)[1]
+    bad = v["bad"]
+    if bad == "看数":
+        off = None
+        if masks:
+            place = around.placed(walk._gathered([obj])[0], at["chin"], far, masks)
+            corners = np.array([(f[0], f[k], f[k + 1]) for f in faces for k in range(1, len(f) - 1)])
+
+            def off(p):
+                views = around.against(p[corners], at["chin"], far, masks, place)
+                return float(np.mean([x for q in views.values() for x in q["off"].values()]))
+
+        bad = mend.worse(points, faces, far, like, where, off)
+        if bad is None:
+            raise ValueError(
+                "两边不一样，但量不出哪边是坏的：看 asset.around 的灰模 around_look.png，再把 bad 填成 左 或 右（人物自己的左右）"
+            )
+    new = mend.mended(points, faces, like, where, bad)
+    gap = np.linalg.norm(new - points, axis=1) / far
+    obj.data.vertices.foreach_set(
+        "co", ((new - turn[:3, 3]) @ np.linalg.inv(turn[:3, :3]).T).astype(np.float32).ravel()
+    )
+    obj.data.update()
+    ctx.view_layer.update()
+    said = f"照好的那边补了{bad}边：动了 {int((gap > 1e-5).sum())} 个点，最多 {gap.max():.3f}（下巴到眼为 1）"
+    told = {
+        "bad": bad,
+        "points": int((gap > 1e-5).sum()),
+        "most": float(gap.max()),
+        "better": [],
+        "worse": [],
+    }
+    said += _told(before, _measured(home, face, at), told)
     return Result(True, said, told)
 
 
@@ -185,6 +260,30 @@ REGISTRY.add(
             Param("amount", "float", "推多少，下巴到眼为 1", required=True, min=-push.MOST, max=push.MOST),
         ),
         run=_push,
+        effect="undoable",
+    )
+)
+
+
+REGISTRY.add(
+    Operation(
+        id="asset.mend",
+        label="照好的那边补",
+        description="Mends a face that is hurt on one side only, a dent, a crease or a bulge, by making that side again from the "
+        "other. Points are paired by the wires, so both sides have to be wired alike; only the spot that differs is moved. "
+        "It refuses where both sides are the same. Look at around_look.png of asset.around first; where it cannot tell which "
+        "side is the hurt one it asks, and `bad` says it. Afterwards asset.keep or asset.back.",
+        params=(
+            Param("name", "str", "人物名，和 asset.cover 里一样", required=True),
+            Param(
+                "bad",
+                "enum",
+                "哪边是坏的，人物自己的左右；看数：让它自己量",
+                default="看数",
+                choices=("看数", *mend.SIDES),
+            ),
+        ),
+        run=_mend,
         effect="undoable",
     )
 )
