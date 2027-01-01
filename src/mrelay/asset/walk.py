@@ -12,7 +12,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo, pixels, raster, sheaf, stack
-from . import cover, steps
+from . import cover, steps, tries
 from .ops import _folder
 
 PART, COVER = "mrelay_part", "mrelay_cover"
@@ -355,15 +355,19 @@ def _drawings(home, folder, told, frame, head=None):
 
 def _laid_over(clay, lines, drawn):
     """The lines of the drawing over the clay: red where the model has no edge there, grey where it has one.
-    Blue are edges of the model that are not drawn."""
-    out = []
+    Blue are edges of the model that are not drawn. And for each side the share of the drawn lines that is met,
+    None where nothing is drawn."""
+    out, met = [], []
     for body, own, ink in zip(clay, lines, drawn, strict=True):
         pane = 0.55 + 0.45 * body
         pane[own & ~pixels.grown(ink > 0.3, 3)] = 0.35, 0.5, 0.95
-        met = pixels.grown(own, 3)[..., None]
-        pane = pane * (1 - ink[..., None]) + np.where(met, 0.35, [0.9, 0.05, 0.05]) * ink[..., None]
+        there, line = pixels.grown(own, 3), ink > 0.3
+        pane = (
+            pane * (1 - ink[..., None]) + np.where(there[..., None], 0.35, [0.9, 0.05, 0.05]) * ink[..., None]
+        )
         out.append(pane)
-    return np.concatenate(out, 1)
+        met.append(round(float((there & line).sum() / line.sum()), 3) if line.any() else None)
+    return np.concatenate(out, 1), met
 
 
 def _parts_drawn(home, folder, told, frame):
@@ -455,8 +459,9 @@ def _walk(ctx, v):
         def sheet(figure, frame, head=None, wires=False):
             seen = _seen(figure, frame)
             drawing, ink = _drawings(home, folder, told, frame, head)
+            laid, met = _laid_over(seen["clay"], seen["lines"], ink)
             rows = [drawing, *([np.concatenate(seen["colour"], 1)] if coloured else [])]
-            rows += [np.concatenate(seen["clay"], 1), _laid_over(seen["clay"], seen["lines"], ink)]
+            rows += [np.concatenate(seen["clay"], 1), laid]
             if wires:
                 rows.append(
                     np.concatenate(
@@ -467,9 +472,9 @@ def _walk(ctx, v):
                         1,
                     )
                 )
-            return np.concatenate(rows, 0), seen["top"]
+            return np.concatenate(rows, 0), seen["top"], met
 
-        picture, tops = sheet(figure, frame)
+        picture, tops, met = sheet(figure, frame)
         drawn = _parts_drawn(home, folder, told, frame)
         made = {side: np.where(top >= 0, owner[top], 0) for (side, _), top in zip(VIEWS, tops, strict=True)}
         out["off"] = steps.off({n: told["ids"][n] for n in here}, drawn, made, frame[3])[:12]
@@ -478,6 +483,19 @@ def _walk(ctx, v):
         file.write_bytes(photo.encode_png(picture, color=True))
         state |= {"pictures": number, "drawn": print_}
         out["picture"] = str(file)
+        row = {
+            "try": number,
+            "step": state["step"],
+            "round": state.get("round", 0),
+            "met": met,
+            "off": out["off"],
+        }
+        row |= {
+            "wires": out.get("wires", []),
+            "covers": len(covers),
+            "missing": len(missing),
+            "faces": len(shapes),
+        }
         look = [p.strip() for p in v["near"].split(",") if p.strip()] or steps.near(
             state["step"], wanted, out["off"]
         )
@@ -485,9 +503,11 @@ def _walk(ctx, v):
             head = _head_at(home, folder, told) if all(steps.step_of(p) == "head" for p in look) else None
             bare = np.isin(owner, [told["ids"][p] for p in look]) if head else slice(None)
             beside = file.with_name(f"{file.stem}_near.png")
-            picture, _ = sheet([q[bare] for q in figure], close, head, wires=True)
+            picture, _, close_met = sheet([q[bare] for q in figure], close, head, wires=True)
             beside.write_bytes(photo.encode_png(picture, color=True))
             out |= {"near": str(beside), "near_parts": look}
+            row |= {"near": look, "near_met": close_met}
+        tries.add(home, row)
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
@@ -495,6 +515,61 @@ def _walk(ctx, v):
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
+
+
+def _join(ctx, v):
+    """The parts made apart from each other, put into this scene."""
+    files = [prefs.project_file(q.strip()) for q in v["files"].split(",") if q.strip()]
+    if lost := [f.name for f in files if not f.is_file()]:
+        raise ValueError(f"找不到 {'、'.join(lost)}")
+    came, owner = [], {}
+    try:
+        for file in files:
+            before = set(bpy.data.objects)
+            with bpy.data.libraries.load(str(file)) as (source, target):
+                target.objects = list(source.objects)
+            new = set(bpy.data.objects) - before
+            came.append(new)
+            for part in {o[PART] for o in new if PART in o and COVER not in o}:
+                if part in owner:
+                    raise ValueError(
+                        f"{part} 在 {owner[part].name} 和 {file.name} 里都有，一件只能由一个人做"
+                    )
+                owner[part] = file
+        if not owner:
+            raise ValueError("这些文件里没有做好的零件，先在各自的场景里用 asset.walk 的 made 报上")
+    except ValueError:
+        bpy.data.batch_remove([o for q in came for o in q])
+        raise
+    for part in owner:
+        for obj in _tagged()[0].get(part, ()):  # the cover, or an older one
+            _drop(obj)
+    made, spare = {}, []
+    for new in came:
+        keep = {o for o in new if PART in o and COVER not in o}
+        todo = list(keep)
+        while todo:  # what they hang on or are mirrored by comes too
+            obj = todo.pop()
+            needs = [
+                obj.parent,
+                *(getattr(m, q, None) for m in obj.modifiers for q in ("object", "mirror_object", "target")),
+            ]
+            more = [o for o in needs if o in new and o not in keep]
+            keep.update(more)
+            todo += more
+        for obj in keep:
+            ctx.scene.collection.objects.link(obj)
+            if PART in obj and COVER not in obj:
+                made.setdefault(obj[PART], []).append(obj.name)
+        spare += new - keep
+    bpy.data.batch_remove(spare)
+    ctx.view_layer.update()
+    return Result(True, f"拼进 {len(made)} 件：{'、'.join(made)}。用 asset.walk 看接缝和穿插", {"made": made})
+
+
+def _said(ctx, v):
+    row = tries.judge(_folder(v["name"]), v["number"], v["good"], v["words"])
+    return Result(True, f"第 {row['try']} 次记下：{'可以' if v['good'] else '不行'}", row)
 
 
 _NAME = Param("name", "str", "资产名", required=True)
@@ -529,6 +604,29 @@ for operation in (
             Param("near", "str", "近景看哪几件，用逗号隔开；空着按这一步自己选", default=""),
         ),
         run=_walk,
+        effect="writes_files",
+    ),
+    Operation(
+        id="asset.join",
+        label="把分头做的零件拼起来",
+        description="After asset.cover every part has its place and size, so several agents can each make other parts, each in "
+        "its own copy of the scene. This brings the parts they have handed in with `made` from their .blend files into "
+        "this scene and takes the covers away. No part may be in two files. Look at the seams afterwards.",
+        params=(Param("files", "str", "各自的 .blend，用逗号隔开", required=True),),
+        run=_join,
+    ),
+    Operation(
+        id="asset.said",
+        label="记下人说像不像",
+        description="What a person said about one picture of asset.walk, in their own words, kept beside the numbers of that "
+        "try. Only for the words of a person; never for an agent's own opinion.",
+        params=(
+            _NAME,
+            Param("number", "int", "第几次出图", required=True, min=1),
+            Param("good", "bool", "可以还是不行", required=True),
+            Param("words", "str", "原话", required=True),
+        ),
+        run=_said,
         effect="writes_files",
     ),
 ):

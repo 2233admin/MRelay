@@ -167,6 +167,34 @@ def test_references_for_the_wires_are_shown_and_leave_nothing_behind(pack):
     assert (len(bpy.data.objects), len(bpy.data.meshes)) == before
 
 
+def test_parts_made_apart_are_joined(pack):
+    def alone(part, file):
+        """Somebody makes one part in their own copy of the covered figure."""
+        for obj in list(bpy.data.objects):
+            bpy.data.objects.remove(obj)
+        run("asset.cover", name="doll", pack="pack", height=2.0)
+        bpy.ops.mesh.primitive_cube_add(size=0.4)
+        bpy.context.object.name = f"Real.{part}"
+        run("asset.walk", name="doll", made=json.dumps({part: [f"Real.{part}"]}))
+        bpy.data.libraries.write(str(pack / file), set(bpy.data.objects))
+
+    alone("head", "a.blend")
+    alone("skirt", "b.blend")
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    twice = run("asset.join", files="a.blend,a.blend")
+    assert not twice.ok and "一件只能" in twice.message and len(bpy.data.objects) == 2
+    joined = run("asset.join", files="a.blend, b.blend")
+    assert joined.ok and set(joined.outputs["made"]) == {"head", "skirt"}, joined.message
+    assert len(bpy.data.objects) == 2
+    seen = run("asset.walk", name="doll")
+    assert seen.outputs["covers"] == [] and seen.outputs["missing"] == []
+    rows = [json.loads(q) for q in (pack / "assets" / "doll" / "tries.jsonl").read_text("utf-8").splitlines()]
+    assert [r["try"] for r in rows] == [1, 2, 3] and rows[-1]["covers"] == 0
+    assert run("asset.said", name="doll", number=3, good=False, words="方的，不像").ok
+
+
 def test_a_part_that_is_not_there_yet_leaves_its_rows_empty():
     nothing = np.empty((0, 3, 3)), np.empty((0, 3)), np.empty(0, int), np.empty((0, 3), bool)
     seen = walk._seen(nothing, (0, 0, 0.5, 100, 80, 60))
