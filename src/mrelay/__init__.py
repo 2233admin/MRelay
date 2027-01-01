@@ -17,6 +17,7 @@ from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
 from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
 from .asset import ops as _asset_ops  # noqa: F401  registers operations
 from .asset import walk as _asset_walk  # noqa: F401  registers operations
+from .asset import wires_ops as _asset_wires  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations
 from .blender import operators, prefs
 from .builtin import ops as _builtin_ops  # noqa: F401  registers operations

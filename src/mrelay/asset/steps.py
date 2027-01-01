@@ -112,4 +112,7 @@ def told(state):
     if state["step"] not in MADE:
         return f"{name}：{look}"
     turn, what = ROUNDS[state.get("round", 0)]
-    return f"{name}，第 {state.get('round', 0) + 1} 遍{turn}：{what}。{look}"
+    first = ""
+    if state["step"] == "head" and not state.get("round"):
+        first = "动手前先用 asset.wires 看参考怎么布线。先用少量四边面把环线搭对：两只眼睛和嘴各绕几圈，再顺着鼻梁、脸颊、下巴接起来；布线对了再挪点调形状，最后才细分。"
+    return f"{name}，第 {state.get('round', 0) + 1} 遍{turn}：{first}{what}。{look}"

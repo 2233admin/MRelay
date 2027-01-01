@@ -425,7 +425,16 @@ def _walk(ctx, v):
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
+    if state["step"] in steps.MADE and not rest:
+        from . import wires_ops  # it draws with this module
+
+        own = [p for p in here if steps.step_of(p) == state["step"]]
+        out["wires"] = wires_ops.wrong(home, folder, told, state["height"], {p: have[p] for p in own})
     if v["seen"]:
+        if out.get("wires"):
+            raise ValueError(
+                f"布线还不对，先改布线再调形状：{'；'.join(out['wires'])}。用 asset.wires 对着参考看"
+            )
         if missing or rest:
             raise ValueError(
                 f"{steps.told(state).split('：')[0]}还没完："
@@ -479,6 +488,7 @@ def _walk(ctx, v):
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
+        said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})

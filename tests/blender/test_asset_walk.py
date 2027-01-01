@@ -82,7 +82,13 @@ def test_a_figure_is_covered_and_then_made_real(pack):
     run("asset.walk", name="doll")
     stuck = run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对")
     assert not stuck.ok and "head" in stuck.message
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.3, location=(0, 0, 1.7))
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=6, ring_count=4, radius=0.3, location=(0, 0, 1.7))
+    bpy.context.object.name = "Fan"
+    run("asset.walk", name="doll", made='{"head": ["Fan"]}')
+    refused = run("asset.walk", name="doll", seen="脸型对了，眼睛的高低也对")
+    assert not refused.ok and "布线" in refused.message
+    bpy.data.objects.remove(bpy.data.objects["Fan"])
+    bpy.ops.mesh.primitive_cube_add(size=0.6, location=(0, 0, 1.7))
     bpy.context.object.name = "Real"
     after = run("asset.walk", name="doll", made='{"head": ["Real"]}')
     assert after.ok and after.outputs["covers"] == ["skirt"] and "Cover.head" not in bpy.data.objects
@@ -144,3 +150,18 @@ def test_the_large_drawing_of_the_head_is_laid_on_the_figure(tmp_path, monkeypat
     size, chin, shift = at["front"]
     assert (size, chin, shift) == (pytest.approx(0.12, abs=0.003), pytest.approx(0.84, abs=0.004), 0)
     assert at["left"][2] == pytest.approx((210 - 66 - 200) / 1000 + 0.9 * 0.06, abs=0.003)
+
+
+def test_references_for_the_wires_are_shown_and_leave_nothing_behind(pack):
+    before = len(bpy.data.objects), len(bpy.data.meshes)
+    seen = run("asset.wires", at="eye")
+    assert seen.ok, seen.message
+    picture = photo.load(seen.outputs["pictures"]["eye"])[..., :3]
+    rows = len(seen.outputs["references"])
+    assert picture.shape[:2] == (rows * 720, 4 * 720) and rows >= 3
+    assert all(picture[k * 720 : (k + 1) * 720].min() < 0.2 for k in range(rows))  # wires in every row
+    human = seen.outputs["references"]["human"]
+    assert human["quads"] == 1 and min(human["eye_L"], human["eye_R"], human["mouth"]) >= 3
+    lady = seen.outputs["references"]["lady"]
+    assert lady["faces"] < 2500 and min(lady["eye_L"], lady["eye_R"], lady["mouth"]) >= 3
+    assert (len(bpy.data.objects), len(bpy.data.meshes)) == before

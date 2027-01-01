@@ -1,0 +1,6 @@
+{
+ "about": "Heads to learn the wiring from. Metres; marks are [x, y, z] with the face to -y.",
+ "human": {"label": "写实人头（MakeHuman，CC0）", "file": "human.npz", "eye": [0.031, -0.085, 1.565], "nose": [0, -0.108, 1.531], "mouth": [0, -0.097, 1.4995], "ear": [0.08, 0.002, 1.546], "chin": 1.466},
+ "lady": {"label": "标准素体 lady（游戏脸）", "file": "../figures/lady.blend", "object": "Lady.Face", "eye": [0.0353, -0.05, 1.5035], "nose": [0, -0.082, 1.474], "mouth": [0, -0.06, 1.4526], "ear": [0.073, 0.005, 1.49], "chin": 1.425},
+ "maid": {"label": "标准素体 maid（游戏脸）", "file": "../figures/maid.blend", "object": "Maid.Face", "eye": [0.0375, -0.063, 1.454], "nose": [0, -0.095, 1.429], "mouth": [0, -0.072, 1.404], "ear": [0.073, 0.003, 1.442], "chin": 1.376}
+}
