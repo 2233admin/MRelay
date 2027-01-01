@@ -52,6 +52,12 @@ def split(name):
     return TOLD["heads"][head], fault, int(more[1]) if more else 0
 
 
+def is_held(name):
+    """Kept back from the work on the tool: the head or the fault."""
+    fault = split(name)[1]
+    return name.split(".")[0] in TOLD["held"]["heads"] or fault in TOLD["held"]["faults"]
+
+
 def mesh(path):
     """(points, faces) of a file of blend.py."""
     with np.load(path) as q:

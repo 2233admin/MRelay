@@ -24,6 +24,7 @@ from pathlib import Path
 
 import cases
 import log
+import look
 import numpy as np
 import shape
 
@@ -31,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = shape.REPO / "src" / "mrelay"
 TOLD = json.loads((HERE / "groups.json").read_text("utf-8"))
 LEFT_OUT = ("infheart", "bin", "__pycache__", "*.blend1")  # heavy, and nothing here calls it
+LIMITS = json.loads((HERE / "limits.json").read_text("utf-8"))
 HEADS = [p.stem for p in cases.FIGURES.glob("*.blend")]
 
 
@@ -226,8 +228,8 @@ def launch(command, run, env, limit, kept):
 # ---------------------------------------------------------------- the score
 
 
-def judge(case, answer, sub, start=None, amount=None, others=(), many=shape.MANY):
-    """Everything that is measured of a handed in head. `answer` (points, faces, marks), `sub` what blend.py read."""
+def judge(answer, sub, start=None, amount=None, others=(), many=shape.MANY, brief=False):
+    """Everything that is measured of a handed in head; `brief` leaves out the verdicts and what only they need. `answer` (points, faces, marks), `sub` what blend.py read."""
     points, faces, marks = answer
     long, tris = shape.diagonal(points), shape.flat(faces)[0]
     corners = points[tris]
@@ -247,6 +249,7 @@ def judge(case, answer, sub, start=None, amount=None, others=(), many=shape.MANY
             was, now = (shape.closed_at(*q, points, faces, lost) for q in (start, cage))
             wired = (now - was) / max(1 - was, 1e-9)
         first = start[0][shape.flat(start[1])[0]]
+        out["ring"] = wired is not None
         out["repair"] = shape.mended(made, first, corners, amount[tris].max(1), long, many=many, wired=wired)
         at_first = shape.compared(first, corners, marks, many=many)["head"]["0.5%"]["f"]
         out["gain"] = shape.gained(at_first, out["shape"]["head"]["0.5%"]["f"])
@@ -255,7 +258,47 @@ def judge(case, answer, sub, start=None, amount=None, others=(), many=shape.MANY
     for key in ("jawOpen", "eyeBlink"):
         if f"{key}_rest" in sub:
             out[key] = shape.movement(sub[f"{key}_rest"], sub[f"{key}_moved"], made_faces)
+    if not brief:
+        out["rings"] = shape.rings(*cage, marks, long)
+        out["look"] = look.seen((made_points, made_faces), (points, faces), marks)
+        out["verdict"] = verdict(out)
     return out
+
+
+def verdict(got):
+    """{shape, wiring, look: [what fails], passed}. Three answers side by side and never an average of them: a head of
+    the right shape that nobody can animate is a failed head."""
+    near, wires = got["shape"], got["wires"]
+    told = {
+        "shape": {
+            "f_0.5%": near["head"]["0.5%"]["f"],
+            "silhouette": near["silhouette"],
+            "worst_place_2%": min(near[q]["2%"]["f"] for q in ("eyes", "nose", "mouth", "jaw", "ears")),
+        },
+        "wiring": wires | {f"rings_{q}": n for q, n in got["rings"].items()},
+        "look": got["look"],
+    }
+
+    def failed(kind, values):
+        out = []
+        for name, (way, limit, _) in LIMITS[kind].items():
+            if name in values and (values[name] < limit if way == "least" else values[name] > limit):
+                out.append(f"{name} {values[name]:.3g}, {way} {limit}")
+        return out
+
+    out = {kind: failed(kind, values) for kind, values in told.items()}
+    for key in ("jawOpen", "eyeBlink"):
+        if got.get(key):
+            out["wiring"] += [f"{key} {q}" for q in failed("movement", got[key])]
+    if "repair" in got:
+        whole, mend = got["wires_answer"], got["repair"]
+        net, fixed = mend["net"], mend["fixed"]
+        # a broken ring has the right shape already: of the shape is only asked that the rest was left alone
+        spared = min(max(1 - mend["moved"] / shape.SPOILT, 0), 1) - 2 * mend["harm"]
+        out["shape"] += failed("repair", {"spared": spared} if got["ring"] else {"net": net, "fixed": fixed})
+        more = {"irregular_more": wires["irregular"] - whole["irregular"], "quads_less": whole["quads"] - wires["quads"]}
+        out["wiring"] += failed("repair", more | ({"fixed": fixed} if got["ring"] else {}))
+    return out | {"passed": not any(out.values())}
 
 
 def handed_in(path):
@@ -284,7 +327,7 @@ def score(case, run, vault, blender, size=1.0):
     start = amount = None
     if fault:
         *start, amount = cases.faulty(*answer, fault, seed, size)
-    return judge(case, answer, handed_in(made), start, amount, others), (case, answer, start, amount)
+    return judge(answer, handed_in(made), start, amount, others), (answer, start, amount)
 
 
 def headline(got):
@@ -298,8 +341,8 @@ def versions(kept, order, made, asked, blender, many=10000):
     if not files:
         return None
     cases.blend(blender, "all", kept, *files)
-    case, answer, start, amount = asked
-    last = headline(judge(case, answer, handed_in(made), start, amount, many=many))
+    answer, start, amount = asked
+    last = headline(judge(answer, handed_in(made), start, amount, many=many, brief=True))
     rows, known = [], {}
     for n, told in enumerate(order):
         if not (kept / f"{n}.npz").is_file():
@@ -308,7 +351,7 @@ def versions(kept, order, made, asked, blender, many=10000):
         sub = handed_in(kept / f"{n}.npz")
         mark = hashlib.sha256(sub["points"].round(6).tobytes() + repr(sub["faces"]).encode()).digest()
         if mark not in known:  # the same head saved again under another name
-            known[mark] = round(headline(judge(case, answer, sub, start, amount, many=many)), 4)
+            known[mark] = round(headline(judge(answer, sub, start, amount, many=many, brief=True)), 4)
         rows.append(told | {"score": known[mark]})
     best = max([last, *known.values()])
     return {"all": rows, "different": len(known), "best": round(best, 4), "gap": round(best - last, 4)}
@@ -317,16 +360,19 @@ def versions(kept, order, made, asked, blender, many=10000):
 # ---------------------------------------------------------------- all of it
 
 
-def one(case, group, agent, repeat, blender, root, vault, go=False, limit=5400, size=1.0, how="perfect"):
+def one(case, group, agent, repeat, blender, root, vault, go=False, limit=5400, size=1.0, how="perfect", held=False):
     """Makes, starts and scores one run; returns its row, which is in the ledger by then."""
     run = root / f"run-{secrets.token_hex(4)}"  # the name tells the agent nothing
     row = {"run": run.name, "at": round(time.time()), "case": case, "kind": "repair" if "." in case else "whole"}
     row |= {"size": size, "group": group, "agent": agent, "repeat": repeat, "status": "failed"}
     told = TOLD["agents"][agent]
-    row["commit"] = subprocess.run(
-        ["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+    row["tool"] = subprocess.run(  # the version a change is kept or taken back by; -dirty: not committed
+        ["git", "-C", str(HERE), "describe", "--always", "--dirty", "--exclude=*"], capture_output=True, text=True
     ).stdout.strip()
+    row["held"] = cases.is_held(case)
     try:
+        if row["held"] and not held:
+            raise Refused(f"{case} is kept back to confirm a change, not to find one: ask for it with --held")
         prepare(case, group, run, vault, blender, size)
         if bad := leaks(run, group, vault):
             raise Refused("; ".join(bad[:8]))
@@ -347,6 +393,8 @@ def one(case, group, agent, repeat, blender, root, vault, go=False, limit=5400, 
         else:
             env.pop("MRELAY_BLENDER", None)
         kept = vault / "kept" / run.name
+        if row["held"] and not told.get("knows_the_answer"):
+            row["held_before"] = held_before(vault)  # the more often it was used, the less it confirms
         code, row["seconds"], order = launch(command, run, env, limit, kept)
         row |= {"exit": code, **log.read(run / "run.jsonl"), "operations": log.operations(run / "tool" / "log.jsonl")}
         seen = log.strayed(run / "run.jsonl", run, [str(shape.REPO), str(vault)], HEADS)
@@ -366,15 +414,22 @@ def one(case, group, agent, repeat, blender, root, vault, go=False, limit=5400, 
     finally:
         vault.mkdir(parents=True, exist_ok=True)
         with open(vault / "ledger.jsonl", "a", encoding="utf-8") as file:
-            file.write(json.dumps(row, ensure_ascii=False) + "\n")
+            file.write(json.dumps(row, ensure_ascii=False, default=float) + "\n")
     return row
+
+
+def held_before(vault):
+    """How often a case that is kept back has been shown to a model already."""
+    path = vault / "ledger.jsonl"
+    return sum("held_before" in row for row in log.rows(path))
 
 
 def brief(row):
     """A row in one look."""
-    keys = ("run", "case", "group", "agent", "repeat", "status", "why", "said", "seconds", "tokens", "calls", "strayed")
+    keys = ("run", "case", "group", "agent", "repeat", "status", "why", "said", "held", "tool", "seconds", "tokens", "calls", "strayed")
     out = {k: row[k] for k in keys if row.get(k) not in (None, [], "")}
     if got := row.get("score"):
+        out |= got["verdict"]
         out |= {"f_0.5%": round(got["shape"]["head"]["0.5%"]["f"], 3), "on_loops": round(got["wires"]["on_loops"], 3)}
         out |= {k: round(v, 3) for k, v in got.get("repair", {}).items()}
         out |= {"gain": got.get("gain"), "identity": round(got["identity"]["margin"], 3)}
@@ -395,13 +450,14 @@ if __name__ == "__main__":
     ask.add_argument("--size", type=float, default=1.0, help="how large the fault is, 1 as in cases.json")
     ask.add_argument("--minutes", type=float, default=90)
     ask.add_argument("--how", default="perfect", help="what the stand-in does")
+    ask.add_argument("--held", action="store_true", help="use a case that is kept back; it is counted")
     ask.add_argument("--launch", action="store_true", help="really start the agent")
     a = ask.parse_args()
     row = one(
         a.case, a.group, a.agent, a.repeat, shlex.split(a.blender), a.root.resolve(), a.vault.resolve(),
-        a.launch, a.minutes * 60, a.size, a.how,
+        a.launch, a.minutes * 60, a.size, a.how, a.held,
     )  # fmt: skip
-    print(json.dumps(brief(row), ensure_ascii=False, indent=1))
+    print(json.dumps(brief(row), ensure_ascii=False, indent=1, default=float))
     print(a.root.resolve() / row["run"])
     if row["status"] == "dry":
         print(shlex.join(row["command"]))

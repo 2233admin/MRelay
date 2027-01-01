@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""proof.py VAULT [whole|repair]: does the scorer put things in the right order? On the exam heads themselves, whose
-answers lie in VAULT/answers after any run. Prints the tables of the README. No Blender, a few minutes."""
+"""proof.py VAULT [whole|repair|verdicts|passed]: does the scorer put things in the right order? On the exam heads themselves, whose
+answers lie in VAULT/answers after any run. Prints the tables of the README, a few minutes each. Only `verdicts` needs Blender, for the copies in cubes: MRELAY_BLENDER."""
 
+import json
+import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -59,11 +62,63 @@ def repair(vault):
             row = []
             for how in ("perfect", "half", "nothing", "damage", "rebuilt"):
                 points, faces = standin.made(how, *answer, fault, 1)
-                got = run.judge(head, answer, {"points": points, "faces": faces}, start, amount, many=12000)
+                got = run.judge(answer, {"points": points, "faces": faces}, start, amount, many=12000, brief=True)
                 row.append(f"{got['repair']['net']:+.2f}")
             print(f"| {head}.{fault}.1 | {' | '.join(row)} |", flush=True)
 
 
+def passed(vault):
+    """Which of the three verdicts each stand-in of a repair fails."""
+    print("| 题 | 修好 | 修一半 | 没动 | 修好又碰坏别处 | 整颗重做 |\n|---|---|---|---|---|---|")
+    answer, names = cases.answer("a", vault / "answers", []), {"shape": "形状", "wiring": "布线", "look": "样子"}
+    for fault in cases.TOLD["faults"]:
+        *start, amount = cases.faulty(*answer, fault, 1)
+        row = []
+        for how in ("perfect", "half", "nothing", "damage", "rebuilt"):
+            points, faces = standin.made(how, *answer, fault, 1)
+            got = run.judge(answer, {"points": points, "faces": faces}, start, amount, many=12000)["verdict"]
+            row.append("过" if got["passed"] else "不过：" + "、".join(names[q] for q in names if got[q]))
+        print(f"| a.{fault}.1 | {' | '.join(row)} |", flush=True)
+
+
+def fitted(points, marks, at):
+    """Another head brought to the size and place of this one: eye to chin, the width of the eyes, the tip of the nose."""
+    size = (at["eye"][2] - at["chin"]) / (marks["eye"][2] - marks["chin"])
+    wide = at["eye"][0] / marks["eye"][0]
+    return (points - [0, marks["nose"][1], marks["chin"]]) * [wide, size, size] + [0, at["nose"][1], at["chin"]]
+
+
+def verdicts(vault):
+    """What each stand-in fails at; the README says what was expected."""
+    heads = {n: cases.answer(n, vault / "answers", []) for n in cases.TOLD["heads"]}
+    folder = run.SOURCE / "character" / "assets" / "heads"
+    with np.load(folder / "human.npz") as q:
+        human = q["points"].astype(float), q["faces"].tolist()
+    marks = json.loads((folder / "wires.json").read_text("utf-8"))["human"]
+    print("| 题 | 交上来的 | 形状 | 布线 | 样子 |\n|---|---|---|---|---|")
+    for name, (points, faces, at) in heads.items():
+        long, luck = shape.diagonal(points), np.random.default_rng(0)
+        middle, cubes = points.mean(0), vault / "voxel" / f"{name}.npz"
+        if not cubes.is_file():
+            cubes.parent.mkdir(exist_ok=True)
+            call = shlex.split(os.environ["MRELAY_BLENDER"])
+            cases.blend(call, "voxel", vault / "answers" / f"{name}.npz", cubes, 0.002)
+        made = {
+            "答案自己": (points, faces),
+            "每个点乱动 0.3%": (points + luck.normal(0, 0.003 * long, points.shape), faces),
+            "挪开 1%": (points + [0, 0, 0.01 * long], faces),
+            "放大 2%": ((points - middle) * 1.02 + middle, faces),
+            "切成三角面": (points, [[f[0], *q] for f in faces for q in zip(f[1:], f[2:])]),
+            "体素重建，2 毫米": cases.mesh(cubes),
+            "写实头，缩放到一样大": (fitted(human[0], marks, at), human[1]),
+        }
+        made |= {f"另一颗头 {n}，缩放到一样大": (fitted(p, m, at), f) for n, (p, f, m) in heads.items() if n != name}
+        for what, (p, f) in made.items():
+            got = run.judge((points, faces, at), {"points": p, "faces": f}, many=12000)["verdict"]
+            row = ["过" if not got[q] else "不过：" + "；".join(got[q][:3]) for q in ("shape", "wiring", "look")]
+            print(f"| {name} | {what} | {' | '.join(row)} |", flush=True)
+
+
 if __name__ == "__main__":
     for part in sys.argv[2:] or ("whole", "repair"):
-        {"whole": whole, "repair": repair}[part](Path(sys.argv[1]).resolve())
+        {"whole": whole, "repair": repair, "verdicts": verdicts, "passed": passed}[part](Path(sys.argv[1]).resolve())

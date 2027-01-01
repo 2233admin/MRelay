@@ -156,7 +156,7 @@ def test_a_broken_ring_is_mended_by_its_wires(head):
     assert np.array_equal(start[0], points) and start[1] != faces
 
     def net(points, faces):
-        got = run.judge("a", head, {"points": points, "faces": faces}, start, amount, many=MANY)
+        got = run.judge(head, {"points": points, "faces": faces}, start, amount, many=MANY, brief=True)
         return got["repair"]["net"]
 
     assert net(points, faces) > 0.99 and abs(net(*start)) < 0.01
@@ -295,3 +295,48 @@ def test_a_run_ends_when_its_time_is_up(tmp_path):
     finally:
         run.LOOK = look
     assert code is None and seconds < 30
+
+
+@pytest.fixture(scope="module")
+def verdicts(head):
+    points, faces, _ = head
+    cut = [[q[0], *pair] for q in faces for pair in itertools.pairwise(q[1:])]
+    made = {"itself": (points, faces), "cut": (points, cut), "flat": (points * np.array([1, 0.8, 1]), faces)}
+    return {k: run.judge(head, {"points": p, "faces": f}, many=MANY)["verdict"] for k, (p, f) in made.items()}
+
+
+def test_three_verdicts_stand_side_by_side(verdicts):
+    assert verdicts["itself"] == {"shape": [], "wiring": [], "look": [], "passed": True}
+    cut = verdicts["cut"]
+    assert cut["wiring"] and not cut["shape"] and not cut["look"] and not cut["passed"]
+    flat = verdicts["flat"]
+    assert flat["shape"] and not flat["wiring"] and not flat["passed"]
+
+
+def test_every_limit_says_where_it_comes_from():
+    for kind in ("shape", "wiring", "look", "movement", "repair"):
+        for name, (way, limit, source) in run.LIMITS[kind].items():
+            assert way in ("least", "most") and limit >= 0 and len(source) > 5, name
+
+
+def test_a_repair_that_leaves_the_ring_broken_fails_in_wiring(head):
+    points, faces, marks = head
+    *start, amount = cases.faulty(points, faces, marks, "ring", 1)
+    told = run.judge(head, {"points": start[0], "faces": start[1]}, start, amount, many=MANY)
+    assert json.loads(json.dumps(told)) and "verdict" in told  # all of it goes into the ledger
+    got = told["verdict"]
+    assert got["wiring"] and not got["shape"] and not got["look"] and not got["passed"]
+
+
+def test_held_cases_are_refused_without_being_asked_for(tmp_path):
+    assert [cases.is_held(q) for q in ("a", "a.brow.1", "c", "c.brow.1", "a.ring.1")] == [
+        False,
+        False,
+        True,
+        True,
+        True,
+    ]
+    row = run.one("c", "bare", "standin", 1, ["none"], tmp_path / "runs", tmp_path / "vault")
+    assert row["status"] == "refused" and "--held" in row["why"] and row["tool"]
+    assert log.rows(tmp_path / "vault" / "ledger.jsonl") == [row]
+    assert run.held_before(tmp_path / "vault") == 0

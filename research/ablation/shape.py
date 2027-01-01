@@ -290,8 +290,16 @@ def copied(points, answer, long):
 
 
 def loops(faces):
-    """Which faces lie on a closed simple loop of quads: go in at one side, out at the opposite one, and come back
-    to where it began without crossing a face twice."""
+    """Which faces lie on a closed simple loop of quads."""
+    on = np.zeros(len(faces), bool)
+    for chain in closed(faces):
+        on[chain] = True
+    return on
+
+
+def closed(faces):
+    """The closed simple loops of quads, each as its faces in order: go in at one side, out at the opposite one, and
+    come back to where it began without crossing a face twice."""
     beside = defaultdict(list)
     for n, face in enumerate(faces):
         for i, (a, b) in enumerate(zip(face, (*face[1:], face[0]), strict=True)):
@@ -300,7 +308,7 @@ def loops(faces):
     for two in beside.values():
         if len(two) == 2 and two[0][0] != two[1][0]:
             across[two[0]], across[two[1]] = two[1], two[0]
-    on, used = np.zeros(len(faces), bool), set()
+    out, used = [], set()
     for n, face in enumerate(faces):
         for way in (0, 1):
             if len(face) != 4 or (n, way) in used:
@@ -315,11 +323,38 @@ def loops(faces):
                 at, side = after[0], (after[1] + 2) % 4
                 if (at, side) == (n, way):
                     if len(set(chain)) == len(chain):
-                        on[chain] = True
+                        out.append(chain)
                     break
                 if (at, side % 2) in used:
                     break
-    return on
+    return out
+
+
+def rings(points, faces, marks, long):
+    """{eyes: closed loops of quads that go once round an eye, of the eye with fewer; mouth}, seen from the front. One
+    counts if it stays on its own side of the face and most of it can be seen: not in a socket, not round the head."""
+    unit, tris = marks["eye"][2] - marks["chin"], flat(faces)[0]
+    middle = np.array([points[f].mean(0) for f in faces])
+    seen, chains = visible(middle, points[tris], long), closed(faces)
+    wide = marks["eye"][0]
+
+    def count(x, z, reach):
+        # a little higher and lower too: a loop close round a slit misses its mark easily
+        return max(around(x, z + off * unit, reach) for off in (-0.06, 0, 0.06))
+
+    def around(x, z, reach):
+        many = 0
+        for chain in chains:
+            q = middle[chain][:, [0, 2]] - (x, z)
+            if (np.abs(q) > np.array(reach)).any() or seen[chain].mean() < 0.5:
+                continue
+            angle = np.arctan2(q[:, 1], q[:, 0])
+            step = (np.diff(np.append(angle, angle[0])) + np.pi) % (2 * np.pi) - np.pi
+            many += bool(abs(abs(step.sum()) - 2 * np.pi) < 0.1)
+        return many
+
+    eyes = [count(x, marks["eye"][2], (wide, 0.7 * unit)) for x in (wide, -wide)]
+    return {"eyes": min(eyes), "mouth": count(0, marks["mouth"][2], (0.7 * unit, 0.5 * unit))}
 
 
 def wiring(points, faces, long):
@@ -345,6 +380,7 @@ def wiring(points, faces, long):
         "on_loops": float(size[seen & loops(faces)].sum() / total),
         "irregular": float(np.mean(odd)) if odd else 1.0,
         "non_manifold": sum(q > 2 for q in sides.values()),
+        "open": sum(q == 1 and shown[a] and shown[b] for (a, b), q in sides.items()),
     }
 
 

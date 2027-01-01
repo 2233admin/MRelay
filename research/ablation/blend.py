@@ -3,6 +3,7 @@
 
     blend.py read IN.blend OUT.npz [OBJECT]   meshes as they are seen and as they are wired; triangles of a game file joined
     blend.py all OUT_FOLDER IN.blend ...      the same of many files, 0.npz, 1.npz, ...; one that cannot be read is left out
+    blend.py voxel IN.npz OUT.npz SIZE        a copy remeshed in cubes of SIZE metres, for proof.py
     blend.py write IN.npz OUT.blend           one object "Head" out of `points`, `faces`"""
 
 import math
@@ -96,13 +97,30 @@ def read(path, name=None):
     return out
 
 
-def write(source, path):
+def voxel(source, target, size):
+    obj = made(source)
+    thick = obj.modifiers.new("thick", "SOLIDIFY")  # a shell has no inside to fill
+    thick.thickness, thick.offset = 0.004, -1
+    cubes = obj.modifiers.new("cubes", "REMESH")
+    cubes.mode, cubes.voxel_size = "VOXEL", size
+    points, faces = gathered([obj])
+    np.savez_compressed(target, points=points, **packed(faces))
+
+
+def made(source):
+    """The mesh of a file as the object Head in an empty scene."""
     bpy.ops.wm.read_homefile(use_empty=True)
     with np.load(source) as q:
         points, faces = q["points"], np.split(q["corners"], np.cumsum(q["sizes"])[:-1])
     mesh = bpy.data.meshes.new("Head")
     mesh.from_pydata(points.tolist(), [], [f.tolist() for f in faces])
-    bpy.context.scene.collection.objects.link(bpy.data.objects.new("Head", mesh))
+    obj = bpy.data.objects.new("Head", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def write(source, path):
+    made(source)
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(path).resolve()))
 
 
@@ -116,6 +134,8 @@ if __name__ == "__main__":
                 np.savez_compressed(Path(source) / f"{n}.npz", **read(file))
             except (ValueError, RuntimeError) as error:
                 print(file, error)
+    elif what == "voxel":
+        voxel(source, target, float(name[0]))
     elif what == "write":
         write(source, target)
     else:
