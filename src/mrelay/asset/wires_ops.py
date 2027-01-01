@@ -196,6 +196,7 @@ def like_drawing(home, folder, told, made, objects, at):
     front, side = (outline.of_shape(shapes, at["chin"], far, axis) for axis in (0, 1))
     wide = outline.widths(front, drawn["front"], outline.ears(shapes, at["chin"], far, at["ear"][1]))
     out = [checks.found("NECK_WIDTH" if n == "脖子" else "HEAD_WIDTH", v, n) for n, v in wide.items()]
+    out.append(checks.found("HEAD_HIGH", outline.crown(front) - outline.crown(drawn["front"])))
     out += [checks.found("HEAD_PROFILE", v, n) for n, v in outline.profile(side, drawn["left"]).items()]
     points, faces = made[name]
     lids = wires.openings(points, faces, at)

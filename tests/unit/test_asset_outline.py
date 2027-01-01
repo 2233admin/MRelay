@@ -69,3 +69,14 @@ def test_a_copied_face_is_nearer_than_another_one():
 
     assert outline.unlike(face(1.0), face(1.0)) == 0
     assert outline.unlike(face(1.0), face(1.02)) < 0.05 < outline.unlike(face(1.0), face(1.2))
+
+
+def test_a_flat_crown_is_seen_on_a_large_head():
+    up = outline.UP
+    round_ = np.sqrt(np.clip(1 - ((up - 1.5) / 1.5) ** 2, 0, None))
+    round_[(up < 0) | (up > 3)] = np.nan
+    flat = np.where(up > 2.3, np.fmax(round_, 0.84), round_)
+    good, bad = (np.array([up, -q - 0.3 * np.exp(-(((up - 0.65) / 0.05) ** 2)), q]) for q in (round_, flat))
+    assert max(map(abs, outline.profile(good, good).values())) == 0
+    found = outline.profile(bad, good)
+    assert found["头顶前"] > 0.05 and found["头顶后"] > 0.05 and abs(found["后脑"]) < 0.01

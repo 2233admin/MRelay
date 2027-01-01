@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
-UP = np.arange(-0.45, 2.6, 0.02)
+UP = np.arange(-0.45, 4.0, 0.02)  # beyond any crown: some heads are large for their face
 # what a stretch of the outline is called
 FRONT = {  # below the eyes they begin and end where the jaw leaves the neck, see `corner`
     "脖子": (-0.4, 0.0),
@@ -14,7 +14,7 @@ FRONT = {  # below the eyes they begin and end where the jaw leaves the neck, se
     "脸颊": (0.5, 0.75),
     "眼睛两侧": (0.75, 1.3),
     "额头两侧": (1.3, 2.0),
-    "头顶": (2.0, 2.5),
+    "头顶": (2.0, 2.5),  # up to the crown that is drawn
 }
 SIDE = {
     "下巴": (0.0, 0.2),
@@ -82,11 +82,21 @@ def corner(drawn):
     return float(drawn[0][out][0]) if out.any() else 0.0
 
 
+def crown(edges):
+    """How high the head is."""
+    there = np.isfinite(edges[1])
+    return float(edges[0][there].max()) if there.any() else 0.0
+
+
 def widths(own, drawn, skip=None):
     """{stretch: how much wider it is than drawn, as a part of the drawn width}; narrower is below 0. Stretches of
     which less than half can be compared are left out."""
     out, neck = {}, corner(drawn)
-    table = FRONT | {"脖子": (neck - 0.25, neck - 0.04), "下颌": (neck + 0.06, FRONT["下颌"][1])}
+    table = FRONT | {
+        "脖子": (neck - 0.25, neck - 0.04),
+        "下颌": (neck + 0.06, FRONT["下颌"][1]),
+        "头顶": (FRONT["头顶"][0], crown(drawn) - 0.1),  # above that a row of pixels decides
+    }
     for name, there in _stretches(table, own, drawn, skip):
         a, b = (q[2, there] - q[1, there] for q in (own, drawn))
         out[name] = float(a.sum() / b.sum() - 1)
@@ -99,13 +109,15 @@ def profile(own, drawn):
     nose = [_tip(q) for q in (own, drawn)]
     if None in nose:
         return {}
+    top = crown(drawn) - 0.25  # nearer to the crown the edge lies nearly flat
+    fore, back = SIDE | {"头顶前": (SIDE["额头"][1], top)}, BACK | {"头顶后": (BACK["后脑"][1], top)}
     out = {
         n: float((drawn[1, t] - own[1, t]).mean() - nose[1] + nose[0])
-        for n, t in _stretches(SIDE, own, drawn)
+        for n, t in _stretches(fore, own, drawn)
     }
     return out | {
         n: float((own[2, t] - drawn[2, t]).mean() - nose[0] + nose[1])
-        for n, t in _stretches(BACK, own, drawn)
+        for n, t in _stretches(back, own, drawn)
     }
 
 
@@ -122,7 +134,7 @@ def _face(front, side):
 
     wide = at(front, front[2] - front[1], np.r_[np.linspace(0.24, 0.48, 7), np.linspace(1.45, 2.1, 7)])
     line = at(side, side[1], np.linspace(0.02, 1.9, 14)) - (_tip(side) or 0.0)
-    return np.r_[wide, line, front[0][np.isfinite(front[1])].max() / 2]
+    return np.r_[wide, line, crown(front) / 2]
 
 
 def _tip(edges):
@@ -136,5 +148,5 @@ def _stretches(table, own, drawn, skip=None):
         both &= ~skip
     for name, (low, high) in table.items():
         stretch = (own[0] >= low) & (own[0] < high)
-        if (there := stretch & both).sum() >= 0.5 * stretch.sum():
+        if (there := stretch & both).any() and there.sum() >= 0.5 * stretch.sum():
             yield name, there
