@@ -490,3 +490,29 @@ def test_the_history_is_written_as_a_film(pack, push):
     assert film.ok and film.outputs["moments"] == 2, film.message
     assert Path(film.outputs["film"]).read_bytes()[4:8] == b"ftyp"
     assert len(bpy.data.user_map()) == size and bpy.context.scene.name == here
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize("make", ["primitive_cube_add", "primitive_uv_sphere_add", "primitive_plane_add"])
+def test_wires_are_those_that_were_modelled(make, levels):
+    from mrelay.asset import walk
+
+    bpy.ops.wm.read_homefile(use_empty=True)
+    getattr(bpy.ops.mesh, make)(**({"segments": 8, "ring_count": 5} if "sphere" in make else {}))
+    obj = bpy.context.object
+    modifier = obj.modifiers.new("smooth", "SUBSURF")
+    modifier.levels, modifier.subdivision_type = (
+        levels,
+        "SIMPLE",
+    )  # so that the small ones stay on the large ones
+    bpy.context.view_layer.update()
+    smoothed = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = smoothed.data
+    mine = walk._own_edges(obj, mesh)
+    assert mine.sum() == len(obj.data.edges) * 2**levels
+    spots = [v.co for v in obj.data.vertices]
+    ends = [(spots[e.vertices[0]], spots[e.vertices[1]]) for e in obj.data.edges]
+    for edge, own in zip(mesh.edges, mine, strict=True):
+        middle = (mesh.vertices[edge.vertices[0]].co + mesh.vertices[edge.vertices[1]].co) / 2
+        off = min((middle - a).length + (middle - b).length - (a - b).length for a, b in ends)
+        assert (off < 1e-5) == own
