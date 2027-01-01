@@ -156,9 +156,17 @@ def marks(home, folder, told, height, points):
     return out
 
 
+def _covers(points, at):
+    high = np.asarray(points)[:, 2]
+    slack = 0.25 * (at["eye"][2] - at["chin"])
+    return high.min() < at["chin"] + slack and high.max() > at["eye"][2] - slack
+
+
 def skin(made, at):
-    """(name, what its wires are like) of the object that is the face: the one with most rings, else most faces."""
-    read = {n: wires.read(p, f, at) for n, (p, f) in made.items() if f}
+    """(name, what its wires are like) of the object that is the face: of those that
+    reach from the chin to the eyes, the one with most rings, else most faces. (An eyeball is nothing but rings.)"""
+    full = {n: m for n, m in made.items() if m[1] and _covers(m[0], at)}
+    read = {n: wires.read(p, f, at) for n, (p, f) in (full or made).items() if f}
     best = max(read, key=lambda n: (read[n]["eye_L"] + read[n]["eye_R"] + read[n]["mouth"], read[n]["faces"]))
     return best, read[best]
 
