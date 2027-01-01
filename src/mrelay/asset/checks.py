@@ -395,6 +395,60 @@ TABLE = (
         level=TELL,
         show=".1%",
     ),
+    Check(
+        "PART_MISSING",
+        "",
+        "零件表上有、场景里没有的件",
+        0,
+        "把这一件做出来。确实不要，要先改零件表，并写明原画上的依据",
+        {"成品角色一": 0, "成品角色二": 0, "成品角色三": 0},
+        {"Claude 娘 2027-01-01：白飘带": 1},
+        show=".0f",
+    ),
+    Check(
+        "LAYER_SHARED",
+        "",
+        "和别的件共用一张网",
+        0,
+        "表上是两件，场景里是同一个对象：拆开，每一层单独做",
+        {"成品角色一": 0, "成品角色二": 0, "成品角色三": 0},
+        {"Claude 娘 2027-01-01：白裙和底边荷叶": 1},
+        show=".0f",
+    ),
+    Check(
+        "PART_BALL",
+        "",
+        "拿圆球、方块顶替的面积",
+        0.5,
+        "照原画把真的形状做出来：结有布的折面，花瓣有尖有折，流苏是一根根的穗。原画里本来就是圆珠的，在零件表上写 round",
+        {"成品角色一的衣服": 0.0, "成品角色二的衣服": 0.0, "成品角色三的配饰": 0.0008},
+        {
+            "Claude 娘 2027-01-01：蝴蝶结": 1.0,
+            "Claude 娘 2027-01-01：花瓣": 1.0,
+            "Claude 娘 2027-01-01：耳环": 1.0,
+        },
+        show=".0%",
+    ),
+    Check(
+        "LAYER_OUT",
+        "",
+        "里层从外层戳出来的面积",
+        0.06,
+        "把外层推出来或把里层收进去（vision.push），再查一遍；大片戳出来是版型错，回去改版型",
+        {"成品角色一，衣服和丝袜": 0.008, "成品角色二，衣服": 0.022, "成品角色三，裙子和丝袜": 0.026},
+        {"Claude 娘 2027-01-01：黑裙穿外罩裙": 0.163, "Claude 娘 2027-01-01：白裙穿黑裙": 0.155},
+        show=".1%",
+    ),
+    Check(
+        "PART_AIR",
+        "",
+        "离最近的东西多远（占身高）",
+        0.01,
+        "悬在半空：移到它该挂的地方，挂钩、细绳也要做出来",
+        {"成品角色一": 0.0033, "成品角色二": 0.0045, "成品角色三": 0.0},
+        {"Claude 娘 2027-01-01：左耳环": 0.0175, "Claude 娘 2027-01-01：右耳环": 0.0216},
+        show=".1%",
+    ),
 )
 BY_CODE = {c.code: c for c in TABLE}
 
@@ -451,7 +505,7 @@ def version():
     """The sign of the set of checks: another one when a check is added, or when something is measured in another way
     (read from the code that measures, without its words). A gate that moves changes no measurement."""
     sign = hashlib.sha256(repr(sorted(c.code for c in TABLE)).encode())
-    for name in ("wires.py", "wires_ops.py"):
+    for name in ("wires.py", "wires_ops.py", "whole.py"):
         tree = ast.parse(Path(__file__).with_name(name).read_text("utf-8"))
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
