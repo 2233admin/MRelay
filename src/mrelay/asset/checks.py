@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""The table of everything that is measured on a model. A check has a code that never changes, a gate, and the
+values the gate was set from: finished models on one side of it, models somebody turned down on the other.
+A gate nobody has measured does not get in (tests/unit/test_asset_checks.py).
+
+Written out for people in docs/检查规范.md by: python src/mrelay/asset/checks.py"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+STOP, TELL = "stop", "tell"  # the step does not end before it is mended; only said
+
+
+@dataclass(frozen=True)
+class Check:
+    code: str
+    step: str  # of asset.walk; "" is every step that makes parts
+    what: str
+    gate: float
+    fix: str
+    good: dict = field(default_factory=dict)  # {whose: measured}
+    bad: dict = field(default_factory=dict)
+    low: bool = False  # bad when below the gate, else when above it
+    level: str = STOP
+    kind: str = ""  # only for this kind of figure
+    show: str = ".2f"
+
+    def fails(self, value):
+        return value < self.gate if self.low else value > self.gate
+
+
+TABLE = (
+    Check(
+        "MESH_QUADS",
+        "",
+        "四边面占比",
+        0.95,
+        "三角面和多边面改成四边面",
+        {"CC0 人头": 1, "鲸鱼娘第 6 版": 1},
+        {"故意做坏的样例": 0.5},
+        low=True,
+        show=".0%",
+    ),
+    Check(
+        "MESH_FOLD",
+        "head",
+        "对折的面边数",
+        0,
+        "把翻过去的面摊平",
+        {"CC0 人头": 0, "鲸鱼娘第 6 版": 0},
+        {"故意做坏的样例": 1},
+        show=".0f",
+    ),
+    Check(
+        "MESH_EDGE3",
+        "head",
+        "接三个以上面的边数",
+        0,
+        "删掉里面多出来的面",
+        {"CC0 人头": 0, "鲸鱼娘第 6 版": 0},
+        {"故意做坏的样例": 1},
+        show=".0f",
+    ),
+    Check(
+        "MESH_POLE6",
+        "head",
+        "接六条以上边的点数",
+        0,
+        "把线分开走，一个点最多接五条",
+        {"CC0 人头": 0, "鲸鱼娘第 6 版": 0},
+        {"故意做坏的样例": 1},
+        show=".0f",
+    ),
+    Check(
+        "MESH_ZERO",
+        "head",
+        "缩成线或点的面数",
+        0,
+        "合并重叠的点",
+        {"CC0 人头": 0, "鲸鱼娘第 6 版": 0},
+        {"故意做坏的样例": 1},
+        show=".0f",
+    ),
+    Check(
+        "RING_EYE",
+        "head",
+        "眼睛外闭合环线圈数",
+        3,
+        "先绕眼睛搭环，再往外接",
+        {"CC0 人头": 21, "素体 lady": 5, "鲸鱼娘第 6 版": 7},
+        {"鲸鱼娘第 1 版": 0},
+        low=True,
+        show=".0f",
+    ),
+    Check(
+        "RING_MOUTH",
+        "head",
+        "嘴外闭合环线圈数",
+        3,
+        "先绕嘴搭环，再往外接",
+        {"CC0 人头": 11, "素体 lady": 4, "素体 maid": 3, "鲸鱼娘第 6 版": 6},
+        {"鲸鱼娘第 1 版": 0},
+        low=True,
+        show=".0f",
+    ),
+    Check(
+        "EAR_CREASE",
+        "head",
+        "耳根硬折线长",
+        0.3,
+        "耳朵前缘和耳屏顺着脸颊长出来，耳后留一道圆的沟",
+        {"CC0 人头": 0.07, "素体 lady": 0.16, "素体 maid": 0.09, "鲸鱼娘第 6 版": 0.13},
+        {"鲸鱼娘第 4 版": 0.72},
+    ),
+    Check(
+        "EYE_HOLLOW",
+        "head",
+        "眼睛上方凹陷",
+        0.06,
+        "眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋",
+        {"素体 lady": 0.009, "素体 maid": 0.044, "鲸鱼娘第 6 版": 0.048},
+        {"鲸鱼娘第 3 版": 0.205},
+        kind="anime",
+        show=".1%",
+    ),
+    Check(
+        "BROW_BOW",
+        "head",
+        "眉高处额头从正中到眼睛上方后退",
+        0.15,
+        "额头像船头：正中照侧面的线不动，把眉毛上方两侧往前带成平缓的弧，用 asset.section 看截面",
+        {"素体 lady": 0.118, "素体 maid": 0.103},
+        {"鲸鱼娘第 3 版": 0.244},
+        kind="anime",
+        show=".1%",
+    ),
+    Check(
+        "EYE_FORWARD",
+        "head",
+        "眼睛在鼻尖后面",
+        0.35,
+        "眼睛太靠前：眼睛、睫毛、眉毛和这一片脸一起往后，对着侧面的线",
+        {"素体 lady": 0.431, "素体 maid": 0.393, "鲸鱼娘第 6 版": 0.401},
+        {"鲸鱼娘第 4 版": 0.313},
+        low=True,
+        kind="anime",
+        show=".1%",
+    ),
+    Check(
+        "MOUTH_SLIT",
+        "head",
+        "口腔深度",
+        0.25,
+        "从唇缝往里接口腔，再放牙和舌头",
+        {"CC0 人头": 0.56, "素体 lady": 0.63, "素体 maid": 0.64, "鲸鱼娘第 6 版": 0.85},
+        {"鲸鱼娘第 4 版": 0.2},
+        low=True,
+        level=TELL,
+    ),
+    Check(
+        "CAGE_HEAVY",
+        "head",
+        "低面头的面数",
+        3000,
+        "先用低面调形状，顺滑交给细分",
+        {"素体 lady": 2017, "素体 maid": 2033, "鲸鱼娘第 6 版": 1888},
+        {"鲸鱼娘第 1 版": 10866},
+        level=TELL,
+        show=".0f",
+    ),
+)
+BY_CODE = {c.code: c for c in TABLE}
+
+
+def found(code, value, of="", where=None):
+    """One measurement, kept whether it is good or not."""
+    return {"code": BY_CODE[code].code, "value": round(float(value), 4), "of": of, "where": where}
+
+
+def judged(measures, kind="anime", level=STOP):
+    """What fails, in words an agent can act on."""
+    out = []
+    for m in measures:
+        c = BY_CODE[m["code"]]
+        if c.level != level or (c.kind and c.kind != kind) or not c.fails(m["value"]):
+            continue
+        said = f"[{c.code}] {m['of'] + '：' if m['of'] else ''}{c.what} {m['value']:{c.show}}，"
+        said += f"{'至少' if c.low else '最多'} {c.gate:{c.show}}"
+        said += f"（做得好的 {_range(c)}）" if len(set(c.good.values())) > 1 else ""
+        said += f"，在 {m['where']}" if m["where"] else ""
+        out.append(f"{said}。{c.fix}")
+    return out
+
+
+def row(measures):
+    """{code, or code and part: value}, for the record of a try: the same columns every time."""
+    return {m["code"] + (f"/{m['of']}" if m["of"] else ""): m["value"] for m in measures}
+
+
+def worse(before, now):
+    """What moved to the bad side since the last look by more than a fifth of its gate, even if it still passes:
+    mending one place often spoils another."""
+    out = []
+    for key in now.keys() & before.keys():
+        c = BY_CODE[key.split("/")[0]]
+        step = (before[key] - now[key]) if c.low else (now[key] - before[key])
+        if step > max(abs(c.gate) * 0.2, 1e-9):
+            out.append(f"[{key}] {c.what} {before[key]:{c.show}} → {now[key]:{c.show}}")
+    return sorted(out)
+
+
+def _range(c):
+    low, high = min(c.good.values()), max(c.good.values())
+    return f"{low:{c.show}}～{high:{c.show}}" if low != high else f"{low:{c.show}}"
+
+
+def document():
+    lines = [
+        "| 编号 | 哪一步 | 量什么 | 门槛 | 做得好的 | 被退回的 | 轻重 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for c in TABLE:
+        good, bad = ("、".join(f"{k} {v:{c.show}}" for k, v in q.items()) for q in (c.good, c.bad))
+        lines.append(
+            f"| `{c.code}` | {c.step or '每一步'} | {c.what}{'（只查二次元）' if c.kind == 'anime' else ''} "
+            f"| {'≥' if c.low else '≤'} {c.gate:{c.show}} | {good} | {bad} | {'拦下' if c.level == STOP else '提醒'} |"
+        )
+    return "\n".join(lines)
+
+
+START, END = "<!-- 检查表开始，由 checks.py 写出 -->", "<!-- 检查表结束 -->"
+
+
+def written(text):
+    """The page with the table as it is now."""
+    before, rest = text.split(START)
+    return f"{before}{START}\n\n{document()}\n\n{END}{rest.split(END)[1]}"
+
+
+if __name__ == "__main__":
+    page = Path(__file__).parents[3] / "docs" / "检查规范.md"
+    page.write_text(written(page.read_text("utf-8")), "utf-8", newline="\n")

@@ -204,7 +204,7 @@ def test_a_part_that_is_not_there_yet_leaves_its_rows_empty():
 
 
 def test_an_eye_too_near_the_nose_is_found():
-    from mrelay.asset import wires, wires_ops
+    from mrelay.asset import checks, wires_ops
 
     known = wires_ops._known()["maid"]
     points, faces = wires_ops._reference(known)
@@ -215,12 +215,12 @@ def test_an_eye_too_near_the_nose_is_found():
         obj = bpy.data.objects.new("Face", mesh)
         bpy.context.scene.collection.objects.link(obj)
         bpy.context.view_layer.update()
-        assert far > 0 and (wires_ops.eye_back([obj], known) > wires.BACK) is good
+        assert far > 0 and (wires_ops.eye_back([obj], known) > checks.BY_CODE["EYE_FORWARD"].gate) is good
         bpy.data.objects.remove(obj)
 
 
 def test_an_ear_that_was_stuck_on_is_found():
-    from mrelay.asset import wires
+    from mrelay.asset import checks, wires
 
     marks = {"eye": [0.3, -1.0, 0.0], "chin": -1.0}
     found = []
@@ -232,4 +232,43 @@ def test_an_ear_that_was_stuck_on_is_found():
         at = np.arange(81 * 81).reshape(81, 81)
         faces = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], 2).reshape(-1, 4)
         found.append(wires.creases(points, faces.tolist(), marks)[0])
-    assert found[0] < wires.CREASE < found[1]
+    assert found[0] < checks.BY_CODE["EAR_CREASE"].gate < found[1]
+
+
+def test_history_goes_back_by_parts_and_keeps_everything(pack):
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    assert run("asset.keep", name="doll", note="没动").outputs["number"] == 1  # nothing new to keep
+    head = next(o for o in bpy.data.objects if o["mrelay_part"] == "head")
+    skirt = next(o for o in bpy.data.objects if o["mrelay_part"] == "skirt")
+    skirt.parent = head
+    before = head.name, [tuple(q.co) for q in head.data.vertices]
+    head.data.vertices[0].co.x += 0.1
+    skirt.data.vertices[0].co.x += 0.2
+    wide = skirt.data.vertices[0].co.x
+    assert run("asset.keep", name="doll", note="两件都改").outputs["number"] == 2
+    head.data.vertices[0].co.x += 0.5  # never kept by hand
+    count = len(bpy.data.objects)
+    gone = run("asset.back", name="doll", number=1, parts="head")
+    assert gone.ok and gone.outputs["changed"] == ["head"] and len(bpy.data.objects) == count
+    head = bpy.data.objects[before[0]]
+    assert [tuple(q.co) for q in head.data.vertices] == before[1]
+    skirt = next(o for o in bpy.data.objects if o["mrelay_part"] == "skirt")
+    assert skirt.data.vertices[0].co.x == wide and skirt.parent == head
+    whole = run("asset.back", name="doll", number=3)  # the state that only the way back had kept
+    head = bpy.data.objects[before[0]]
+    assert whole.ok and abs(head.data.vertices[0].co.x - before[1][0][0] - 0.6) < 1e-5
+    from mrelay.asset import moments_ops
+
+    pair = moments_ops.walk._tagged()[0]
+    both = [o for q in pair.values() for o in q]
+    assert moments_ops._version(both) == moments_ops._version(both[::-1])
+    page = run("asset.play", name="doll")
+    text = (pack / "assets" / "doll" / "回放.html").read_text("utf-8")
+    assert len(page.outputs["moments"]) == 5 and "/*DATA*/" not in text and text.count("data:image/png") == 15
+    assert (
+        not run("asset.back", name="doll", number=99).ok
+        and not run("asset.back", name="doll", number=1, parts="x").ok
+    )
+    cuts = run("asset.section", name="doll", parts="head", against=1)
+    assert cuts.ok and len(bpy.data.objects) == count and cuts.outputs["sizes"]["50% up"][0] > 0

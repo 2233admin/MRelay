@@ -12,13 +12,14 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo, pixels, raster, sheaf, stack
-from . import cover, steps, tries
+from . import checks, cover, steps, tries
 from .ops import _folder
 
 PART, COVER = "mrelay_part", "mrelay_cover"
 VIEWS = (("front", 0), ("left", -90), ("back", 180), ("front45", -40))
 PANE = 880, 720  # pixels of one view, high and wide
 FILL = 0.92  # of the height of a pane is the figure
+NEEDS = "object", "mirror_object", "target"  # other objects a modifier may point to
 BEND = 0.5  # cosine of the angle from which a fold reads as a line
 STEP = 0.008  # of the height of the figure: a step in depth that reads as a line
 NEAR = 720  # pixels of one view of the close picture, square
@@ -67,10 +68,22 @@ def _paint(name, colour):
 
 
 def _drop(obj):
-    mesh = obj.data
+    data = obj.data
     bpy.data.objects.remove(obj)
-    if not mesh.users:
-        bpy.data.meshes.remove(mesh)
+    if data is not None and not data.users:
+        bpy.data.batch_remove([data])
+
+
+def _with_needs(objects):
+    """These objects and all they hang on or are shaped by."""
+    out, todo = list(objects), list(objects)
+    while todo:
+        obj = todo.pop()
+        for other in (obj.parent, *(getattr(m, q, None) for m in obj.modifiers for q in NEEDS)):
+            if other is not None and other not in out:
+                out.append(other)
+                todo.append(other)
+    return out
 
 
 def _cover(ctx, v):
@@ -438,9 +451,11 @@ def _walk(ctx, v):
         from . import wires_ops  # it draws with this module
 
         own = [p for p in here if steps.step_of(p) == state["step"]]
-        out["wires"] = wires_ops.wrong(
-            home, folder, told, state["height"], {p: have[p] for p in own}, state.get("kind", "anime")
-        )
+        kind = state.get("kind", "anime")
+        found = wires_ops.measure(home, folder, told, state["height"], {p: have[p] for p in own})
+        out |= {"wires": checks.judged(found, kind), "checks": checks.row(found)}
+        last = next((t["checks"] for t in reversed(tries.read(home)) if t.get("checks")), {})
+        out["worse"] = checks.worse(last, out["checks"])
     if v["seen"]:
         if out.get("wires"):
             raise ValueError(
@@ -496,6 +511,7 @@ def _walk(ctx, v):
         }
         row |= {
             "wires": out.get("wires", []),
+            "checks": out.get("checks", {}),
             "covers": len(covers),
             "missing": len(missing),
             "faces": len(shapes),
@@ -512,10 +528,19 @@ def _walk(ctx, v):
             out |= {"near": str(beside), "near_parts": look}
             row |= {"near": look, "near_met": close_met}
         tries.add(home, row)
+        from . import moments_ops  # it draws with this module
+
+        moments_ops.keep(
+            home,
+            state,
+            state["seen"][-1]["seen"] if state.get("seen") else "",
+            **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
+        )
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
+        said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
@@ -551,16 +576,7 @@ def _join(ctx, v):
     made, spare = {}, []
     for new in came:
         keep = {o for o in new if PART in o and COVER not in o}
-        todo = list(keep)
-        while todo:  # what they hang on or are mirrored by comes too
-            obj = todo.pop()
-            needs = [
-                obj.parent,
-                *(getattr(m, q, None) for m in obj.modifiers for q in ("object", "mirror_object", "target")),
-            ]
-            more = [o for o in needs if o in new and o not in keep]
-            keep.update(more)
-            todo += more
+        keep = {o for o in _with_needs(keep) if o in new}  # what they hang on or are mirrored by comes too
         for obj in keep:
             ctx.scene.collection.objects.link(obj)
             if PART in obj and COVER not in obj:

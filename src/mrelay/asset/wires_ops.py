@@ -16,11 +16,10 @@ from ..blender import prefs
 from ..character.ops import ASSETS
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import steps, walk, wires
+from . import checks, steps, walk, wires
 from .ops import _folder
 
 SIZE = 720
-CAGE = 3000  # faces of a head while it is being shaped
 SMOOTH = {"SUBSURF", "MULTIRES"}
 
 
@@ -85,6 +84,21 @@ def _smoothed(obj):
     return points, faces
 
 
+@contextmanager
+def _level(obj, level=2):
+    """Smoothed as often as every other head while it is measured: a crease gets softer with each time."""
+    kept = [(m, m.levels) for m in obj.modifiers if m.type in SMOOTH]
+    try:
+        for m, _ in kept:
+            m.levels = level
+        bpy.context.view_layer.update()
+        yield
+    finally:
+        for m, was in kept:
+            m.levels = was
+        bpy.context.view_layer.update()
+
+
 def mouth_depth(made, at):
     """How far the skin goes in behind the lips, in distances from eye to chin: a bag, or only a line."""
     points = made[skin(made, at)[0]][0]
@@ -146,46 +160,63 @@ def skin(made, at):
     return best, read[best]
 
 
-def wrong(home, folder, told, height, parts, kind="anime"):
-    """What is wrong with the wires of these parts, {part: objects}, in words: too few quads, and for the head no
-    rings round the eyes and the mouth."""
+def measure(home, folder, told, height, parts):
+    """Everything `checks` has a gate for, of these parts, {part: objects}: [checks.found(...)]."""
     out, head, skins = [], {}, []
     for part, objects in parts.items():
         made = cages([o for o in objects if o.type == "MESH"])
-        faces = [f for _, q in made.values() for f in q]
-        if faces and wires.quads(faces) < wires.QUADS:
-            out.append(f"{part} 的四边面只占 {wires.quads(faces):.0%}，要 {wires.QUADS:.0%} 以上")
+        if faces := [f for _, q in made.values() for f in q]:
+            out.append(checks.found("MESH_QUADS", wires.quads(faces), part))
         if steps.step_of(part) == "head":
             head |= made
             skins += objects
     if head and (at := marks(home, folder, told, height, np.concatenate([p for p, _ in head.values()]))):
-        out += [q for q in wires.wrong(skin(head, at)[1]) if q not in out and "四边面" not in q]
-        out += small(head, skins, at, kind)
+        out += of_head(head, skins, at)
     return out
 
 
-def small(made, objects, at, kind):
-    """The small faults of a head, in words, with where they are."""
-    name = skin(made, at)[0]
-    out = [
-        f"{name}：{what} {len(where)} 处，比如 {where[0]}" for what, where in wires.flaws(*made[name]).items()
-    ]
+def of_head(made, objects, at):
+    """What is measured on a head."""
+    name, lines = skin(made, at)
     face = next(o for o in objects if o.name == name)
+    out = [
+        checks.found("RING_EYE", lines["eye_L"], "左眼"),
+        checks.found("RING_EYE", lines["eye_R"], "右眼"),
+        checks.found("RING_MOUTH", lines["mouth"]),
+        checks.found("CAGE_HEAVY", lines["faces"]),
+        checks.found("MOUTH_SLIT", mouth_depth(made, at)),
+    ]
+    flaws = wires.flaws(*made[name])
+    for code in ("MESH_FOLD", "MESH_EDGE3", "MESH_POLE6", "MESH_ZERO"):
+        where = flaws.get(code, [])
+        out.append(checks.found(code, len(where), name, where[0] if where else None))
     if any(m.type in SMOOTH and m.show_viewport for m in face.modifiers):
-        long, where = wires.creases(*_smoothed(face), at)
-        if long > wires.CREASE:
-            out.append(
-                f"耳朵像贴上去的：耳根的硬折线长 {long:.2f}，成品 0.07～0.16，不要超过 {wires.CREASE}，最硬在 {where}。耳朵前缘和耳屏要顺着脸颊长出来，耳后留一道圆的沟"
-            )
-    if kind == "anime" and (deep := hollow([o for o in objects if o.name == name], at)) > wires.SUNK:
-        out.append(
-            f"眉骨和眼窝像写实人：眼睛上方陷进去 {deep:.0%}，成品动漫脸 1%～5%，不要超过 {wires.SUNK:.0%}。眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋"
-        )
-    if kind == "anime" and (back := eye_back(objects, at)) is not None and back < wires.BACK:
-        out.append(
-            f"眼睛太靠前：只在鼻尖后面 {back:.0%}（按眼睛到下巴的距离算），成品动漫脸四成左右，至少 {wires.BACK:.0%}。眼睛、睫毛、眉毛和这一片脸一起往后，对着侧面的线"
-        )
+        with _level(face):
+            long, where = wires.creases(*_smoothed(face), at)
+        out.append(checks.found("EAR_CREASE", long, where=where))
+    out.append(checks.found("EYE_HOLLOW", hollow([face], at)))
+    out.append(checks.found("BROW_BOW", wedge([face], at)))
+    if (back := eye_back(objects, at)) is not None:
+        out.append(checks.found("EYE_FORWARD", back))
     return out
+
+
+def wedge(objects, at):
+    """How far the forehead falls back from its middle to above the eye, at the height of the brow, in distances
+    from eye to chin: large, and it is the bow of a ship."""
+    shapes, far = walk._gathered(objects)[0], at["eye"][2] - at["chin"]
+    level = at["eye"][2] + 0.35 * far
+    near = shapes[np.abs(shapes[..., 2].mean(1) - level) < 0.3 * far]
+    if not len(near):
+        return 0.0
+    tree = BVHTree.FromPolygons(
+        near.reshape(-1, 3).tolist(), np.arange(3 * len(near)).reshape(-1, 3).tolist()
+    )
+    front = near[..., 1].min() - far
+    hits = [tree.ray_cast((x, front, level), (0, 1, 0))[0] for x in (1e-5, at["eye"][0], -at["eye"][0])]
+    if None in hits:
+        return 0.0
+    return float((hits[1].y + hits[2].y) / 2 - hits[0].y) / far
 
 
 def eye_back(objects, at):
@@ -314,11 +345,12 @@ def _wires(ctx, v):
     said = "上面几排是参考，看环线怎么绕、哪里密哪里疏、几条线在哪里并成一条；只学走法，形状照原画"
     if at:
         out["face"], out["mine"] = skin(mine, at)
-        out["wrong"] = wires.wrong(out["mine"]) + small(mine, objects, at, kind)
+        found = [checks.found("MESH_QUADS", out["mine"]["quads"]), *of_head(mine, objects, at)]
+        out["checks"] = checks.row(found)
+        out["wrong"] = checks.judged(found, kind)
         said += f"。最下面是自己的：{out['mine']['faces']} 面，左眼 {out['mine']['eye_L']} 圈，右眼 {out['mine']['eye_R']} 圈，嘴 {out['mine']['mouth']} 圈"
         said += f"。{'；'.join(out['wrong'])}" if out["wrong"] else ""
-        if wires.heavy(out["mine"], CAGE):
-            said += f"。调形状时先用 {CAGE} 面以内的，顺滑交给细分修改器"
+        said += "".join(f"。提醒：{q}" for q in checks.judged(found, kind, checks.TELL))
     folder = home / "wires"
     folder.mkdir(parents=True, exist_ok=True)
     out["pictures"] = {}
@@ -337,9 +369,6 @@ def _wires(ctx, v):
             file = folder / "smooth_ear.png"
             file.write_bytes(photo.encode_png(_smooth(objects, at, "ear"), color=True))
             out["pictures"]["smooth_ear"] = str(file)
-        out["mouth_depth"] = round(mouth_depth(mine, at), 2)
-        if out["mouth_depth"] < 0.25:
-            said += "。嘴里只有一道缝，要张嘴说话得从唇缝往里接口腔，再放牙和舌头"
         said += "。smooth.png 下排的条纹照坑和褶：条纹平顺就平顺，打结的地方要修"
     return Result(True, said, out)
 

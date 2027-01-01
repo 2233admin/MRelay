@@ -15,7 +15,9 @@ from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .agent.squad import ops as _squad_ops  # noqa: F401  registers operations
 from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
 from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
+from .asset import moments_ops as _asset_moments  # noqa: F401  registers operations
 from .asset import ops as _asset_ops  # noqa: F401  registers operations
+from .asset import sections_ops as _asset_sections  # noqa: F401  registers operations
 from .asset import walk as _asset_walk  # noqa: F401  registers operations
 from .asset import wires_ops as _asset_wires  # noqa: F401  registers operations
 from .automation import ops as _automation_ops  # noqa: F401  registers operations

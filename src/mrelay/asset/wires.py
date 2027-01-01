@@ -8,14 +8,7 @@ from collections import defaultdict
 
 import numpy as np
 
-QUADS = 0.95  # of the faces of a part
-RINGS = 3  # closed lines round each eye and the mouth, at the least
 KINDS = ("anime", "real")
-SUNK = (
-    0.06  # how far an anime face may lie behind the line from forehead to cheek; finished ones 0.01 to 0.05
-)
-BACK = 0.35  # how far behind the tip of the nose an anime eye lies at the least; finished ones 0.40 and 0.44
-CREASE = 0.3  # length of hard creases at one ear, smoothed, in distances from eye to chin; finished ones 0.07 to 0.16
 SPOTS = {  # size of the window, in distances from the eyes to the chin
     "head": 3.1,
     "eye": 0.85,
@@ -118,19 +111,8 @@ def read(points, faces, marks):
     return {"faces": len(faces), "quads": round(quads(faces), 3)} | count
 
 
-def wrong(read_):
-    """What keeps the wires of a face from being sound, in words."""
-    out = []
-    if read_["quads"] < QUADS:
-        out.append(f"四边面只占 {read_['quads']:.0%}，要 {QUADS:.0%} 以上")
-    for key, name in (("eye_L", "左眼"), ("eye_R", "右眼"), ("mouth", "嘴")):
-        if read_[key] < RINGS:
-            out.append(f"{name}外面只有 {read_[key]} 圈闭合的环线，至少 {RINGS} 圈")
-    return out
-
-
 def flaws(points, faces):
-    """Small faults nobody asks about but everybody trips over: {what: [where (x, y, z)]}."""
+    """Small faults nobody asks about but everybody trips over: {code of the check: [where (x, y, z)]}."""
     edges, around = defaultdict(list), defaultdict(set)
     for n, face in enumerate(faces):
         for a, b in zip(face, (*face[1:], face[0]), strict=True):
@@ -148,15 +130,13 @@ def flaws(points, faces):
     for (a, b), of in edges.items():
         place = ((points[a] + points[b]) / 2).round(4).tolist()
         if len(of) > 2:
-            out["一条边接了三个以上的面"].append(place)
+            out["MESH_EDGE3"].append(place)
         elif (
             len(of) == 2 and min(size[of]) > 1e-12 and turn[of[0]] @ turn[of[1]] < -0.94
         ):  # lips and lids do turn back, but not flat onto themselves
-            out["面对折了"].append(place)
-    out["一个点接了六条以上的边"] = [points[q].round(4).tolist() for q, n in around.items() if len(n) > 5]
-    out["面缩成了一条线或一个点"] = [
-        points[faces[i]].mean(0).round(4).tolist() for i in np.flatnonzero(size <= 1e-12)
-    ]
+            out["MESH_FOLD"].append(place)
+    out["MESH_POLE6"] = [points[q].round(4).tolist() for q, n in around.items() if len(n) > 5]
+    out["MESH_ZERO"] = [points[faces[i]].mean(0).round(4).tolist() for i in np.flatnonzero(size <= 1e-12)]
     return {k: q for k, q in out.items() if q}
 
 
@@ -195,8 +175,3 @@ def sunk(heights, depths):
     top, low = np.interp([-0.3, 0.6], heights, depths)
     look = np.linspace(0.15, 0.4, 6)
     return float((np.interp(look, heights, depths) - (top + (low - top) * (look + 0.3) / 0.9)).max())
-
-
-def heavy(read_, most):
-    """A cage has to stay light enough to be pushed about; it is made smooth by subdivision."""
-    return read_["faces"] > most

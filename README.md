@@ -170,6 +170,8 @@ Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/
 | 特效和线条逐项对照 | [线条对照](docs/线条对照.md) |
 | 手绘背景怎么搭 | [手绘背景](docs/手绘背景.md) |
 | 自带的资产和许可 | [资产](docs/资产.md) |
+| 怎么提改进、加检查、提 PR | [参与改进](CONTRIBUTING.md) |
+| 每一步查什么、凭什么算过 | [检查规范](docs/检查规范.md) |
 | 架构和安全规则 | [架构](docs/架构.md)、[功能清单](docs/功能完整性对照.md)、[设计规范](docs/设计规范.md) |
 
 ## 🙏 致谢

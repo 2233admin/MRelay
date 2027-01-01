@@ -3,7 +3,7 @@
 
 import numpy as np
 
-from mrelay.asset import wires
+from mrelay.asset import checks, wires
 
 
 def disc(around, out, at=(0.0, 0.0)):
@@ -50,22 +50,13 @@ def test_every_edge_belongs_to_one_line():
     assert sum(closed for _, closed in runs) == 4
 
 
-def test_a_face_without_rings_is_named():
-    sound = {"faces": 900, "quads": 1.0, "eye_L": 4, "eye_R": 4, "mouth": 3}
-    assert wires.wrong(sound) == [] and not wires.heavy(sound, 3000)
-    bad = wires.wrong(sound | {"eye_L": 0, "quads": 0.5})
-    assert len(bad) == 2 and "左眼" in bad[1]
-
-
 def test_small_flaws_are_found_where_they_are():
     flat = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]], float)
     assert wires.flaws(flat, [[0, 1, 2, 3], [1, 4, 5, 2]]) == {}
     flat[4:, 0] = 0.2  # the second face lies back over the first
-    assert wires.flaws(flat, [[0, 1, 2, 3], [1, 4, 5, 2]]) == {"面对折了": [[1.0, 0.5, 0.0]]}
+    assert wires.flaws(flat, [[0, 1, 2, 3], [1, 4, 5, 2]]) == {"MESH_FOLD": [[1.0, 0.5, 0.0]]}
     fan = np.array([[0, 0, 0], *[[np.cos(a), np.sin(a), 0] for a in np.arange(6) * np.pi / 3]])
-    assert wires.flaws(fan, [[0, i + 1, (i + 1) % 6 + 1] for i in range(6)]) == {
-        "一个点接了六条以上的边": [[0, 0, 0]]
-    }
+    assert wires.flaws(fan, [[0, i + 1, (i + 1) % 6 + 1] for i in range(6)]) == {"MESH_POLE6": [[0, 0, 0]]}
 
 
 def test_a_hollow_is_told_from_a_brow():
@@ -73,7 +64,7 @@ def test_a_hollow_is_told_from_a_brow():
     slope = 0.1 - up * 0.1
     dent = np.exp(-((up - 0.25) ** 2) / 0.02) * 0.1
     assert abs(wires.sunk(up, slope)) < 1e-9
-    assert wires.sunk(up, slope + dent) > wires.SUNK
+    assert wires.sunk(up, slope + dent) > checks.BY_CODE["EYE_HOLLOW"].gate
     assert wires.sunk(up, slope - dent) < 0
 
 
