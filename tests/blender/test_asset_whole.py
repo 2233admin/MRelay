@@ -140,3 +140,18 @@ def test_the_operation_names_what_to_mend():
     assert done["passed"] is False
     assert [q.split("]")[0][1:] for q in done["wrong"]] == ["PART_BALL", "PART_MISSING"]
     assert "结" in done["wrong"][0] and "飘带" in done["wrong"][1]
+
+
+def test_hands_are_counted_only_when_the_list_says_how_many_fingers():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
+    from test_asset_hands import body
+
+    mesh = body((8, 10, 11, 10, 8), (8, 10, 11, 10))
+    found, _ = whole.measured({"body": {"objects": ["body"], "fingers": 5}}, {"body": mesh})
+    hands = {part: value for code, value, part, _ in found if code == "HAND_FINGERS"}
+    assert hands == {"body 左手": 0.0, "body 右手": 1.0}
+    found, _ = whole.measured({"body": {"objects": ["body"]}}, {"body": mesh})
+    assert not [f for f in found if f[0].startswith("HAND")]

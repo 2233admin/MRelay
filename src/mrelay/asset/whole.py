@@ -12,6 +12,8 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
+from .hands import fingers
+
 ROUND = 0.03  # a piece whose points stay this near to an ellipsoid or a box, in shares of its size, is one
 LEAST = {"球": 0.008, "方块": 0.03}  # smaller than this share of the height they are beads and cut stones
 FULL = 12  # fewer points than this say nothing about round
@@ -20,7 +22,7 @@ AIR = 0.002  # closer than this share of the height is attached
 RAYS = 60  # along either side of every view
 VIEWS = tuple((a, t) for t in (0, 25, -25) for a in range(0, 360, 30))
 
-KEYS = {"objects", "over", "round", "loose", "on", "of", "note"}
+KEYS = {"objects", "over", "round", "loose", "on", "of", "note", "fingers"}
 
 
 def listed(told, there):
@@ -29,7 +31,8 @@ def listed(told, there):
     it hangs from or is sewn to, "of" the thing it comes off with: a hairpin is flower, bow, ribbon and tassel. Without a list every object is a part of its own."""
     if not told:
         return {
-            n: {"objects": [n], "over": [], "round": False, "loose": False, "on": "", "of": ""} for n in there
+            n: {"objects": [n], "over": [], "round": False, "loose": False, "on": "", "of": "", "fingers": 0}
+            for n in there
         }
     out = {}
     for part, q in told.items():
@@ -46,6 +49,7 @@ def listed(told, there):
         found = [n for n in there if any(fnmatch.fnmatchcase(n, p) for p in names)]
         out[part] = {"objects": found, "over": over} | {k: bool(q.get(k)) for k in ("round", "loose")}
         out[part] |= {k: q.get(k, "") for k in ("on", "of")}
+        out[part]["fingers"] = int(q.get("fingers", 0))
     for part, q in out.items():
         if wrong := [o for o in q["over"] if o not in out or o == part]:
             raise ValueError(f"{part} 盖在 {'、'.join(wrong)} 外面，可是表里没有这一件")
@@ -292,6 +296,15 @@ def measured(told, meshes):
             share, many, at = standins(solid[part], tall)
             note["balls"] = {"share": round(share, 3), "many": many}
             found.append(("PART_BALL", share, part, at))
+        if q["fingers"]:
+            p, t = max((meshes[n] for n in q["objects"]), key=lambda m: np.ptp(m[0][:, 2]))
+            note["fingers"] = {}
+            for side, hand in ((1, "左手"), (-1, "右手")):
+                long = fingers(p, t, side)
+                note["fingers"][hand] = [round(v / long[0], 2) for v in long]
+                found.append(("HAND_FINGERS", float(abs(len(long) - q["fingers"])), f"{part} {hand}", None))
+                if len(long) > 2:
+                    found.append(("HAND_EVEN", 1 - long[1] / long[0], f"{part} {hand}", None))
         for other in q["over"]:
             if not solid[other] or other in shared:
                 continue

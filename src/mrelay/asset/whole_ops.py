@@ -45,7 +45,7 @@ def _whole(context, p):
         "unlisted": spare,
     }
     said = f"查了 {len(notes)} 件，" + (
-        f"{len(wrong)} 处不合格：" + "；".join(wrong) if wrong else "这四样都没有毛病"
+        f"{len(wrong)} 处不合格：" + "；".join(wrong) if wrong else "都没有毛病"
     )
     if not told:
         said += "。没给零件表，只查了顶替和悬空；少件、并层、穿层要有表才查得出"
@@ -60,7 +60,7 @@ REGISTRY.add(
         label="查整个人",
         description="What a picture of the whole figure does not tell: parts on the list that are not there, two layers that are one "
         "mesh, balls and blocks that stand in for bows, petals or tassels, cloth that comes out through the cloth over it, "
-        "parts that hang in the air. Run it after every step on the whole figure and read `passed`. It does not say whether the "
+        "parts that hang in the air, hands with a finger missing. Run it after every step on the whole figure and read `passed`. It does not say whether the "
         "figure looks like the drawing.",
         params=(
             Param(
@@ -69,7 +69,7 @@ REGISTRY.add(
                 "零件表，JSON 或项目里的文件。每一层布单独写一件："
                 '{"外罩裙": {"objects": ["Skirt.Over"], "over": ["黑裙"]}, "花心": {"objects": ["Flower.c"], "round": true}}。'
                 "objects 可以带 *；over 是它盖住的件；round 是原画里本来就圆或方；loose 是本来就不连着；on 是挂在哪一件上，只有身体不写；of 是属于哪一整件，拿下来时跟着一起下来的算一件；note 是说明。"
-                "不写 objects 就找和零件同名的对象：花、花.001",
+                "身体那一件写 fingers: 5 才会数手指，画的是连指手套就不写。不写 objects 就找和零件同名的对象：花、花.001",
                 default="",
             ),
         ),
