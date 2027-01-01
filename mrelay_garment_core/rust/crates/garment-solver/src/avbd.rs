@@ -8,12 +8,14 @@
 //! - Local Schur Relaxation (`SchurVBD`) mitigating VBD pseudo-stiffness on stiff woven fabrics.
 //! - Chebyshev-accelerated color sweeps with energy-safeguarded Periodic Anderson Acceleration (`PAA-VBD`).
 
+use crate::CompiledPinTack;
 use crate::contact_v3::{
     ContactV3State, detect_contacts_v3, enforce_post_sweep_ccd_body_safety,
     eval_contact_vertex_term, measure_body_penetration, update_contact_duals_v3,
 };
 use crate::kernels_cpu::{
-    apply_pressure_and_volume_constraints, apply_solidify_shape_retention, signed_dihedral_angle,
+    apply_pressure_and_volume_constraints, apply_solidify_angle_retention,
+    apply_solidify_shape_retention, signed_dihedral_angle,
 };
 use crate::lbvh::{MortonLbvh, closest_point_on_triangle};
 use crate::math::{
@@ -464,6 +466,21 @@ pub fn eval_tri_i5_energy_grad_hess(
     (energy, grads, hess)
 }
 
+/// During Stage-1 soft-stitching (`weld_stage == 0`), keep non-flat internal-line fold targets
+/// relaxed so panels close and weld cleanly across open seams before pleats/darts/lapels fold
+/// in Stage 2 (`weld_stage == 1`).
+#[inline]
+pub(crate) fn active_bend_for_stage(bc: &BendConstraintPod, weld_stage: u32) -> BendConstraintPod {
+    if weld_stage == 0 && bc.is_seam_fold == 1 && bc.rest_angle.abs() > 1e-4 {
+        let mut flat = *bc;
+        flat.rest_angle = 0.0;
+        flat.bend_stiff = flat.bend_stiff.min(0.05);
+        flat
+    } else {
+        *bc
+    }
+}
+
 /// Evaluate discrete dihedral bending energy (with `C^1` buckling stiffness dropoff),
 /// exact per-vertex gradients `[g0, g1, g2, g3]`, and Gauss-Newton PSD 3x3 diagonal blocks.
 pub fn eval_bend_energy_grad_hess(
@@ -667,8 +684,38 @@ pub fn attach_target_point(
     Some((target, blended_bary))
 }
 
+/// Evaluate exact quadratic energy, gradient, and PSD 3x3 Hessian for an MD Pin or Panel-to-Avatar Tack.
+#[inline]
+pub fn eval_pin_tack_avbd_term(pt: &CompiledPinTack, xi: Vec3d) -> (f64, Vec3d, Mat3d) {
+    let target = v3_from_f32(pt.target);
+    let k = (pt.stiffness as f64).max(1_000.0);
+    let diff = sub3d(xi, target);
+    if pt.rest_len_m <= 1e-6 {
+        let e = 0.5 * k * norm2_3d(diff);
+        let g = scale3d(diff, k);
+        let h = mat3_diag(k);
+        (e, g, h)
+    } else {
+        let len = norm3d(diff);
+        if len < 1e-10 {
+            return (0.0, [0.0; 3], mat3_zero());
+        }
+        let c = len - pt.rest_len_m as f64;
+        let n = scale3d(diff, 1.0 / len);
+        let e = 0.5 * k * c * c;
+        let g = scale3d(n, k * c);
+        let nn = mat3_outer(n, n, 1.0);
+        let k_perp = (k * c / len).max(0.0);
+        let h = mat3_add(
+            mat3_scale(nn, k),
+            mat3_scale(mat3_sub(mat3_diag(1.0), nn), k_perp),
+        );
+        (e, g, h)
+    }
+}
+
 /// Evaluate total incremental potential energy `E(x)` (inertia + StVK + I_5 + bending +
-/// AVBD seams/buttons/attaches + active contacts) for energy-monotone PAA safeguarding.
+/// AVBD seams/buttons/attaches/pin-tacks + active contacts) for energy-monotone PAA safeguarding.
 #[allow(clippy::too_many_arguments)]
 fn eval_total_incremental_energy(
     pos: &[[f32; 3]],
@@ -680,6 +727,7 @@ fn eval_total_incremental_energy(
     seams: &[SeamConstraintPod],
     buttons: &[ButtonConstraintPod],
     attaches: &[AttachConstraintPod],
+    pin_tacks: &[CompiledPinTack],
     body_verts: &[[f32; 3]],
     body_tris: &[[u32; 3]],
     avbd_state: &AvbdSolverState,
@@ -719,11 +767,12 @@ fn eval_total_incremental_energy(
 
     // 3. Bending energy
     for bc in bends {
-        let p0 = v3_from_f32(pos[bc.v[0] as usize]);
-        let p1 = v3_from_f32(pos[bc.v[1] as usize]);
-        let p2 = v3_from_f32(pos[bc.v[2] as usize]);
-        let p3 = v3_from_f32(pos[bc.v[3] as usize]);
-        if let Some((eb, _, _)) = eval_bend_energy_grad_hess(bc, p0, p1, p2, p3) {
+        let bc_eff = active_bend_for_stage(bc, params.weld_stage);
+        let p0 = v3_from_f32(pos[bc_eff.v[0] as usize]);
+        let p1 = v3_from_f32(pos[bc_eff.v[1] as usize]);
+        let p2 = v3_from_f32(pos[bc_eff.v[2] as usize]);
+        let p3 = v3_from_f32(pos[bc_eff.v[3] as usize]);
+        if let Some((eb, _, _)) = eval_bend_energy_grad_hess(&bc_eff, p0, p1, p2, p3) {
             e_tot += eb;
         }
     }
@@ -757,6 +806,15 @@ fn eval_total_incremental_energy(
             let k_eff = beta * (ac.stiffness.clamp(0.01, 1.0) as f64);
             let diff = sub3d(v3_from_f32(pos[vi]), target);
             e_tot += dot3d(dual, diff) + 0.5 * k_eff * norm2_3d(diff);
+        }
+    }
+
+    // 6b. MD Pin & Panel-to-Avatar Tack energy
+    for pt in pin_tacks {
+        let vi = pt.cloth_v as usize;
+        if vi < pos.len() && inv_mass[vi] > 0.0 {
+            let (ep, _, _) = eval_pin_tack_avbd_term(pt, v3_from_f32(pos[vi]));
+            e_tot += ep;
         }
     }
 
@@ -848,6 +906,7 @@ fn compute_vertex_diag_hessian(
     seams: &[SeamConstraintPod],
     buttons: &[ButtonConstraintPod],
     attaches: &[AttachConstraintPod],
+    pin_tacks: &[CompiledPinTack],
     body_verts: &[[f32; 3]],
     body_tris: &[[u32; 3]],
     avbd_state: &AvbdSolverState,
@@ -885,12 +944,12 @@ fn compute_vertex_diag_hessian(
     }
 
     for &(bi, slot) in &avbd_state.coloring.inc_bends[vi] {
-        let bc = &bends[bi];
+        let bc = active_bend_for_stage(&bends[bi], params.weld_stage);
         let p0 = v3_from_f32(pos[bc.v[0] as usize]);
         let p1 = v3_from_f32(pos[bc.v[1] as usize]);
         let p2 = v3_from_f32(pos[bc.v[2] as usize]);
         let p3 = v3_from_f32(pos[bc.v[3] as usize]);
-        if let Some((_, _, h_b)) = eval_bend_energy_grad_hess(bc, p0, p1, p2, p3) {
+        if let Some((_, _, h_b)) = eval_bend_energy_grad_hess(&bc, p0, p1, p2, p3) {
             h_el = mat3_add(h_el, h_b[slot as usize]);
         }
     }
@@ -924,6 +983,12 @@ fn compute_vertex_diag_hessian(
 
     let xi = v3_from_f32(pos[vi]);
     let xpi = v3_from_f32(prev_pos[vi]);
+    for pt in pin_tacks {
+        if pt.cloth_v as usize == vi {
+            let (_, _, h_pt) = eval_pin_tack_avbd_term(pt, xi);
+            h_other = mat3_add(h_other, h_pt);
+        }
+    }
     for &ci in avbd_state.contact_state.contacts_for_vertex(vi) {
         let c = &avbd_state.contact_state.active_contacts[ci];
         let (_, _, h_c) = eval_contact_vertex_term(c, xi, xpi, m_i, h, mu, params, cfg, true);
@@ -949,6 +1014,7 @@ fn eval_vertex_avbd_block(
     seams: &[SeamConstraintPod],
     buttons: &[ButtonConstraintPod],
     attaches: &[AttachConstraintPod],
+    pin_tacks: &[CompiledPinTack],
     body_verts: &[[f32; 3]],
     body_tris: &[[u32; 3]],
     avbd_state: &AvbdSolverState,
@@ -1026,12 +1092,12 @@ fn eval_vertex_avbd_block(
 
     // 2. Discrete bending with buckling
     for &(bi, slot) in &avbd_state.coloring.inc_bends[vi] {
-        let bc = &bends[bi];
+        let bc = active_bend_for_stage(&bends[bi], params.weld_stage);
         let p0 = v3_from_f32(pos[bc.v[0] as usize]);
         let p1 = v3_from_f32(pos[bc.v[1] as usize]);
         let p2 = v3_from_f32(pos[bc.v[2] as usize]);
         let p3 = v3_from_f32(pos[bc.v[3] as usize]);
-        if let Some((_, g_b, h_b)) = eval_bend_energy_grad_hess(bc, p0, p1, p2, p3) {
+        if let Some((_, g_b, h_b)) = eval_bend_energy_grad_hess(&bc, p0, p1, p2, p3) {
             let s = slot as usize;
             g_i = add3d(g_i, g_b[s]);
             h_el = mat3_add(h_el, h_b[s]);
@@ -1094,6 +1160,15 @@ fn eval_vertex_avbd_block(
             let diff = sub3d(xi, target);
             g_i = add3d(g_i, add3d(dual, scale3d(diff, k_eff)));
             h_other = mat3_add(h_other, mat3_diag(k_eff));
+        }
+    }
+
+    // 6b. MD Pins & Panel-to-Avatar Tacks
+    for pt in pin_tacks {
+        if pt.cloth_v as usize == vi {
+            let (_, g_pt, h_pt) = eval_pin_tack_avbd_term(pt, xi);
+            g_i = add3d(g_i, g_pt);
+            h_other = mat3_add(h_other, h_pt);
         }
     }
 
@@ -1293,7 +1368,8 @@ pub fn compute_static_residual_and_energy(
         }
     }
 
-    for bc in bends {
+    for raw_bc in bends {
+        let bc = active_bend_for_stage(raw_bc, params.weld_stage);
         let idx = [
             bc.v[0] as usize,
             bc.v[1] as usize,
@@ -1301,7 +1377,7 @@ pub fn compute_static_residual_and_energy(
             bc.v[3] as usize,
         ];
         if let Some((eb, gb, _)) = eval_bend_energy_grad_hess(
-            bc,
+            &bc,
             v3_from_f32(pos[idx[0]]),
             v3_from_f32(pos[idx[1]]),
             v3_from_f32(pos[idx[2]]),
@@ -1347,6 +1423,7 @@ pub fn step_avbd_schur_paa(
     prev_pos: &mut [[f32; 3]],
     vel: &mut [[f32; 3]],
     inv_mass: &[f32],
+    vertex_deactivated: &[bool],
     coll_radius: &[f32],
     uv: &[[f32; 2]],
     panel_ids: &[u32],
@@ -1354,11 +1431,13 @@ pub fn step_avbd_schur_paa(
     triangles: &[[u32; 3]],
     tri_craft: &[TriCraftPod],
     solidify_rest_pos: &[[f32; 3]],
+    panel_solidify_angle_strength: &[f32],
     tris: &[TriStvkConstraintPod],
     bends: &mut [BendConstraintPod],
     seams: &[SeamConstraintPod],
     buttons: &[ButtonConstraintPod],
     attaches: &mut [AttachConstraintPod],
+    pin_tacks: &[CompiledPinTack],
     pressure_zones: &[PressureZoneSpec],
     pressure_zone_rest_volumes: &[f32],
     welded: bool,
@@ -1456,6 +1535,7 @@ pub fn step_avbd_schur_paa(
             pos,
             prev_pos,
             inv_mass,
+            vertex_deactivated,
             coll_radius,
             uv,
             panel_ids,
@@ -1505,6 +1585,7 @@ pub fn step_avbd_schur_paa(
                                 seams,
                                 buttons,
                                 attaches_ro,
+                                pin_tacks,
                                 body_verts,
                                 body_tris,
                                 avbd_ro,
@@ -1556,6 +1637,7 @@ pub fn step_avbd_schur_paa(
                         seams,
                         buttons,
                         attaches_ro,
+                        pin_tacks,
                         body_verts,
                         body_tris,
                         avbd_ro,
@@ -1740,6 +1822,7 @@ pub fn step_avbd_schur_paa(
                             seams,
                             buttons,
                             attaches,
+                            pin_tacks,
                             body_verts,
                             body_tris,
                             avbd_state,
@@ -1759,6 +1842,7 @@ pub fn step_avbd_schur_paa(
                             seams,
                             buttons,
                             attaches,
+                            pin_tacks,
                             body_verts,
                             body_tris,
                             avbd_state,
@@ -1817,6 +1901,7 @@ pub fn step_avbd_schur_paa(
                             seams,
                             buttons,
                             attaches,
+                            pin_tacks,
                             body_verts,
                             body_tris,
                             avbd_state,
@@ -1836,6 +1921,7 @@ pub fn step_avbd_schur_paa(
                             seams,
                             buttons,
                             attaches,
+                            pin_tacks,
                             body_verts,
                             body_tris,
                             avbd_state,
@@ -1883,7 +1969,7 @@ pub fn step_avbd_schur_paa(
             );
         }
 
-        // Solidify shape retention & bending plasticity
+        // Solidify shape retention, solidify angle retention & bending plasticity
         apply_solidify_shape_retention(
             pos,
             solidify_rest_pos,
@@ -1892,6 +1978,7 @@ pub fn step_avbd_schur_paa(
             tri_craft,
             panel_ids,
         );
+        apply_solidify_angle_retention(bends, pos, panel_ids, panel_solidify_angle_strength);
         update_bend_plasticity(bends, pos);
 
         // Final safety non-penetration CCD + BVH projection for BarrierFreeCcd / BarrierFilteredThickness

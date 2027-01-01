@@ -1,14 +1,20 @@
 pub mod arrange;
 pub mod diagnostics;
 pub mod fabric;
+pub mod md_core;
 pub mod pod;
 pub mod seam;
 
 pub use arrange::*;
 pub use diagnostics::*;
 pub use fabric::*;
+pub use md_core::*;
 pub use pod::*;
 pub use seam::*;
+
+pub type PanelSpec = PanelSpecV2;
+pub type SeamSpec = SeamSpecV2;
+pub type InternalLineSpec = InternalLine;
 
 use thiserror::Error;
 

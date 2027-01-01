@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MRelay Studio v0.3.5 — 2D/3D Pattern Drafting &amp; AI Copilot</title>
+  <title>MRelay Studio v0.4.0 — 2D/3D Pattern Drafting, MD Core &amp; AI Copilot</title>
   <link rel="stylesheet" href="css/studio.css" />
 </head>
 <body>
@@ -11,11 +11,11 @@
     <!-- ==================== TOP ACTION BAR ==================== -->
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand" title="MRelay Garment Core v0.3.5">
+        <div class="brand" title="MRelay Garment Core v0.4.0">
           <span class="brand-mark" aria-hidden="true">M</span>
           <div class="brand-text">
             <span class="brand-name">MRelay Studio</span>
-            <span class="brand-ver">v0.3.5</span>
+            <span class="brand-ver">v0.4.0</span>
           </div>
         </div>
 
@@ -60,11 +60,21 @@
 
         <div class="topbar-divider"></div>
 
-        <!-- Import & Undo/Redo -->
+        <!-- Import, Raw Ingest, Avatar OBJ & Undo/Redo -->
         <div class="control-group">
           <input id="file-import-input" type="file" accept=".dxf,.mrproj,.rul,.obj,.json" hidden />
           <button id="btn-import" class="btn btn-ghost" type="button" title="导入 .dxf / .mrproj / .rul / .obj">
             <span class="btn-icon" aria-hidden="true">&#8682;</span> 导入
+          </button>
+
+          <input id="file-ingest-raw-input" type="file" accept=".dxf,.svg,.json,.png,.jpg,.jpeg,.webp" hidden />
+          <button id="btn-ingest-raw" class="btn btn-ghost" type="button" title="原生2D纸样自愈导入 (.dxf/.svg/GarmentCode/图像) 并自动缝合">
+            纸样自愈
+          </button>
+
+          <input id="file-avatar-obj-input" type="file" accept=".obj" hidden />
+          <button id="btn-import-avatar-obj" class="btn btn-ghost" type="button" title="导入自定义 .obj 3D 人台网格">
+            人台OBJ
           </button>
 
           <div class="undo-group" role="group" aria-label="Undo and Redo">
@@ -85,6 +95,10 @@
           <span id="connection-label">连接中...</span>
         </span>
 
+        <button id="btn-uv-pack" class="btn btn-ghost" type="button" title="预览 [0,1]² UV 排布与利用率">
+          UV排布
+        </button>
+
         <button id="btn-inspect-fit" class="btn btn-ghost" type="button" title="运行合体与网格质量诊断">
           合体诊断
         </button>
@@ -100,19 +114,28 @@
             导出 / Export &#9662;
           </button>
           <div id="export-menu" class="dropdown-menu" hidden>
+            <button class="dropdown-item" type="button" data-export-fmt="usda">
+              <span class="fmt-tag">USD</span> OpenUSD 3D 资产 (.usda)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="obj_thick">
+              <span class="fmt-tag">THK</span> 实体双面厚网格 (_thick.obj)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="obj">
+              <span class="fmt-tag">OBJ</span> 3D 单层网格 (.obj)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="uv_svg">
+              <span class="fmt-tag">UV</span> 0-1 UV 排布图 (.svg)
+            </button>
+            <div class="dropdown-sep"></div>
             <button class="dropdown-item" type="button" data-export-fmt="dxf">
               <span class="fmt-tag">DXF</span> AAMA/ASTM 生产纸样 (.dxf)
             </button>
             <button class="dropdown-item" type="button" data-export-fmt="rul">
               <span class="fmt-tag">RUL</span> 放码规则表 (.rul)
             </button>
-            <button class="dropdown-item" type="button" data-export-fmt="obj">
-              <span class="fmt-tag">OBJ</span> 3D 试穿网格 (.obj)
-            </button>
             <button class="dropdown-item" type="button" data-export-fmt="mrproj">
               <span class="fmt-tag">PRJ</span> 完整工程快照 (.mrproj)
             </button>
-            <div class="dropdown-sep"></div>
             <button class="dropdown-item" type="button" data-export-fmt="spec_json">
               <span class="fmt-tag">JSON</span> 纸样规格表 (spec_json)
             </button>
@@ -209,6 +232,9 @@
             </button>
             <button type="button" class="tool-btn" data-tool="add" title="一键添加贴袋、领片、省道、袖片或百褶">
               加部件
+            </button>
+            <button type="button" class="tool-btn" data-tool="md_core" title="MD Core: 冻结/硬化/固化/熨烫/层克隆/自动缝合/明线/大头针/蒸汽/拉链">
+              MD 仿真
             </button>
           </div>
         </div>
@@ -348,6 +374,52 @@
             </div>
           </div>
 
+          <!-- Popover: MD Core Simulation & Finishing (Mode 7) -->
+          <div id="popover-md-core" class="tool-popover tool-popover-md" hidden>
+            <div class="popover-header">
+              <span>MD Core 仿真与工艺 / Simulation &amp; Finishing</span>
+              <button type="button" class="popover-close" data-close-popover="popover-md-core">&times;</button>
+            </div>
+            <div class="popover-body">
+              <div class="field-row">
+                <label for="md-target-panel">作用裁片</label>
+                <select id="md-target-panel" class="ui-select ui-select-xs"></select>
+              </div>
+              <div class="md-btn-grid">
+                <button id="btn-md-freeze" type="button" class="btn btn-secondary btn-xs" title="切换冻结/解冻裁片 (Freeze)">冻结 / 解冻</button>
+                <button id="btn-md-strengthen" type="button" class="btn btn-secondary btn-xs" title="切换硬化/取消硬化 (Strengthen)">硬化 / 取消</button>
+                <button id="btn-md-solidify" type="button" class="btn btn-secondary btn-xs" title="应用固化强度 0.6 (Solidify)">固化 0.6</button>
+                <button id="btn-md-press" type="button" class="btn btn-secondary btn-xs" title="熨烫相关缝线为 180° 折缝 (Press)">熨烫折缝</button>
+                <button id="btn-md-deactivate" type="button" class="btn btn-secondary btn-xs" title="切换停用/启用裁片 (Deactivate)">停用 / 启用</button>
+                <button id="btn-md-layer-clone" type="button" class="btn btn-secondary btn-xs" title="向上层克隆裁片并自动缝合外周 (Layer Clone Over)">层克隆 Over</button>
+                <button id="btn-md-auto-sew" type="button" class="btn btn-secondary btn-xs" title="自动几何推演缝线配对 (Auto-Sew)">自动缝合</button>
+                <button id="btn-md-add-topstitch" type="button" class="btn btn-secondary btn-xs" title="在当前选中边添加装饰明线 (Topstitch)">边缘明线</button>
+                <button id="btn-md-add-pin" type="button" class="btn btn-secondary btn-xs" title="在当前裁片中心添加固定大头针 (Pin)">中心大头针</button>
+                <button id="btn-md-add-steam" type="button" class="btn btn-secondary btn-xs" title="在当前裁片中心添加局部蒸汽缩皱区 (Steam)">局部蒸汽</button>
+              </div>
+
+              <div class="popover-sep"></div>
+              <div class="field-row">
+                <label for="md-thickness-input">渲染厚度 (mm)</label>
+                <input id="md-thickness-input" type="number" class="ui-input ui-input-xs" min="0.1" max="12" step="0.2" value="1.5" />
+                <button id="btn-md-thickness" type="button" class="btn btn-ghost btn-xs">应用</button>
+              </div>
+              <div class="field-row">
+                <label for="md-shrinkage-input">经纬缩水率 (%)</label>
+                <input id="md-shrinkage-input" type="number" class="ui-input ui-input-xs" min="80" max="120" step="1" value="100" />
+                <button id="btn-md-shrinkage" type="button" class="btn btn-ghost btn-xs">应用</button>
+              </div>
+              <div class="slider-row">
+                <label for="md-zipper-slider">拉链开合度</label>
+                <input id="md-zipper-slider" type="range" min="0" max="100" step="5" value="0" />
+                <span id="md-zipper-val" class="slider-val">0%</span>
+              </div>
+              <div class="popover-actions">
+                <button id="btn-md-add-zipper" type="button" class="btn btn-primary btn-xs">添加/更新拉链</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Walk Pattern Result Card -->
           <div id="walk-result-card" class="floating-card walk-card" hidden>
             <div class="floating-card-head">
@@ -373,6 +445,8 @@
               <span class="leg-item"><i class="leg-swatch leg-sew"></i>缝线</span>
               <span class="leg-item"><i class="leg-swatch leg-cut"></i>净样/缝份</span>
               <span class="leg-item"><i class="leg-swatch leg-int"></i>内部线/省</span>
+              <span class="leg-item"><i class="leg-swatch leg-topstitch"></i>明线</span>
+              <span class="leg-item"><i class="leg-swatch leg-alert"></i>超差(&gt;25.4mm)</span>
             </div>
             <div class="zoom-controls">
               <button id="btn-2d-zoom-out" type="button" class="mini-btn" title="缩小">&minus;</button>
@@ -435,6 +509,9 @@
             <button type="button" class="cam-btn" data-cam-view="back" title="后视图">后</button>
             <button type="button" class="cam-btn" data-cam-view="iso" title="3/4 透视">3/4</button>
           </div>
+
+          <!-- MD Core 3D Status Badges (Top-Right inside 3D) -->
+          <div id="viewport3d-md-status" class="viewport3d-md-status" hidden></div>
 
           <!-- Strain Heatmap Colorbar (Shown in Strain Mode) -->
           <div id="strain-legend" class="strain-legend" hidden>
@@ -506,13 +583,29 @@
         <!-- Conversation & Action Trace Feed -->
         <div id="copilot-feed" class="copilot-feed" role="log" aria-live="polite"></div>
 
-        <!-- Natural-Language Composer -->
+        <!-- Natural-Language & Image-to-Pattern Composer -->
         <form id="copilot-form" class="copilot-composer">
+          <div class="copilot-image-bar">
+            <input id="copilot-image-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+            <button id="btn-copilot-image" type="button" class="mini-btn" title="上传服装参考图或纸样拍照，一键图生纸样 (Image-to-Pattern)">
+              + 传图制版
+            </button>
+            <label class="sr-only" for="copilot-image-mode">Image-to-Pattern Mode</label>
+            <select id="copilot-image-mode" class="ui-select ui-select-xs" title="图像识别模式">
+              <option value="auto">自动识别 (auto)</option>
+              <option value="garment_photo">服装照片 (garment_photo)</option>
+              <option value="pattern_sheet">纸样拍照 (pattern_sheet)</option>
+            </select>
+            <span id="copilot-image-chip" class="copilot-img-chip" hidden>
+              <span id="copilot-image-name"></span>
+              <button id="btn-copilot-image-clear" type="button" class="banner-close" title="移除附件图片">&times;</button>
+            </span>
+          </div>
           <textarea
             id="copilot-input"
             class="copilot-textarea"
             rows="2"
-            placeholder="输入中/英文制版指令，如：腰围收紧 2cm，左胸加 11×13cm 贴袋，换羊毛呢并试穿..."
+            placeholder="输入中/英文制版指令或上传图片，如：腰围收紧 2cm，左胸加 11×13cm 贴袋，换羊毛呢并试穿..."
           ></textarea>
           <div class="composer-footer">
             <label class="auto-drape-toggle" title="执行完 CAD 指令后自动触发 3D 试穿解算">
@@ -591,6 +684,27 @@
       <div class="modal-footer">
         <button id="btn-avatar-cancel" type="button" class="btn btn-ghost">取消</button>
         <button id="btn-avatar-apply" type="button" class="btn btn-primary">更新人台尺码 / Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UV Atlas Pack Preview Modal -->
+  <div id="modal-uv-pack" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="modal-uv-pack-title">
+      <div class="modal-header">
+        <h3 id="modal-uv-pack-title">0-1 UV 排布预览 / UV Atlas Packing</h3>
+        <button id="btn-uv-pack-close" type="button" class="popover-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <span>图集利用率 / Utilization</span>
+          <strong id="uv-pack-util">-- %</strong>
+        </div>
+        <div id="uv-pack-svg-host" class="uv-pack-stage"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-uv-pack-download" type="button" class="btn btn-secondary">下载 UV SVG</button>
+        <button id="btn-uv-pack-done" type="button" class="btn btn-primary">关闭</button>
       </div>
     </div>
   </div>

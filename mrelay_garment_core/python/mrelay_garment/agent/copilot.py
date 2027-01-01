@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from ..document.commands import CommandBus, CommandResult
 from ..document.project import GarmentProject
+from .image_to_pattern import ImageToPatternEngine, ImageToPatternResult
 from .intent_compiler import CompiledPlan, STAGE_NAMES, compile_intent
 from .nl_parser import DesignIntent, parse_nl_prompt
 from .tools import dispatch_tool_call, get_tool_definitions
@@ -19,7 +20,7 @@ from .tools import dispatch_tool_call, get_tool_definitions
 
 @dataclass
 class CopilotTurnResult:
-    """Structured result for one natural-language copilot turn."""
+    """Structured result for one natural-language or image-to-pattern copilot turn."""
 
     ok: bool
     prompt: str
@@ -31,9 +32,11 @@ class CopilotTurnResult:
     diagnostics: dict[str, Any] | None = None
     suggestions: list[str] = field(default_factory=list)
     turn_start_history_index: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
+    image_result: ImageToPatternResult | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ok": self.ok,
             "prompt": self.prompt,
             "reply": self.reply,
@@ -44,7 +47,12 @@ class CopilotTurnResult:
             "diagnostics": copy.deepcopy(self.diagnostics),
             "suggestions": list(self.suggestions),
             "turn_start_history_index": self.turn_start_history_index,
+            "metadata": copy.deepcopy(self.metadata),
         }
+        if self.image_result is not None:
+            out["image_result"] = self.image_result.to_dict(include_spec=False)
+            out["detected_mode"] = self.image_result.detected_mode
+        return out
 
 
 _QUICK_PROMPTS: tuple[dict[str, Any], ...] = (
@@ -263,6 +271,10 @@ class GarmentCopilot:
                 intent.seam_allowance_mm is not None,
                 intent.notches,
                 intent.fabric,
+                intent.md_ops,
+                intent.pack_uvs,
+                intent.export_3d_assets,
+                intent.neckline_style,
             )
         )
         if auto_drape and not is_nav_only and not intent.run_drape:
@@ -364,6 +376,210 @@ class GarmentCopilot:
             diagnostics=diagnostics_data,
             suggestions=suggestions,
             turn_start_history_index=turn_start_idx,
+        )
+
+    def run_turn(
+        self,
+        prompt: str,
+        auto_drape: bool = False,
+        output_dir: str | None = None,
+    ) -> CopilotTurnResult:
+        """Alias for `run_prompt` supporting both conversational entrypoints."""
+        return self.run_prompt(prompt, auto_drape=auto_drape, output_dir=output_dir)
+
+    def run_image_to_pattern(
+        self,
+        image_source: Any,
+        *,
+        prompt: str = "",
+        mode: str = "auto",
+        size: str | None = None,
+        profile: str | None = None,
+        fabric: str | None = None,
+        auto_drape: bool = True,
+        refine_silhouette: bool = True,
+        max_refinement_iters: int = 4,
+        calibration_square_cm: float = 10.0,
+        vision_analyzer: Callable[[Any, str], dict[str, Any]] | None = None,
+    ) -> CopilotTurnResult:
+        """Reconstruct a 2D sewing pattern + 3D draped garment from an image (photo or 2D pattern sheet)."""
+        turn_start_idx = self.project.history.cursor
+        is_zh = bool(prompt and any("\u4e00" <= ch <= "\u9fff" for ch in prompt))
+        lang = "zh" if is_zh else "en"
+        engine = ImageToPatternEngine()
+
+        try:
+            img_res = engine.reconstruct(
+                image_source,
+                mode=mode,
+                prompt=prompt,
+                size=size,
+                profile=profile,
+                fabric=fabric,
+                auto_drape=auto_drape,
+                refine_silhouette=refine_silhouette,
+                max_refinement_iters=max_refinement_iters,
+                calibration_square_cm=calibration_square_cm,
+                vision_analyzer=vision_analyzer,
+                target_project=self.project,
+                bus=self.bus,
+            )
+        except Exception as exc:
+            plan = CompiledPlan(
+                prompt=prompt or f"[image_to_pattern:{mode}]",
+                intent=DesignIntent(language=lang, raw_prompt=prompt or ""),
+            )
+            return CopilotTurnResult(
+                ok=False,
+                prompt=prompt or f"[image_to_pattern:{mode}]",
+                reply=(f"以图生版失败: {exc}" if is_zh else f"Image-to-pattern reconstruction failed: {exc}"),
+                plan=plan,
+                steps=[
+                    CommandResult(
+                        ok=False,
+                        command="reconstruct_from_image",
+                        stage=2,
+                        summary=f"Failed: {exc}",
+                        data={"error": str(exc)},
+                        state_hash=self.project.state_hash(),
+                    )
+                ],
+                stages_touched=[2],
+                project_summary=self.project.summary(),
+                diagnostics=None,
+                suggestions=[],
+                turn_start_history_index=turn_start_idx,
+                metadata={"error": str(exc), "requested_mode": mode},
+            )
+
+        if self.project.history.cursor > turn_start_idx:
+            self._turn_history_indices.append(turn_start_idx)
+
+        # Build step log and CompiledPlan summary
+        plan = CompiledPlan(
+            prompt=prompt or f"[image_to_pattern:{img_res.detected_mode}]",
+            intent=DesignIntent(
+                language=lang,
+                template=img_res.template_used,
+                size_code=size,
+                profile=profile,
+                run_drape=auto_drape,
+                raw_prompt=prompt or "",
+            ),
+        )
+        steps: list[CommandResult] = []
+        stages_touched: list[int] = []
+        for ex in img_res.commands_executed:
+            st = int(ex.get("stage", 2))
+            cmd_name = str(ex.get("command", "reconstruct_from_image"))
+            summ = str(ex.get("summary", ""))
+            plan.add_step({"type": cmd_name}, stage=st, explanation=summ)
+            steps.append(
+                CommandResult(
+                    ok=bool(ex.get("ok", True)),
+                    command=cmd_name,
+                    stage=st,
+                    summary=summ,
+                    data={},
+                    state_hash=self.project.state_hash(),
+                )
+            )
+            if st not in stages_touched:
+                stages_touched.append(st)
+
+        # Collect lightweight diagnostics
+        diagnostics_data: dict[str, Any] | None = None
+        if self.project.panel_ids():
+            try:
+                diag_res = self.bus.execute(
+                    self.project,
+                    {
+                        "type": "inspect_diagnostics",
+                        "include_mesh_quality": False,
+                        "include_wearability": True,
+                    },
+                )
+                diagnostics_data = copy.deepcopy(diag_res.data)
+            except Exception:
+                diagnostics_data = None
+
+        suggestions = _build_fit_suggestions(
+            self.project,
+            diagnostics=diagnostics_data,
+            stages_touched=stages_touched,
+            language=lang,
+        )
+        summary = self.project.summary()
+
+        vf = img_res.visual_features
+        cat = vf.garment_category if vf is not None else "pattern_sheet"
+        meta: dict[str, Any] = {
+            "requested_mode": img_res.requested_mode,
+            "detected_mode": img_res.detected_mode,
+            "routing_reason": img_res.routing_reason,
+            "garment_category": cat,
+            "template_used": img_res.template_used,
+            "initial_iou": img_res.initial_iou,
+            "refined_iou": img_res.refined_iou,
+            "iou_delta": img_res.iou_delta,
+            "width_profile_mae": img_res.width_profile_mae,
+            "profile_errors": copy.deepcopy(img_res.profile_errors),
+            "refinement_steps": copy.deepcopy(img_res.refinement_steps),
+            "visual_features": vf.to_dict() if vf is not None else None,
+            "heal_report": copy.deepcopy(img_res.heal_report),
+            "drape_qa": copy.deepcopy(img_res.drape_qa),
+            "analyzer_source": vf.analyzer_source if vf is not None else "raster_ingest",
+            "warnings": list(img_res.warnings),
+        }
+
+        if img_res.detected_mode == "pattern_sheet":
+            if is_zh:
+                reply = (
+                    f"已识别为 2D 纸样图模式 (`pattern_sheet`)，提取并修复 {summary['panel_count']} 片裁片、"
+                    f"{summary['seam_count']} 条自动缝合线。"
+                )
+            else:
+                reply = (
+                    f"Reconstructed 2D pattern sheet (`pattern_sheet`): extracted and healed "
+                    f"{summary['panel_count']} panel(s) and {summary['seam_count']} auto-sewn seam(s)."
+                )
+        else:
+            iou_txt = (
+                f"Silhouette IoU {img_res.initial_iou:.3f} -> {img_res.refined_iou:.3f}"
+                if (img_res.initial_iou is not None and img_res.refined_iou is not None)
+                else ""
+            )
+            drape_txt = ""
+            if isinstance(img_res.drape_qa, dict):
+                drape_txt = (
+                    f"3D 穿模 {img_res.drape_qa['max_penetration_mm']:.2f}mm / 拼缝间隙 {img_res.drape_qa['max_seam_gap_mm']:.2f}mm"
+                    if is_zh
+                    else f"drape max_pen={img_res.drape_qa['max_penetration_mm']:.2f}mm, seam_gap={img_res.drape_qa['max_seam_gap_mm']:.2f}mm"
+                )
+            if is_zh:
+                reply = (
+                    f"已识别服装品类 `{cat}` (模板 `{img_res.template_used}`, {summary['panel_count']} 片裁片)。"
+                    f"{iou_txt}{('；' + drape_txt) if drape_txt else ''}。"
+                )
+            else:
+                reply = (
+                    f"Reconstructed `{cat}` via template `{img_res.template_used}` ({summary['panel_count']} panels). "
+                    f"{iou_txt}{('; ' + drape_txt) if drape_txt else ''}."
+                )
+
+        return CopilotTurnResult(
+            ok=img_res.ok,
+            prompt=prompt or f"[image_to_pattern:{img_res.detected_mode}]",
+            reply=reply,
+            plan=plan,
+            steps=steps,
+            stages_touched=stages_touched,
+            project_summary=summary,
+            diagnostics=diagnostics_data,
+            suggestions=suggestions,
+            turn_start_history_index=turn_start_idx,
+            metadata=meta,
+            image_result=img_res,
         )
 
 

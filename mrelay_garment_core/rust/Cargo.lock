@@ -116,6 +116,7 @@ name = "garment-pattern"
 version = "0.1.0"
 dependencies = [
  "garment-ir",
+ "garment-mesh",
  "serde",
  "thiserror",
 ]
@@ -136,6 +137,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cudarc",
+ "garment-arrange",
  "garment-ir",
  "garment-mesh",
  "garment-seam",

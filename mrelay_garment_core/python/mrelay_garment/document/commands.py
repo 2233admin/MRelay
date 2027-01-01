@@ -36,6 +36,8 @@ from ..native import (
     add_edge_dart,
     add_internal_dart_native,
     add_notch,
+    auto_infer_seams,
+    check_sewing_lengths,
     compute_cut_loop,
     convert_line_to_hole,
     create_solver_session,
@@ -43,8 +45,10 @@ from ..native import (
     cut_by_polyline,
     export_rul,
     grade_pointwise,
+    heal_dxf,
     import_rul,
     inspect_mesh_quality,
+    layer_clone_panel,
     merge_panels,
     pattern_op,
     promote_to_brep,
@@ -56,11 +60,19 @@ from ..native import (
     slash_and_spread,
     sync_seam_anchors_from_notches,
     tessellate_brep,
+    topstitch_polylines,
     trace_internal_shape,
     unfold_panel,
     walk_pattern,
 )
-from .project import GarmentProject
+from .export_3d import (
+    export_obj_thick,
+    export_obj_thin,
+    export_openusd_usda,
+    export_uv_svg,
+    pack_project_uvs,
+)
+from .project import GarmentProject, parse_obj_mesh
 
 # Full 43-op parity set for `edit_panel`
 SUPPORTED_EDIT_PANEL_OPS: frozenset[str] = frozenset(
@@ -131,6 +143,22 @@ SUPPORTED_COMMAND_TYPES: tuple[str, ...] = (
     "redo",
     "rollback",
     "add_trim",
+    # v0.4.0 MD Core, Ingestion, Custom Avatar, UV Pack & 3D Export
+    "ingest_raw_pattern",
+    "import_avatar_obj",
+    "set_panel_sim_state",
+    "manage_pin",
+    "manage_tack",
+    "manage_zipper",
+    "manage_topstitch",
+    "manage_puckering",
+    "manage_seam_tape",
+    "manage_steam_zone",
+    "set_internal_fold",
+    "layer_clone",
+    "auto_sew",
+    "pack_uvs",
+    "export_3d_asset",
 )
 
 
@@ -173,6 +201,15 @@ def _sync_project_avatar_from_spec(project: GarmentProject) -> None:
     av = project.spec.get("avatar")
     if isinstance(av, dict) and isinstance(av.get("measurements"), dict):
         project.body = BodyMeasurements.from_dict(av["measurements"])
+    if isinstance(av, dict) and av.get("custom_avatar_loaded"):
+        stash = getattr(project, "_avatar_obj_stash", None)
+        if isinstance(stash, dict):
+            key = str(av.get("custom_avatar_sha") or "")
+            if key and key in stash:
+                project.avatar_obj_text = stash[key]
+    elif isinstance(av, dict) and not av.get("custom_avatar_loaded"):
+        if hasattr(project, "_avatar_obj_stash"):
+            project.avatar_obj_text = None
 
 
 def _auto_remap_topology(
@@ -202,6 +239,21 @@ def _auto_remap_topology(
     return remapped["stats"]
 
 
+def _normalize_seams_for_rust(seams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for seam in seams:
+        if not isinstance(seam, dict):
+            continue
+        slt = seam.get("seam_line_type")
+        if isinstance(slt, str) and slt != slt.lower():
+            copied = dict(seam)
+            copied["seam_line_type"] = slt.lower()
+            out.append(copied)
+        else:
+            out.append(seam)
+    return out
+
+
 def _build_rust_pipeline_request(
     project: GarmentProject,
     avatar_verts: list[list[float]],
@@ -212,13 +264,31 @@ def _build_rust_pipeline_request(
     solver_cfg = dict(spec.get("solver") or {})
     frames = int(solver_cfg.pop("frames", 10))
     two_stage_weld = bool(solver_cfg.pop("two_stage_weld", True))
-    return {
+    av_spec = spec.get("avatar")
+    avatar_payload: dict[str, Any] | None = None
+    if isinstance(av_spec, dict) and (
+        project.avatar_obj_text or av_spec.get("auto_fit_bv_from_mesh")
+    ):
+        avatar_payload = {
+            "name": str(av_spec.get("name") or av_spec.get("profile") or project.profile),
+            "custom_mesh_verts": list(av_spec.get("custom_mesh_verts") or []),
+            "custom_mesh_tris": list(av_spec.get("custom_mesh_tris") or []),
+            "auto_fit_bv_from_mesh": bool(av_spec.get("auto_fit_bv_from_mesh", False)),
+        }
+    req: dict[str, Any] = {
         "fabrics": spec.get("fabrics") or {},
         "panels": spec["panels"],
-        "seams": spec.get("seams") or [],
+        "seams": _normalize_seams_for_rust(spec.get("seams") or []),
         "elastics": spec.get("elastics") or [],
         "trims": spec.get("trims") or [],
         "pressure_zones": spec.get("pressure_zones") or [],
+        "pins": spec.get("pins") or [],
+        "tacks": spec.get("tacks") or [],
+        "zippers": spec.get("zippers") or [],
+        "topstitches": spec.get("topstitches") or [],
+        "puckerings": spec.get("puckerings") or [],
+        "seam_tapes": spec.get("seam_tapes") or [],
+        "steam_zones": spec.get("steam_zones") or [],
         "avatar_verts": avatar_verts,
         "avatar_tris": avatar_tris,
         "pinned_vertices": list(pinned_vertices) if pinned_vertices is not None else [],
@@ -227,6 +297,11 @@ def _build_rust_pipeline_request(
         "solver_params": solver_cfg if solver_cfg else None,
         "solver_v3": spec.get("solver_v3"),
     }
+    if avatar_payload is not None:
+        req["avatar"] = avatar_payload
+    if project.avatar_obj_text is not None:
+        req["avatar_obj_text"] = project.avatar_obj_text
+    return req
 
 
 def _compute_strain_per_vertex(rust_result: dict[str, Any]) -> list[float]:
@@ -362,6 +437,11 @@ class CommandBus:
             self._fabrics = FabricLibrary()
         return self._fabrics
 
+    @classmethod
+    def supported_commands(cls) -> tuple[str, ...]:
+        """Return all registered canonical CommandBus command names."""
+        return SUPPORTED_COMMAND_TYPES
+
     def execute(self, project: GarmentProject, command: dict[str, Any]) -> CommandResult:
         """Validate and execute one workflow command on `project`, updating history on mutations."""
         if not isinstance(command, dict):
@@ -398,6 +478,22 @@ class CommandBus:
             "undo": self._cmd_undo,
             "redo": self._cmd_redo,
             "rollback": self._cmd_rollback,
+            # v0.4.0 MD Core, Raw Ingestion, Avatar OBJ, UV Packing & 3D Export
+            "ingest_raw_pattern": self._cmd_ingest_raw_pattern,
+            "import_avatar_obj": self._cmd_import_avatar_obj,
+            "set_panel_sim_state": self._cmd_set_panel_sim_state,
+            "manage_pin": self._cmd_manage_pin,
+            "manage_tack": self._cmd_manage_tack,
+            "manage_zipper": self._cmd_manage_zipper,
+            "manage_topstitch": self._cmd_manage_topstitch,
+            "manage_puckering": self._cmd_manage_puckering,
+            "manage_seam_tape": self._cmd_manage_seam_tape,
+            "manage_steam_zone": self._cmd_manage_steam_zone,
+            "set_internal_fold": self._cmd_set_internal_fold,
+            "layer_clone": self._cmd_layer_clone,
+            "auto_sew": self._cmd_auto_sew,
+            "pack_uvs": self._cmd_pack_uvs,
+            "export_3d_asset": self._cmd_export_3d_asset,
         }
         handler = dispatch.get(cmd_type)
         if handler is None:
@@ -2352,6 +2448,1240 @@ class CommandBus:
                 "formats": formats,
                 "files": exported_files,
                 "total_files": total_files,
+            },
+            state_hash=project.state_hash(),
+        )
+
+    # ------------------------------------------------------------------
+    # v0.4.0 MD Core, Raw Pattern Ingestion, Avatar OBJ, UV & 3D Export
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_finite_vec(val: Any, dim: int, label: str) -> list[float]:
+        if not isinstance(val, (list, tuple)) or len(val) != dim:
+            raise ValueError(f"'{label}' must be a {dim}-element numeric list.")
+        out: list[float] = []
+        for x in val:
+            fx = float(x)
+            if not math.isfinite(fx):
+                raise ValueError(f"'{label}' contains non-finite value: {x}")
+            out.append(fx)
+        return out
+
+    @staticmethod
+    def _seam_touches_panels(seam: dict[str, Any], target_ids: set[str]) -> bool:
+        for side in ("edge_a", "edge_b"):
+            ref = seam.get(side)
+            if isinstance(ref, dict) and str(ref.get("panel") or "") in target_ids:
+                return True
+        for side in ("side_m", "side_n", "edges_a", "edges_b"):
+            refs = seam.get(side)
+            if isinstance(refs, list):
+                for ref in refs:
+                    if isinstance(ref, dict) and str(ref.get("panel") or "") in target_ids:
+                        return True
+        for key in ("panel_a", "panel_b"):
+            if str(seam.get(key) or "") in target_ids:
+                return True
+        return False
+
+    @staticmethod
+    def _seam_edge_pair_key(seam: dict[str, Any]) -> frozenset[tuple[str, str]] | None:
+        ea = seam.get("edge_a")
+        eb = seam.get("edge_b")
+        if isinstance(ea, dict) and isinstance(eb, dict):
+            pa, na = str(ea.get("panel") or ""), str(ea.get("edge") or "")
+            pb, nb = str(eb.get("panel") or ""), str(eb.get("edge") or "")
+            if pa and na and pb and nb:
+                return frozenset({(pa, na), (pb, nb)})
+        sm = seam.get("side_m")
+        sn = seam.get("side_n")
+        if isinstance(sm, list) and isinstance(sn, list) and len(sm) == 1 and len(sn) == 1:
+            if isinstance(sm[0], dict) and isinstance(sn[0], dict):
+                pa, na = str(sm[0].get("panel") or ""), str(sm[0].get("edge") or "")
+                pb, nb = str(sn[0].get("panel") or ""), str(sn[0].get("edge") or "")
+                if pa and na and pb and nb:
+                    return frozenset({(pa, na), (pb, nb)})
+        return None
+
+    def _cmd_ingest_raw_pattern(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        import inspect
+
+        source = params.get("source")
+        if source is None:
+            source = params.get("content")
+        if source is None or (isinstance(source, str) and not source.strip()):
+            raise ValueError("ingest_raw_pattern requires a non-empty 'source' (or 'content').")
+
+        fmt = str(params.get("format") or "auto").strip().lower().lstrip(".")
+        if fmt not in {"auto", "dxf", "svg", "garmentcode", "image"}:
+            raise ValueError(
+                f"Unsupported ingest format '{fmt}'. Expected auto|dxf|svg|garmentcode|image."
+            )
+        unit_override = params.get("unit_override")
+        if unit_override is not None:
+            unit_override = str(unit_override).strip().lower() or None
+        auto_sew = bool(params.get("auto_sew", True))
+        rdp_eps_mm = float(params.get("rdp_eps_mm", 0.0))
+        px_per_mm = float(params["px_per_mm"]) if params.get("px_per_mm") is not None else None
+        calibration_square_cm = float(params.get("calibration_square_cm", 10.0))
+        fabric = str(params.get("fabric") or "cotton_poplin")
+        if fabric not in (project.spec.get("fabrics") or {}):
+            _ = self.fabrics.get(fabric)
+
+        heal_report: dict[str, Any] = {}
+        auto_seam_report: dict[str, Any] | None = None
+        new_spec: dict[str, Any] | None = None
+        new_panels: list[dict[str, Any]] = []
+        new_seams: list[dict[str, Any]] = []
+        resolved_fmt = fmt
+
+        ingest_fn = None
+        try:
+            from ..ingest import ingest_raw_pattern as _ingest_fn  # type: ignore[import-not-found]
+
+            ingest_fn = _ingest_fn
+        except ImportError:
+            ingest_fn = None
+
+        if ingest_fn is not None:
+            sig = inspect.signature(ingest_fn)
+            candidate_kwargs: dict[str, Any] = {
+                "source": source,
+                "format": fmt,
+                "fmt": fmt,
+                "unit_override": unit_override,
+                "auto_sew": auto_sew,
+                "rdp_eps_mm": rdp_eps_mm,
+                "px_per_mm": px_per_mm,
+                "calibration_square_cm": calibration_square_cm,
+                "fabric": fabric,
+            }
+            accepted_params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted_params.values())
+            if has_var_kw:
+                call_kwargs = {
+                    "source": source,
+                    "format": fmt,
+                    "unit_override": unit_override,
+                    "auto_sew": auto_sew,
+                    "rdp_eps_mm": rdp_eps_mm,
+                    "px_per_mm": px_per_mm,
+                    "calibration_square_cm": calibration_square_cm,
+                    "fabric": fabric,
+                }
+            else:
+                call_kwargs = {k: v for k, v in candidate_kwargs.items() if k in accepted_params}
+            raw_res = ingest_fn(**call_kwargs)
+            res_dict = raw_res.to_dict() if hasattr(raw_res, "to_dict") else dict(raw_res)
+            heal_report = dict(res_dict.get("heal_report") or res_dict.get("report") or {})
+            auto_seam_report = res_dict.get("auto_seam_report")
+            resolved_fmt = str(res_dict.get("format") or heal_report.get("source_format") or fmt)
+            if isinstance(res_dict.get("spec"), dict):
+                new_spec = copy.deepcopy(res_dict["spec"])
+                new_panels = list(new_spec.get("panels") or [])
+                new_seams = list(new_spec.get("seams") or [])
+            else:
+                new_panels = copy.deepcopy(list(res_dict.get("panels") or []))
+                new_seams = copy.deepcopy(list(res_dict.get("seams") or []))
+        else:
+            # Self-contained Rust fallback for DXF & GarmentCode JSON when mrelay_garment.ingest is absent
+            src_text = str(source)
+            stripped = src_text.lstrip()
+            if resolved_fmt == "auto":
+                if stripped.startswith("{"):
+                    resolved_fmt = "garmentcode"
+                elif stripped.startswith("<svg") or "<svg" in stripped[:512].lower():
+                    resolved_fmt = "svg"
+                elif "ENTITIES" in src_text or "LWPOLYLINE" in src_text or "POLYLINE" in src_text or "LINE" in src_text:
+                    resolved_fmt = "dxf"
+                else:
+                    resolved_fmt = "dxf"
+
+            if resolved_fmt == "dxf":
+                healed = heal_dxf(src_text, unit_override=unit_override, rdp_eps_mm=rdp_eps_mm)
+                new_panels = copy.deepcopy(list(healed.get("panels") or []))
+                heal_report = dict(healed.get("report") or healed.get("heal_report") or {})
+                for p in new_panels:
+                    if not p.get("fabric") or p.get("fabric") == "default":
+                        p["fabric"] = fabric
+                if auto_sew and len(new_panels) >= 2:
+                    inferred = auto_infer_seams(new_panels)
+                    new_seams = copy.deepcopy(list(inferred.get("seams") or []))
+                    auto_seam_report = {
+                        "inferred_count": len(new_seams),
+                        "report": inferred.get("report"),
+                        "alerts": inferred.get("alerts") or [],
+                    }
+            elif resolved_fmt == "garmentcode":
+                parsed = json.loads(src_text)
+                if not isinstance(parsed, dict):
+                    raise ValueError("GarmentCode JSON must be an object.")
+                raw_panels = parsed.get("panels")
+                if isinstance(raw_panels, list):
+                    new_panels = copy.deepcopy(raw_panels)
+                elif isinstance(raw_panels, dict):
+                    for pid, pdata in raw_panels.items():
+                        if isinstance(pdata, dict):
+                            pobj = copy.deepcopy(pdata)
+                            pobj.setdefault("id", str(pid))
+                            pobj.setdefault("fabric", fabric)
+                            new_panels.append(pobj)
+                new_seams = copy.deepcopy(list(parsed.get("seams") or []))
+                heal_report = {"source_format": "garmentcode", "panel_count": len(new_panels)}
+                if auto_sew and not new_seams and len(new_panels) >= 2:
+                    inferred = auto_infer_seams(new_panels)
+                    new_seams = copy.deepcopy(list(inferred.get("seams") or []))
+                    auto_seam_report = {
+                        "inferred_count": len(new_seams),
+                        "report": inferred.get("report"),
+                        "alerts": inferred.get("alerts") or [],
+                    }
+            else:
+                raise RuntimeError(
+                    f"Raw pattern format '{resolved_fmt}' requires the mrelay_garment.ingest module (not installed)."
+                )
+
+        if not new_panels:
+            raise ValueError(f"No valid 2D pattern panels extracted from {resolved_fmt} source.")
+
+        for p in new_panels:
+            if not p.get("fabric"):
+                p["fabric"] = fabric
+
+        if new_spec is not None:
+            if not new_spec.get("fabrics"):
+                new_spec["fabrics"] = copy.deepcopy(project.spec.get("fabrics") or {})
+            if fabric not in new_spec["fabrics"]:
+                new_spec["fabrics"][fabric] = self.fabrics.get(fabric)
+            new_spec.setdefault("profile", project.profile)
+            new_spec.setdefault("size", str(project.spec.get("size", "M")))
+            new_spec.setdefault("avatar", copy.deepcopy(project.spec.get("avatar") or {}))
+            new_spec.setdefault("name", f"ingested_{resolved_fmt}")
+            project.spec = new_spec
+            _sync_project_avatar_from_spec(project)
+        else:
+            fabrics_map = dict(project.spec.get("fabrics") or {})
+            if fabric not in fabrics_map:
+                fabrics_map[fabric] = self.fabrics.get(fabric)
+            project.spec["fabrics"] = fabrics_map
+            project.spec["panels"] = new_panels
+            project.spec["seams"] = new_seams
+            project.spec["elastics"] = []
+            project.spec["trims"] = []
+            project.spec["name"] = str(params.get("name") or f"ingested_{resolved_fmt}")
+
+        project.last_drape = None
+        project.active_stage = 2
+        label = (
+            f"Ingested raw {resolved_fmt} pattern "
+            f"({len(project.spec['panels'])} panels, {len(project.spec.get('seams', []))} seams)"
+        )
+        entry = project.history.push(project.spec, label=label, command_kind="ingest_raw_pattern")
+        return CommandResult(
+            ok=True,
+            command="ingest_raw_pattern",
+            stage=2,
+            summary=label,
+            data={
+                "format": resolved_fmt,
+                "panel_ids": project.panel_ids(),
+                "panel_count": len(project.spec["panels"]),
+                "seam_count": len(project.spec.get("seams") or []),
+                "heal_report": heal_report,
+                "auto_seam_report": auto_seam_report,
+            },
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_import_avatar_obj(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        import hashlib
+
+        obj_text = params.get("obj_text")
+        if not isinstance(obj_text, str) or not obj_text.strip():
+            raise ValueError("import_avatar_obj requires non-empty 'obj_text'.")
+        auto_fit_bv = bool(params.get("auto_fit_bv", True))
+        verts, tris = parse_obj_mesh(obj_text)
+        if len(verts) < 3 or len(tris) < 1:
+            raise ValueError(
+                f"import_avatar_obj requires a valid Wavefront OBJ with at least 3 vertices and 1 face "
+                f"(got {len(verts)} vertices, {len(tris)} faces)."
+            )
+        sha = hashlib.sha256(obj_text.encode("utf-8")).hexdigest()[:16]
+
+        project.avatar_obj_text = obj_text
+        stash = getattr(project, "_avatar_obj_stash", None)
+        if not isinstance(stash, dict):
+            stash = {}
+            setattr(project, "_avatar_obj_stash", stash)
+        stash[sha] = obj_text
+
+        av = project.spec.setdefault("avatar", {})
+        if not isinstance(av, dict):
+            av = {}
+            project.spec["avatar"] = av
+        av["auto_fit_bv_from_mesh"] = auto_fit_bv
+        av["custom_avatar_loaded"] = True
+        av["custom_avatar_sha"] = sha
+        av["custom_avatar_vertex_count"] = len(verts)
+        av["custom_avatar_triangle_count"] = len(tris)
+
+        project.last_drape = None
+        project.active_stage = 1
+        label = f"Imported custom OBJ avatar ({len(verts)} verts, {len(tris)} tris, auto_fit_bv={auto_fit_bv})"
+        entry = project.history.push(project.spec, label=label, command_kind="import_avatar_obj")
+        return CommandResult(
+            ok=True,
+            command="import_avatar_obj",
+            stage=1,
+            summary=label,
+            data={
+                "vertex_count": len(verts),
+                "triangle_count": len(tris),
+                "auto_fit_bv_from_mesh": auto_fit_bv,
+                "avatar_sha": sha,
+            },
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_set_panel_sim_state(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        action = str(params.get("action") or "").strip().lower()
+        valid_actions = {
+            "freeze",
+            "unfreeze",
+            "strengthen",
+            "unstrengthen",
+            "solidify",
+            "press",
+            "deactivate",
+            "activate",
+            "shrinkage",
+            "thickness",
+        }
+        if action not in valid_actions:
+            raise ValueError(
+                f"Unsupported set_panel_sim_state action '{action}'. Expected one of {sorted(valid_actions)}."
+            )
+
+        targets = _resolve_target_panels(project, params.get("panel_ids"), params.get("panel_id"))
+        if not targets:
+            raise ValueError("No panels matched for set_panel_sim_state.")
+        target_ids = [str(p["id"]) for p in targets]
+        target_set = set(target_ids)
+        extra_data: dict[str, Any] = {}
+
+        if action == "freeze":
+            for p in targets:
+                p["frozen"] = True
+        elif action == "unfreeze":
+            for p in targets:
+                p["frozen"] = False
+        elif action == "strengthen":
+            scale = float(params.get("strengthen_scale", 4.0))
+            if not math.isfinite(scale) or scale <= 0.0:
+                raise ValueError("strengthen_scale must be finite and > 0.")
+            for p in targets:
+                p["strengthened"] = True
+                p["strengthen_scale"] = scale
+            extra_data["strengthen_scale"] = scale
+        elif action == "unstrengthen":
+            for p in targets:
+                p["strengthened"] = False
+        elif action == "solidify":
+            strength = float(params.get("solidify_strength", 0.7))
+            if not math.isfinite(strength) or not (0.0 <= strength <= 1.0):
+                raise ValueError("solidify_strength must lie in [0.0, 1.0].")
+            angle_strength = params.get("solidify_angle_strength")
+            if angle_strength is not None:
+                ang_val = float(angle_strength)
+                if not math.isfinite(ang_val) or not (0.0 <= ang_val <= 1.0):
+                    raise ValueError("solidify_angle_strength must lie in [0.0, 1.0].")
+            else:
+                ang_val = None
+            for p in targets:
+                p["solidify_strength"] = strength
+                if ang_val is not None:
+                    p["solidify_angle_strength"] = ang_val
+            extra_data["solidify_strength"] = strength
+        elif action == "press":
+            pressed_seams: list[str] = []
+            for seam in project.spec.get("seams") or []:
+                if isinstance(seam, dict) and self._seam_touches_panels(seam, target_set):
+                    seam["seam_line_type"] = "Turned"
+                    seam["fold_angle_deg"] = 180.0
+                    cur_fs = float(seam.get("fold_strength") or 0.0)
+                    seam["fold_strength"] = max(cur_fs, 0.8)
+                    pressed_seams.append(str(seam.get("id") or ""))
+            extra_data["pressed_seam_ids"] = pressed_seams
+            extra_data["pressed_seam_count"] = len(pressed_seams)
+        elif action == "deactivate":
+            deact_sew = bool(params.get("deactivate_sewing", True))
+            for p in targets:
+                p["deactivated"] = True
+                p["deactivate_sewing"] = deact_sew
+            extra_data["deactivate_sewing"] = deact_sew
+        elif action == "activate":
+            for p in targets:
+                p["deactivated"] = False
+        elif action == "shrinkage":
+            sw_raw = params.get("shrinkage_warp")
+            sf_raw = params.get("shrinkage_weft")
+            if sw_raw is None and sf_raw is None:
+                raise ValueError("shrinkage action requires 'shrinkage_warp' and/or 'shrinkage_weft'.")
+            if sw_raw is not None:
+                sw = float(sw_raw)
+                if not math.isfinite(sw) or not (0.5 <= sw <= 1.5):
+                    raise ValueError("shrinkage_warp must lie in [0.5, 1.5].")
+            else:
+                sw = None
+            if sf_raw is not None:
+                sf = float(sf_raw)
+                if not math.isfinite(sf) or not (0.5 <= sf <= 1.5):
+                    raise ValueError("shrinkage_weft must lie in [0.5, 1.5].")
+            else:
+                sf = None
+            for p in targets:
+                if sw is not None:
+                    p["shrinkage_warp"] = sw
+                if sf is not None:
+                    p["shrinkage_weft"] = sf
+            extra_data["shrinkage_warp"] = sw
+            extra_data["shrinkage_weft"] = sf
+        elif action == "thickness":
+            if "thickness_mm" not in params or params["thickness_mm"] is None:
+                raise ValueError("thickness action requires 'thickness_mm'.")
+            t_mm = float(params["thickness_mm"])
+            if not math.isfinite(t_mm) or t_mm <= 0.0:
+                raise ValueError("thickness_mm must be finite and > 0.")
+            for p in targets:
+                p["thickness_mm"] = t_mm
+            extra_data["thickness_mm"] = t_mm
+
+        project.last_drape = None
+        project.active_stage = 5
+        label = f"Set panel sim state '{action}' on {len(target_ids)} panel(s)"
+        entry = project.history.push(project.spec, label=label, command_kind="set_panel_sim_state")
+        return CommandResult(
+            ok=True,
+            command="set_panel_sim_state",
+            stage=5,
+            summary=label,
+            data={"action": action, "panel_ids": target_ids, **extra_data},
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_pin(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear", "move_group"}:
+            raise ValueError(f"Unsupported manage_pin op '{op}'. Expected add|remove|clear|move_group.")
+
+        pins = project.spec.setdefault("pins", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            panel_id = str(params.get("panel_id") or "")
+            if not panel_id:
+                raise ValueError("manage_pin(add) requires 'panel_id'.")
+            _ = project.get_panel(panel_id)
+            uv = self._validate_finite_vec(params.get("uv"), 2, "uv")
+            target_xyz = (
+                self._validate_finite_vec(params["target_xyz"], 3, "target_xyz")
+                if params.get("target_xyz") is not None
+                else None
+            )
+            stiffness = float(params.get("stiffness", 10_000.0))
+            if not math.isfinite(stiffness) or stiffness <= 0.0:
+                raise ValueError("pin stiffness must be finite and > 0.")
+            pin_id = str(params.get("pin_id") or params.get("id") or f"pin_{len(pins) + 1}")
+            group = str(params.get("group") or "default")
+            pin_obj = {
+                "id": pin_id,
+                "group": group,
+                "panel_id": panel_id,
+                "uv": uv,
+                "target_xyz": target_xyz,
+                "stiffness": stiffness,
+                "enabled": bool(params.get("enabled", True)),
+            }
+            pins[:] = [p for p in pins if p.get("id") != pin_id]
+            pins.append(pin_obj)
+            detail["pin"] = pin_obj
+            label = f"Add pin '{pin_id}' on panel '{panel_id}' (group={group})"
+        elif op == "remove":
+            pin_id = str(params.get("pin_id") or params.get("id") or "")
+            group = params.get("group")
+            before = len(pins)
+            if pin_id:
+                pins[:] = [p for p in pins if p.get("id") != pin_id]
+                if len(pins) == before:
+                    raise KeyError(f"Pin '{pin_id}' not found.")
+                detail["removed_pin_id"] = pin_id
+                label = f"Remove pin '{pin_id}'"
+            elif group is not None:
+                grp = str(group)
+                pins[:] = [p for p in pins if str(p.get("group") or "") != grp]
+                if len(pins) == before:
+                    raise KeyError(f"No pins found in group '{grp}'.")
+                detail["removed_group"] = grp
+                label = f"Remove pins in group '{grp}'"
+            else:
+                raise ValueError("manage_pin(remove) requires 'pin_id' or 'group'.")
+        elif op == "clear":
+            group = params.get("group")
+            if group is not None and str(group) != "*":
+                grp = str(group)
+                before = len(pins)
+                pins[:] = [p for p in pins if str(p.get("group") or "") != grp]
+                detail["cleared_count"] = before - len(pins)
+                label = f"Clear {before - len(pins)} pin(s) in group '{grp}'"
+            else:
+                cleared = len(pins)
+                pins.clear()
+                detail["cleared_count"] = cleared
+                label = f"Clear all {cleared} pin(s)"
+        else:  # move_group
+            group = str(params.get("group") or "default")
+            delta_raw = params.get("delta_xyz")
+            target_raw = params.get("target_xyz")
+            if delta_raw is None and target_raw is None:
+                raise ValueError("manage_pin(move_group) requires 'delta_xyz' or 'target_xyz'.")
+            delta = self._validate_finite_vec(delta_raw, 3, "delta_xyz") if delta_raw is not None else None
+            target = self._validate_finite_vec(target_raw, 3, "target_xyz") if target_raw is not None else None
+            moved_ids: list[str] = []
+            for p in pins:
+                if group == "*" or str(p.get("group") or "") == group:
+                    if target is not None:
+                        p["target_xyz"] = list(target)
+                    elif delta is not None:
+                        base = p.get("target_xyz")
+                        if isinstance(base, (list, tuple)) and len(base) == 3:
+                            p["target_xyz"] = [
+                                float(base[0]) + delta[0],
+                                float(base[1]) + delta[1],
+                                float(base[2]) + delta[2],
+                            ]
+                        else:
+                            p["target_xyz"] = list(delta)
+                    moved_ids.append(str(p.get("id") or ""))
+            if not moved_ids:
+                raise KeyError(f"No pins found in group '{group}'.")
+            detail["group"] = group
+            detail["moved_pin_ids"] = moved_ids
+            label = f"Move {len(moved_ids)} pin(s) in group '{group}'"
+
+        detail["pin_count"] = len(pins)
+        project.last_drape = None
+        project.active_stage = 5
+        entry = project.history.push(project.spec, label=label, command_kind="manage_pin")
+        return CommandResult(
+            ok=True,
+            command="manage_pin",
+            stage=5,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_tack(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear"}:
+            raise ValueError(f"Unsupported manage_tack op '{op}'. Expected add|remove|clear.")
+
+        tacks = project.spec.setdefault("tacks", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            kind = str(params.get("kind") or "panel_to_panel").strip().lower()
+            if kind not in {"panel_to_panel", "panel_to_avatar"}:
+                raise ValueError(f"Unsupported tack kind '{kind}'. Expected panel_to_panel|panel_to_avatar.")
+            panel_a = str(params.get("panel_a") or "")
+            if not panel_a:
+                raise ValueError("manage_tack(add) requires 'panel_a'.")
+            _ = project.get_panel(panel_a)
+            uv_a = self._validate_finite_vec(params.get("uv_a"), 2, "uv_a")
+            rest_length_mm = float(params.get("rest_length_mm", 0.0))
+            if not math.isfinite(rest_length_mm) or rest_length_mm < 0.0:
+                raise ValueError("rest_length_mm must be finite and >= 0.")
+            stiffness = float(params.get("stiffness", 8_000.0))
+            if not math.isfinite(stiffness) or stiffness <= 0.0:
+                raise ValueError("tack stiffness must be finite and > 0.")
+
+            panel_b: str | None = None
+            uv_b: list[float] | None = None
+            avatar_xyz: list[float] | None = None
+            if kind == "panel_to_panel":
+                panel_b = str(params.get("panel_b") or "")
+                if not panel_b:
+                    raise ValueError("panel_to_panel tack requires 'panel_b'.")
+                _ = project.get_panel(panel_b)
+                uv_b = self._validate_finite_vec(params.get("uv_b"), 2, "uv_b")
+            else:
+                avatar_xyz = self._validate_finite_vec(params.get("avatar_xyz"), 3, "avatar_xyz")
+
+            tack_id = str(params.get("tack_id") or params.get("id") or f"tack_{len(tacks) + 1}")
+            tack_obj = {
+                "id": tack_id,
+                "kind": kind,
+                "panel_a": panel_a,
+                "uv_a": uv_a,
+                "panel_b": panel_b,
+                "uv_b": uv_b,
+                "avatar_xyz": avatar_xyz,
+                "rest_length_mm": rest_length_mm,
+                "stiffness": stiffness,
+                "enabled": bool(params.get("enabled", True)),
+            }
+            tacks[:] = [t for t in tacks if t.get("id") != tack_id]
+            tacks.append(tack_obj)
+            detail["tack"] = tack_obj
+            label = f"Add {kind} tack '{tack_id}' on '{panel_a}'"
+        elif op == "remove":
+            tack_id = str(params.get("tack_id") or params.get("id") or "")
+            if not tack_id:
+                raise ValueError("manage_tack(remove) requires 'tack_id'.")
+            before = len(tacks)
+            tacks[:] = [t for t in tacks if t.get("id") != tack_id]
+            if len(tacks) == before:
+                raise KeyError(f"Tack '{tack_id}' not found.")
+            detail["removed_tack_id"] = tack_id
+            label = f"Remove tack '{tack_id}'"
+        else:
+            cleared = len(tacks)
+            tacks.clear()
+            detail["cleared_count"] = cleared
+            label = f"Clear all {cleared} tack(s)"
+
+        detail["tack_count"] = len(tacks)
+        project.last_drape = None
+        project.active_stage = 5
+        entry = project.history.push(project.spec, label=label, command_kind="manage_tack")
+        return CommandResult(
+            ok=True,
+            command="manage_tack",
+            stage=5,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_zipper(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "set_open", "remove"}:
+            raise ValueError(f"Unsupported manage_zipper op '{op}'. Expected add|set_open|remove.")
+
+        zippers = project.spec.setdefault("zippers", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            panel_a = str(params.get("panel_a") or "")
+            edge_a = str(params.get("edge_a") or "")
+            panel_b = str(params.get("panel_b") or "")
+            edge_b = str(params.get("edge_b") or "")
+            if not (panel_a and edge_a and panel_b and edge_b):
+                raise ValueError("manage_zipper(add) requires 'panel_a', 'edge_a', 'panel_b', 'edge_b'.")
+            _ = project.get_panel(panel_a)
+            _ = project.get_panel(panel_b)
+            open_ratio = float(params.get("open_ratio", 0.0))
+            if not math.isfinite(open_ratio) or not (0.0 <= open_ratio <= 1.0):
+                raise ValueError("zipper open_ratio must lie in [0.0, 1.0].")
+            tape_width_mm = float(params.get("tape_width_mm", 10.0))
+            teeth_gauge_mm = float(params.get("teeth_gauge_mm", 3.0))
+            if not math.isfinite(tape_width_mm) or tape_width_mm <= 0.0:
+                raise ValueError("tape_width_mm must be finite and > 0.")
+            if not math.isfinite(teeth_gauge_mm) or teeth_gauge_mm <= 0.0:
+                raise ValueError("teeth_gauge_mm must be finite and > 0.")
+            zipper_id = str(params.get("zipper_id") or params.get("id") or f"zipper_{len(zippers) + 1}")
+            z_obj = {
+                "id": zipper_id,
+                "panel_a": panel_a,
+                "edge_a": edge_a,
+                "panel_b": panel_b,
+                "edge_b": edge_b,
+                "open_ratio": open_ratio,
+                "tape_width_mm": tape_width_mm,
+                "teeth_gauge_mm": teeth_gauge_mm,
+                "slider_style": str(params.get("slider_style") or "standard"),
+                "reverse": bool(params.get("reverse", False)),
+            }
+            zippers[:] = [z for z in zippers if z.get("id") != zipper_id]
+            zippers.append(z_obj)
+            detail["zipper"] = z_obj
+            label = f"Add zipper '{zipper_id}' ({panel_a}:{edge_a} <-> {panel_b}:{edge_b}, open={open_ratio:.2f})"
+        elif op == "set_open":
+            zipper_id = str(params.get("zipper_id") or params.get("id") or "")
+            if not zipper_id:
+                raise ValueError("manage_zipper(set_open) requires 'zipper_id'.")
+            if "open_ratio" not in params or params["open_ratio"] is None:
+                raise ValueError("manage_zipper(set_open) requires 'open_ratio'.")
+            open_ratio = float(params["open_ratio"])
+            if not math.isfinite(open_ratio) or not (0.0 <= open_ratio <= 1.0):
+                raise ValueError("zipper open_ratio must lie in [0.0, 1.0].")
+            target_z = next((z for z in zippers if z.get("id") == zipper_id), None)
+            if target_z is None:
+                raise KeyError(f"Zipper '{zipper_id}' not found.")
+            target_z["open_ratio"] = open_ratio
+            detail["zipper"] = copy.deepcopy(target_z)
+            label = f"Set zipper '{zipper_id}' open_ratio={open_ratio:.2f}"
+        else:
+            zipper_id = str(params.get("zipper_id") or params.get("id") or "")
+            if not zipper_id:
+                raise ValueError("manage_zipper(remove) requires 'zipper_id'.")
+            before = len(zippers)
+            zippers[:] = [z for z in zippers if z.get("id") != zipper_id]
+            if len(zippers) == before:
+                raise KeyError(f"Zipper '{zipper_id}' not found.")
+            detail["removed_zipper_id"] = zipper_id
+            label = f"Remove zipper '{zipper_id}'"
+
+        detail["zipper_count"] = len(zippers)
+        project.last_drape = None
+        project.active_stage = 4
+        entry = project.history.push(project.spec, label=label, command_kind="manage_zipper")
+        return CommandResult(
+            ok=True,
+            command="manage_zipper",
+            stage=4,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_topstitch(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear"}:
+            raise ValueError(f"Unsupported manage_topstitch op '{op}'. Expected add|remove|clear.")
+
+        topstitches = project.spec.setdefault("topstitches", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            panel_id = str(params.get("panel_id") or "")
+            edge_name = str(params.get("edge_name") or "")
+            if not panel_id or not edge_name:
+                raise ValueError("manage_topstitch(add) requires 'panel_id' and 'edge_name'.")
+            panel = project.get_panel(panel_id)
+            offset_mm = float(params.get("offset_mm", 3.0))
+            stitch_length_mm = float(params.get("stitch_length_mm", 3.0))
+            rows = int(params.get("rows", 1))
+            row_spacing_mm = float(params.get("row_spacing_mm", 5.0))
+            color_hex = str(params.get("color_hex") or "#222222")
+            if not math.isfinite(offset_mm) or offset_mm < 0.0:
+                raise ValueError("offset_mm must be finite and >= 0.")
+            if not math.isfinite(stitch_length_mm) or stitch_length_mm <= 0.0:
+                raise ValueError("stitch_length_mm must be finite and > 0.")
+            if rows < 1:
+                raise ValueError("rows must be >= 1.")
+            if not math.isfinite(row_spacing_mm) or row_spacing_mm < 0.0:
+                raise ValueError("row_spacing_mm must be finite and >= 0.")
+            ts_id = str(params.get("topstitch_id") or params.get("id") or f"topstitch_{len(topstitches) + 1}")
+            ts_obj = {
+                "id": ts_id,
+                "panel_id": panel_id,
+                "edge_name": edge_name,
+                "offset_mm": offset_mm,
+                "stitch_length_mm": stitch_length_mm,
+                "rows": rows,
+                "row_spacing_mm": row_spacing_mm,
+                "color_hex": color_hex,
+            }
+            poly_res = topstitch_polylines(panel, ts_obj)
+            topstitches[:] = [t for t in topstitches if t.get("id") != ts_id]
+            topstitches.append(ts_obj)
+            detail["topstitch"] = ts_obj
+            detail["polylines"] = poly_res.get("polylines") or []
+            label = f"Add topstitch '{ts_id}' on {panel_id}:{edge_name} ({rows} row(s))"
+        elif op == "remove":
+            ts_id = str(params.get("topstitch_id") or params.get("id") or "")
+            if not ts_id:
+                raise ValueError("manage_topstitch(remove) requires 'topstitch_id'.")
+            before = len(topstitches)
+            topstitches[:] = [t for t in topstitches if t.get("id") != ts_id]
+            if len(topstitches) == before:
+                raise KeyError(f"Topstitch '{ts_id}' not found.")
+            detail["removed_topstitch_id"] = ts_id
+            label = f"Remove topstitch '{ts_id}'"
+        else:
+            cleared = len(topstitches)
+            topstitches.clear()
+            detail["cleared_count"] = cleared
+            label = f"Clear all {cleared} topstitch(es)"
+
+        detail["topstitch_count"] = len(topstitches)
+        project.active_stage = 4
+        entry = project.history.push(project.spec, label=label, command_kind="manage_topstitch")
+        return CommandResult(
+            ok=True,
+            command="manage_topstitch",
+            stage=4,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_puckering(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear"}:
+            raise ValueError(f"Unsupported manage_puckering op '{op}'. Expected add|remove|clear.")
+
+        puckerings = project.spec.setdefault("puckerings", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            seam_id = str(params.get("seam_id") or "")
+            if not seam_id:
+                raise ValueError("manage_puckering(add) requires 'seam_id'.")
+            amplitude_mm = float(params.get("amplitude_mm", 2.5))
+            wavelength_mm = float(params.get("wavelength_mm", 18.0))
+            width_mm = float(params.get("width_mm", 12.0))
+            if not math.isfinite(amplitude_mm) or amplitude_mm < 0.0:
+                raise ValueError("amplitude_mm must be finite and >= 0.")
+            if not math.isfinite(wavelength_mm) or wavelength_mm <= 0.0:
+                raise ValueError("wavelength_mm must be finite and > 0.")
+            if not math.isfinite(width_mm) or width_mm <= 0.0:
+                raise ValueError("width_mm must be finite and > 0.")
+            pk_id = str(params.get("puckering_id") or params.get("id") or f"puckering_{len(puckerings) + 1}")
+            pk_obj = {
+                "id": pk_id,
+                "seam_id": seam_id,
+                "amplitude_mm": amplitude_mm,
+                "wavelength_mm": wavelength_mm,
+                "width_mm": width_mm,
+            }
+            puckerings[:] = [p for p in puckerings if p.get("id") != pk_id]
+            puckerings.append(pk_obj)
+            detail["puckering"] = pk_obj
+            label = f"Add puckering '{pk_id}' on seam '{seam_id}'"
+        elif op == "remove":
+            pk_id = str(params.get("puckering_id") or params.get("id") or "")
+            if not pk_id:
+                raise ValueError("manage_puckering(remove) requires 'puckering_id'.")
+            before = len(puckerings)
+            puckerings[:] = [p for p in puckerings if p.get("id") != pk_id]
+            if len(puckerings) == before:
+                raise KeyError(f"Puckering '{pk_id}' not found.")
+            detail["removed_puckering_id"] = pk_id
+            label = f"Remove puckering '{pk_id}'"
+        else:
+            cleared = len(puckerings)
+            puckerings.clear()
+            detail["cleared_count"] = cleared
+            label = f"Clear all {cleared} puckering(s)"
+
+        detail["puckering_count"] = len(puckerings)
+        project.last_drape = None
+        project.active_stage = 4
+        entry = project.history.push(project.spec, label=label, command_kind="manage_puckering")
+        return CommandResult(
+            ok=True,
+            command="manage_puckering",
+            stage=4,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_seam_tape(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear"}:
+            raise ValueError(f"Unsupported manage_seam_tape op '{op}'. Expected add|remove|clear.")
+
+        tapes = project.spec.setdefault("seam_tapes", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            panel_id = str(params.get("panel_id") or "")
+            edge_name = str(params.get("edge_name") or "")
+            if not panel_id or not edge_name:
+                raise ValueError("manage_seam_tape(add) requires 'panel_id' and 'edge_name'.")
+            _ = project.get_panel(panel_id)
+            stretch_scale = float(params.get("stretch_scale", 1.0))
+            width_mm = float(params.get("width_mm", 10.0))
+            if not math.isfinite(stretch_scale) or not (0.5 <= stretch_scale <= 1.5):
+                raise ValueError("stretch_scale must lie in [0.5, 1.5].")
+            if not math.isfinite(width_mm) or width_mm <= 0.0:
+                raise ValueError("width_mm must be finite and > 0.")
+            tape_id = str(params.get("tape_id") or params.get("id") or f"seam_tape_{len(tapes) + 1}")
+            tape_obj = {
+                "id": tape_id,
+                "panel_id": panel_id,
+                "edge_name": edge_name,
+                "stretch_scale": stretch_scale,
+                "width_mm": width_mm,
+            }
+            tapes[:] = [t for t in tapes if t.get("id") != tape_id]
+            tapes.append(tape_obj)
+            detail["seam_tape"] = tape_obj
+            label = f"Add seam tape '{tape_id}' on {panel_id}:{edge_name}"
+        elif op == "remove":
+            tape_id = str(params.get("tape_id") or params.get("id") or "")
+            if not tape_id:
+                raise ValueError("manage_seam_tape(remove) requires 'tape_id'.")
+            before = len(tapes)
+            tapes[:] = [t for t in tapes if t.get("id") != tape_id]
+            if len(tapes) == before:
+                raise KeyError(f"Seam tape '{tape_id}' not found.")
+            detail["removed_tape_id"] = tape_id
+            label = f"Remove seam tape '{tape_id}'"
+        else:
+            cleared = len(tapes)
+            tapes.clear()
+            detail["cleared_count"] = cleared
+            label = f"Clear all {cleared} seam tape(s)"
+
+        detail["seam_tape_count"] = len(tapes)
+        project.last_drape = None
+        project.active_stage = 4
+        entry = project.history.push(project.spec, label=label, command_kind="manage_seam_tape")
+        return CommandResult(
+            ok=True,
+            command="manage_seam_tape",
+            stage=4,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_manage_steam_zone(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        op = str(params.get("op") or "add").strip().lower()
+        if op not in {"add", "remove", "clear"}:
+            raise ValueError(f"Unsupported manage_steam_zone op '{op}'. Expected add|remove|clear.")
+
+        zones = project.spec.setdefault("steam_zones", [])
+        detail: dict[str, Any] = {"op": op}
+
+        if op == "add":
+            panel_id = str(params.get("panel_id") or "")
+            if not panel_id:
+                raise ValueError("manage_steam_zone(add) requires 'panel_id'.")
+            _ = project.get_panel(panel_id)
+            center_uv = self._validate_finite_vec(params.get("center_uv"), 2, "center_uv")
+            radius_mm = float(params.get("radius_mm", 50.0))
+            shrinkage = float(params.get("shrinkage", 0.92))
+            hardness = float(params.get("hardness", 0.5))
+            if not math.isfinite(radius_mm) or radius_mm <= 0.0:
+                raise ValueError("radius_mm must be finite and > 0.")
+            if not math.isfinite(shrinkage) or not (0.5 <= shrinkage <= 1.5):
+                raise ValueError("shrinkage must lie in [0.5, 1.5].")
+            if not math.isfinite(hardness) or not (0.0 <= hardness <= 1.0):
+                raise ValueError("hardness must lie in [0.0, 1.0].")
+            zone_id = str(params.get("zone_id") or params.get("id") or f"steam_zone_{len(zones) + 1}")
+            zone_obj = {
+                "id": zone_id,
+                "panel_id": panel_id,
+                "center_uv": center_uv,
+                "radius_mm": radius_mm,
+                "shrinkage": shrinkage,
+                "hardness": hardness,
+            }
+            zones[:] = [z for z in zones if z.get("id") != zone_id]
+            zones.append(zone_obj)
+            detail["steam_zone"] = zone_obj
+            label = f"Add steam zone '{zone_id}' on '{panel_id}' (shrinkage={shrinkage:.2f})"
+        elif op == "remove":
+            zone_id = str(params.get("zone_id") or params.get("id") or "")
+            if not zone_id:
+                raise ValueError("manage_steam_zone(remove) requires 'zone_id'.")
+            before = len(zones)
+            zones[:] = [z for z in zones if z.get("id") != zone_id]
+            if len(zones) == before:
+                raise KeyError(f"Steam zone '{zone_id}' not found.")
+            detail["removed_zone_id"] = zone_id
+            label = f"Remove steam zone '{zone_id}'"
+        else:
+            cleared = len(zones)
+            zones.clear()
+            detail["cleared_count"] = cleared
+            label = f"Clear all {cleared} steam zone(s)"
+
+        detail["steam_zone_count"] = len(zones)
+        project.last_drape = None
+        project.active_stage = 5
+        entry = project.history.push(project.spec, label=label, command_kind="manage_steam_zone")
+        return CommandResult(
+            ok=True,
+            command="manage_steam_zone",
+            stage=5,
+            summary=label,
+            data=detail,
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_set_internal_fold(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        panel_id = str(params.get("panel_id") or "")
+        if not panel_id:
+            raise ValueError("set_internal_fold requires 'panel_id'.")
+        panel = project.get_panel(panel_id)
+        lines = panel.get("internal_lines") or []
+        if not lines:
+            raise ValueError(f"Panel '{panel_id}' has no internal_lines.")
+
+        line_name = params.get("line_name")
+        line_index = params.get("line_index")
+        target_line: dict[str, Any] | None = None
+        target_idx: int = -1
+
+        if line_name is not None and str(line_name).strip():
+            lname = str(line_name).strip()
+            for idx, ln in enumerate(lines):
+                if str(ln.get("id") or "") == lname or str(ln.get("name") or "") == lname:
+                    target_line = ln
+                    target_idx = idx
+                    break
+            if target_line is None:
+                raise KeyError(f"Internal line '{lname}' not found on panel '{panel_id}'.")
+        elif line_index is not None:
+            idx = int(line_index)
+            if idx < 0 or idx >= len(lines):
+                raise IndexError(f"Internal line index {idx} out of range (0..{len(lines) - 1}).")
+            target_line = lines[idx]
+            target_idx = idx
+        else:
+            raise ValueError("set_internal_fold requires 'line_name' or 'line_index'.")
+
+        fold_angle_deg = float(params.get("fold_angle_deg", 180.0))
+        fold_strength = float(params.get("fold_strength", 5.0))
+        if not math.isfinite(fold_angle_deg) or not (0.0 <= fold_angle_deg <= 360.0):
+            raise ValueError("fold_angle_deg must lie in [0.0, 360.0].")
+        if not math.isfinite(fold_strength) or not (0.0 <= fold_strength <= 100.0):
+            raise ValueError("fold_strength must lie in [0.0, 100.0].")
+
+        target_line["fold_angle_deg"] = fold_angle_deg
+        target_line["fold_strength"] = fold_strength
+
+        project.last_drape = None
+        project.active_stage = 3
+        resolved_name = str(target_line.get("id") or target_line.get("name") or f"index_{target_idx}")
+        label = (
+            f"Set internal fold on {panel_id}:{resolved_name} "
+            f"(angle={fold_angle_deg:.1f}deg, strength={fold_strength:.2f})"
+        )
+        entry = project.history.push(project.spec, label=label, command_kind="set_internal_fold")
+        return CommandResult(
+            ok=True,
+            command="set_internal_fold",
+            stage=3,
+            summary=label,
+            data={
+                "panel_id": panel_id,
+                "line_name": resolved_name,
+                "line_index": target_idx,
+                "fold_angle_deg": fold_angle_deg,
+                "fold_strength": fold_strength,
+            },
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_layer_clone(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        panel_id = str(params.get("panel_id") or "")
+        if not panel_id:
+            raise ValueError("layer_clone requires 'panel_id'.")
+        panel = project.get_panel(panel_id)
+        direction = str(params.get("direction") or "over").strip().lower()
+        if direction not in {"under", "over"}:
+            raise ValueError(f"Unsupported layer_clone direction '{direction}'. Expected 'under' or 'over'.")
+
+        requested_new_id = str(params.get("new_panel_id") or "").strip()
+        existing_ids = set(project.panel_ids())
+        if requested_new_id and requested_new_id in existing_ids:
+            raise ValueError(f"Panel ID '{requested_new_id}' already exists.")
+
+        raw_cloned = layer_clone_panel(panel, offset_direction=direction, new_id=requested_new_id)
+        cloned = copy.deepcopy(raw_cloned.get("panel") if isinstance(raw_cloned, dict) and "panel" in raw_cloned else raw_cloned)
+        if not isinstance(cloned, dict) or not cloned.get("id"):
+            raise RuntimeError("Rust layer_clone_panel returned an invalid panel object.")
+
+        base_cid = str(cloned["id"])
+        cid = base_cid
+        suffix = 2
+        while cid in existing_ids:
+            cid = f"{base_cid}_{suffix}"
+            suffix += 1
+        cloned["id"] = cid
+
+        project.spec["panels"].append(cloned)
+
+        sew_perimeter = bool(params.get("sew_perimeter", True))
+        added_seams: list[str] = []
+        if sew_perimeter:
+            seams = project.spec.setdefault("seams", [])
+            src_edges = [str(e.get("name") or "") for e in (panel.get("named_edges") or []) if e.get("name")]
+            dst_edges = {str(e.get("name") or "") for e in (cloned.get("named_edges") or []) if e.get("name")}
+            existing_seam_ids = {str(s.get("id") or "") for s in seams}
+            for ename in src_edges:
+                if ename not in dst_edges:
+                    continue
+                sid = f"sew_{panel_id}_{cid}_{ename}"
+                idx = 2
+                while sid in existing_seam_ids:
+                    sid = f"sew_{panel_id}_{cid}_{ename}_{idx}"
+                    idx += 1
+                existing_seam_ids.add(sid)
+                seams.append(
+                    {
+                        "id": sid,
+                        "side_m": [{"panel": panel_id, "edge": ename}],
+                        "side_n": [{"panel": cid, "edge": ename}],
+                        "seam_type": "flat",
+                        "reverse": "forward",
+                    }
+                )
+                added_seams.append(sid)
+
+        project.last_drape = None
+        project.active_stage = 3
+        label = f"Layer clone '{panel_id}' {direction} -> '{cid}' (layer={cloned.get('layer')}, seams={len(added_seams)})"
+        entry = project.history.push(project.spec, label=label, command_kind="layer_clone")
+        return CommandResult(
+            ok=True,
+            command="layer_clone",
+            stage=3,
+            summary=label,
+            data={
+                "source_panel_id": panel_id,
+                "cloned_panel_id": cid,
+                "direction": direction,
+                "layer": int(cloned.get("layer", 0)),
+                "perimeter_seams_added": added_seams,
+            },
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_auto_sew(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        length_tol_pct = float(params.get("length_tol_pct", 0.15))
+        if not math.isfinite(length_tol_pct) or length_tol_pct <= 0.0:
+            raise ValueError("length_tol_pct must be finite and > 0.")
+        replace_existing = bool(params.get("replace_existing", False))
+
+        panels = project.spec.get("panels") or []
+        inferred = auto_infer_seams(panels, length_tol_pct=length_tol_pct)
+        inferred_seams = copy.deepcopy(list(inferred.get("seams") or []))
+        auto_report = inferred.get("report")
+
+        if replace_existing:
+            project.spec["seams"] = inferred_seams
+            added_count = len(inferred_seams)
+        else:
+            existing_seams = project.spec.setdefault("seams", [])
+            existing_keys = {
+                k for k in (self._seam_edge_pair_key(s) for s in existing_seams) if k is not None
+            }
+            existing_ids = {str(s.get("id") or "") for s in existing_seams}
+            added_count = 0
+            for s in inferred_seams:
+                k = self._seam_edge_pair_key(s)
+                if k is not None and k in existing_keys:
+                    continue
+                sid = str(s.get("id") or f"auto_seam_{len(existing_seams) + 1}")
+                suffix = 2
+                while sid in existing_ids:
+                    sid = f"{s.get('id', 'auto_seam')}_{suffix}"
+                    suffix += 1
+                s["id"] = sid
+                existing_ids.add(sid)
+                if k is not None:
+                    existing_keys.add(k)
+                existing_seams.append(s)
+                added_count += 1
+
+        norm_seams = _normalize_seams_for_rust(project.spec.get("seams") or [])
+        check_res = check_sewing_lengths(panels, norm_seams, threshold_mm=25.4)
+        alerts = list(check_res.get("alerts") or []) if isinstance(check_res, dict) else []
+
+        project.last_drape = None
+        project.active_stage = 4
+        label = (
+            f"Auto-sew inferred {len(inferred_seams)} seam(s) "
+            f"(added={added_count}, total={len(project.spec.get('seams') or [])}, alerts={len(alerts)})"
+        )
+        entry = project.history.push(project.spec, label=label, command_kind="auto_sew")
+        return CommandResult(
+            ok=True,
+            command="auto_sew",
+            stage=4,
+            summary=label,
+            data={
+                "inferred_count": len(inferred_seams),
+                "added_count": added_count,
+                "total_seams": len(project.spec.get("seams") or []),
+                "replace_existing": replace_existing,
+                "auto_seam_report": auto_report,
+                "seam_length_alerts": alerts,
+                "sewing_length_alerts": alerts,
+            },
+            state_hash=entry.state_hash,
+        )
+
+    def _cmd_pack_uvs(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        margin = float(params.get("margin", 0.015))
+        if not math.isfinite(margin) or margin < 0.0 or margin >= 0.45:
+            raise ValueError("margin must lie in [0.0, 0.45).")
+        pack_res = pack_project_uvs(project, margin=margin)
+        label = (
+            f"Packed {len(pack_res.get('panel_uvs') or [])} panel UVs into [0,1]^2 "
+            f"(utilization={float(pack_res.get('utilization', 0.0)) * 100.0:.1f}%)"
+        )
+        return CommandResult(
+            ok=True,
+            command="pack_uvs",
+            stage=7,
+            summary=label,
+            data=pack_res,
+            state_hash=project.state_hash(),
+        )
+
+    def _cmd_export_3d_asset(self, project: GarmentProject, params: dict[str, Any]) -> CommandResult:
+        fmt = str(params.get("format") or "").strip().lower().lstrip(".")
+        if fmt not in {"obj_thin", "obj_thick", "usda", "uv_svg"}:
+            raise ValueError(
+                f"Unsupported export_3d_asset format '{fmt}'. Expected obj_thin|obj_thick|usda|uv_svg."
+            )
+        include_strain_colors = bool(params.get("include_strain_colors", True))
+        thickness_raw = params.get("thickness_mm")
+        thickness_mm = float(thickness_raw) if thickness_raw is not None else None
+        if thickness_mm is not None and (not math.isfinite(thickness_mm) or thickness_mm <= 0.0):
+            raise ValueError("thickness_mm must be finite and > 0.")
+        margin = float(params.get("margin", 0.015))
+        thick_flag = bool(params.get("thick", False))
+
+        if fmt == "obj_thin":
+            content = export_obj_thin(project, include_packed_uvs=True, margin=margin)
+        elif fmt == "obj_thick":
+            content = export_obj_thick(
+                project,
+                thickness_mm=thickness_mm,
+                include_packed_uvs=True,
+                margin=margin,
+            )
+        elif fmt == "usda":
+            content = export_openusd_usda(
+                project,
+                thick=thick_flag,
+                thickness_mm=thickness_mm,
+                include_strain_colors=include_strain_colors,
+                margin=margin,
+            )
+        else:
+            content = export_uv_svg(project, margin=margin)
+
+        out_path_str: str | None = None
+        if params.get("output_path"):
+            out_path = Path(str(params["output_path"]))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(content, encoding="utf-8")
+            out_path_str = str(out_path)
+
+        project.active_stage = 7
+        n_bytes = len(content.encode("utf-8"))
+        label = f"Exported 3D asset '{fmt}' ({n_bytes} bytes)"
+        return CommandResult(
+            ok=True,
+            command="export_3d_asset",
+            stage=7,
+            summary=label,
+            data={
+                "format": fmt,
+                "bytes": n_bytes,
+                "output_path": out_path_str,
+                "content": content,
             },
             state_hash=project.state_hash(),
         )

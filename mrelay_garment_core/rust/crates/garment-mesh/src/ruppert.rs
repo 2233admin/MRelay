@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 
 pub const NONE: usize = usize::MAX;
 
@@ -429,7 +429,7 @@ struct CdtMesh {
     points: Vec<[f64; 2]>,
     tris: Vec<Tri>,
     /// Active constrained edges keyed by `edge_key(u, v)`.
-    constraints: HashMap<(usize, usize), ConstraintKind>,
+    constraints: BTreeMap<(usize, usize), ConstraintKind>,
     /// Vertices that must never be moved during smoothing (boundary, hole, internal line, quad corners).
     pinned_verts: HashSet<usize>,
     /// Vertices where two input constrained segments meet at an acute angle (< 60 deg).
@@ -487,7 +487,7 @@ impl CdtMesh {
         Self {
             points,
             tris: vec![root_tri],
-            constraints: HashMap::new(),
+            constraints: BTreeMap::new(),
             pinned_verts: HashSet::new(),
             acute_verts: HashSet::new(),
             very_acute_verts: HashMap::new(),
@@ -1064,7 +1064,7 @@ impl CdtMesh {
 
     /// Detect acute input corners where two constrained segments meet at < 60 deg (and < `acute_corner_deg`).
     fn detect_acute_corners(&mut self, acute_corner_deg: f64) {
-        let mut adj_segs: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut adj_segs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (&(u, v), &kind) in &self.constraints {
             if kind == ConstraintKind::QuadPerimeter {
                 continue;
@@ -1202,8 +1202,8 @@ impl CdtMesh {
             if to_split.is_empty() {
                 break;
             }
-            // Split longest encroached subsegments first for well-graded refinement
-            to_split.sort_by(|a, b| b.0.total_cmp(&a.0));
+            // Split longest encroached subsegments first for well-graded refinement (deterministic tie-break)
+            to_split.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
             let mut split_any = false;
             for (_, u, v) in to_split {
                 if self.steiner_count >= cfg.max_steiner_points {

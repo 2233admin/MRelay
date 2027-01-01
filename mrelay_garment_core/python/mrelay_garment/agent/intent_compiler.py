@@ -245,7 +245,7 @@ def _planned_panel_context(
         # Lazily compute exact geometry only when styling ops need real bbox coordinates
         panels_by_id: dict[str, dict[str, Any]] = {}
         seams: list[dict[str, Any]] = []
-        if intent.styling_ops:
+        if intent.styling_ops or intent.md_ops:
             spec = build_template_garment(
                 template=intent.template,
                 profile=intent.profile or (project.profile if project else "womens_bunka"),
@@ -364,6 +364,10 @@ def compile_intent(
             intent.run_diagnostics,
             intent.grade_sizes,
             intent.export_formats,
+            intent.md_ops,
+            intent.pack_uvs,
+            intent.export_3d_assets,
+            intent.neckline_style,
         )
     ):
         return plan
@@ -765,9 +769,404 @@ def compile_intent(
             ),
         )
 
+    # Track whether pleats/internal lines were added in this plan
+    panels_with_new_lines: set[str] = set()
+    for comp in intent.components:
+        if str(comp.get("component", "")).lower() == "pleats":
+            panels_with_new_lines.add(resolve_panel_landmark(comp.get("target_landmark", "skirt"), panel_ids))
+
+    # Stage 3 MD geometry/fold/layer ops + optional neckline detailing
+    if intent.neckline_style in ("v_neck", "scoop"):
+        front_pid = resolve_panel_landmark("bodice_front", panel_ids)
+        neck_edge = resolve_edge_landmark("neckline", edges_by_panel.get(front_pid, []))
+        plan.add_step(
+            {
+                "type": "manage_topstitch",
+                "op": "add",
+                "panel_id": front_pid,
+                "edge_name": neck_edge,
+                "offset_mm": 4.0,
+                "stitch_length_mm": 3.0,
+                "rows": 1,
+            },
+            stage=4,
+            explanation=(
+                f"按 {intent.neckline_style} 领口造型为 {front_pid}.{neck_edge} 添加领口压线饰边"
+                if is_zh
+                else f"Apply {intent.neckline_style} neckline finish topstitch on {front_pid}.{neck_edge}"
+            ),
+        )
+
+    for mop in intent.md_ops:
+        op_kind = str(mop.get("op", "")).lower()
+
+        if op_kind == "internal_fold":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            angle = float(mop.get("fold_angle_deg", 150.0))
+            strength = float(mop.get("fold_strength", 25.0))
+            p_obj = panels_by_id.get(target_panel)
+            has_existing_lines = bool((p_obj or {}).get("internal_lines")) or (target_panel in panels_with_new_lines)
+            if has_existing_lines:
+                plan.add_step(
+                    {
+                        "type": "set_internal_fold",
+                        "panel_id": target_panel,
+                        "line_index": 0,
+                        "fold_angle_deg": angle,
+                        "fold_strength": strength,
+                    },
+                    stage=3,
+                    explanation=(
+                        f"设置 {target_panel} 内部折痕角为 {angle:g}° (强度 {strength:g})"
+                        if is_zh
+                        else f"Set internal fold angle on {target_panel} to {angle:g} deg (strength {strength:g})"
+                    ),
+                )
+            else:
+                x_min, x_max, y_min, y_max = _panel_bbox(p_obj)
+                cx = round(0.5 * (x_min + x_max), 5)
+                y0 = round(y_min + 0.15 * (y_max - y_min), 5)
+                y1 = round(y_min + 0.85 * (y_max - y_min), 5)
+                line_id = f"{target_panel}_fold_1"
+                plan.add_step(
+                    {
+                        "type": "edit_panel",
+                        "panel_id": target_panel,
+                        "op": "add_internal_line",
+                        "args": {
+                            "id": line_id,
+                            "points_2d": [[cx, y0], [cx, y1]],
+                            "fold_angle_deg": angle,
+                            "fold_strength": strength,
+                        },
+                    },
+                    stage=3,
+                    explanation=(
+                        f"在 {target_panel} 创建内部折痕线 {line_id}"
+                        if is_zh
+                        else f"Create internal fold line {line_id} on {target_panel}"
+                    ),
+                )
+                plan.add_step(
+                    {
+                        "type": "set_internal_fold",
+                        "panel_id": target_panel,
+                        "line_name": line_id,
+                        "fold_angle_deg": angle,
+                        "fold_strength": strength,
+                    },
+                    stage=3,
+                    explanation=(
+                        f"设置 {target_panel}:{line_id} 折角为 {angle:g}°"
+                        if is_zh
+                        else f"Set internal fold angle on {target_panel}:{line_id} to {angle:g} deg"
+                    ),
+                )
+                panels_with_new_lines.add(target_panel)
+
+        elif op_kind == "layer_clone":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            direction = str(mop.get("direction", "under"))
+            new_pid = f"{target_panel}_{'lining' if direction == 'under' else 'overlay'}"
+            plan.add_step(
+                {
+                    "type": "layer_clone",
+                    "panel_id": target_panel,
+                    "direction": direction,
+                    "new_panel_id": new_pid,
+                    "sew_perimeter": bool(mop.get("sew_perimeter", True)),
+                },
+                stage=3,
+                explanation=(
+                    f"对 {target_panel} 执行层复制 ({direction}) 生成 {new_pid}"
+                    if is_zh
+                    else f"Layer-clone {target_panel} ({direction}) as {new_pid}"
+                ),
+            )
+            if new_pid not in panel_ids:
+                panel_ids.append(new_pid)
+                edges_by_panel[new_pid] = list(edges_by_panel.get(target_panel, []))
+
     # ------------------------------------------------------------------
-    # Stage 5: Fabric & Drape
+    # Stage 4: Sewing, Zippers & Surface Hardware Details
     # ------------------------------------------------------------------
+    for mop in intent.md_ops:
+        op_kind = str(mop.get("op", "")).lower()
+
+        if op_kind == "auto_sew":
+            plan.add_step(
+                {
+                    "type": "auto_sew",
+                    "length_tol_pct": float(mop.get("length_tol_pct", 12.0)),
+                    "replace_existing": bool(mop.get("replace_existing", False)),
+                },
+                stage=4,
+                explanation=(
+                    "执行自动缝合匹配并校验拼缝长度容差"
+                    if is_zh
+                    else "Run automatic sewing matcher and check seam length tolerance"
+                ),
+            )
+
+        elif op_kind == "zipper":
+            location = str(mop.get("location", "center_front"))
+            open_ratio = float(mop.get("open_ratio", 0.0))
+            if location in ("center_front", "center_back"):
+                target_lm = "bodice_back" if location == "center_back" else mop.get("target_landmark", "bodice_front")
+                # Check if already split into *_left and *_right with cut_edge
+                existing_left = next((p for p in panel_ids if p.endswith("_left") and "cut_edge" in edges_by_panel.get(p, [])), None)
+                existing_right = next((p for p in panel_ids if p.endswith("_right") and "cut_edge" in edges_by_panel.get(p, [])), None)
+                if existing_left and existing_right:
+                    pa, pb, ea, eb, rev = existing_left, existing_right, "cut_edge", "cut_edge", True
+                else:
+                    target_panel = resolve_panel_landmark(target_lm, panel_ids)
+                    x_min, x_max, y_min, y_max = _panel_bbox(panels_by_id.get(target_panel))
+                    cut_x = round(0.5 * (x_min + x_max), 5)
+                    left_id, right_id = f"{target_panel}_left", f"{target_panel}_right"
+                    plan.add_step(
+                        {
+                            "type": "edit_panel",
+                            "panel_id": target_panel,
+                            "op": "cut_and_sew",
+                            "args": {
+                                "cut_p0": [cut_x, round(y_min - 0.03, 5)],
+                                "cut_p1": [cut_x, round(y_max + 0.03, 5)],
+                                "new_id_a": left_id,
+                                "new_id_b": right_id,
+                                "sew": False,
+                            },
+                        },
+                        stage=3,
+                        explanation=(
+                            f"沿中线切开 {target_panel} 为 {left_id} / {right_id} 以便安装拉链"
+                            if is_zh
+                            else f"Split {target_panel} along centerline into {left_id} / {right_id} for zipper placement"
+                        ),
+                    )
+                    base_theta = 180.0 if location == "center_back" else 0.0
+                    plan.add_step(
+                        {
+                            "type": "arrange_panel",
+                            "panel_id": left_id,
+                            "arrange": {"theta_deg": base_theta - 26.0},
+                            "merge": True,
+                        },
+                        stage=4,
+                        explanation=(
+                            f"排布左侧门襟 {left_id} (theta={base_theta - 26.0:g}°)"
+                            if is_zh
+                            else f"Arrange left placket {left_id} at theta={base_theta - 26.0:g} deg"
+                        ),
+                    )
+                    plan.add_step(
+                        {
+                            "type": "arrange_panel",
+                            "panel_id": right_id,
+                            "arrange": {"theta_deg": base_theta + 26.0},
+                            "merge": True,
+                        },
+                        stage=4,
+                        explanation=(
+                            f"排布右侧门襟 {right_id} (theta={base_theta + 26.0:g}°)"
+                            if is_zh
+                            else f"Arrange right placket {right_id} at theta={base_theta + 26.0:g} deg"
+                        ),
+                    )
+                    if target_panel in panel_ids:
+                        panel_ids.remove(target_panel)
+                    panel_ids.extend([left_id, right_id])
+                    edges_by_panel[left_id] = ["cut_edge", "waist", "side_left", "armhole_left", "shoulder_left", "neckline"]
+                    edges_by_panel[right_id] = ["cut_edge", "waist", "side_right", "armhole_right", "shoulder_right", "neckline"]
+                    pa, pb, ea, eb, rev = left_id, right_id, "cut_edge", "cut_edge", True
+            else:
+                pa = resolve_panel_landmark("bodice_front", panel_ids)
+                pb = resolve_panel_landmark("bodice_back", panel_ids)
+                ea = resolve_edge_landmark("side_right", edges_by_panel.get(pa, []))
+                eb = resolve_edge_landmark("side_right", edges_by_panel.get(pb, []))
+                rev = False
+
+            plan.add_step(
+                {
+                    "type": "manage_zipper",
+                    "op": "add",
+                    "panel_a": pa,
+                    "edge_a": ea,
+                    "panel_b": pb,
+                    "edge_b": eb,
+                    "open_ratio": open_ratio,
+                    "reverse": rev,
+                },
+                stage=4,
+                explanation=(
+                    f"在 {pa}.{ea} 与 {pb}.{eb} 安装拉链 (拉开比例 {open_ratio * 100:.0f}%)"
+                    if is_zh
+                    else f"Attach zipper between {pa}.{ea} and {pb}.{eb} (open_ratio={open_ratio:.2f})"
+                ),
+            )
+
+        elif op_kind == "seam_tape":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            edge_name = resolve_edge_landmark(mop.get("edge_landmark", "shoulder"), edges_by_panel.get(target_panel, []))
+            plan.add_step(
+                {
+                    "type": "manage_seam_tape",
+                    "op": str(mop.get("action", "add")),
+                    "panel_id": target_panel,
+                    "edge_name": edge_name,
+                    "stretch_scale": float(mop.get("stretch_scale", 0.98)),
+                    "width_mm": float(mop.get("width_mm", 10.0)),
+                },
+                stage=4,
+                explanation=(
+                    f"在 {target_panel}.{edge_name} 添加防拉伸贴条 (宽 {mop.get('width_mm', 10.0):g}mm)"
+                    if is_zh
+                    else f"Add seam tape along {target_panel}.{edge_name} (width {mop.get('width_mm', 10.0):g}mm)"
+                ),
+            )
+
+        elif op_kind == "topstitch":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            edge_name = resolve_edge_landmark(mop.get("edge_landmark", "hem"), edges_by_panel.get(target_panel, []))
+            rows = int(mop.get("rows", 1))
+            plan.add_step(
+                {
+                    "type": "manage_topstitch",
+                    "op": str(mop.get("action", "add")),
+                    "panel_id": target_panel,
+                    "edge_name": edge_name,
+                    "rows": rows,
+                    "offset_mm": float(mop.get("offset_mm", 3.0)),
+                },
+                stage=4,
+                explanation=(
+                    f"在 {target_panel}.{edge_name} 添加 {rows} 道明线"
+                    if is_zh
+                    else f"Add {rows}-row topstitch along {target_panel}.{edge_name}"
+                ),
+            )
+
+        elif op_kind == "puckering":
+            seam_id = str(planned_seams[0].get("id", "seam_0")) if planned_seams else "side_right_seam"
+            plan.add_step(
+                {
+                    "type": "manage_puckering",
+                    "op": str(mop.get("action", "add")),
+                    "seam_id": seam_id,
+                    "amplitude_mm": float(mop.get("amplitude_mm", 2.5)),
+                    "wavelength_mm": float(mop.get("wavelength_mm", 18.0)),
+                    "width_mm": float(mop.get("width_mm", 12.0)),
+                },
+                stage=4,
+                explanation=(
+                    f"为缝合线 {seam_id} 添加抽皱纹理效果"
+                    if is_zh
+                    else f"Add seam puckering effect on seam '{seam_id}'"
+                ),
+            )
+
+    # ------------------------------------------------------------------
+    # Stage 5: Fabric, MD Physics States, Pins/Tacks/Steam & Drape
+    # ------------------------------------------------------------------
+    for mop in intent.md_ops:
+        op_kind = str(mop.get("op", "")).lower()
+
+        if op_kind == "panel_sim_state":
+            action = str(mop.get("action", "freeze"))
+            raw_target = str(mop.get("target_landmark", "bodice_front"))
+            target_ids: Any = "*" if raw_target == "*" else [resolve_panel_landmark(raw_target, panel_ids)]
+            sim_cmd: dict[str, Any] = {
+                "type": "set_panel_sim_state",
+                "panel_ids": target_ids,
+                "action": action,
+            }
+            for opt_k in ("strengthen_scale", "solidify_strength", "shrinkage_warp", "shrinkage_weft", "thickness_mm"):
+                if opt_k in mop and mop[opt_k] is not None:
+                    sim_cmd[opt_k] = float(mop[opt_k])
+            plan.add_step(
+                sim_cmd,
+                stage=5,
+                explanation=(
+                    f"对 {target_ids} 执行 MD 物理状态操作: {action}"
+                    if is_zh
+                    else f"Apply MD panel simulation state '{action}' to {target_ids}"
+                ),
+            )
+
+        elif op_kind == "pin":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            pin_action = str(mop.get("action", "add"))
+            pin_cmd: dict[str, Any] = {"type": "manage_pin", "op": pin_action}
+            if pin_action == "add":
+                pin_cmd["panel_id"] = target_panel
+                pin_cmd["uv"] = list(mop.get("uv", [0.5, 0.85]))
+                pin_cmd["group"] = str(mop.get("group", "default"))
+            plan.add_step(
+                pin_cmd,
+                stage=5,
+                explanation=(
+                    f"在 {target_panel} 添加大头针固定 ({pin_cmd.get('group', 'default')})"
+                    if is_zh
+                    else f"Manage pin ({pin_action}) on {target_panel}"
+                ),
+            )
+
+        elif op_kind == "tack":
+            tack_action = str(mop.get("action", "add"))
+            tack_cmd: dict[str, Any] = {"type": "manage_tack", "op": tack_action}
+            if tack_action == "add":
+                pa = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+                kind = str(mop.get("kind", "panel_to_panel"))
+                if kind == "panel_to_panel" and len(panel_ids) >= 2:
+                    pb = resolve_panel_landmark("bodice_back", panel_ids)
+                    if pb == pa:
+                        pb = next((p for p in panel_ids if p != pa), pa)
+                    tack_cmd.update(
+                        {
+                            "kind": "panel_to_panel",
+                            "panel_a": pa,
+                            "uv_a": [0.85, 0.5],
+                            "panel_b": pb,
+                            "uv_b": [0.85, 0.5],
+                        }
+                    )
+                else:
+                    tack_cmd.update(
+                        {
+                            "kind": "panel_to_avatar",
+                            "panel_a": pa,
+                            "uv_a": [0.5, 0.85],
+                            "avatar_xyz": [0.0, 1.32, 0.12],
+                        }
+                    )
+            plan.add_step(
+                tack_cmd,
+                stage=5,
+                explanation=(
+                    f"添加假缝固定 ({tack_cmd.get('kind', tack_action)})"
+                    if is_zh
+                    else f"Manage tack ({tack_action}, {tack_cmd.get('kind', 'clear')})"
+                ),
+            )
+
+        elif op_kind == "steam_zone":
+            target_panel = resolve_panel_landmark(mop.get("target_landmark", "bodice_front"), panel_ids)
+            plan.add_step(
+                {
+                    "type": "manage_steam_zone",
+                    "op": str(mop.get("action", "add")),
+                    "panel_id": target_panel,
+                    "center_uv": list(mop.get("center_uv", [0.5, 0.5])),
+                    "radius_mm": float(mop.get("radius_mm", 60.0)),
+                    "shrinkage": float(mop.get("shrinkage", 0.9)),
+                },
+                stage=5,
+                explanation=(
+                    f"在 {target_panel} 添加局部蒸汽收缩区 (shrinkage={mop.get('shrinkage', 0.9):.2f})"
+                    if is_zh
+                    else f"Add steam shrinkage zone on {target_panel} (shrinkage={mop.get('shrinkage', 0.9):.2f})"
+                ),
+            )
+
     if intent.fabric:
         plan.add_step(
             {
@@ -817,8 +1216,38 @@ def compile_intent(
         )
 
     # ------------------------------------------------------------------
-    # Stage 7: Grade & Export
+    # Stage 7: UV Packing, 3D Production Asset Export & Grading
     # ------------------------------------------------------------------
+    if intent.pack_uvs:
+        plan.add_step(
+            {
+                "type": "pack_uvs",
+                "margin": 0.015,
+            },
+            stage=7,
+            explanation=(
+                "执行 0-1 UV 图集排布打包"
+                if is_zh
+                else "Pack all 2D pattern panels into normalized [0, 1] UV layout"
+            ),
+        )
+
+    for asset_req in intent.export_3d_assets:
+        afmt = str(asset_req.get("format", "usda"))
+        acmd: dict[str, Any] = {"type": "export_3d_asset", "format": afmt}
+        if output_dir:
+            ext_map = {"usda": "garment.usda", "obj_thick": "garment_thick.obj", "obj_thin": "garment_thin.obj", "uv_svg": "uv_layout.svg"}
+            acmd["output_path"] = f"{str(output_dir).rstrip('/')}/{ext_map.get(afmt, f'garment.{afmt}')}"
+        plan.add_step(
+            acmd,
+            stage=7,
+            explanation=(
+                f"导出 3D 生产资产 ({afmt.upper()})"
+                if is_zh
+                else f"Export 3D production asset ({afmt})"
+            ),
+        )
+
     if intent.grade_sizes or intent.export_formats:
         sizes = list(intent.grade_sizes) if intent.grade_sizes else [resolved_size]
         formats = list(intent.export_formats) if intent.export_formats else ["dxf", "rul"]

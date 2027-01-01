@@ -1,6 +1,9 @@
+pub mod auto_sew;
+pub use auto_sew::*;
+
 use garment_ir::{
     BendConstraintPod, ButtonConstraintPod, EdgeRef, EdgeRemapEntry, EdgeTargetKind, ElasticSpec,
-    InternalLine, PanelSpecV2, ReverseMode, SeamConstraintPod, SeamSpecV2, SeamType,
+    InternalLine, PanelSpecV2, ReverseMode, SeamConstraintPod, SeamLineType, SeamSpecV2, SeamType,
     SublayerOrder, TopologyRemapReport, TrimSpec,
 };
 use garment_mesh::PanelMesh;
@@ -454,6 +457,22 @@ fn compile_seams_inner(
         seam.validate()
             .map_err(|e| SeamError::InvalidSpec(e.to_string()))?;
 
+        // Respect MD Deactivate Pattern + Deactivate Sewing flag
+        if let Some(panel_map) = panels {
+            let skip = seam
+                .side_m
+                .iter()
+                .chain(&seam.side_n)
+                .any(|er| {
+                    panel_map
+                        .get(&er.panel)
+                        .is_some_and(|p| p.deactivated && p.deactivate_sewing)
+                });
+            if skip {
+                continue;
+            }
+        }
+
         let chain_m = extract_chain_with_arclen(&seam.id, &seam.side_m, offsets, panels)?;
         let mut chain_n = extract_chain_with_arclen(&seam.id, &seam.side_n, offsets, panels)?;
 
@@ -535,28 +554,92 @@ fn compile_seams_inner(
             }
         }
 
-        // Seam fold metadata (Turned = 0 deg flat fold, Flat = 180 deg, Custom = fold_angle_deg)
-        let target_angle_rad = match seam.seam_type {
-            SeamType::Flat => std::f32::consts::PI,
-            SeamType::Turned => 0.0,
-            SeamType::Custom => seam.fold_angle_deg.to_radians(),
+        // Seam fold metadata (signed_dihedral_angle == 0.0 rad is 180° flat coplanar):
+        // - MD `seam_line_type == SeamLineType::Turned` = 180° flat-pressed seam (Press tool) with boosted fold stiffness
+        // - `SeamLineType::Flat` = 180° flat coplanar (`rest_angle = 0.0`)
+        // - `SeamLineType::Custom` maps `(180.0 - fold_angle_deg).to_radians()` for Custom, `0.0` for Flat, `PI` for Turned lining
+        let (target_angle_rad, eff_fold_strength) = match seam.seam_line_type {
+            SeamLineType::Turned => (0.0_f32, seam.fold_strength.max(80.0)),
+            SeamLineType::Flat => (0.0_f32, seam.fold_strength),
+            SeamLineType::Custom => {
+                let ang = match seam.seam_type {
+                    SeamType::Flat => 0.0_f32,
+                    SeamType::Turned => std::f32::consts::PI,
+                    SeamType::Custom => (180.0 - seam.fold_angle_deg).to_radians(),
+                };
+                (ang, seam.fold_strength)
+            }
         };
-        if seam.fold_strength > 0.0 && chain_m.len() >= 2 && chain_n.len() >= 2 {
+        if eff_fold_strength > 0.0 && chain_m.len() >= 2 && chain_n.len() >= 2 {
+            // Map boundary edge (u, v) to an interior opposite vertex on each side so the hinge
+            // triangles remain non-degenerate even once the sewn edges pull together.
+            let mut opp_map_m: HashMap<(u32, u32), u32> = HashMap::new();
+            let mut opp_map_n: HashMap<(u32, u32), u32> = HashMap::new();
+            for er in &seam.side_m {
+                if let (Some(mesh), Some(&voff)) = (
+                    offsets.panel_meshes.get(&er.panel),
+                    offsets.panel_vertex_offsets.get(&er.panel),
+                ) {
+                    for &[a, b, c] in &mesh.triangles {
+                        let (ga, gb, gc) = (voff + a, voff + b, voff + c);
+                        for (e0, e1, opp) in [(ga, gb, gc), (gb, gc, ga), (gc, ga, gb)] {
+                            let k = if e0 < e1 { (e0, e1) } else { (e1, e0) };
+                            opp_map_m.entry(k).or_insert(opp);
+                        }
+                    }
+                }
+            }
+            for er in &seam.side_n {
+                if let (Some(mesh), Some(&voff)) = (
+                    offsets.panel_meshes.get(&er.panel),
+                    offsets.panel_vertex_offsets.get(&er.panel),
+                ) {
+                    for &[a, b, c] in &mesh.triangles {
+                        let (ga, gb, gc) = (voff + a, voff + b, voff + c);
+                        for (e0, e1, opp) in [(ga, gb, gc), (gb, gc, ga), (gc, ga, gb)] {
+                            let k = if e0 < e1 { (e0, e1) } else { (e1, e0) };
+                            opp_map_n.entry(k).or_insert(opp);
+                        }
+                    }
+                }
+            }
+
+            let stiff_boost = if seam.seam_line_type == SeamLineType::Turned {
+                0.50
+            } else {
+                0.15
+            };
             for w in chain_m.windows(2) {
                 let vn0 = nearest_vertex_at_u(&chain_n, map_via_anchors(w[0].1, &seam.anchors));
                 let vn1 = nearest_vertex_at_u(&chain_n, map_via_anchors(w[1].1, &seam.anchors));
-                if w[0].0 != w[1].0 && vn0 != vn1 && w[0].0 != vn0 && w[1].0 != vn1 {
+                let km = if w[0].0 < w[1].0 {
+                    (w[0].0, w[1].0)
+                } else {
+                    (w[1].0, w[0].0)
+                };
+                let kn = if vn0 < vn1 { (vn0, vn1) } else { (vn1, vn0) };
+                let opp_m = opp_map_m.get(&km).copied().unwrap_or(vn0);
+                let opp_n = opp_map_n.get(&kn).copied().unwrap_or(vn1);
+                let v0 = w[0].0;
+                let v1 = w[1].0;
+                if v0 != v1
+                    && opp_m != opp_n
+                    && v0 != opp_m
+                    && v0 != opp_n
+                    && v1 != opp_m
+                    && v1 != opp_n
+                {
                     out.seam_fold_bends.push(BendConstraintPod {
-                        v: [w[0].0, w[1].0, vn0, vn1],
+                        v: [v0, v1, opp_m, opp_n],
                         rest_angle: target_angle_rad,
-                        bend_stiff: 0.05 * (seam.fold_strength / 100.0),
+                        bend_stiff: stiff_boost * (eff_fold_strength / 100.0),
                         buckling_angle_rad: std::f32::consts::PI,
                         buckling_stiffness: 1.0,
                         plastic_thresh_rad: std::f32::consts::PI,
                         plastic_rate: 0.0,
                         plastic_hardening: 0.0,
                         is_seam_fold: 1,
-                        fold_strength: seam.fold_strength,
+                        fold_strength: eff_fold_strength,
                         rest_edge_len: dist3(w[0].2, w[1].2).max(1e-4),
                         _pad: [0.0; 2],
                     });
@@ -1523,6 +1606,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         };
         let elastic = ElasticSpec {
             id: "waist_elastic".into(),
@@ -1573,6 +1657,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         };
         assert!(matches!(
             compile_seams_and_elastics(&[bad_seam], &[], &offsets),
@@ -1653,6 +1738,7 @@ mod tests {
             weld: false,
             add_bend_across_weld: false,
             compliance: 1e-5,
+            ..Default::default()
         };
 
         let compiled =
@@ -1776,6 +1862,7 @@ mod tests {
                 weld: true,
                 add_bend_across_weld: true,
                 compliance: 1e-5,
+                ..Default::default()
             },
             // Seam 2: references reversed fragment [0.0, 0.2] on front.left
             SeamSpecV2 {
@@ -1793,6 +1880,7 @@ mod tests {
                 weld: true,
                 add_bend_across_weld: true,
                 compliance: 1e-5,
+                ..Default::default()
             },
             // Seam 3: references removed edge -> should be dropped with warning
             SeamSpecV2 {
@@ -1810,6 +1898,7 @@ mod tests {
                 weld: true,
                 add_bend_across_weld: true,
                 compliance: 1e-5,
+                ..Default::default()
             },
         ];
 
@@ -1974,6 +2063,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         };
 
         let count = sync_seam_anchors_from_notches(&mut seam, &panels);

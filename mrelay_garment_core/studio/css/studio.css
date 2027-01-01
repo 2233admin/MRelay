@@ -1641,6 +1641,112 @@ body {
   border-left-color: var(--err);
 }
 
+/* ==================== v0.4.0 MD CORE, IMAGE-TO-PATTERN & UV PACK ==================== */
+.tool-popover-md {
+  width: 286px;
+}
+
+.md-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.leg-alert {
+  border-top: 2.5px solid #dc2626;
+}
+
+.leg-topstitch {
+  border-top: 1.8px dashed #0284c7;
+}
+
+.viewport3d-md-status {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 220px;
+  z-index: 9;
+  pointer-events: none;
+}
+
+.md-badge-3d {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  background: rgba(15, 20, 30, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #e2e8f0;
+  backdrop-filter: blur(6px);
+}
+
+.md-badge-frozen {
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #7dd3fc;
+}
+
+.md-badge-strength {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fcd34d;
+}
+
+.copilot-image-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.copilot-img-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  font-size: 11px;
+  color: var(--accent);
+  max-width: 100%;
+}
+
+.copilot-img-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+
+.modal-card-wide {
+  width: 560px;
+}
+
+.uv-pack-stage {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: #f8fafc;
+  min-height: 280px;
+  max-height: 400px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.uv-pack-stage svg {
+  width: 100%;
+  height: auto;
+  max-height: 390px;
+  display: block;
+}
+
 /* Responsive fallback for narrower windows */
 @media (max-width: 1120px) {
   .workspace-grid {

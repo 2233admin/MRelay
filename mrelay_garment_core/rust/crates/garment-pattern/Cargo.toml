@@ -9,5 +9,8 @@ garment-ir = { path = "../garment-ir" }
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+garment-mesh = { path = "../garment-mesh" }
+
 [lints]
 workspace = true

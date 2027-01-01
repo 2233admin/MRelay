@@ -65,6 +65,10 @@ class DesignIntent:
     run_diagnostics: bool = False
     grade_sizes: list[str] = field(default_factory=list)
     export_formats: list[str] = field(default_factory=list)
+    md_ops: list[dict[str, Any]] = field(default_factory=list)
+    pack_uvs: bool = False
+    export_3d_assets: list[dict[str, Any]] = field(default_factory=list)
+    neckline_style: str | None = None
     undo_steps: int = 0
     redo_steps: int = 0
     raw_prompt: str = ""
@@ -606,8 +610,16 @@ def _extract_components(prompt: str, lower: str, template: str | None) -> list[d
         ("shawl", ("青果领", "披肩领", "丝瓜领", "shawl collar", "shawl")),
         ("lapel", ("翻领", "西装领", "驳领", "枪驳领", "平驳领", "领口翻领", "lapel collar", "notched collar", "lapel", "collar")),
     )
+    # Exclude pure neckline-shape edits ("改成V领", "v-neck", "圆领", "scoop neck") from collar component creation
+    is_neckline_shape_only = bool(
+        re.search(r"(?:v领|v字领|圆领|方领|u领|船领|一字领|v[\-\s]?neck|scoop\s*neck|crew\s*neck|boat\s*neck)", lower)
+        and not any(
+            k in lower
+            for k in ("翻领", "西装领", "驳领", "水手领", "海军领", "青果领", "披肩领", "兜帽", "连帽", "collar", "lapel", "hood")
+        )
+    )
     # Trigger collar if explicit add/style phrase is present (don't duplicate default collar on bare "tailored jacket")
-    collar_requested = bool(
+    collar_requested = (not is_neckline_shape_only) and bool(
         re.search(
             r"(?:加|添|配|换|改|带|装|add|attach|draft|with).{0,10}(?:领|帽|collar|lapel|hood)",
             lower,
@@ -816,7 +828,364 @@ def _extract_notches(prompt: str, lower: str) -> list[dict[str, Any]]:
     return notches
 
 
-def _extract_export_formats(prompt: str, lower: str) -> list[str]:
+def _extract_target_panel_landmark(text: str, default: str = "bodice_front") -> str:
+    """Resolve a bilingual panel reference snippet into a canonical landmark or explicit panel ID."""
+    lower = text.lower()
+    explicit_m = re.search(
+        r"\b((?:bodice|jacket|shirt|skirt|trouser|sleeve|collar)[a-z0-9_]*|(?:front|back)_(?:bodice|jacket|shirt|skirt|panel))\b",
+        lower,
+    )
+    if explicit_m:
+        tok = explicit_m.group(1)
+        if tok == "front_bodice":
+            return "bodice_front"
+        if tok == "back_bodice":
+            return "bodice_back"
+        return tok
+    if any(k in lower for k in ("全部裁片", "所有裁片", "全片", "all panels", "every panel")):
+        return "*"
+    if any(k in lower for k in ("领子", "领片", "翻领", "collar", "lapel")):
+        return "collar"
+    if any(k in lower for k in ("袖子", "袖片", "左袖", "右袖", "sleeve")):
+        return "sleeve"
+    if any(k in lower for k in ("后衣片", "后片", "后背", "back panel", "back bodice", "back")):
+        return "bodice_back"
+    if any(k in lower for k in ("前衣片", "前片", "前胸", "前身", "front panel", "front bodice", "front")):
+        return "bodice_front"
+    if any(k in lower for k in ("裙片", "半裙", "裙子", "裙摆", "skirt")):
+        return "skirt"
+    if any(k in lower for k in ("裤片", "裤腿", "裤子", "trouser", "pant")):
+        return "trouser"
+    return default
+
+
+def _extract_edge_landmark_from_text(text: str, default: str = "side_right") -> str:
+    lower = text.lower()
+    if any(k in lower for k in ("领口", "领边", "neckline")):
+        return "neckline"
+    if any(k in lower for k in ("袖窿", "袖笼", "armhole")):
+        return "armhole"
+    if any(k in lower for k in ("肩缝", "肩线", "肩部", "肩", "shoulder")):
+        return "shoulder"
+    if any(k in lower for k in ("侧缝", "侧边", "side seam", "side")):
+        return "side"
+    if any(k in lower for k in ("下摆", "底边", "hem")):
+        return "hem"
+    if any(k in lower for k in ("腰线", "腰头", "腰部", "waist")):
+        return "waist"
+    return default
+
+
+def _extract_neckline_style(prompt: str, lower: str) -> str | None:
+    if re.search(r"(?:v领|v字领|v[\-\s]?neck)", lower):
+        return "v_neck"
+    if re.search(r"(?:大圆领|u领|u字领|scoop\s*neck)", lower):
+        return "scoop"
+    if re.search(r"(?:圆领|crew\s*neck)", lower):
+        return "crew"
+    return None
+
+
+def _extract_md_ops(prompt: str, lower: str) -> list[dict[str, Any]]:
+    """Extract Marvelous Designer core physics states, hardware, surface details, and sewing ops."""
+    ops: list[dict[str, Any]] = []
+    default_panel = _extract_target_panel_landmark(prompt, default="bodice_front")
+
+    # 1. Panel physics states: unfreeze / freeze / unstrengthen / strengthen / solidify / press / deactivate / activate / shrinkage / thickness
+    if any(k in lower for k in ("解冻", "取消冻结")) or re.search(r"\bunfreeze\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "unfreeze", "target_landmark": default_panel})
+    elif "冻结" in prompt or re.search(r"\bfreeze\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "freeze", "target_landmark": default_panel})
+
+    if any(k in lower for k in ("取消硬化", "解除硬化")) or re.search(r"\bunstrengthen\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "unstrengthen", "target_landmark": default_panel})
+    elif any(k in prompt for k in ("硬化", "加硬")) or re.search(r"\bstrengthen\b", lower):
+        scale_m = re.search(r"(?:strengthen|硬化|加硬)[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(?:倍|x)?", lower)
+        op_item: dict[str, Any] = {"op": "panel_sim_state", "action": "strengthen", "target_landmark": default_panel}
+        if scale_m:
+            val = float(scale_m.group(1))
+            if 1.0 <= val <= 50.0:
+                op_item["strengthen_scale"] = val
+        ops.append(op_item)
+
+    if any(k in prompt for k in ("固化", "定型")) or re.search(r"\bsolidify\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "solidify", "target_landmark": default_panel})
+
+    if any(k in prompt for k in ("熨烫", "烫平", "压烫")) or re.search(r"\b(?:press\s+seam|press\s+panel|press\s+hem|iron|press)\b", lower):
+        # Avoid false trigger on "compress" or "express" because \bpress\b is word-bounded
+        deg_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:度|deg|°)", lower)
+        press_op: dict[str, Any] = {
+            "op": "panel_sim_state",
+            "action": "press",
+            "target_landmark": default_panel,
+            "edge_landmark": _extract_edge_landmark_from_text(prompt, default="side"),
+        }
+        if deg_m:
+            press_op["fold_angle_deg"] = float(deg_m.group(1))
+        ops.append(press_op)
+
+    if any(k in prompt for k in ("停用", "禁用", "关闭裁片")) or re.search(r"\bdeactivate\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "deactivate", "target_landmark": default_panel})
+    elif any(k in prompt for k in ("启用裁片", "重新激活", "激活裁片")) or re.search(r"\b(?:reactivate|activate)\b", lower):
+        ops.append({"op": "panel_sim_state", "action": "activate", "target_landmark": default_panel})
+
+    # Shrinkage (warp / weft) — skip if pure steam zone unless explicit warp/weft shrinkage mentioned
+    has_steam = any(k in prompt for k in ("蒸汽", "局部蒸汽")) or re.search(r"\bsteam(?:\s+zone)?\b", lower) is not None
+    has_shrink_kw = any(k in prompt for k in ("缩水", "经向缩", "纬向缩")) or re.search(r"\bshrinkage\b", lower) is not None
+    if has_shrink_kw and (not has_steam or any(k in lower for k in ("经向", "纬向", "warp", "weft"))):
+        warp_val: float | None = None
+        weft_val: float | None = None
+
+        m_warp_pct = re.search(r"(?:经向|warp)[^0-9]{0,8}(\d+(?:\.\d+)?)\s*%", lower)
+        m_weft_pct = re.search(r"(?:纬向|weft)[^0-9]{0,8}(\d+(?:\.\d+)?)\s*%", lower)
+        m_warp_ratio = re.search(r"(?:经向|warp)[^0-9]{0,8}(0\.\d+|1\.\d+)", lower)
+        m_weft_ratio = re.search(r"(?:纬向|weft)[^0-9]{0,8}(0\.\d+|1\.\d+)", lower)
+
+        if m_warp_pct:
+            warp_val = round(max(0.5, min(1.5, 1.0 - float(m_warp_pct.group(1)) / 100.0)), 4)
+        elif m_warp_ratio:
+            warp_val = float(m_warp_ratio.group(1))
+
+        if m_weft_pct:
+            weft_val = round(max(0.5, min(1.5, 1.0 - float(m_weft_pct.group(1)) / 100.0)), 4)
+        elif m_weft_ratio:
+            weft_val = float(m_weft_ratio.group(1))
+
+        if warp_val is None and weft_val is None:
+            m_any_pct = re.search(r"(?:缩水|收缩|shrinkage)[^0-9]{0,8}(\d+(?:\.\d+)?)\s*%", lower)
+            m_any_ratio = re.search(r"(?:缩水|收缩|shrinkage)[^0-9]{0,8}(0\.\d+|1\.\d+)", lower)
+            if m_any_pct:
+                v = round(max(0.5, min(1.5, 1.0 - float(m_any_pct.group(1)) / 100.0)), 4)
+                warp_val = weft_val = v
+            elif m_any_ratio:
+                v = float(m_any_ratio.group(1))
+                warp_val = weft_val = v
+            else:
+                warp_val = weft_val = 0.92
+
+        ops.append(
+            {
+                "op": "panel_sim_state",
+                "action": "shrinkage",
+                "target_landmark": "*" if default_panel == "bodice_front" and "前" not in prompt and "front" not in lower else default_panel,
+                "shrinkage_warp": warp_val if warp_val is not None else 1.0,
+                "shrinkage_weft": weft_val if weft_val is not None else 1.0,
+            }
+        )
+
+    m_thick = re.search(r"(?:厚度|thickness)[^0-9]{0,10}(\d+(?:\.\d+)?)\s*(mm|毫米)?", lower)
+    if m_thick and not any(k in lower for k in ("厚obj", "带厚度obj", "thick obj", "obj_thick")):
+        ops.append(
+            {
+                "op": "panel_sim_state",
+                "action": "thickness",
+                "target_landmark": default_panel,
+                "thickness_mm": max(0.1, min(20.0, float(m_thick.group(1)))),
+            }
+        )
+
+    # 2. Pin
+    if any(k in prompt for k in ("大头针", "别针", "钉住", "固定肩点", "固定领口", "固定下摆")) or re.search(
+        r"\b(?:add\s+pin|pin\s+(?:the\s+)?(?:shoulder|neck|waist|hem|front|back|panel|collar|sleeve)|pin)\b",
+        lower,
+    ):
+        uv = [0.5, 0.85]
+        group = "default"
+        if any(k in lower for k in ("肩点", "肩部", "肩", "shoulder")):
+            uv = [0.22, 0.94]
+            group = "shoulder"
+        elif any(k in lower for k in ("领口", "neckline")):
+            uv = [0.5, 0.92]
+            group = "neckline"
+        elif any(k in lower for k in ("腰", "waist")):
+            uv = [0.5, 0.12]
+            group = "waist"
+        elif any(k in lower for k in ("下摆", "hem")):
+            uv = [0.5, 0.06]
+            group = "hem"
+        ops.append(
+            {
+                "op": "pin",
+                "action": "clear" if any(k in lower for k in ("清除大头针", "取消固定", "clear pins", "remove pins")) else "add",
+                "target_landmark": default_panel,
+                "uv": uv,
+                "group": group,
+            }
+        )
+
+    # 3. Tack
+    if any(k in prompt for k in ("假缝", "点缝")) or re.search(r"\b(?:add\s+tack|tack)\b", lower):
+        kind = "panel_to_avatar" if any(k in lower for k in ("人台", "身体", "avatar", "body")) else "panel_to_panel"
+        ops.append(
+            {
+                "op": "tack",
+                "action": "clear" if any(k in lower for k in ("清除假缝", "clear tacks")) else "add",
+                "kind": kind,
+                "target_landmark": default_panel,
+            }
+        )
+
+    # 4. Zipper
+    if any(k in prompt for k in ("拉链", "拉锁")) or re.search(r"\bzipper\b", lower):
+        open_ratio = 0.0
+        m_pct = re.search(r"(?:拉开|打开|开|open(?:ed)?(?:\s+by|\s+ratio)?)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*%", lower)
+        m_dec = re.search(r"(?:open_ratio|open\s+ratio|拉开比例)\s*[:：=]?\s*(0(?:\.\d+)?|1(?:\.0+)?)", lower)
+        if m_pct:
+            open_ratio = round(max(0.0, min(1.0, float(m_pct.group(1)) / 100.0)), 4)
+        elif m_dec:
+            open_ratio = round(max(0.0, min(1.0, float(m_dec.group(1)))), 4)
+        elif any(k in lower for k in ("拉开一半", "开一半", "半开", "half open", "halfway")):
+            open_ratio = 0.5
+        elif any(k in lower for k in ("全开", "完全拉开", "fully open")):
+            open_ratio = 1.0
+        elif any(k in lower for k in ("拉合", "闭合", "拉上", "closed", "zip up")):
+            open_ratio = 0.0
+
+        location = "center_front"
+        if any(k in lower for k in ("后中", "后背", "center back", "back zipper")):
+            location = "center_back"
+        elif any(k in lower for k in ("侧缝", "侧边", "side zipper", "side seam")):
+            location = "side"
+
+        ops.append(
+            {
+                "op": "zipper",
+                "action": "add",
+                "location": location,
+                "open_ratio": open_ratio,
+                "target_landmark": "bodice_back" if location == "center_back" else default_panel,
+            }
+        )
+
+    # 5. Internal fold / crease angle
+    if any(k in prompt for k in ("折角", "折叠角", "内折角", "折痕角")) or re.search(
+        r"\b(?:fold[\s_]+angle|internal[\s_]+fold)\b",
+        lower,
+    ):
+        deg_m = re.search(r"(?:折角|折叠角|内折角|折痕角|fold[\s_]+angle|internal[\s_]+fold)[^0-9]{0,8}(\d+(?:\.\d+)?)\s*(?:度|deg|°)?", lower)
+        if not deg_m:
+            deg_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:度|deg|°)", lower)
+        angle = float(deg_m.group(1)) if deg_m else 150.0
+        ops.append(
+            {
+                "op": "internal_fold",
+                "target_landmark": default_panel,
+                "fold_angle_deg": max(0.0, min(360.0, angle)),
+                "fold_strength": 25.0,
+            }
+        )
+
+    # 6. Steam zone
+    if has_steam:
+        shrink = 0.90
+        m_sp = re.search(r"(\d+(?:\.\d+)?)\s*%", lower)
+        m_sr = re.search(r"(?:shrinkage|收缩)[^0-9]{0,6}(0\.\d+|1\.\d+)", lower)
+        if m_sp:
+            shrink = round(max(0.5, min(1.5, 1.0 - float(m_sp.group(1)) / 100.0)), 4)
+        elif m_sr:
+            shrink = float(m_sr.group(1))
+        ops.append(
+            {
+                "op": "steam_zone",
+                "action": "add",
+                "target_landmark": default_panel,
+                "center_uv": [0.5, 0.5],
+                "radius_mm": 60.0,
+                "shrinkage": shrink,
+            }
+        )
+
+    # 7. Seam tape / stay tape
+    if any(k in prompt for k in ("贴条", "防拉伸贴条", "止口条", "衬条")) or re.search(r"\b(?:seam[\s_]+tape|stay[\s_]+tape)\b", lower):
+        ops.append(
+            {
+                "op": "seam_tape",
+                "action": "add",
+                "target_landmark": default_panel,
+                "edge_landmark": _extract_edge_landmark_from_text(prompt, default="shoulder"),
+                "stretch_scale": 0.98,
+                "width_mm": 10.0,
+            }
+        )
+
+    # 8. Topstitch
+    if any(k in prompt for k in ("明线", "压线", "双针明线", "单针明线")) or re.search(r"\b(?:double\s+)?topstitch(?:ing)?\b", lower):
+        rows = 2 if any(k in lower for k in ("双针", "双道", "double", "2 rows", "two rows")) else 1
+        ops.append(
+            {
+                "op": "topstitch",
+                "action": "add",
+                "target_landmark": default_panel,
+                "edge_landmark": _extract_edge_landmark_from_text(prompt, default="hem"),
+                "rows": rows,
+                "offset_mm": 3.0,
+            }
+        )
+
+    # 9. Puckering
+    if any(k in prompt for k in ("抽皱", "缝线抽皱", "起皱")) or re.search(r"\bpucker(?:ing)?\b", lower):
+        ops.append(
+            {
+                "op": "puckering",
+                "action": "add",
+                "amplitude_mm": 2.5,
+                "wavelength_mm": 18.0,
+                "width_mm": 12.0,
+            }
+        )
+
+    # 10. Layer clone
+    if any(k in prompt for k in ("复制内衬", "克隆内衬", "层复制", "内衬层", "里布层")) or re.search(
+        r"\b(?:layer[\s_]+clone|clone\s+(?:under|over))\b",
+        lower,
+    ):
+        direction = "over" if any(k in lower for k in ("外层", "上层", "over")) else "under"
+        ops.append(
+            {
+                "op": "layer_clone",
+                "target_landmark": default_panel,
+                "direction": direction,
+                "sew_perimeter": True,
+            }
+        )
+
+    # 11. Auto sew / check sewing length
+    if any(k in prompt for k in ("自动缝合", "一键缝合", "检查缝线长度", "缝线长度检查")) or re.search(
+        r"\b(?:auto[\s_]+sew|check\s+sewing)\b",
+        lower,
+    ):
+        ops.append(
+            {
+                "op": "auto_sew",
+                "length_tol_pct": 12.0,
+                "replace_existing": False,
+            }
+        )
+
+    return ops
+
+
+def _extract_pack_uvs(prompt: str, lower: str) -> bool:
+    return bool(
+        any(k in lower for k in ("打包uv", "排布uv", "uv打包", "uv排版", "uv展开打包"))
+        or re.search(r"\b(?:pack[\s_]+uvs?|uv[\s_]+pack(?:ing)?|uv\s+layout)\b", lower)
+    )
+
+
+def _extract_3d_asset_exports(prompt: str, lower: str) -> list[dict[str, Any]]:
+    exports: list[dict[str, Any]] = []
+    if re.search(r"\b(?:usda|openusd|usd)\b", lower) or "openusd" in lower:
+        exports.append({"format": "usda"})
+    if any(k in lower for k in ("带厚度obj", "厚obj", "厚度obj", "obj_thick")) or re.search(r"\bthick\s+obj\b", lower):
+        exports.append({"format": "obj_thick"})
+    if any(k in lower for k in ("薄obj", "单面obj", "obj_thin")) or re.search(r"\bthin\s+obj\b", lower):
+        exports.append({"format": "obj_thin"})
+    if any(k in lower for k in ("uv图", "uv_svg", "uv布局图")) or re.search(r"\buv[\s_]+svg\b", lower):
+        exports.append({"format": "uv_svg"})
+    return exports
+
+
+def _extract_export_formats(prompt: str, lower: str, has_3d_asset_exports: bool = False) -> list[str]:
     formats: list[str] = []
     fmt_map: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("dxf", ("dxf", "aama", "astm")),
@@ -826,10 +1195,18 @@ def _extract_export_formats(prompt: str, lower: str) -> list[str]:
         ("spec_json", ("spec_json", "spec json", "工艺单", "规格表")),
     )
     for fmt, kws in fmt_map:
+        if fmt == "obj" and has_3d_asset_exports and any(
+            k in lower for k in ("带厚度obj", "厚obj", "厚度obj", "thick obj", "obj_thick", "薄obj", "单面obj", "thin obj", "obj_thin")
+        ):
+            continue
         if any(_contains_token(lower, kw) for kw in kws):
             formats.append(fmt)
 
-    if not formats and (any(k in prompt for k in ("导出", "输出交付", "交付文件")) or re.search(r"\bexport\b", lower)):
+    if (
+        not formats
+        and not has_3d_asset_exports
+        and (any(k in prompt for k in ("导出", "输出交付", "交付文件")) or re.search(r"\bexport\b", lower))
+    ):
         formats = ["dxf", "rul"]
     return formats
 
@@ -880,7 +1257,11 @@ def parse_nl_prompt(
     components = _extract_components(raw, lower, template)
     styling_ops = _extract_styling_ops(raw, lower)
     notches = _extract_notches(raw, lower)
-    export_formats = _extract_export_formats(raw, lower)
+    md_ops = _extract_md_ops(raw, lower)
+    pack_uvs = _extract_pack_uvs(raw, lower)
+    export_3d_assets = _extract_3d_asset_exports(raw, lower)
+    neckline_style = _extract_neckline_style(raw, lower)
+    export_formats = _extract_export_formats(raw, lower, has_3d_asset_exports=bool(export_3d_assets))
 
     run_drape = bool(
         any(k in lower for k in ("3d 试穿", "3d试穿", "三维试穿", "试穿", "垂坠模拟", "模拟垂坠", "物理模拟", "布料模拟"))
@@ -915,6 +1296,10 @@ def parse_nl_prompt(
         run_diagnostics=run_diagnostics,
         grade_sizes=grade_sizes,
         export_formats=export_formats,
+        md_ops=md_ops,
+        pack_uvs=pack_uvs,
+        export_3d_assets=export_3d_assets,
+        neckline_style=neckline_style,
         undo_steps=undo_steps,
         redo_steps=redo_steps,
         raw_prompt=raw,

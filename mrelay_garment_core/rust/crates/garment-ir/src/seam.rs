@@ -9,6 +9,16 @@ pub enum SeamType {
     Custom,
 }
 
+/// Marvelous Designer Seam Line Type (`Turned` = 180° flat-pressed seam like MD `Press` tool).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SeamLineType {
+    #[default]
+    Custom,
+    Flat,
+    Turned,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SublayerOrder {
@@ -145,6 +155,9 @@ pub struct SeamSpecV2 {
     pub anchors: Vec<[f32; 2]>,
     #[serde(default = "default_seam_type")]
     pub seam_type: SeamType,
+    /// MD Seam Line Type (`Custom` / `Flat` / `Turned`; `Turned` = 180° flat-pressed seam).
+    #[serde(default)]
+    pub seam_line_type: SeamLineType,
     /// Target dihedral angle in degrees [0, 360]; default 180 = flat.
     #[serde(default = "default_fold_angle")]
     pub fold_angle_deg: f32,
@@ -164,6 +177,28 @@ pub struct SeamSpecV2 {
     /// XPBD seam pull compliance during stage-1 drape.
     #[serde(default = "default_seam_compliance")]
     pub compliance: f32,
+}
+
+impl Default for SeamSpecV2 {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            side_m: Vec::new(),
+            side_n: Vec::new(),
+            reverse: default_reverse(),
+            anchors: Vec::new(),
+            seam_type: default_seam_type(),
+            seam_line_type: SeamLineType::Custom,
+            fold_angle_deg: default_fold_angle(),
+            fold_strength: default_fold_strength(),
+            tension: None,
+            sublayer: default_sublayer(),
+            tape: None,
+            weld: true,
+            add_bend_across_weld: true,
+            compliance: default_seam_compliance(),
+        }
+    }
 }
 
 fn default_reverse() -> ReverseMode {

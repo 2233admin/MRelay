@@ -68,6 +68,16 @@ pub struct MeshQualityReport {
     pub internal_lines_conformal: bool,
 }
 
+fn default_strengthen_scale_mesh() -> f32 {
+    4.0
+}
+fn default_true_mesh() -> bool {
+    true
+}
+fn default_one_mesh() -> f32 {
+    1.0
+}
+
 /// Output 2D/3D-ready mesh for a single garment panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelMesh {
@@ -95,6 +105,39 @@ pub struct PanelMesh {
     pub internal_line_vertices: HashMap<String, Vec<usize>>,
     /// Number of interior holes meshed.
     pub hole_count: usize,
+    /// MD Freeze: fixed in place (`inv_mass = 0`) while remaining an active collision obstacle.
+    #[serde(default)]
+    pub frozen: bool,
+    /// MD Strengthen: temporarily stiffens stretch & bending without mutating fabric preset.
+    #[serde(default)]
+    pub strengthened: bool,
+    /// MD Strengthen multiplier (default 4.0).
+    #[serde(default = "default_strengthen_scale_mesh")]
+    pub strengthen_scale: f32,
+    /// MD Deactivate: skipped during integration, gravity, and collision.
+    #[serde(default)]
+    pub deactivated: bool,
+    /// When `deactivated == true`, also skip seams touching this panel.
+    #[serde(default = "default_true_mesh")]
+    pub deactivate_sewing: bool,
+    /// MD Solidify position/shape retention strength in `[0, 1]`.
+    #[serde(default)]
+    pub solidify_strength: f32,
+    /// MD Solidify dihedral angle retention strength in `[0, 1]`.
+    #[serde(default)]
+    pub solidify_angle_strength: f32,
+    /// MD Warp shrinkage multiplier (`<1.0` shrinks, `>1.0` stretches; default 1.0).
+    #[serde(default = "default_one_mesh")]
+    pub shrinkage_warp: f32,
+    /// MD Weft shrinkage multiplier (`<1.0` shrinks, `>1.0` stretches; default 1.0).
+    #[serde(default = "default_one_mesh")]
+    pub shrinkage_weft: f32,
+    /// Physical/collision/render thickness in mm (default 1.0).
+    #[serde(default = "default_one_mesh")]
+    pub thickness_mm: f32,
+    /// Internal line fold metadata: `internal_line_id -> (fold_angle_deg, fold_strength)`.
+    #[serde(default)]
+    pub internal_line_folds: HashMap<String, (f32, f32)>,
 }
 
 /// Compute minimum interior angle in degrees of triangle `(a, b, c)`.
@@ -1127,6 +1170,16 @@ pub fn mesh_panel(spec: &PanelSpecV2) -> Result<PanelMesh, MeshError> {
         internal_line_vertices.insert(id, chain);
     }
 
+    let mut internal_line_folds: HashMap<String, (f32, f32)> = HashMap::new();
+    for il in &spec.internal_lines {
+        if il.fold_strength > 0.0 || il.fold_angle_deg.is_some() {
+            internal_line_folds.insert(
+                il.id.clone(),
+                (il.effective_fold_angle_deg(), il.fold_strength),
+            );
+        }
+    }
+
     Ok(PanelMesh {
         panel_id: spec.id.clone(),
         fabric: spec.fabric.clone(),
@@ -1142,6 +1195,17 @@ pub fn mesh_panel(spec: &PanelSpecV2) -> Result<PanelMesh, MeshError> {
         internal_line_verts,
         internal_line_vertices,
         hole_count: holes_cw.len(),
+        frozen: spec.frozen,
+        strengthened: spec.strengthened,
+        strengthen_scale: spec.strengthen_scale,
+        deactivated: spec.deactivated,
+        deactivate_sewing: spec.deactivate_sewing,
+        solidify_strength: spec.solidify_strength,
+        solidify_angle_strength: spec.solidify_angle_strength,
+        shrinkage_warp: spec.shrinkage_warp,
+        shrinkage_weft: spec.shrinkage_weft,
+        thickness_mm: spec.thickness_mm,
+        internal_line_folds,
     })
 }
 

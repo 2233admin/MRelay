@@ -657,6 +657,16 @@ fn transform_panel_by_symmetry(
         cut_loop: Vec::new(),
         symmetry_group: src.symmetry_group.clone(),
         grading_rules,
+        frozen: existing_dst.map_or(src.frozen, |d| d.frozen),
+        strengthened: existing_dst.map_or(src.strengthened, |d| d.strengthened),
+        strengthen_scale: src.strengthen_scale,
+        deactivated: existing_dst.map_or(src.deactivated, |d| d.deactivated),
+        deactivate_sewing: src.deactivate_sewing,
+        solidify_strength: src.solidify_strength,
+        solidify_angle_strength: src.solidify_angle_strength,
+        shrinkage_warp: src.shrinkage_warp,
+        shrinkage_weft: src.shrinkage_weft,
+        thickness_mm: src.thickness_mm,
     };
 
     if !src.cut_loop.is_empty() || src.seam_allowance_default_mm > 0.0 {
@@ -980,6 +990,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         }];
         let links = vec![
             SymmetryLinkSpec {

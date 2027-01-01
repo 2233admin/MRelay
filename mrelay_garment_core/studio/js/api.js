@@ -1,15 +1,19 @@
-/* MRelay Studio v0.3.5 — Frozen REST API Client & Shared State Store
- * Zero external CDN dependencies. Exact contract matching Worker 3 REST bridge:
+/* MRelay Studio v0.4.0 — Frozen REST API Client & Shared State Store
+ * Zero external CDN dependencies. Exact contract matching v0.4.0 REST bridge:
  *   GET  /api/health
  *   GET  /api/catalog
  *   GET  /api/project
- *   POST /api/command      {command: {type, ...}}
- *   POST /api/copilot      {prompt, auto_drape}
+ *   GET  /api/uv-pack
+ *   POST /api/command          {command: {type, ...}}
+ *   POST /api/copilot          {prompt, auto_drape}
+ *   POST /api/image-to-pattern {image, prompt, mode, size, profile, auto_drape}
+ *   POST /api/ingest-raw       {content|source, format, auto_sew, auto_drape, unit_override, fabric}
+ *   POST /api/avatar-obj       {obj_text, auto_fit_bv}
  *   POST /api/undo
  *   POST /api/redo
- *   POST /api/drape        {solver_paradigm, steps, substeps}
- *   POST /api/import       {format, content, panel_id}
- *   GET  /api/export/<fmt> (dxf|rul|obj|mrproj|spec_json)
+ *   POST /api/drape            {solver_paradigm, steps, substeps}
+ *   POST /api/import           {format, content, panel_id}
+ *   GET  /api/export/<fmt>     (dxf|rul|obj|obj_thick|usda|uv_svg|mrproj|spec_json)
  */
 
 (function () {
@@ -49,6 +53,9 @@
     dxf: ".dxf",
     rul: ".rul",
     obj: ".obj",
+    obj_thick: "_thick.obj",
+    usda: ".usda",
+    uv_svg: "_uv_atlas.svg",
     mrproj: ".mrproj",
     spec_json: "_spec.json",
   };
@@ -315,9 +322,110 @@
       return data;
     },
 
-    exportFormat: async function (fmt) {
+    ingestRaw: async function (opts) {
+      const payload = Object.assign(
+        {
+          format: "auto",
+          auto_sew: true,
+          auto_drape: false,
+          fabric: "cotton_poplin",
+        },
+        opts || {}
+      );
+      const data = await requestJSON("/api/ingest-raw", {
+        method: "POST",
+        body: payload,
+      });
+      const bundle = extractProjectBundle(data);
+      if (bundle && (bundle.scene_2d || bundle.summary)) {
+        applyBundle(bundle, "ingest_raw");
+      } else {
+        await api.loadProject();
+      }
+      return data;
+    },
+
+    imageToPattern: async function (opts) {
+      const payload = Object.assign(
+        {
+          image: "",
+          prompt: "",
+          mode: "auto",
+          auto_drape: true,
+        },
+        opts || {}
+      );
+      const data = await requestJSON("/api/image-to-pattern", {
+        method: "POST",
+        body: payload,
+      });
+      const bundle = extractProjectBundle(data);
+      if (bundle && (bundle.scene_2d || bundle.summary)) {
+        applyBundle(bundle, "image_to_pattern");
+      } else {
+        await api.loadProject();
+      }
+      return data;
+    },
+
+    importAvatarObj: async function (objText, autoFitBv) {
+      const data = await requestJSON("/api/avatar-obj", {
+        method: "POST",
+        body: {
+          obj_text: String(objText || ""),
+          auto_fit_bv: autoFitBv !== false,
+        },
+      });
+      const bundle = extractProjectBundle(data);
+      if (bundle && (bundle.scene_2d || bundle.summary)) {
+        applyBundle(bundle, "avatar_obj");
+      } else {
+        await api.loadProject();
+      }
+      return data;
+    },
+
+    getUvPack: async function (margin) {
+      const q =
+        margin !== undefined && margin !== null
+          ? "?margin=" + encodeURIComponent(String(margin))
+          : "";
+      return requestJSON("/api/uv-pack" + q, { method: "GET" });
+    },
+
+    getUvSvg: async function (margin) {
+      const q =
+        margin !== undefined && margin !== null
+          ? "?margin=" + encodeURIComponent(String(margin))
+          : "";
+      const resp = await fetch("/api/export/uv_svg" + q, { method: "GET" });
+      if (!resp.ok) {
+        let msg = "UV SVG 导出失败: HTTP " + resp.status;
+        try {
+          const j = await resp.json();
+          if (j && j.error) msg = j.error;
+        } catch (_e) {
+          /* ignore */
+        }
+        throw new Error(msg);
+      }
+      return resp.text();
+    },
+
+    exportFormat: async function (fmt, queryParams) {
       const cleanFmt = String(fmt || "dxf").toLowerCase().replace(/^\./, "");
-      const url = "/api/export/" + encodeURIComponent(cleanFmt);
+      let url = "/api/export/" + encodeURIComponent(cleanFmt);
+      if (queryParams && typeof queryParams === "object") {
+        const qs = Object.keys(queryParams)
+          .filter(function (k) {
+            return queryParams[k] !== undefined && queryParams[k] !== null && queryParams[k] !== "";
+          })
+          .map(function (k) {
+            return encodeURIComponent(k) + "=" + encodeURIComponent(String(queryParams[k]));
+          })
+          .join("&");
+        if (qs) url += "?" + qs;
+      }
       const resp = await fetch(url, { method: "GET" });
       if (!resp.ok) {
         let msg = "导出失败: HTTP " + resp.status;

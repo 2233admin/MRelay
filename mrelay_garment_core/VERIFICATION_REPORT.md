@@ -1,114 +1,97 @@
-# MRelay Garment Core (`v0.3.5`) — Verification & Benchmark Report
+# MRelay Garment Core (`v0.4.0`) — Verification & Benchmark Report
 
-**Engine Version**: `0.3.5-rust2024-decoupled-agent-studio` (Isolated 7-Crate Rust 2024 Engine + CUDA `.cu`/`cudarc` Backend + Decoupled 7-Stage MD/CLO Catalog/Document/Agent/Server Stack + Zero-CDN 2D/3D Studio Workbench)  
-**Tracking Issues**: GitHub `#104` (v0.3.5 Canonical 7-Stage MD/CLO Workflow, Architecture Decoupling, Agent-First NL Drafting & Minimalist 2D/3D Studio), `#103` (v0.3.0 2026–2027 Frontier Architecture RFC), `#102` (v0.2.0 Baseline & M1–M4 Parity), `#65`  
+**Engine Version**: `0.4.0-rust2024-md-cad-md-core-avbd-schur-paa` (Isolated 7-Crate Rust 2024 Engine + CUDA `.cu`/`cudarc` Backend + Raw 2D Pattern Ingestion & Healing + Image-to-Pattern Reconstruction + Full Marvelous Designer Official Core Mechanics Parity + OpenUSD/Thick-OBJ Export + Zero-CDN 2D/3D Studio Workbench)  
+**Tracking Issues**: GitHub `#105` (v0.4.0 Deep Raw 2D Pattern Ingestion, Image-to-Pattern Reconstruction & MD Official Core Mechanics Parity), `#104` (v0.3.5 Canonical 7-Stage MD/CLO Workflow, Decoupling, Agent NL Drafting & Studio), `#103` (v0.3.0 2026–2027 Frontier Architecture RFC), `#102` (v0.2.0 Baseline & M1–M4 Parity), `#65`  
 **Scope Executed**:
 - **`v0.3.0` Frontier Engine**: Parametric B-Rep Curves + Non-Destructive Cut/Sew Line + Full ASTM D6673 DXF/RUL + Symmetry Propagation + Automatic Post-Edit Seam Topology Remapping + Ruppert/Üngör Conformal CDT + AVBD / SchurVBD / PAA-VBD + StiffGIPC Cubic $I_5$ Strain Limiting + 3-Mode Contact Suite + Implicit-Adjoint Sensitivity Layer + 100% FFI↔Schema↔Python Parity.
-- **`v0.3.5` Decoupled MD/CLO Workflow, Agent-First NL Drafting & Studio Workbench**: Strict one-way 5-layer DAG (`native/fabrics` ← `catalog/` ← `document/` ← `agent/` ← `server/` ← `studio/`) aligned to the 7 canonical Marvelous Designer / CLO 3D stages, shared `GarmentProject` (`.mrproj`) + `CommandBus` + SHA-256 `HistoryStack`, deterministic bilingual CN/EN NL drafting compiler + 14 semantic MCP/OpenAI/JSON-Schema tools (`ir/agent_tools_v1.schema.json`), zero-dependency `ThreadingHTTPServer` bridge (`server/app.py` + `scripts/run_studio.sh`), and zero-CDN offline 3-pane 2D/3D + AI Copilot Studio (`studio/`). Strictly isolated under `mrelay_garment_core/` with zero modifications to existing `rust/` workspace or `mrelay_render_core/`.
+- **`v0.3.5` Decoupled MD/CLO Workflow, Agent-First NL Drafting & Studio Workbench**: Strict one-way 5-layer DAG aligned to the 7 canonical Marvelous Designer / CLO 3D stages, shared `GarmentProject` (`.mrproj`) + `CommandBus` + SHA-256 `HistoryStack`, bilingual CN/EN NL drafting compiler + 14 base semantic tools, zero-dependency `ThreadingHTTPServer` bridge (`server/app.py`), and zero-CDN offline 3-pane Studio (`studio/`).
+- **`v0.4.0` Deep Raw 2D Pattern Ingestion, Image-to-Pattern Reconstruction & Official MD Core Parity**:
+  1. **Pillar 1 — Deep Raw 2D Pattern Ingestion & Auto-Healing (`rust/` + Layer L2 `ingest/`)**: Messy non-AAMA DXF (auto-unit inference, loose polyline gap closing, Cut/Sew separation, bowtie self-intersection clipping, internal line attachment), SVG vector patterns (`10×10 cm` calibration square + dashed internal darts), GarmentCode / SewFactory JSON (preserving quadratic Bézier curves & native stitches), 2D paper-pattern raster photos (`PNG`/`JPG` with `10×10 cm` calibration square pixel-to-mm scaling and contour vectorization), plus `Auto Sewing` and MD-style `> 25.4 mm` (`> 1 inch`) seam-length mismatch warnings.
+  2. **Pillar 2 — Deep Dual-Mode Image-to-Pattern Agent Reconstruction (`agent/image_to_pattern.py`)**: Automatic `mode="auto"` routing between 2D pattern sheet photos (delegated to Layer L2 raster calibration/ingestion) and garment reference photographs/flats (border-sampled foreground segmentation, vertical width profile $w(y)$, crotch-split / sleeve-span / neckline-concavity / front-opening feature extraction, pluggable Vision LLM `vision_analyzer` hook, CN/EN prompt fusion, `128×128` 2D-projection Silhouette IoU refinement loop, and live Rust 3D drape QA), plus expansion from `14` to **`20` semantic Agent tools** (`ir/agent_tools_v1.schema.json`) and bilingual MD NL instructions.
+  3. **Pillar 3 — Deep Official MD Core Mechanics Parity & 3D Production Exports (`rust/` + `document/` + `server/` + `studio/`)**: Real physics/CAD implementations across both `XpbdLegacy` and `AvbdSchurPaa` for `Freeze`/`Unfreeze`, `Strengthen`/`Unstrengthen`, `Solidify`, `Press` (`Turned` `180°` seam), `Deactivate` (Pattern & Sewing / Pattern Only), `Pin`/`Pin Group`, `Tack`/`Tack on Avatar`, interactive `Zipper` (`open_ratio ∈ [0.0, 1.0]`), `InternalLineSpec` fold angle & strength (stage-2 gated & branch-cut regularized), `Shrinkage Warp/Weft`, radial `SteamZone`, `Seam Tape`, `Topstitch`, `Puckering`, `Layer Clone (Under/Over)`, custom `.obj` avatar collision + 7-BV fitting, bit-exact deterministic CDT & multi-layer separation (`BTreeMap` canonical ordering), metric-preserving 0–1 UV packing + SVG atlas, watertight Thick OBJ extrusion (`0` open edges), zero-dependency ASCII OpenUSD 1.0 (`.usda`) with `primvars:st` & strain `primvars:displayColor`, `.mrproj v1.1` roundtrip (`v1.0` compatible), `15` new `CommandBus` commands, `4` new REST endpoints + `3` new export formats, and zero-CDN offline Studio upgrades.
 
 ---
 
 ## 1. Architecture & Isolation Summary
 
-| Layer | Location | Role | Key Verified Capabilities (`v0.3.0` + `v0.3.5`) |
+| Layer | Location | Role | Key Verified Capabilities (`v0.3.0` + `v0.3.5` + `v0.4.0`) |
 |---|---|---|---|
-| **Isolated Rust 2024 Core (7 Crates)** | `mrelay_garment_core/rust/` | Deterministic multi-threaded compute & CAD engine (`garment-ir`, `garment-pattern`, `garment-mesh`, `garment-seam`, `garment-arrange`, `garment-solver`, `garment-ffi`) | **Shared IR & CUDA POD (`garment-ir`)**: Parametric B-Rep (`AnchorPoint2D`, `CurveSegmentKind::{Line, QuadraticBezier, CubicBezier, Arc{bulge}}`, `CurveEdge`), `NotchSpec`, `SymmetryLinkSpec`, `GradingTableSpec`, non-destructive `seam_allowance_default_mm` + `cut_loop`, `EdgeTargetKind::{BoundaryEdge, InternalLine}`, `TopologyRemapReport`, `SolverConfigV3`, `AdjointSensitivityReport`, `SolverParadigmPod` (`64 B`), `AdjointGradPod` (`32 B`).<br>**MD/CLO-Grade 2D Pattern B-Rep & CAD I/O (`garment-pattern`)**: Parametric B-Rep promotion & tessellation, non-destructive `cut_loop` (Sew Line `outer_loop` invariant), self-intersection-clipped variable offsetting, `propagate_symmetry_edit`, rigid-body rolling `walk_pattern_along_edge`, topology-preserving `cut_panel_by_line[_with_remap]`, `cut_panel_by_polyline[_with_remap]`, `merge_panels_along_edge[_with_remap]`, `unfold_panel_along_edge[_with_remap]`, index-safe `add_edge_dart[_with_remap]`, `rotate_dart[_with_remap]`, boundary-splitting `slash_and_spread[_with_remap]`, `trace_internal_shape`, `convert_internal_line_to_hole`, `add_notch`, `grade_panel_pointwise`; full AAMA/ASTM D6673 DXF (`BLOCKS`/`INSERT`, `ARC`/bulge `42`, `SPLINE`→Bézier, Layer `1` Cut vs. Layer `14` Sew, Layer `4` Notches, Layer `7` Grain, Layer `8` Internal, Layer `11` Holes) + ASTM D6673 `.rul` grading export/import.<br>**Ruppert/Üngör Conformal CDT & Quad Mesh (`garment-mesh`)**: Direct B-Rep adaptive sampling, PSLG intersection resolution, diametral encroachment splitting, Shewchuk concentric-shell acute corner guard (`<35°`), 5-pass quality-guided interior smoothing, `internal_line_vertices` tracking, `MeshQualityReport` (`inspect_mesh_quality`), grain-aligned `QuadAligned` remeshing.<br>**Seam Compiler & Topology Remap (`garment-seam`)**: `EdgeTargetKind::InternalLine` sewing (e.g. patch pockets directly onto bodice panels), automatic `remap_topology_after_edit` (`SeamRemapStats`), paired-notch anchor syncing (`sync_seam_anchors_from_notches`), Welsh-Powell conflict-free coloring.<br>**2026–2027 Physics Solver (`garment-solver`)**: Dual-mode ABI (`XpbdLegacy` default for 100% legacy regression parity; `AvbdSchurPaa` activated via `set_config_v3`): graph-colored Augmented Vertex Block Descent (AVBD) + Ostrowski-safe local Schur relaxation (`SchurVBD`) + Chebyshev sweeps + energy-safeguarded `PAA-VBD` + StiffGIPC $C^2$ cubic $I_5$ strain limiting + 3-mode contact suite (`BarrierFilteredThickness`, `BarrierFreeCcd` + lagged IPC Coulomb friction, `LongRangeSmoothDiff`) + implicit-adjoint PCG sensitivity solver (`compute_adjoint_sensitivities`).<br>**Zero-Copy C ABI (`garment-ffi`)**: `46` C ABI exports (`17` backward-compatible `mrelay_*` + `29` v0.3.0 `garment_*`), `compile_seams_with_specs` internal-line sewing, structural edit `remap_report` emission (`libgarment_ffi.so`, `4,126,184` bytes). |
-| **CUDA GPU Kernels (`cudarc`)** | `mrelay_garment_core/cuda/` | Byte-aligned POD header + 7 `.cu` kernels + PTX build script | `garment_pod.cuh` (`static_assert` verified against Rust `#[repr(C)]`, all 9 v0.2.0 POD structs byte-exact + `SolverParadigmPod` `64 B` + `AdjointGradPod` `32 B`), `stvk_orthotropic.cu`, `bend_buckling.cu`, `seam_attach_drape.cu`, `lbvh_morton.cu`, `contact_layershock.cu`, **`avbd_schur_i5.cu`**, **`contact_barrier_ccd.cu`**, `build_ptx.sh`, `scripts/run_cuda_parity_and_bench.sh`. |
-| **IR Schemas & Presets** | `mrelay_garment_core/ir/`, `presets/` | Strict JSON Schema Draft 2020-12 contracts & reference benchmarks | `garment_spec_v2.schema.json`, `harness_actions_v1.schema.json` (`8` bounded top-level actions, `43/43` `edit_panel` ops, `62/62` enumerated action modes, `0` unwired ops), **`agent_tools_v1.schema.json`** (`14` stage-aligned semantic Agent/MCP tools), `fabrics_v2.json` (10 calibrated presets). |
-| **Decoupled Python Control Plane (`L1`–`L4`)** | `mrelay_garment_core/python/mrelay_garment/` | Strict one-way DAG (`0` circular imports) separating FFI, catalog, document/command bus, NL agent, and HTTP studio bridge | **L1 (`native.py`, `fabrics.py`)**: Zero-copy C ABI + 10 calibrated fabrics.<br>**L2 (`catalog/`, `document/`)**: CN/ISO sizing (`155/80A`–`185/100A`, `XS`–`XL`), 4 drafting profiles, 6 ready-to-drape outfit templates, `GarmentProject` (`.mrproj`), deterministic SHA-256 `HistoryStack`, and unified `CommandBus` (`16` MD/CLO commands + `43` Rust CAD ops); `blocks.py` retained as 100% backward-compatible re-export facade.<br>**L3 (`agent/`)**: Deterministic bilingual CN/EN `parse_nl_prompt()` (with pluggable `llm_parser` hook), geometry-aware `compile_intent()`, 14 semantic tools (`json_schema`/`openai`/`mcp`), and `GarmentCopilot` with fit coaching and atomic turn rollback.<br>**L4 (`server/`)**: Zero-dependency `ThreadingHTTPServer` REST bridge (`10` API endpoints + path-traversal-hardened static serving) + `scripts/run_studio.sh`. |
-| **Zero-CDN 2D/3D Studio (`L5`)** | `mrelay_garment_core/studio/` | Minimalist 3-pane offline CAD + 3D Fit + AI Copilot workbench (`6` files, `182,032` B, `0` external CDN URLs) | Top 7-Stage MD/CLO workflow stepper (`1 人台尺码` → `7 推码导出`), high-DPI 2D B-Rep canvas (Sew/Cut/Internal/Hole/Notch/Grainline/Color-Matched Seams + 6 drafting tools), native Canvas 3D shaded drape viewer (orbit/pan/zoom, fabric swatch shading, vertex strain heatmap, live health pills), bilingual AI Copilot drawer with quick-start chips and SHA-256 rollback timeline. |
+| **Isolated Rust 2024 Core (7 Crates)** | `mrelay_garment_core/rust/` | Deterministic multi-threaded compute & CAD engine (`garment-ir`, `garment-pattern`, `garment-mesh`, `garment-seam`, `garment-arrange`, `garment-solver`, `garment-ffi`) | **Shared IR & MD Core (`garment-ir`)**: Parametric B-Rep + `md_core.rs` (`PinSpec`, `TackSpec`, `ZipperSpec`, `SeamTapeSpec`, `TopstitchSpec`, `PuckeringSpec`, `SteamZoneSpec`, `RawHealReport`, `SewingLengthAlert`, `UvPackResult`, `SeamLineType::Turned`, `PanelSimState`, `CustomAvatarObj`).<br>**Pattern B-Rep, Healing & Exports (`garment-pattern`)**: Full AAMA/ASTM D6673 DXF/RUL + `heal_and_export.rs` (dirty DXF auto-unit healing, bowtie clipping, Cut/Sew separation, `layer_clone_panel`, `pack_panel_uvs`, watertight `export_thick_obj`, `topstitch_polylines`).<br>**Conformal CDT (`garment-mesh`)**: Deterministic `BTreeMap`-ordered Ruppert/Üngör CDT + Shewchuk acute corner guard + `QuadAligned` remeshing (`0` slivers).<br>**Seam Compiler & Auto-Sew (`garment-seam`)**: Internal-line sewing, post-edit topology remap, paired-notch sync, `auto_sew.rs` (`auto_infer_seams`, `check_sewing_lengths` flagging `> 25.4 mm`).<br>**Arrangement (`garment-arrange`)**: Deterministic 7-BV wrapping, `LayerClone` ordering, and custom `.obj` avatar parsing + BV fitting.<br>**2026–2027 Physics Solver (`garment-solver`)**: Dual-mode `XpbdLegacy` & `AvbdSchurPaa` with full MD core constraints (`Freeze`, `Deactivate`, `Strengthen`, `Solidify`, `Press`/`Turned`, `Pin`, `Tack`, `Zipper`, stage-2 gated `InternalLineSpec` folds, `Shrinkage`, radial `SteamZone`, `SeamTape`, custom `.obj` avatar collision) and bit-exact determinism across repeated runs.<br>**Zero-Copy C ABI (`garment-ffi`)**: **`53` C ABI exports** (`libgarment_ffi.so`, `4,685,048` bytes, `0.4.0-rust2024-md-cad-md-core-avbd-schur-paa`). |
+| **CUDA GPU Kernels (`cudarc`)** | `mrelay_garment_core/cuda/` | Byte-aligned POD header + 7 `.cu` kernels + PTX build script | `garment_pod.cuh` (C++20 `static_assert` verified against Rust `#[repr(C)]`), `stvk_orthotropic.cu`, `bend_buckling.cu`, `seam_attach_drape.cu`, `lbvh_morton.cu`, `contact_layershock.cu`, `avbd_schur_i5.cu`, `contact_barrier_ccd.cu`, `build_ptx.sh`, `scripts/run_cuda_parity_and_bench.sh`. |
+| **IR Schemas & Presets** | `mrelay_garment_core/ir/`, `presets/` | Strict JSON Schema Draft 2020-12 contracts & reference benchmarks | `garment_spec_v2.schema.json` (extended with MD core fields), `harness_actions_v1.schema.json` (`8` bounded actions, `43/43` `edit_panel` ops, `62/62` action modes), **`agent_tools_v1.schema.json`** (**`20` stage-aligned semantic Agent/MCP tools**), `fabrics_v2.json` (`10` calibrated presets). |
+| **Decoupled Python Control Plane (`L1`–`L4`)** | `mrelay_garment_core/python/mrelay_garment/` | Strict one-way DAG (`0` circular imports): `native/fabrics (L1)` ← `catalog/ (L2)` ← `ingest/ (L2)` ← `document/ (L2)` ← `agent/ (L3)` ← `server/ (L4)` ← `studio/ (L5)` | **L1 (`native.py`, `fabrics.py`)**: Zero-copy C ABI + 7 new v0.4.0 native wrappers + 10 calibrated fabrics.<br>**L2 (`catalog/`, `ingest/`, `document/`)**: CN/ISO sizing, 4 profiles, 6 templates; `ingest/` (`dxf_cleaner`, `svg_parser`, `garmentcode_parser`, `raster_pattern`, `auto_sew`); `document/` (`.mrproj v1.1`, `export_3d.py` for OpenUSD `.usda` / Thick OBJ / UV SVG, `31` total `CommandBus` commands with full Undo/Redo).<br>**L3 (`agent/`)**: `image_to_pattern.py` (dual-mode CV + Vision LLM hook + Silhouette IoU refinement), bilingual CN/EN MD NL parser & intent compiler, `20` semantic tools (`json_schema`/`openai`/`mcp`), `GarmentCopilot.run_image_to_pattern(...)`.<br>**L4 (`server/`)**: Zero-dependency `ThreadingHTTPServer` REST bridge (`v0.4.0`, `14` API endpoints + `8` export formats including `usda`, `obj_thick`, `uv_svg`). |
+| **Zero-CDN 2D/3D Studio (`L5`)** | `mrelay_garment_core/studio/` | Minimalist 3-pane offline CAD + 3D Fit + AI Copilot workbench (`6` files, `225,969` B, `0` external CDN URLs) | 7-Stage MD/CLO stepper, 7th 2D tool `md_core` (`Freeze`/`Strengthen`/`Solidify`/`Press`/`Deactivate`/`Shrinkage`/`Thickness`/`Layer Clone`/`Auto-Sew`/`Zipper`/`Topstitch`/`Pin`/`Steam`), live `> 25.4 mm` red seam-length mismatch overlays, 3D frozen/strengthened/deactivated shading, raw pattern & custom `.obj` avatar upload, UV atlas preview modal, OpenUSD/Thick-OBJ exports, and Copilot image attachment bar. |
 
 ---
 
-## 2. Parent Full-Workspace CI Gate Results (`v0.3.5`, Executed & Verified in Sandbox)
-
-### Tier 1–4: C++20 ABI, CUDA Syntax, Rust Clippy & Tests, DAG Audit, Full Python + Studio E2E Suite
+## 2. Parent Full-Workspace CI Gate Results (`v0.4.0`, Executed & Verified in Sandbox)
 
 | Check | Command / Target | Result |
 |---|---|---|
-| **Tier 1.0a (C++20 POD ABI)** | `g++ -std=c++20 -x c++ -fsyntax-only cuda/include/garment_pod.cuh` | **PASS** (all 11 `static_assert` size/offset checks verified) |
-| **Tier 1.0b (Shell Scripts)** | `bash -n cuda/build_ptx.sh` & `bash -n scripts/run_studio.sh` & `test -x scripts/run_studio.sh` | **PASS** |
-| **Tier 1.0c (CUDA `.cu` Syntax)** | `g++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror` across `cuda/kernels/*.cu` | **PASS** (`7 / 7` `.cu` kernels syntax-checked) |
+| **Tier 1.0a (C++20 POD ABI)** | `g++ -std=c++20 -x c++ -fsyntax-only cuda/include/garment_pod.cuh` | **PASS** (all `static_assert` size/offset checks verified) |
+| **Tier 1.0b (Shell Scripts)** | `bash -n cuda/build_ptx.sh` & `bash -n scripts/run_studio.sh` | **PASS** (`7` CUDA `.cu` kernels present) |
 | **Tier 1.1 (Rust Lint)** | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS (`0` warnings)** across all 7 crates |
-| **Tier 1.2 (Rust Tests)** | `cargo test --workspace` | **PASS (`53 / 53`)** across all 7 crates (`garment-arrange` 1, `garment-ffi` 4, `garment-ir` 1, `garment-mesh` 8, `garment-pattern` 20, `garment-seam` 5, `garment-solver` 14; solver suite `28.67 s`) |
-| **Tier 1.3 (Release Artifact)** | `cargo build --release -p garment-ffi` | **PASS** (`mrelay_garment_core/rust/build/libgarment_ffi.so`, `4,126,184` bytes, `46` C ABI exports) |
-| **Tier 2 (Cross-Layer AST DAG Audit)** | AST import graph audit across `L1` (`native.py`/`fabrics.py`) → `L2` (`catalog/` → `document/`) → `L3` (`agent/`) → `L4` (`server/`) | **PASS (`0` violations)** |
-| **Tier 3 & 4 (Full Python + Studio Suite)** | `PYTHONPATH=python /venv/bin/pytest -v python/tests` (Python 3.12.16, pytest 9.2.0) | **PASS (`58 / 58`, `0` skipped)** in `79.97 s` (`21` legacy/v0.3.0 + `13` catalog/document + `16` agent NL drafting + `8` studio server/UI) |
+| **Tier 1.2 (Rust Tests)** | `cargo test --workspace` | **PASS (`66 / 66`, `0` failed, `0` ignored)** (`garment-arrange` 2, `garment-ffi` 5, `garment-ir` 1, `garment-mesh` 8, `garment-pattern` 26, `garment-seam` 7, `garment-solver` 17; solver suite `55.76 s`) |
+| **Tier 1.3 (Release Artifact)** | `cargo build --release -p garment-ffi` | **PASS** (`mrelay_garment_core/rust/build/libgarment_ffi.so`, `4,685,048` bytes, **`53` C ABI exports**, `0.4.0-rust2024-md-cad-md-core-avbd-schur-paa`) |
+| **Tier 2 (Cross-Layer AST DAG Audit)** | AST import graph audit across `L1` (`native.py`/`fabrics.py`) → `L2` (`catalog/` → `ingest/` → `document/`) → `L3` (`agent/`) → `L4` (`server/`) | **PASS (`0` violations)** |
+| **Tier 3 & 4 (Full Python + Studio Suite)** | `PYTHONPATH=python /venv/bin/pytest -v python/tests` (Python 3.12.16, pytest 9.2.0) | **PASS (`96 / 96`, `0` failed, `0` skipped)** in `128.14 s` (`58` legacy/v0.3.0/v0.3.5 + `38` new v0.4.0 tests) |
+| **Tier 5 (Offline Studio Asset Audit)** | Static bundle & external URL audit across `mrelay_garment_core/studio/` | **PASS (`6` files, `225,969` bytes, `0` external CDN URLs)** |
 
 ---
 
-## 3. Quantitative v0.3.0 Verification Metrics
+## 3. Quantitative v0.4.0 Verification Metrics
 
-### 3.1 Ruppert/Üngör Conformal CDT & Grain-Aligned Quad Quality (`garment-mesh`, `8/8` tests)
+### 3.1 Full Python Test Suite Breakdown (`96 / 96` Passed, `0` Skipped)
 
-| Test Case | Verts ($V$) | Tris ($F$) | Quads ($Q$) | Min Angle (°) | Max Angle (°) | Slivers ($<10^\circ$ / $<20^\circ$) | Max Aspect Ratio | Euler ($V-E+F$) | Internal Lines Conformal |
-|:---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
-| Curved Bodice B-Rep (Cubic Armhole + Quadratic Side + Arc Neck + Deep V-Dart + Princess) | 304 | 515 | — | 35.43 | 104.31 | 0 / 0 | 1.51 | 1 | `true` |
-| Concave Panel + Hole + Local Refinement + Notches | 268 | 431 | — | 31.05 | — | 0 / 0 | — | 0 | `true` |
-| `QuadAligned` Bias Cut (`grain_deg = 45.0°`) + Internal Line | 299 | 526 | 155 | 27.51 | — | 0 / 0 | 1.46 | 1 | `true` |
-| Acute Collar Tip (`18.92°` Input Angle Guard) | 65 | 86 | — | 18.92 | — | 0 / — | — | 1 | `true` |
+| Suite | Version | Tests | Verified Scope |
+|:---|:---|---:|:---|
+| `test_ffi_and_fabrics.py` | v0.2.0 | `4 / 4` | C ABI version, zero-copy finite checks, 10 calibrated fabrics, explicit error paths |
+| `test_blocks_and_benchmarks.py` | v0.2.0 | `6 / 6` | 4 drafting profiles, grading/ZOZO adapter, tailored jacket+shirt, trousers, `school.json` & `maid.json` legacy compat |
+| `test_harness_v1.py` | v0.2.0 | `2 / 2` | Bounded action schema rejection, bit-exact rollback, SoM, token ablation |
+| `test_md_cad_zero_copy_and_p2.py` | v0.2.0 | `4 / 4` | MD CAD ops, 3D pen flattening, AAMA DXF / OBJ UV roundtrip, stateful zero-copy solver, trims & cavity pressure |
+| `test_v030_frontier_pipeline.py` | v0.3.0 | `5 / 5` | 1:1 schema↔env↔FFI parity (`43/43` ops, `62/62` modes), post-edit multi-seam auto-remap, internal-line pocket sewing, symmetry/walk/hole/grading DXF+RUL, implicit-adjoint sensitivity |
+| `test_catalog_and_document.py` | v0.3.5 | `13 / 13` | Strict DAG isolation, CN/ISO sizes, all `6` outfit templates (including bit-exact deterministic `pleated_skirt` and `jacket_and_shirt` with `0.0000 mm` seam gap and `0` layer inversions), fit/SA/walk/component edits, SHA-256 undo/redo, `.mrproj` & DXF/RUL/OBJ roundtrips |
+| `test_agent_nl_drafting.py` | v0.3.5 | `16 / 16` | 10-fabric parity, pluggable LLM parser, `9` CN/EN end-to-end NL drafting workflows, legacy 14-tool schema & dispatch compat, quick prompts, Layer L3 DAG audit |
+| `test_studio_server_and_ui.py` | v0.3.5 | `8 / 8` | All legacy REST endpoints, error responses, path-traversal `403`, static MIME asset serving |
+| `test_raw_pattern_ingest.py` | **v0.4.0** | `6 / 6` | Dirty non-AAMA DXF (auto-inch scaling, gap closing, Cut/Sew separation, internal lines), SVG (`10×10 cm` calibration square, `0.0000%` error, dashed darts), GarmentCode JSON (`quadratic_bezier` curves & native stitches), 2D raster photo PNG (`10×10 cm` calibration, `1.9999 px/mm`, concavity preservation), `Auto Sewing` + `> 25.4 mm` alert, Layer L2 DAG purity |
+| `test_v040_studio_md_and_exports.py` | **v0.4.0** | `6 / 6` | All `15` v0.4.0 `CommandBus` commands + Undo/Redo, live `> 25.4 mm` 2D scene alerts, 0–1 UV packing + SVG atlas, strictly watertight `0`-open-edge Thick OBJ, thin & thick OpenUSD `.usda`, `.mrproj v1.1` bit-exact roundtrip & `v1.0` compat + custom `.obj` avatar drape, all v0.4.0 REST endpoints, Studio zero-CDN & DOM alignment |
+| `test_image_to_pattern_and_md_tools.py` | **v0.4.0** | `26 / 26` | Dual-mode `ImageToPatternEngine` (A-line skirt, long-sleeve top, trousers with crotch split, Vision LLM hook + CN zipper prompt fusion, `mode="auto"` 2D pattern sheet routing), `20`-tool Draft 2020-12 schema & dispatch, `17` bilingual CN/EN MD NL commands, live `POST /api/image-to-pattern` HTTP `200`, Layer L3 DAG purity |
 
-*Pre-baked dart geometry note*: `draft_bodice_front` ships with internal fish-eye dart crease lines meeting at `7.85°`; clearing those pre-baked internal creases prior to `cut_and_sew` yields `min_angle_deg` of `26.65°–33.91°` and `0` slivers across all post-edit panels.
+### 3.2 Live v0.4.0 HTTP Studio End-to-End Smoke Verification (Parent-Verified)
 
-### 3.2 2026–2027 Solver Physics, Contact Suite & Implicit-Adjoint Gradients (`garment-solver`, `14/14` tests)
+- **`GET /api/health`**: HTTP `200`, `version = "0.4.0"`, `ffi_version = "0.4.0-rust2024-md-cad-md-core-avbd-schur-paa"`, `copilot_available = true`, `studio_available = true`.
+- **`POST /api/image-to-pattern`** (synthetic flared A-line skirt PNG + Chinese prompt `"A字半身裙，前中加拉链并拉开40%"`, `mode = "auto"`, `refine_silhouette = true`, `auto_drape = true`):
+  - HTTP `200`, `ok = true`, `detected_mode = "garment_photo"`, `garment_category = "skirt"`
+  - **Silhouette IoU**: `initial_iou = 0.5529` → **`refined_iou = 0.6719`** (`+0.1190` improvement)
+  - **Topology & Physics QA**: `3` panels, `2` seams, `1` interactive zipper, `max_penetration_mm = 0.0`, `max_seam_gap_mm = 0.0`, `layer_inversions = 0`, `self_intersections = 0`, `contact_overflow_count = 0`, `solve_time_ms = 611.97 ms` (`cpu_rayon`).
+- **Live UV Packing & 3D Production Exports on Reconstructed Garment**:
+  - `GET /api/uv-pack`: HTTP `200`, `utilization = 0.5505` across `3` panels
+  - `GET /api/export/usda?thick=1&strain=1`: HTTP `200`, `275,774` bytes, verified `#usda 1.0` header
+  - `GET /api/export/obj_thick`: HTTP `200`, `272,389` bytes (watertight thick shell)
+  - `GET /api/export/uv_svg`: HTTP `200`, `3,021` bytes
+- **`POST /api/ingest-raw`** (SVG vector pattern with `10×10 cm` calibration square + 2 panels, `auto_sew = true`): HTTP `200`, `ok = true`, `2` panels, `2` auto-sewn seams.
 
-| Verification Benchmark | Metric | Baseline / Reference | v0.3.0 (`AvbdSchurPaa` / Contact v3 / Adjoint) | Status |
-|:---|:---|---:|---:|:---:|
-| **Stiff Hanging Woven Panel (`7500 N/m`)** | Static Equilibrium Residual (N) | `2.825920e0` (Plain VBD) | **`1.052188e-1`** (**`26.858×` lower**, 0 NaNs) | PASS |
-| **Stiff Hanging Woven Panel (`7500 N/m`)** | Total Energy (J) | `3.442968e-2` (Plain VBD) | **`2.889513e-2`** | PASS |
-| **AVBD Hard Seam Weld + Cubic $I_5$ Strain Limit** | Max Seam Gap (mm) / Max Strain (%) | `8.79%` (StVK only) | **`0.0007 mm`** / **`6.93%`** (`CubicInexactI5`) | PASS |
-| **Contact Mode 1 (`BarrierFilteredThickness`)** | Max Penetration (mm) / Friction Shift (m) | `mean_x(μ=0) = 0.03070` | **`0.0000 mm`** / `mean_x(μ=1.5) = 0.01658` | PASS |
-| **Contact Mode 2 (`BarrierFreeCcd` + IPC Coulomb)** | Max Penetration (mm) / Friction Shift (m) | `mean_x(μ=0) = 0.01912` | **`0.0000 mm`** / `mean_x(μ=1.5) = 0.01724` | PASS |
-| **Contact Mode 3 (`LongRangeSmoothDiff`)** | Max Penetration (mm) / Friction Shift (m) | `mean_x(μ=0) = 0.03125` | **`0.0000 mm`** / `mean_x(μ=1.5) = 0.01865` | PASS |
-| **Implicit-Adjoint Sensitivity (PCG: 28 iters, rel. res. `8.237e-9`)** | `dL/d(stretch_warp)` (Analytic vs. Central FD) | `1.612540e-7` | **`1.618585e-7`** (**`0.37%`** rel. error) | PASS |
-| **Implicit-Adjoint Sensitivity** | `dL/d(density_gsm)` (Analytic vs. Central FD) | `-3.009260e-7` | **`-3.002753e-7`** (**`0.22%`** rel. error) | PASS |
-| **Implicit-Adjoint Sensitivity** | `dL/d(pattern_scale_u)` (Analytic vs. Central FD) | `-4.012448e-2` | **`-4.012451e-2`** (**`0.00%`** rel. error) | PASS |
+### 3.3 Core v0.3.0 Numerical Benchmarks (Retained & Verified in `cargo test --workspace`)
 
-### 3.3 FFI↔Schema↔Python End-to-End Parity (`garment-ffi` `4/4` + `pytest` `21/21` Legacy/v0.3.0)
-
-- **C ABI Exports**: `46 / 46` (`17` legacy `mrelay_*` + `29` v0.3.0 `garment_*`).
-- **Schema / Harness Parity**: `8 / 8` bounded top-level actions, `43 / 43` `edit_panel` operations, `62 / 62` enumerated action modes, `0` unwired operations.
-- **v0.3.0 End-to-End Python Tests (`test_v030_frontier_pipeline.py`)**: All `5 / 5` pass.
-- **Legacy Backward Compatibility**: All `16 / 16` v0.2.0 tests (`test_blocks_and_benchmarks.py`, `test_ffi_and_fabrics.py`, `test_harness_v1.py`, `test_md_cad_zero_copy_and_p2.py`, including `school.json` and `maid.json`) pass unchanged via the backward-compatible `blocks.py` facade.
-
----
-
-## 4. Quantitative v0.3.5 Decoupled Workflow, Agent NL Drafting & Studio Verification
-
-### 4.1 Test Suite Breakdown (`37` New v0.3.5 Tests, All Passing)
-
-| Suite | Tests | Verified Scope |
-|:---|---:|:---|
-| `python/tests/test_catalog_and_document.py` | `13 / 13` | One-way DAG import isolation + `blocks.py` facade parity; CN/ISO size resolution (`155/80A`–`185/100A`, `XS`–`XL`); all `6` outfit templates draping cleanly via Rust FFI (`0` layer inversions, `0` contact overflows); `adjust_fit`, non-destructive Cut vs. Sew `set_seam_allowance`, `walk_edges`, `add_component` (`patch_pocket` internal-line sewing, `collar`, `sleeve`, `dart`, `pleats`), bit-exact SHA-256 `undo`/`redo`/`rollback`, `.mrproj` roundtrip, and `dxf`/`rul`/`obj` export+import roundtrip. |
-| `python/tests/test_agent_nl_drafting.py` | `16 / 16` | Exact parity with `10` Rust fabric presets, `6` outfit templates, `4` drafting profiles, and `43` Rust ops; pluggable `llm_parser` hook; `9` realistic bilingual CN/EN prompts executed end-to-end against Rust FFI (jacket, shirt, pleated skirt, collar+edge walk, trousers, A-line dress slash-and-spread, princess-seam cut-and-sew, layered jacket+shirt, undo/redo + atomic `undo_last_turn`); all `14` semantic tools validated across `json_schema`/`openai`/`mcp` against `ir/agent_tools_v1.schema.json` and dispatched live; Layer L3 AST DAG isolation. |
-| `python/tests/test_studio_server_and_ui.py` | `8 / 8` | Ephemeral-port live HTTP integration across `/api/health`, `/api/catalog`, `/api/project`, `/api/command`, `/api/copilot` (real `GarmentCopilot` + stub), `/api/undo`, `/api/redo`, `/api/drape`, `/api/import`, `/api/export/<fmt>` (`dxf`/`rul`/`obj`/`mrproj`/`spec_json`); raw/percent-encoded path-traversal rejection (`403 Forbidden`); live serving of all `6` zero-CDN `studio/` UI assets with exact MIME types. |
-
-### 4.2 Live Studio HTTP + Chinese Natural-Language Copilot End-to-End Smoke Verification
-
-- **Prompt Executed Live (`POST /api/copilot`, `auto_drape=true`)**: `"给我做一件 165/84A 女式修身西装，腰收紧 2cm，左胸加一个 11x13cm 贴袋，缝份 10mm，换羊毛呢面料并做 3D 试衣"`
-- **Compiled & Executed MD/CLO Pipeline (`7` Steps across Stages `1, 2, 3, 5`)**: `set_avatar` (`womens_bunka`, `165/84A`) → `create_garment` (`tailored_jacket`) → `adjust_fit` (`2` panels) → `add_component` (`patch_pocket`, internal-line sewn) → `set_seam_allowance` (`8` panels) → `assign_fabric` (`wool_melton`) → `simulate_drape` (`avbd_schur_paa`, `8` frames).
-- **Live Physics & Export Outputs**: `8` panels, `11` seams, `V = 795` vertices, `max_penetration_mm = 0.0000 mm`, `max_seam_gap_mm = 0.0000 mm`, `layer_inversions = 0`, `self_intersections = 0`, `contact_overflow_count = 0`, `solve_time_ms = 223.43 ms` (`cpu_rayon`), live exports verified (`GET /api/export/dxf` = `6,753` B, `GET /api/export/mrproj` = `951,877` B).
-- **Offline Studio Bundle Check**: All `6` assets (`studio/index.html`, `studio/css/studio.css`, `studio/js/{api,canvas2d,viewport3d,copilot}.js`) served with `182,032` bytes total and **`0` external `http://`/`https://` CDN links**.
+- **Ruppert/Üngör Conformal CDT (`garment-mesh`, `8/8`)**: Curved bodice B-Rep (`V=304, F=515`, min angle `35.43°`, `0` slivers `<10°`/`<20°`, Euler `1`); `QuadAligned` 45° bias cut (`V=299, Q=155`, min angle `27.51°`, `0` slivers); acute collar tip guard (`18.92°`, `0` slivers).
+- **2026–2027 Solver & Adjoint (`garment-solver`, `17/17`)**: `AvbdSchurPaa` achieves `26.858×` lower static residual than Plain VBD on stiff woven cloth (`7500 N/m`); all 3 contact modes (`BarrierFilteredThickness`, `BarrierFreeCcd`, `LongRangeSmoothDiff`) achieve `0.0000 mm` max penetration; implicit-adjoint gradients match central finite differences within `0.00%–0.37%`; deterministic bit-exact repeatability across repeated multi-layer drapes (`pleated_skirt` and `jacket_and_shirt` both `0.0000 mm` seam gap, `0.0000 mm` penetration, `0` layer inversions).
 
 ---
 
-## 5. Hardware Caveat & GPU Parity Execution
+## 4. Hardware Caveat & GPU Parity Execution
 
-The cloud sandbox environment has no physical NVIDIA GPU or `nvcc` compiler. Accordingly:
-- All **7 CUDA `.cu` kernels** (`stvk_orthotropic.cu`, `bend_buckling.cu`, `seam_attach_drape.cu`, `lbvh_morton.cu`, `contact_layershock.cu`, `avbd_schur_i5.cu`, `contact_barrier_ccd.cu`), byte-aligned **`garment_pod.cuh`** (C++20 `static_assert` verified), **`cuda/build_ptx.sh`**, `cudarc` PTX host bindings in `garment-solver/src/cuda_backend.rs`, and **`scripts/run_cuda_parity_and_bench.sh`** are delivered ready for execution on an NVIDIA GPU host.
-- On an NVIDIA GPU host (`sm_80` / `sm_86` / `sm_89` / `sm_90`), run:
-  ```bash
-  bash mrelay_garment_core/scripts/run_cuda_parity_and_bench.sh
-  ```
-  to compile `.ptx` modules, build with `--features cuda`, and run CPU↔CUDA parity and GPU speedup benchmarks.
-
-## 6. Reproducible CI & Studio Launch Commands
+The cloud sandbox environment has no physical NVIDIA GPU or `nvcc` compiler. All **7 CUDA `.cu` kernels**, byte-aligned **`garment_pod.cuh`** (C++20 `static_assert` verified), **`cuda/build_ptx.sh`**, `cudarc` PTX host bindings in `garment-solver/src/cuda_backend.rs`, and **`scripts/run_cuda_parity_and_bench.sh`** are ready for execution on an NVIDIA GPU host (`sm_80` / `sm_86` / `sm_89` / `sm_90`):
 
 ```bash
-# Run full CPU CI gate (Rust clippy + 53/53 Rust tests + 58/58 Python & Studio tests)
+bash mrelay_garment_core/scripts/run_cuda_parity_and_bench.sh
+```
+
+## 5. Reproducible CI & Studio Launch Commands
+
+```bash
+# Run full CPU CI gate (Rust clippy + 66/66 Rust tests + 96/96 Python & Studio tests)
 bash mrelay_garment_core/scripts/run_ci_rust_cpu.sh
 
 # Launch the offline 2D/3D + AI Copilot Garment Studio Workbench
 bash mrelay_garment_core/scripts/run_studio.sh --host 127.0.0.1 --port 8765
 ```
-

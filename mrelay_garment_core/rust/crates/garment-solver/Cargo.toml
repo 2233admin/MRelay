@@ -18,6 +18,9 @@ serde.workspace = true
 thiserror.workspace = true
 cudarc = { version = "0.13", optional = true, default-features = false, features = ["driver", "nvrtc"] }
 
+[dev-dependencies]
+garment-arrange = { path = "../garment-arrange" }
+
 [[bin]]
 name = "bench_garment"
 path = "src/bin/bench_garment.rs"

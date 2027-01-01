@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mrelay.dev/schemas/garment_spec_v2.schema.json",
-  "title": "MRelay Garment IR v2 (v0.3.0 Parametric B-Rep, Symmetry, Internal-Line Sewing & AVBD-Schur-PAA Solver)",
+  "title": "MRelay Garment IR v2 (v0.4.0 MD Core Controls, Pattern Healing, Auto-Sew & AVBD-Schur-PAA Solver)",
   "type": "object",
   "required": ["schema_version", "panels"],
   "properties": {
@@ -39,6 +39,37 @@
     "symmetry_links": {
       "type": "array",
       "items": { "$ref": "#/$defs/SymmetryLinkSpec" }
+    },
+    "avatar": {
+      "$ref": "#/$defs/AvatarSpec"
+    },
+    "pins": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/PinSpec" }
+    },
+    "tacks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/TackSpec" }
+    },
+    "zippers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ZipperSpec" }
+    },
+    "topstitches": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/TopstitchSpec" }
+    },
+    "puckerings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/PuckeringSpec" }
+    },
+    "seam_tapes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SeamTapeSpec" }
+    },
+    "steam_zones": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SteamZoneSpec" }
     },
     "solver": {
       "type": "object",
@@ -386,7 +417,17 @@
         "grading_rules": {
           "type": "array",
           "items": { "$ref": "#/$defs/PointGradeRule" }
-        }
+        },
+        "frozen": { "type": "boolean", "default": false },
+        "strengthened": { "type": "boolean", "default": false },
+        "strengthen_scale": { "type": "number", "exclusiveMinimum": 0, "default": 4.0 },
+        "deactivated": { "type": "boolean", "default": false },
+        "deactivate_sewing": { "type": "boolean", "default": true },
+        "solidify_strength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
+        "solidify_angle_strength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
+        "shrinkage_warp": { "type": "number", "exclusiveMinimum": 0, "default": 1.0 },
+        "shrinkage_weft": { "type": "number", "exclusiveMinimum": 0, "default": 1.0 },
+        "thickness_mm": { "type": "number", "minimum": 0, "default": 1.0 }
       }
     },
     "SeamSpecV2": {
@@ -402,6 +443,7 @@
           "items": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }, "minItems": 2, "maxItems": 2 }
         },
         "seam_type": { "type": "string", "enum": ["flat", "turned", "custom"], "default": "flat" },
+        "seam_line_type": { "type": "string", "enum": ["custom", "flat", "turned"], "default": "custom" },
         "fold_angle_deg": { "type": "number", "minimum": 0, "maximum": 360, "default": 180 },
         "fold_strength": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
         "sublayer": { "type": "string", "enum": ["auto", "front", "back"], "default": "auto" },
@@ -440,6 +482,127 @@
         "pressure_pa": { "type": "number" },
         "rest_volume_scale": { "type": "number", "minimum": 0 },
         "volume_compliance": { "type": "number", "minimum": 0 }
+      }
+    },
+    "Point3D": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "AvatarSpec": {
+      "type": "object",
+      "properties": {
+        "gender": { "type": "string" },
+        "pose": { "type": "string" },
+        "height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "chest_m": { "type": "number", "exclusiveMinimum": 0 },
+        "waist_m": { "type": "number", "exclusiveMinimum": 0 },
+        "hip_m": { "type": "number", "exclusiveMinimum": 0 },
+        "custom_mesh_verts": { "type": "array", "items": { "$ref": "#/$defs/Point3D" } },
+        "custom_mesh_tris": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0 },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "auto_fit_bv_from_mesh": { "type": "boolean", "default": false }
+      }
+    },
+    "PinSpec": {
+      "type": "object",
+      "required": ["id", "panel_id", "uv"],
+      "properties": {
+        "id": { "type": "string" },
+        "group": { "type": "string", "default": "default" },
+        "panel_id": { "type": "string" },
+        "uv": { "$ref": "#/$defs/Point2D" },
+        "target_xyz": { "anyOf": [{ "$ref": "#/$defs/Point3D" }, { "type": "null" }] },
+        "stiffness": { "type": "number", "minimum": 0, "default": 1.0 },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "TackSpec": {
+      "type": "object",
+      "required": ["id", "kind", "panel_a", "uv_a"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["panel_to_panel", "panel_to_avatar"] },
+        "panel_a": { "type": "string" },
+        "uv_a": { "$ref": "#/$defs/Point2D" },
+        "panel_b": { "type": ["string", "null"] },
+        "uv_b": { "anyOf": [{ "$ref": "#/$defs/Point2D" }, { "type": "null" }] },
+        "avatar_xyz": { "anyOf": [{ "$ref": "#/$defs/Point3D" }, { "type": "null" }] },
+        "rest_length_mm": { "type": "number", "minimum": 0, "default": 0.0 },
+        "stiffness": { "type": "number", "minimum": 0, "default": 1.0 },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "ZipperSpec": {
+      "type": "object",
+      "required": ["id", "panel_a", "edge_a", "panel_b", "edge_b"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel_a": { "type": "string" },
+        "edge_a": { "type": "string" },
+        "panel_b": { "type": "string" },
+        "edge_b": { "type": "string" },
+        "open_ratio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
+        "tape_width_mm": { "type": "number", "minimum": 0, "default": 12.0 },
+        "teeth_gauge_mm": { "type": "number", "minimum": 0, "default": 5.0 },
+        "slider_style": { "type": "string", "default": "auto_lock" },
+        "reverse": { "type": "boolean", "default": false }
+      }
+    },
+    "TopstitchSpec": {
+      "type": "object",
+      "required": ["id", "panel_id", "edge_name"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel_id": { "type": "string" },
+        "edge_name": { "type": "string" },
+        "offset_mm": { "type": "number", "minimum": 0, "default": 5.0 },
+        "stitch_length_mm": { "type": "number", "exclusiveMinimum": 0, "default": 3.0 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
+        "row_spacing_mm": { "type": "number", "minimum": 0, "default": 4.0 },
+        "color_hex": { "type": "string", "default": "#222222" }
+      }
+    },
+    "PuckeringSpec": {
+      "type": "object",
+      "required": ["id", "seam_id"],
+      "properties": {
+        "id": { "type": "string" },
+        "seam_id": { "type": "string" },
+        "amplitude_mm": { "type": "number", "minimum": 0, "default": 1.5 },
+        "wavelength_mm": { "type": "number", "exclusiveMinimum": 0, "default": 18.0 },
+        "width_mm": { "type": "number", "minimum": 0, "default": 12.0 }
+      }
+    },
+    "SeamTapeSpec": {
+      "type": "object",
+      "required": ["id", "panel_id", "edge_name"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel_id": { "type": "string" },
+        "edge_name": { "type": "string" },
+        "stretch_scale": { "type": "number", "exclusiveMinimum": 0, "default": 1.0 },
+        "width_mm": { "type": "number", "minimum": 0, "default": 10.0 }
+      }
+    },
+    "SteamZoneSpec": {
+      "type": "object",
+      "required": ["id", "panel_id", "center_uv"],
+      "properties": {
+        "id": { "type": "string" },
+        "panel_id": { "type": "string" },
+        "center_uv": { "$ref": "#/$defs/Point2D" },
+        "radius_mm": { "type": "number", "exclusiveMinimum": 0, "default": 45.0 },
+        "shrinkage": { "type": "number", "exclusiveMinimum": 0, "default": 0.95 },
+        "hardness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
       }
     }
   }

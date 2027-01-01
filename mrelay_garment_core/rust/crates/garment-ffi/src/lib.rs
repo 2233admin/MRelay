@@ -1,10 +1,14 @@
-use garment_arrange::{arrange_panel, fit_bounding_volumes, layer_clone_panel};
+use garment_arrange::{
+    arrange_panel, fit_bounding_volumes, fit_bounding_volumes_from_avatar_spec,
+    layer_clone_panel as arrange_layer_clone_panel, parse_obj_avatar,
+};
 use garment_ir::{
-    ArrangeSpecV2, DiagnosticIssue, DiagnosticReport, DiagnosticSeverity, DiagnosticSummary,
-    DiagnosticsPod, EdgeRef, ElasticSpec, FabricPhysicsV2, GradingTableSpec, InternalLine,
-    NotchSpec, PanelSpecV2, PointGradeRule, PressureZoneSpec, ReverseMode, SeamSpecV2, SeamType,
-    SolverConfigV3, SolverParadigm, SolverParamsPod, SublayerOrder, SymmetryLinkSpec,
-    TopologyRemapReport, TrimSpec, calibrated_presets,
+    ArrangeSpecV2, AvatarSpec, DiagnosticIssue, DiagnosticReport, DiagnosticSeverity,
+    DiagnosticSummary, DiagnosticsPod, EdgeRef, ElasticSpec, FabricPhysicsV2, GradingTableSpec,
+    InternalLine, NotchSpec, PanelSpecV2, PinSpec, PointGradeRule, PressureZoneSpec,
+    PuckeringSpec, ReverseMode, SeamSpecV2, SeamTapeSpec, SeamType, SolverConfigV3,
+    SolverParadigm, SolverParamsPod, SteamZoneSpec, SublayerOrder, SymmetryLinkSpec, TackSpec,
+    TopologyRemapReport, TopstitchSpec, TrimSpec, ZipperSpec, calibrated_presets,
 };
 use garment_mesh::{PanelMesh, inspect_mesh_quality, mesh_panel, mesh_panels_parallel};
 use garment_pattern::{
@@ -12,17 +16,19 @@ use garment_pattern::{
     add_seam_allowance, clone_symmetric_pattern, compute_non_destructive_cut_loop,
     convert_internal_line_to_hole, cut_panel_by_line_with_remap, cut_panel_by_polyline_with_remap,
     draft_patch_pocket_rust, draft_set_in_sleeve_rust, export_grading_rul,
-    export_panels_to_aama_dxf, extract_panels_from_obj_uv, flatten_3d_patch_lscm_arap,
-    generate_pleats, grade_panel_by_rules, grade_panel_pointwise, import_grading_rul,
-    import_panels_from_aama_dxf, merge_panels_along_edge_with_remap, offset_as_internal_line,
+    export_panels_to_aama_dxf, export_thick_obj, extract_panels_from_obj_uv,
+    flatten_3d_patch_lscm_arap, generate_pleats, generate_topstitch_polylines,
+    grade_panel_by_rules, grade_panel_pointwise, import_dirty_dxf_with_heal, import_grading_rul,
+    import_panels_from_aama_dxf, layer_clone_panel as pattern_layer_clone_panel,
+    merge_panels_along_edge_with_remap, offset_as_internal_line, pack_panel_uvs,
     promote_panel_to_brep, propagate_symmetry_edit, rotate_dart_with_remap, round_corner_fillet,
     set_edge_seam_allowance, slash_and_spread_with_remap, tessellate_brep_to_sew_loop,
     trace_internal_shape, true_edge_to_length, unfold_panel_along_edge_with_remap,
     walk_edge_length, walk_pattern_along_edge,
 };
 use garment_seam::{
-    GarmentPanelOffsets, compile_seams_with_specs, remap_topology_after_edit,
-    sync_seam_anchors_from_notches,
+    GarmentPanelOffsets, auto_infer_seams, check_sewing_lengths, compile_md_core_trims,
+    compile_seams_with_specs, remap_topology_after_edit, sync_seam_anchors_from_notches,
 };
 use garment_solver::GarmentSolver;
 use serde::{Deserialize, Serialize};
@@ -60,6 +66,24 @@ pub struct PipelineRequest {
     pub trims: Vec<TrimSpec>,
     #[serde(default)]
     pub pressure_zones: Vec<PressureZoneSpec>,
+    #[serde(default)]
+    pub avatar: Option<AvatarSpec>,
+    #[serde(default)]
+    pub avatar_obj_text: Option<String>,
+    #[serde(default)]
+    pub pins: Vec<PinSpec>,
+    #[serde(default)]
+    pub tacks: Vec<TackSpec>,
+    #[serde(default)]
+    pub zippers: Vec<ZipperSpec>,
+    #[serde(default)]
+    pub topstitches: Vec<TopstitchSpec>,
+    #[serde(default)]
+    pub puckerings: Vec<PuckeringSpec>,
+    #[serde(default)]
+    pub seam_tapes: Vec<SeamTapeSpec>,
+    #[serde(default)]
+    pub steam_zones: Vec<SteamZoneSpec>,
     #[serde(default)]
     pub avatar_verts: Vec<[f32; 3]>,
     #[serde(default)]
@@ -234,7 +258,25 @@ fn build_solver_session(
         fabrics.insert(k, v);
     }
 
-    let bvs = if req.avatar_verts.len() >= 8 {
+    let mut effective_avatar: Option<AvatarSpec> = req.avatar;
+    if let Some(obj_text) = req.avatar_obj_text.as_deref()
+        && !obj_text.trim().is_empty()
+    {
+        let (v_obj, t_obj) = parse_obj_avatar(obj_text)
+            .map_err(|e| (GarmentStatus::ArrangeError, e.to_string()))?;
+        let mut av = effective_avatar.unwrap_or_default();
+        av.custom_mesh_verts = v_obj;
+        av.custom_mesh_tris = t_obj;
+        av.auto_fit_bv_from_mesh = true;
+        effective_avatar = Some(av);
+    }
+
+    let bvs = if let Some(av) = effective_avatar.as_ref()
+        && (!av.custom_mesh_verts.is_empty() || req.avatar_verts.len() >= 8)
+    {
+        fit_bounding_volumes_from_avatar_spec(av, &req.avatar_verts)
+            .map_err(|e| (GarmentStatus::ArrangeError, e.to_string()))?
+    } else if req.avatar_verts.len() >= 8 {
         fit_bounding_volumes(&req.avatar_verts)
             .map_err(|e| (GarmentStatus::ArrangeError, e.to_string()))?
     } else {
@@ -285,7 +327,7 @@ fn build_solver_session(
                 let fab = fabrics.get(&spec.fabric).cloned().unwrap_or_default();
                 let off_m = (fab.thickness_collision_mm * 2e-3).max(0.004);
                 let (cloned, c_seams) =
-                    layer_clone_panel(src, &spec.id, *mode, off_m, *turned_seam);
+                    arrange_layer_clone_panel(src, &spec.id, *mode, off_m, *turned_seam);
                 extra_seams.extend(c_seams);
                 cloned
             }
@@ -322,7 +364,7 @@ fn build_solver_session(
     let mut all_seams = req.seams;
     all_seams.extend(extra_seams);
     let seam_count = all_seams.len();
-    let compiled_seams = compile_seams_with_specs(
+    let mut compiled_seams = compile_seams_with_specs(
         &all_seams,
         &req.elastics,
         &req.trims,
@@ -330,14 +372,43 @@ fn build_solver_session(
         &panel_spec_map,
     )
     .map_err(|e| (GarmentStatus::SeamError, e.to_string()))?;
+    if !req.zippers.is_empty() || !req.puckerings.is_empty() || !req.seam_tapes.is_empty() {
+        compile_md_core_trims(
+            &offsets,
+            Some(&panel_spec_map),
+            &all_seams,
+            &req.zippers,
+            &req.puckerings,
+            &req.seam_tapes,
+            &mut compiled_seams,
+        )
+        .map_err(|e| (GarmentStatus::SeamError, e.to_string()))?;
+    }
 
     let mut solver = GarmentSolver::from_panels(&panel_meshes, &fabrics, compiled_seams)
         .map_err(|e| (GarmentStatus::SolverError, e.to_string()))?;
-    if !req.avatar_verts.is_empty() && !req.avatar_tris.is_empty() {
+    if let Some(av) = effective_avatar.as_ref()
+        && !av.custom_mesh_verts.is_empty()
+        && !av.custom_mesh_tris.is_empty()
+    {
+        solver
+            .set_avatar_spec(av)
+            .map_err(|e| (GarmentStatus::SolverError, e.to_string()))?;
+    } else if !req.avatar_verts.is_empty() && !req.avatar_tris.is_empty() {
         solver.set_body_collider(req.avatar_verts, req.avatar_tris);
     }
     for &pin in &req.pinned_vertices {
         solver.pin_vertex(pin);
+    }
+    if !req.pins.is_empty() || !req.tacks.is_empty() {
+        solver
+            .set_pins_and_tacks(&req.pins, &req.tacks)
+            .map_err(|e| (GarmentStatus::SolverError, e.to_string()))?;
+    }
+    if !req.steam_zones.is_empty() {
+        solver
+            .apply_steam_zones(&req.steam_zones)
+            .map_err(|e| (GarmentStatus::SolverError, e.to_string()))?;
     }
     if !req.pressure_zones.is_empty() {
         solver
@@ -587,6 +658,7 @@ fn add_internal_dart_rust(
         weld: true,
         add_bend_across_weld: true,
         compliance: 1e-5,
+        ..Default::default()
     };
 
     Ok((out, seam))
@@ -862,6 +934,21 @@ pub enum PatternOpRequest {
         #[serde(default = "default_pd")]
         pd_mm: f32,
     },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PatternOpV040Request {
+    LayerClone {
+        panel: PanelSpecV2,
+        #[serde(default = "default_layer_clone_dir")]
+        offset_direction: String,
+        new_id: String,
+    },
+}
+
+fn default_layer_clone_dir() -> String {
+    "over".into()
 }
 
 fn default_fillet_segs() -> usize {
@@ -1310,7 +1397,22 @@ pub fn run_pattern_op_rust(req: PatternOpRequest) -> Result<serde_json::Value, S
     Ok(val)
 }
 
-static VERSION_CSTR: &[u8] = b"0.3.0-rust2024-md-cad-avbd-schur-paa\0";
+pub fn run_pattern_op_v040_rust(req: PatternOpV040Request) -> Result<serde_json::Value, String> {
+    let val = match req {
+        PatternOpV040Request::LayerClone {
+            panel,
+            offset_direction,
+            new_id,
+        } => {
+            let out = pattern_layer_clone_panel(&panel, &offset_direction, &new_id)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(out).map_err(|e| e.to_string())?
+        }
+    };
+    Ok(val)
+}
+
+static VERSION_CSTR: &[u8] = b"0.4.0-rust2024-md-cad-md-core-avbd-schur-paa\0";
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mrelay_garment_version() -> *const c_char {
@@ -1415,10 +1517,14 @@ pub unsafe extern "C" fn mrelay_pattern_op_json(
         let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
             return GarmentStatus::InvalidUtf8 as i32;
         };
-        let Ok(req) = serde_json::from_str::<PatternOpRequest>(s) else {
+        let result = if let Ok(req) = serde_json::from_str::<PatternOpRequest>(s) {
+            run_pattern_op_rust(req)
+        } else if let Ok(req_v040) = serde_json::from_str::<PatternOpV040Request>(s) {
+            run_pattern_op_v040_rust(req_v040)
+        } else {
             return GarmentStatus::JsonParse as i32;
         };
-        match run_pattern_op_rust(req) {
+        match result {
             Ok(val) => match serde_json::to_string(&val) {
                 Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
                 Err(_) => GarmentStatus::JsonParse as i32,
@@ -2266,6 +2372,314 @@ pub unsafe extern "C" fn garment_solver_adjoint_sensitivity(
     }
 }
 
+// ---------------------------------------------------------------------------
+// v0.4.0 Dedicated C ABI Exports (Dirty DXF Heal, Auto-Sew, Sewing Audit,
+// 0-1 UV Packing, Watertight Thick OBJ Export, Topstitch Polylines)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct HealDxfRequest {
+    dxf_text: String,
+    #[serde(default)]
+    unit_override: Option<String>,
+    #[serde(default)]
+    rdp_eps_mm: f32,
+}
+
+/// Import and heal a dirty real-world DXF (arbitrary layers, loose LINE/ARC/SPLINE chains,
+/// open gaps, bowties, CW winding, unit auto-inference, concentric Cut/Sew separation).
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_pattern_heal_dxf_json(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<HealDxfRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        match import_dirty_dxf_with_heal(&req.dxf_text, req.unit_override.as_deref(), req.rdp_eps_mm)
+        {
+            Ok((panels, report)) => {
+                let resp = serde_json::json!({ "panels": panels, "report": report });
+                match serde_json::to_string(&resp) {
+                    Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+                    Err(_) => GarmentStatus::JsonParse as i32,
+                }
+            }
+            Err(msg) => {
+                let err_json = serde_json::json!({"error": msg}).to_string();
+                let _ = write_json_out(&err_json, out_buf, out_cap, out_len);
+                GarmentStatus::PatternError as i32
+            }
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AutoInferSeamsRequest {
+    panels: Vec<PanelSpecV2>,
+    #[serde(default = "default_auto_sew_tol")]
+    length_tol_pct: f32,
+}
+
+fn default_auto_sew_tol() -> f32 {
+    0.15
+}
+
+/// Infer garment seams automatically across panels via semantic edge compatibility,
+/// arc-length similarity, and greedy maximum-weight bipartite matching with tangent anti-twist.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_seam_auto_infer_json(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<AutoInferSeamsRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        let report = auto_infer_seams(&req.panels, req.length_tol_pct);
+        match serde_json::to_string(&report) {
+            Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+            Err(_) => GarmentStatus::JsonParse as i32,
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckSewingLengthsRequest {
+    panels: Vec<PanelSpecV2>,
+    seams: Vec<SeamSpecV2>,
+    #[serde(default = "default_seam_len_thresh_mm")]
+    threshold_mm: f32,
+}
+
+fn default_seam_len_thresh_mm() -> f32 {
+    25.4
+}
+
+/// Audit sewing line arc lengths and directional notch parity against Marvelous Designer's
+/// 25.4 mm (1-inch) mismatch threshold.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_seam_check_lengths_json(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<CheckSewingLengthsRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        let alerts = check_sewing_lengths(&req.panels, &req.seams, req.threshold_mm);
+        let resp = serde_json::json!({
+            "alerts": alerts,
+            "threshold_mm": req.threshold_mm,
+        });
+        match serde_json::to_string(&resp) {
+            Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+            Err(_) => GarmentStatus::JsonParse as i32,
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UvPackRequest {
+    panels: Vec<PanelSpecV2>,
+    #[serde(default = "default_uv_pack_margin")]
+    margin: f32,
+}
+
+fn default_uv_pack_margin() -> f32 {
+    0.01
+}
+
+/// Metric-preserving 2D shelf/skyline UV packing of panels into `[0, 1]^2` with zero overlap.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_uv_pack_json(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<UvPackRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        match pack_panel_uvs(&req.panels, req.margin) {
+            Ok(res) => match serde_json::to_string(&res) {
+                Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+                Err(_) => GarmentStatus::JsonParse as i32,
+            },
+            Err(e) => {
+                let err_json = serde_json::json!({"error": e.to_string()}).to_string();
+                let _ = write_json_out(&err_json, out_buf, out_cap, out_len);
+                GarmentStatus::PatternError as i32
+            }
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportThickObjRequest {
+    verts: Vec<[f32; 3]>,
+    tris: Vec<[u32; 3]>,
+    #[serde(default)]
+    panel_ids: Vec<String>,
+    #[serde(default)]
+    panel_vertex_offsets: Vec<usize>,
+    #[serde(default)]
+    panel_thickness_mm: Vec<f32>,
+    #[serde(default)]
+    uvs: Option<Vec<[f32; 2]>>,
+}
+
+/// Export a watertight double-sided thick Wavefront OBJ shell (front + back + stitched rim).
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_mesh_export_thick_obj(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<ExportThickObjRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        let obj = export_thick_obj(
+            &req.verts,
+            &req.tris,
+            &req.panel_ids,
+            &req.panel_vertex_offsets,
+            &req.panel_thickness_mm,
+            req.uvs.as_deref(),
+        );
+        let resp = serde_json::json!({
+            "obj": obj,
+            "byte_len": obj.len(),
+        });
+        match serde_json::to_string(&resp) {
+            Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+            Err(_) => GarmentStatus::JsonParse as i32,
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TopstitchPolylinesRequest {
+    panel: PanelSpecV2,
+    #[serde(alias = "topstitch")]
+    spec: TopstitchSpec,
+}
+
+/// Generate 2D topstitch dashed polylines inward from a panel boundary edge.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string; `out_buf` writable for `out_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garment_topstitch_polylines_json(
+    req_json: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    match catch_unwind(|| {
+        if req_json.is_null() {
+            return GarmentStatus::NullPtr as i32;
+        }
+        let Ok(s) = unsafe { CStr::from_ptr(req_json) }.to_str() else {
+            return GarmentStatus::InvalidUtf8 as i32;
+        };
+        let Ok(req) = serde_json::from_str::<TopstitchPolylinesRequest>(s) else {
+            return GarmentStatus::JsonParse as i32;
+        };
+        match generate_topstitch_polylines(&req.panel, &req.spec) {
+            Ok(polylines) => {
+                let resp = serde_json::json!({
+                    "polylines": polylines,
+                    "dash_count": polylines.len(),
+                    "color_hex": req.spec.color_hex,
+                });
+                match serde_json::to_string(&resp) {
+                    Ok(out) => write_json_out(&out, out_buf, out_cap, out_len) as i32,
+                    Err(_) => GarmentStatus::JsonParse as i32,
+                }
+            }
+            Err(e) => {
+                let err_json = serde_json::json!({"error": e.to_string()}).to_string();
+                let _ = write_json_out(&err_json, out_buf, out_cap, out_len);
+                GarmentStatus::PatternError as i32
+            }
+        }
+    }) {
+        Ok(code) => code,
+        Err(_) => GarmentStatus::PanicCaught as i32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2797,6 +3211,204 @@ mod tests {
 
             garment_solver_destroy(handle);
         }
+    }
+
+    #[test]
+    fn v040_md_core_pattern_heal_autosew_uv_thick_obj_and_pipeline_ffi() {
+        // 1. Dirty DXF healing via garment_pattern_heal_dxf_json (loose LINEs in inches, CW + gap)
+        let dirty_dxf = "\
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+MY_CUSTOM_CUT
+10
+0.0
+20
+0.0
+11
+0.0
+21
+12.0
+0
+LINE
+8
+MY_CUSTOM_CUT
+10
+0.0
+20
+12.0
+11
+10.0
+21
+12.0
+0
+LINE
+8
+MY_CUSTOM_CUT
+10
+10.0
+20
+12.0
+11
+10.0
+21
+0.0
+0
+LINE
+8
+MY_CUSTOM_CUT
+10
+10.0
+20
+0.0
+11
+0.02
+21
+0.0
+0
+ENDSEC
+0
+EOF
+";
+        let healed = call_json_ffi(
+            garment_pattern_heal_dxf_json,
+            &serde_json::json!({ "dxf_text": dirty_dxf, "rdp_eps_mm": 0.5 }),
+        );
+        assert_eq!(healed["panels"].as_array().unwrap().len(), 1);
+        assert_eq!(healed["report"]["inferred_unit"], "inch");
+        assert!(healed["report"]["fixed_winding_count"].as_u64().unwrap() >= 1);
+
+        // 2. Layer Clone via mrelay_pattern_op_json (op = "layer_clone")
+        let sq = sample_square_panel("shell_front");
+        let cloned = call_json_ffi(
+            mrelay_pattern_op_json,
+            &serde_json::json!({
+                "op": "layer_clone",
+                "panel": sq,
+                "offset_direction": "under",
+                "new_id": "lining_front"
+            }),
+        );
+        assert_eq!(cloned["id"], "lining_front");
+        assert_eq!(cloned["layer"], -1);
+
+        // 3. Auto-Infer Seams + Check Sewing Lengths (25.4 mm alert)
+        let mut p_front = sample_square_panel("bodice_front");
+        p_front.named_edges[1].name = "side_seam".into();
+        let mut p_back = sample_square_panel("bodice_back");
+        p_back.named_edges[3].name = "side_seam".into();
+        let auto_rep = call_json_ffi(
+            garment_seam_auto_infer_json,
+            &serde_json::json!({
+                "panels": [p_front, p_back],
+                "length_tol_pct": 0.15
+            }),
+        );
+        assert!(
+            !auto_rep["inferred_seams"].as_array().unwrap().is_empty(),
+            "auto_infer_seams should infer matching side_seam"
+        );
+
+        let mut p_tall = sample_square_panel("tall_back");
+        p_tall.outer_loop = vec![[0.0, 0.0], [0.20, 0.0], [0.20, 0.25], [0.0, 0.25]];
+        p_tall.named_edges[3].name = "side_seam".into();
+        let audit = call_json_ffi(
+            garment_seam_check_lengths_json,
+            &serde_json::json!({
+                "panels": [p_front, p_tall],
+                "seams": [{
+                    "id": "bad_side",
+                    "side_m": [{ "panel": "bodice_front", "edge": "side_seam", "t0": 0.0, "t1": 1.0 }],
+                    "side_n": [{ "panel": "tall_back", "edge": "side_seam", "t0": 0.0, "t1": 1.0 }]
+                }],
+                "threshold_mm": 25.4
+            }),
+        );
+        assert_eq!(audit["alerts"].as_array().unwrap().len(), 1);
+        assert!(audit["alerts"][0]["diff_mm"].as_f64().unwrap() > 40.0);
+
+        // 4. 0-1 UV Packing
+        let uv_pack = call_json_ffi(
+            garment_uv_pack_json,
+            &serde_json::json!({
+                "panels": [sample_square_panel("p1"), sample_square_panel("p2")],
+                "margin": 0.02
+            }),
+        );
+        assert_eq!(uv_pack["panel_uvs"].as_array().unwrap().len(), 2);
+        assert!(uv_pack["utilization"].as_f64().unwrap() > 0.2);
+
+        // 5. Topstitch Polylines
+        let ts = call_json_ffi(
+            garment_topstitch_polylines_json,
+            &serde_json::json!({
+                "panel": sample_square_panel("p_ts"),
+                "spec": {
+                    "id": "ts1",
+                    "panel_id": "p_ts",
+                    "edge_name": "top",
+                    "offset_mm": 6.0,
+                    "stitch_length_mm": 10.0,
+                    "rows": 2,
+                    "row_spacing_mm": 5.0,
+                    "color_hex": "#D4AF37"
+                }
+            }),
+        );
+        assert!(ts["dash_count"].as_u64().unwrap() >= 6);
+        assert_eq!(ts["color_hex"], "#D4AF37");
+
+        // 6. Watertight Thick OBJ Export
+        let thick = call_json_ffi(
+            garment_mesh_export_thick_obj,
+            &serde_json::json!({
+                "verts": [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]],
+                "tris": [[0, 1, 2], [0, 2, 3]],
+                "panel_ids": ["p1"],
+                "panel_vertex_offsets": [0],
+                "panel_thickness_mm": [2.0],
+                "uvs": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            }),
+        );
+        let obj_str = thick["obj"].as_str().unwrap();
+        assert!(obj_str.contains("v ") && obj_str.contains("f "));
+        assert!(thick["byte_len"].as_u64().unwrap() > 100);
+
+        // 7. Full PipelineRequest with MD core Pin + SteamZone + Zipper + Custom OBJ Avatar
+        let pipe = call_json_ffi(
+            mrelay_garment_run_pipeline_json,
+            &serde_json::json!({
+                "panels": [sample_square_panel("p_md")],
+                "pins": [{
+                    "id": "pin_tl",
+                    "group": "top",
+                    "panel_id": "p_md",
+                    "uv": [0.0, 0.20],
+                    "target_xyz": [0.0, 0.20, 0.0],
+                    "stiffness": 1.0,
+                    "enabled": true
+                }],
+                "steam_zones": [{
+                    "id": "st_center",
+                    "panel_id": "p_md",
+                    "center_uv": [0.10, 0.10],
+                    "radius_mm": 60.0,
+                    "shrinkage": 0.90,
+                    "hardness": 0.5
+                }],
+                "frames": 3,
+                "solver_params": {
+                    "substeps": 2,
+                    "enable_body_collision": false,
+                    "enable_self_collision": false
+                }
+            }),
+        );
+        assert!(pipe["positions_3d"].as_array().unwrap().len() >= 16);
     }
 }
 

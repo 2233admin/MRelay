@@ -118,6 +118,13 @@ _DEDICATED_JSON_FFI_SYMBOLS: tuple[str, ...] = (
     "garment_seam_remap_after_edit",
     "garment_seam_sync_anchors_from_notches",
     "garment_mesh_inspect_quality",
+    # v0.4.0 MD Core & Pattern Healing exports
+    "garment_pattern_heal_dxf_json",
+    "garment_seam_auto_infer_json",
+    "garment_seam_check_lengths_json",
+    "garment_uv_pack_json",
+    "garment_mesh_export_thick_obj",
+    "garment_topstitch_polylines_json",
 )
 
 
@@ -857,6 +864,104 @@ class GarmentNativeBridge:
             payload["seams"] = list(seams or [])
         return self._call_dedicated_json("garment_seam_sync_anchors_from_notches", payload)
 
+    # --- v0.4.0 MD Core, Pattern Healing, Auto-Sew, UV Packing & Thick OBJ ---
+
+    def heal_dxf(
+        self,
+        dxf_text: str,
+        unit_override: str | None = None,
+        rdp_eps_mm: float = 0.0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "dxf_text": dxf_text,
+            "rdp_eps_mm": float(rdp_eps_mm),
+        }
+        if unit_override is not None:
+            payload["unit_override"] = str(unit_override)
+        return self._call_dedicated_json("garment_pattern_heal_dxf_json", payload, initial_cap=1_048_576)
+
+    def layer_clone_panel(
+        self,
+        panel: dict[str, Any],
+        offset_direction: str = "over",
+        new_id: str = "",
+    ) -> dict[str, Any]:
+        return self.pattern_op(
+            {
+                "op": "layer_clone",
+                "panel": panel,
+                "offset_direction": str(offset_direction),
+                "new_id": str(new_id),
+            }
+        )
+
+    def auto_infer_seams(
+        self,
+        panels: list[dict[str, Any]],
+        length_tol_pct: float = 0.15,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_seam_auto_infer_json",
+            {"panels": panels, "length_tol_pct": float(length_tol_pct)},
+        )
+
+    def check_sewing_lengths(
+        self,
+        panels: list[dict[str, Any]],
+        seams: list[dict[str, Any]],
+        threshold_mm: float = 25.4,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_seam_check_lengths_json",
+            {"panels": panels, "seams": seams, "threshold_mm": float(threshold_mm)},
+        )
+
+    def pack_panel_uvs(
+        self,
+        panels: list[dict[str, Any]],
+        margin: float = 0.01,
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_uv_pack_json",
+            {"panels": panels, "margin": float(margin)},
+        )
+
+    def export_thick_obj(
+        self,
+        verts: Any,
+        tris: Any,
+        panel_ids: list[str] | None = None,
+        panel_vertex_offsets: list[int] | None = None,
+        panel_thickness_mm: list[float] | None = None,
+        uvs: Any | None = None,
+    ) -> dict[str, Any]:
+        v_list = verts.tolist() if isinstance(verts, np.ndarray) else list(verts)
+        t_list = tris.tolist() if isinstance(tris, np.ndarray) else list(tris)
+        payload: dict[str, Any] = {
+            "verts": v_list,
+            "tris": t_list,
+            "panel_ids": list(panel_ids or []),
+            "panel_vertex_offsets": [int(x) for x in (panel_vertex_offsets or [])],
+            "panel_thickness_mm": [float(x) for x in (panel_thickness_mm or [])],
+        }
+        if uvs is not None:
+            payload["uvs"] = uvs.tolist() if isinstance(uvs, np.ndarray) else list(uvs)
+        return self._call_dedicated_json(
+            "garment_mesh_export_thick_obj",
+            payload,
+            initial_cap=2_097_152,
+        )
+
+    def topstitch_polylines(
+        self,
+        panel: dict[str, Any],
+        spec: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._call_dedicated_json(
+            "garment_topstitch_polylines_json",
+            {"panel": panel, "spec": spec},
+        )
+
     def run_pipeline(self, request: dict[str, Any]) -> dict[str, Any]:
         req_bytes = json.dumps(request).encode("utf-8")
         return self._call_json_out(
@@ -1053,6 +1158,66 @@ def sync_seam_anchors_from_notches(
     seams: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return get_bridge().sync_seam_anchors_from_notches(panels, seam=seam, seams=seams)
+
+
+def heal_dxf(
+    dxf_text: str,
+    unit_override: str | None = None,
+    rdp_eps_mm: float = 0.0,
+) -> dict[str, Any]:
+    return get_bridge().heal_dxf(dxf_text, unit_override=unit_override, rdp_eps_mm=rdp_eps_mm)
+
+
+def layer_clone_panel(
+    panel: dict[str, Any],
+    offset_direction: str = "over",
+    new_id: str = "",
+) -> dict[str, Any]:
+    return get_bridge().layer_clone_panel(panel, offset_direction=offset_direction, new_id=new_id)
+
+
+def auto_infer_seams(
+    panels: list[dict[str, Any]],
+    length_tol_pct: float = 0.15,
+) -> dict[str, Any]:
+    return get_bridge().auto_infer_seams(panels, length_tol_pct=length_tol_pct)
+
+
+def check_sewing_lengths(
+    panels: list[dict[str, Any]],
+    seams: list[dict[str, Any]],
+    threshold_mm: float = 25.4,
+) -> dict[str, Any]:
+    return get_bridge().check_sewing_lengths(panels, seams, threshold_mm=threshold_mm)
+
+
+def pack_panel_uvs(
+    panels: list[dict[str, Any]],
+    margin: float = 0.01,
+) -> dict[str, Any]:
+    return get_bridge().pack_panel_uvs(panels, margin=margin)
+
+
+def export_thick_obj(
+    verts: Any,
+    tris: Any,
+    panel_ids: list[str] | None = None,
+    panel_vertex_offsets: list[int] | None = None,
+    panel_thickness_mm: list[float] | None = None,
+    uvs: Any | None = None,
+) -> dict[str, Any]:
+    return get_bridge().export_thick_obj(
+        verts,
+        tris,
+        panel_ids=panel_ids,
+        panel_vertex_offsets=panel_vertex_offsets,
+        panel_thickness_mm=panel_thickness_mm,
+        uvs=uvs,
+    )
+
+
+def topstitch_polylines(panel: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    return get_bridge().topstitch_polylines(panel, spec)
 
 
 def run_pipeline(request: dict[str, Any]) -> dict[str, Any]:

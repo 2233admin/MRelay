@@ -1086,6 +1086,7 @@ pub fn cut_panel_by_polyline_with_remap(
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         })
     } else {
         None
@@ -2040,6 +2041,7 @@ pub fn add_edge_dart_with_remap(
         weld: true,
         add_bend_across_weld: true,
         compliance: 1e-5,
+        ..Default::default()
     };
 
     Ok((out, seam, report))

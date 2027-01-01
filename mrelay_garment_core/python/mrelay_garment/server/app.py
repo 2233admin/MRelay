@@ -1,4 +1,4 @@
-"""Zero-dependency local HTTP Studio Server Bridge for MRelay Garment Core (`v0.3.5`).
+"""Zero-dependency local HTTP Studio Server Bridge for MRelay Garment Core (`v0.4.0`).
 
 Strict DAG Layer L4 (`server`):
 - Wraps `GarmentProject` + `CommandBus` inside a thread-safe `StudioSessionManager`.
@@ -37,12 +37,18 @@ from ..catalog.measurements import (
     SIZE_GRADE_SCALE,
 )
 from ..document.commands import CommandBus
+from ..document.export_3d import (
+    export_obj_thick,
+    export_openusd_usda,
+    export_uv_svg,
+    pack_project_uvs,
+)
 from ..document.project import GarmentProject
 from ..fabrics import FabricLibrary
 
 logger = logging.getLogger("mrelay_garment.server")
 
-SERVER_VERSION: str = "0.3.5"
+SERVER_VERSION: str = "0.4.0"
 REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 STUDIO_DIR: Path = REPO_ROOT / "studio"
 MAX_REQUEST_BODY_BYTES: int = 50 * 1024 * 1024  # 50 MiB
@@ -217,7 +223,9 @@ _STATIC_MIME_TYPES: dict[str, str] = {
     ".woff": "font/woff",
 }
 
-_EXPORT_FORMATS: frozenset[str] = frozenset({"dxf", "rul", "obj", "mrproj", "spec_json"})
+_EXPORT_FORMATS: frozenset[str] = frozenset(
+    {"dxf", "rul", "obj", "obj_thick", "usda", "uv_svg", "mrproj", "spec_json"}
+)
 
 
 class CopilotUnavailableError(RuntimeError):
@@ -587,12 +595,146 @@ class StudioSessionManager:
                 **self._state_fields(),
             }
 
+    def ingest_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Ingest payload must be a JSON object.")
+        source = payload.get("source")
+        if source is None:
+            source = payload.get("content")
+        if source is None or (isinstance(source, str) and not source.strip()):
+            raise ValueError("Ingest requires non-empty 'content' or 'source'.")
+
+        cmd: dict[str, Any] = {
+            "type": "ingest_raw_pattern",
+            "source": source,
+            "format": str(payload.get("format") or "auto"),
+            "auto_sew": bool(payload.get("auto_sew", True)),
+            "fabric": str(payload.get("fabric") or "cotton_poplin"),
+        }
+        for key in ("unit_override", "rdp_eps_mm", "px_per_mm", "calibration_square_cm", "name"):
+            if key in payload and payload[key] is not None:
+                cmd[key] = payload[key]
+
+        auto_drape = bool(payload.get("auto_drape", False))
+        with self._lock:
+            ingest_res = self._bus.execute(self._project, cmd)
+            drape_res_dict: dict[str, Any] | None = None
+            if auto_drape:
+                drape_cmd: dict[str, Any] = {"type": "simulate_drape"}
+                if "frames" in payload and payload["frames"] is not None:
+                    drape_cmd["frames"] = payload["frames"]
+                drape_res = self._bus.execute(self._project, drape_cmd)
+                drape_res_dict = drape_res.to_dict()
+            out: dict[str, Any] = {
+                "ok": bool(ingest_res.ok),
+                "ingest_result": ingest_res.to_dict(),
+                "heal_report": ingest_res.data.get("heal_report"),
+                "auto_seam_report": ingest_res.data.get("auto_seam_report"),
+                **self._state_fields(),
+            }
+            if drape_res_dict is not None:
+                out["drape_result"] = drape_res_dict
+            return out
+
+    def run_image_to_pattern(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Image-to-pattern payload must be a JSON object.")
+        image = payload.get("image")
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError("'image' must be a non-empty base64 or data-URI string.")
+        prompt = str(payload.get("prompt") or "")
+        mode = str(payload.get("mode") or "auto").strip().lower()
+        if mode not in {"auto", "garment_photo", "pattern_sheet"}:
+            raise ValueError("mode must be one of: auto, garment_photo, pattern_sheet.")
+        size = payload.get("size")
+        profile = payload.get("profile")
+        auto_drape = bool(payload.get("auto_drape", True))
+
+        with self._lock:
+            copilot = self._get_or_create_copilot()
+            fn = getattr(copilot, "run_image_to_pattern", None)
+            if fn is None or not callable(fn):
+                raise CopilotUnavailableError(
+                    "GarmentCopilot.run_image_to_pattern is not available yet."
+                )
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            candidate_kwargs: dict[str, Any] = {
+                "prompt": prompt,
+                "mode": mode,
+                "size": size,
+                "profile": profile,
+                "auto_drape": auto_drape,
+            }
+            call_kwargs = (
+                dict(candidate_kwargs)
+                if has_var_kw
+                else {k: v for k, v in candidate_kwargs.items() if k in params}
+            )
+            pos_names = [
+                name
+                for name, p in params.items()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            if pos_names and pos_names[0] == "project":
+                turn = fn(self._project, image, **call_kwargs)
+            elif pos_names:
+                turn = fn(image, **call_kwargs)
+            else:
+                turn = fn(image=image, **call_kwargs)
+            turn_ok = (
+                bool(getattr(turn, "ok", True))
+                if not isinstance(turn, dict)
+                else bool(turn.get("ok", True))
+            )
+            turn_dict = turn.to_dict() if hasattr(turn, "to_dict") else turn
+            return {
+                "ok": turn_ok,
+                "turn": turn_dict,
+                **self._state_fields(),
+            }
+
+    def import_avatar_obj(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Avatar OBJ payload must be a JSON object.")
+        obj_text = payload.get("obj_text")
+        if obj_text is None:
+            obj_text = payload.get("content")
+        if not isinstance(obj_text, str) or not obj_text.strip():
+            raise ValueError("'obj_text' must be a non-empty OBJ string.")
+        cmd: dict[str, Any] = {
+            "type": "import_avatar_obj",
+            "obj_text": obj_text,
+            "auto_fit_bv": bool(payload.get("auto_fit_bv", True)),
+        }
+        with self._lock:
+            result = self._bus.execute(self._project, cmd)
+            return {
+                "ok": bool(result.ok),
+                "result": result.to_dict(),
+                **self._state_fields(),
+            }
+
+    def get_uv_pack(self, margin: float = 0.015) -> dict[str, Any]:
+        with self._lock:
+            pack = pack_project_uvs(self._project, margin=float(margin))
+            return {
+                "ok": True,
+                **pack,
+                "state_hash": self._project.state_hash(),
+            }
+
     def export_deliverable(
         self,
         fmt: str,
         sizes: list[str] | None = None,
         as_json: bool = False,
         panel_id: str | None = None,
+        include_strain_colors: bool = True,
+        thickness_mm: float | None = None,
+        thick: bool = False,
+        margin: float = 0.015,
     ) -> tuple[bytes, str, str]:
         """Generate export payload and return `(body_bytes, content_type, filename)`.
 
@@ -607,6 +749,56 @@ class StudioSessionManager:
 
         with self._lock:
             base_name = str(self._project.spec.get("name") or "garment").replace(" ", "_")
+
+            if norm_fmt in {"usda", "obj_thick", "uv_svg"}:
+                if norm_fmt == "usda":
+                    text = export_openusd_usda(
+                        self._project,
+                        thick=bool(thick),
+                        thickness_mm=thickness_mm,
+                        include_strain_colors=bool(include_strain_colors),
+                        margin=float(margin),
+                    )
+                    filename = f"{base_name}.usda"
+                    ctype = "model/vnd.usda; charset=utf-8"
+                elif norm_fmt == "obj_thick":
+                    text = export_obj_thick(
+                        self._project,
+                        thickness_mm=thickness_mm,
+                        include_packed_uvs=True,
+                        margin=float(margin),
+                    )
+                    filename = f"{base_name}_thick.obj"
+                    ctype = "text/plain; charset=utf-8"
+                else:
+                    text = export_uv_svg(self._project, margin=float(margin))
+                    filename = f"{base_name}_uv_atlas.svg"
+                    ctype = "image/svg+xml; charset=utf-8"
+
+                self._project.active_stage = 7
+                raw_bytes = text.encode("utf-8")
+                cur_hash = self._project.state_hash()
+                if as_json:
+                    manifest = {
+                        "ok": True,
+                        "format": norm_fmt,
+                        "sizes": [str(self._project.spec.get("size", "M"))],
+                        "files": [
+                            {
+                                "filename": filename,
+                                "bytes": len(raw_bytes),
+                                "content": text,
+                            }
+                        ],
+                        "total_files": 1,
+                        "state_hash": cur_hash,
+                    }
+                    return (
+                        json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        f"{base_name}_{norm_fmt}_manifest.json",
+                    )
+                return raw_bytes, ctype, filename
 
             if norm_fmt == "mrproj":
                 payload_dict = self._project.to_mrproj_dict()
@@ -909,6 +1101,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, self.studio_server.session.get_project_state())
                 return
 
+            if route == "/api/uv-pack":
+                margin = 0.015
+                if "margin" in query and query["margin"][0].strip():
+                    margin = float(query["margin"][0].strip())
+                self._send_json(HTTPStatus.OK, self.studio_server.session.get_uv_pack(margin=margin))
+                return
+
             if route.startswith("/api/export/"):
                 fmt = route[len("/api/export/") :].strip("/")
                 if not fmt or "/" in fmt:
@@ -925,12 +1124,28 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if "json" in query:
                     json_flag = query["json"][0].strip().lower() in ("1", "true", "yes")
                 panel_id = query["panel_id"][0].strip() if "panel_id" in query and query["panel_id"][0].strip() else None
+                strain_flag = True
+                if "strain" in query and query["strain"][0].strip():
+                    strain_flag = query["strain"][0].strip().lower() in ("1", "true", "yes")
+                thick_flag = False
+                if "thick" in query and query["thick"][0].strip():
+                    thick_flag = query["thick"][0].strip().lower() in ("1", "true", "yes")
+                thickness_mm: float | None = None
+                if "thickness_mm" in query and query["thickness_mm"][0].strip():
+                    thickness_mm = float(query["thickness_mm"][0].strip())
+                margin = 0.015
+                if "margin" in query and query["margin"][0].strip():
+                    margin = float(query["margin"][0].strip())
 
                 body_bytes, content_type, filename = self.studio_server.session.export_deliverable(
                     fmt=fmt,
                     sizes=sizes,
                     as_json=json_flag,
                     panel_id=panel_id,
+                    include_strain_colors=strain_flag,
+                    thickness_mm=thickness_mm,
+                    thick=thick_flag,
+                    margin=margin,
                 )
                 extra: dict[str, str] = {"Cache-Control": "no-store"}
                 if not json_flag:
@@ -1004,6 +1219,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, resp)
                 return
 
+            if route == "/api/ingest-raw":
+                payload = self._read_json_body(allow_empty=False)
+                resp = self.studio_server.session.ingest_raw(payload)
+                self._send_json(HTTPStatus.OK, resp)
+                return
+
+            if route == "/api/image-to-pattern":
+                payload = self._read_json_body(allow_empty=False)
+                resp = self.studio_server.session.run_image_to_pattern(payload)
+                self._send_json(HTTPStatus.OK, resp)
+                return
+
+            if route == "/api/avatar-obj":
+                payload = self._read_json_body(allow_empty=False)
+                resp = self.studio_server.session.import_avatar_obj(payload)
+                self._send_json(HTTPStatus.OK, resp)
+                return
+
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown API endpoint: {route}")
         except Exception as exc:
             self._handle_exception(exc)
@@ -1039,7 +1272,7 @@ def create_server(
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="mrelay-garment-studio",
-        description="MRelay Garment Core v0.3.5 Local HTTP Studio Server Bridge",
+        description="MRelay Garment Core v0.4.0 Local HTTP Studio Server Bridge",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")

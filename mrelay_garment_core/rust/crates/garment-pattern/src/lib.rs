@@ -12,6 +12,7 @@ pub mod brep;
 pub mod cad_io;
 pub mod curve;
 pub mod flatten;
+pub mod heal_and_export;
 pub mod library;
 pub mod ops;
 
@@ -19,6 +20,7 @@ pub use brep::*;
 pub use cad_io::*;
 pub use curve::*;
 pub use flatten::*;
+pub use heal_and_export::*;
 pub use library::*;
 pub use ops::*;
 

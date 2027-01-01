@@ -8,27 +8,38 @@ pub mod math;
 
 use cuda_backend::ComputeBackendKind;
 use garment_ir::{
-    AdjointSensitivityReport, AttachConstraintPod, BendConstraintPod, ButtonConstraintPod,
-    DiagnosticsPod, FabricPhysicsV2, PressureZoneSpec, SeamConstraintPod, SolverConfigV3,
-    SolverParadigm, SolverParamsPod, TriCraftPod, TriStvkConstraintPod,
+    AdjointSensitivityReport, AttachConstraintPod, AvatarSpec, BendConstraintPod,
+    ButtonConstraintPod, DiagnosticsPod, FabricPhysicsV2, PinSpec, PressureZoneSpec,
+    SeamConstraintPod, SolverConfigV3, SolverParadigm, SolverParamsPod, SteamZoneSpec, TackKind,
+    TackSpec, TriCraftPod, TriStvkConstraintPod,
 };
 use garment_mesh::PanelMesh;
 use garment_seam::{ColoredConstraints, CompiledSeams, color_constraints};
 use kernels_cpu::{
-    apply_pressure_and_volume_constraints, apply_solidify_shape_retention,
-    compute_bend_buckling_deltas, compute_pressure_zone_volume, compute_seam_deltas,
-    compute_tri_stvk_deltas, project_attach, project_bend_buckling, project_button, project_seam,
-    project_tri_stvk, resolve_body_collisions, resolve_self_collisions_layer_shock,
-    signed_dihedral_angle,
+    apply_pressure_and_volume_constraints, apply_solidify_angle_retention,
+    apply_solidify_shape_retention, compute_bend_buckling_deltas, compute_pressure_zone_volume,
+    compute_seam_deltas, compute_tri_stvk_deltas, project_attach, project_bend_buckling,
+    project_button, project_pin_tack, project_seam, project_tri_stvk, resolve_body_collisions,
+    resolve_self_collisions_layer_shock, signed_dihedral_angle,
 };
 use lbvh::{Aabb, MortonLbvh};
 use math::{add, norm, scale, sub};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use thiserror::Error;
 
 const PAR_BATCH_THRESHOLD: usize = 64;
+
+/// Compiled MD Pin or Panel-to-Avatar Tack constraint enforced in both XPBD and AVBD solvers.
+#[derive(Debug, Clone, Copy)]
+pub struct CompiledPinTack {
+    pub cloth_v: u32,
+    pub target: [f32; 3],
+    pub rest_len_m: f32,
+    pub stiffness: f32,
+    pub is_pin: bool,
+}
 
 #[derive(Debug, Error)]
 pub enum SolverError {
@@ -87,12 +98,16 @@ pub struct GarmentSolver {
     pub vel: Vec<[f32; 3]>,
     pub uv: Vec<[f32; 2]>,
     pub inv_mass: Vec<f32>,
+    /// Per-vertex MD Deactivate mask (`true` = skipped during integration and collision).
+    /// Frozen vertices have `inv_mass == 0.0` and `vertex_deactivated == false` so they remain active obstacles.
+    pub vertex_deactivated: Vec<bool>,
     pub coll_radius: Vec<f32>,
     pub layers: Vec<i32>,
     pub panel_ids: Vec<u32>,
     pub panel_name_to_id: HashMap<String, u32>,
     pub(crate) panel_grain_rad: Vec<f32>,
     pub(crate) panel_density_gsm: Vec<f32>,
+    pub(crate) panel_solidify_angle_strength: Vec<f32>,
     pub triangles: Vec<[u32; 3]>,
     pub unique_edges: Vec<[u32; 2]>,
     pub tri_craft: Vec<TriCraftPod>,
@@ -102,6 +117,7 @@ pub struct GarmentSolver {
     pub seam_constraints: ColoredConstraints<SeamConstraintPod>,
     pub button_constraints: Vec<ButtonConstraintPod>,
     pub attach_constraints: Vec<AttachConstraintPod>,
+    pub pin_tacks: Vec<CompiledPinTack>,
     pub pressure_zones: Vec<PressureZoneSpec>,
     pub pressure_zone_rest_volumes: Vec<f32>,
     pub weld_pairs: Vec<(u32, u32)>,
@@ -183,13 +199,17 @@ pub fn build_tri_stvk_pod(
     })
 }
 
-/// Extract dihedral bending constraints for all interior shared edges of a triangle mesh.
+/// Extract dihedral bending constraints for all interior shared edges of a triangle mesh,
+/// applying MD `InternalLine` fold angles & strengths along conformal internal line edges
+/// with coherent UV-oriented `(opp_left, opp_right)` hinge ordering.
+#[allow(clippy::type_complexity)]
 fn build_interior_bends(
     tris: &[[u32; 3]],
     uv: &[[f32; 2]],
     pos: &[[f32; 3]],
     fabric: &FabricPhysicsV2,
     bend_scales: &[f32],
+    internal_fold_edges: &HashMap<(u32, u32), (u32, u32, f32, f32)>,
     v_offset: u32,
 ) -> Vec<BendConstraintPod> {
     let mut edge_map: HashMap<(u32, u32), Vec<(u32, usize)>> = HashMap::new();
@@ -221,6 +241,54 @@ fn build_interior_bends(
         let cos2 = (gv / len).powi(2);
         let base_bend = fabric.bend_warp * cos2 + fabric.bend_weft * (1.0 - cos2);
         let z_scale = 0.5 * (bend_scales[t0] + bend_scales[t1]);
+
+        if let Some(&(dir_u, dir_v, fold_angle_deg, fold_strength)) =
+            internal_fold_edges.get(&(e0, e1))
+            && fold_strength > 0.0
+        {
+            // Orient (opp_left, opp_right) consistently in 2D UV space around directed edge (dir_u -> dir_v)
+            let ua = uv[dir_u as usize];
+            let ub = uv[dir_v as usize];
+            let uo0 = uv[opp0 as usize];
+            let orient0 = (ub[0] - ua[0]) * (uo0[1] - ua[1]) - (ub[1] - ua[1]) * (uo0[0] - ua[0]);
+            let (opp_left, opp_right) = if orient0 >= 0.0 {
+                (opp0, opp1)
+            } else {
+                (opp1, opp0)
+            };
+            let p0 = pos[dir_u as usize];
+            let p1 = pos[dir_v as usize];
+            // Regularize away from the +-pi antipodal branch cut (fold_angle_deg = 0 / 360)
+            // where flat panels (phi ~= 0) flip sign arbitrarily and punch knife-edge ridges
+            // across adjacent garment layers.
+            const MAX_INTERNAL_FOLD_RAD: f32 = 135.0_f32.to_radians();
+            let rest_angle = (180.0 - fold_angle_deg)
+                .to_radians()
+                .clamp(-MAX_INTERNAL_FOLD_RAD, MAX_INTERNAL_FOLD_RAD);
+            let fs = (fold_strength / 100.0).clamp(0.05, 2.0);
+            let base = (base_bend * z_scale).max(0.008);
+            let fold_stiff = (base * (1.0 + 4.5 * fs)).clamp(0.04 * fs, 0.22);
+            bends.push(BendConstraintPod {
+                v: [
+                    v_offset + dir_u,
+                    v_offset + dir_v,
+                    v_offset + opp_left,
+                    v_offset + opp_right,
+                ],
+                rest_angle,
+                bend_stiff: fold_stiff,
+                buckling_angle_rad: std::f32::consts::PI,
+                buckling_stiffness: 1.0,
+                plastic_thresh_rad: std::f32::consts::PI,
+                plastic_rate: 0.0,
+                plastic_hardening: 0.0,
+                is_seam_fold: 1,
+                fold_strength,
+                rest_edge_len: norm(sub(p1, p0)).max(1e-4),
+                _pad: [0.0; 2],
+            });
+            continue;
+        }
 
         let p0 = pos[e0 as usize];
         let p1 = pos[e1 as usize];
@@ -259,12 +327,15 @@ impl GarmentSolver {
         let mut pos: Vec<[f32; 3]> = Vec::new();
         let mut uv: Vec<[f32; 2]> = Vec::new();
         let mut vert_mass: Vec<f32> = Vec::new();
+        let mut vert_fixed: Vec<bool> = Vec::new();
+        let mut vertex_deactivated: Vec<bool> = Vec::new();
         let mut coll_radius: Vec<f32> = Vec::new();
         let mut layers: Vec<i32> = Vec::new();
         let mut panel_ids: Vec<u32> = Vec::new();
         let mut panel_name_to_id: HashMap<String, u32> = HashMap::new();
         let mut panel_grain_rad: Vec<f32> = Vec::with_capacity(panels.len());
         let mut panel_density_gsm: Vec<f32> = Vec::with_capacity(panels.len());
+        let mut panel_solidify_angle_strength: Vec<f32> = Vec::with_capacity(panels.len());
         let mut all_tris: Vec<[u32; 3]> = Vec::new();
         let mut tri_craft: Vec<TriCraftPod> = Vec::new();
         let mut tri_pods: Vec<TriStvkConstraintPod> = Vec::new();
@@ -275,16 +346,34 @@ impl GarmentSolver {
             let fabric = fabrics.get(&panel.fabric).cloned().unwrap_or_default();
             panel_grain_rad.push(fabric.grain_deg.to_radians());
             panel_density_gsm.push(fabric.density_gsm);
+            let panel_solid_ang = panel.solidify_angle_strength.clamp(0.0, 1.0);
+            panel_solidify_angle_strength.push(panel_solid_ang);
+
             let v_off = pos.len() as u32;
             let n_v = panel.pos_3d.len();
             let mut v_mass = vec![0.0_f32; n_v];
             let mut bend_scales = vec![1.0_f32; panel.triangles.len()];
 
+            let strengthen_stretch = if panel.strengthened {
+                panel.strengthen_scale.clamp(1.0, 20.0)
+            } else {
+                1.0
+            };
+            let strengthen_bend = if panel.strengthened {
+                panel.strengthen_scale.clamp(1.0, 20.0) * 4.0
+            } else {
+                1.0
+            };
+            let panel_shrink_w = panel.shrinkage_warp.clamp(0.5, 1.5);
+            let panel_shrink_f = panel.shrinkage_weft.clamp(0.5, 1.5);
+            let panel_solid = panel.solidify_strength.clamp(0.0, 1.0);
+
             for (ti, &[a, b, c]) in panel.triangles.iter().enumerate() {
                 let zm = panel.tri_zone_mods.get(ti).cloned().unwrap_or_default();
-                let solid = zm.solidify_strength.clamp(0.0, 1.0);
-                // Solidify stiffens local bending up to 8x to preserve sculptural creases/collars
-                bend_scales[ti] = zm.bend_scale * (1.0 + 7.0 * solid);
+                let solid = zm.solidify_strength.max(panel_solid).clamp(0.0, 1.0);
+                // Solidify & Strengthen stiffen local bending to preserve sculptural creases/collars
+                bend_scales[ti] =
+                    zm.bend_scale * (1.0 + 7.0 * solid.max(panel_solid_ang)) * strengthen_bend;
                 let g_tri = [v_off + a, v_off + b, v_off + c];
                 all_tris.push(g_tri);
                 tri_craft.push(TriCraftPod {
@@ -300,9 +389,9 @@ impl GarmentSolver {
                     panel_idx as u32,
                     &panel.uv,
                     &fabric,
-                    zm.stretch_scale * (1.0 + solid),
-                    zm.shrinkage_warp,
-                    zm.shrinkage_weft,
+                    zm.stretch_scale * (1.0 + solid) * strengthen_stretch,
+                    zm.shrinkage_warp * panel_shrink_w,
+                    zm.shrinkage_weft * panel_shrink_f,
                 ) {
                     pod.v = g_tri;
                     let tri_mass = pod.rest_area * (fabric.density_gsm * 1e-3);
@@ -313,6 +402,8 @@ impl GarmentSolver {
                 }
             }
 
+            let eff_thick_mm = fabric.thickness_collision_mm.max(panel.thickness_mm);
+            let is_fixed = panel.frozen || panel.deactivated;
             for i in 0..n_v {
                 let p = panel.pos_3d[i];
                 if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
@@ -321,9 +412,30 @@ impl GarmentSolver {
                 pos.push(p);
                 uv.push(panel.uv[i]);
                 vert_mass.push(v_mass[i].max(1e-6));
-                coll_radius.push((fabric.thickness_collision_mm * 0.5e-3).max(2e-4));
+                vert_fixed.push(is_fixed);
+                vertex_deactivated.push(panel.deactivated);
+                coll_radius.push((eff_thick_mm * 0.5e-3).max(2e-4));
                 layers.push(panel.layer);
                 panel_ids.push(panel_idx as u32);
+            }
+
+            // Collect conformal internal-line edges carrying non-zero fold strength in canonical ID order
+            let mut internal_fold_edges: HashMap<(u32, u32), (u32, u32, f32, f32)> = HashMap::new();
+            let mut fold_entries: Vec<(&String, &(f32, f32))> =
+                panel.internal_line_folds.iter().collect();
+            fold_entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (il_id, &(fold_angle_deg, fold_strength)) in fold_entries {
+                if fold_strength > 0.0
+                    && let Some(chain) = panel.internal_line_verts.get(il_id)
+                {
+                    for w in chain.windows(2) {
+                        let (u, v) = (w[0], w[1]);
+                        if u != v {
+                            let key = if u < v { (u, v) } else { (v, u) };
+                            internal_fold_edges.insert(key, (u, v, fold_angle_deg, fold_strength));
+                        }
+                    }
+                }
             }
 
             let panel_bends = build_interior_bends(
@@ -332,6 +444,7 @@ impl GarmentSolver {
                 &panel.pos_3d,
                 &fabric,
                 &bend_scales,
+                &internal_fold_edges,
                 v_off,
             );
             bend_pods.extend(panel_bends);
@@ -350,7 +463,11 @@ impl GarmentSolver {
                 vert_mass[idx] += extra_kg;
             }
         }
-        let inv_mass: Vec<f32> = vert_mass.into_iter().map(|m| 1.0 / m.max(1e-6)).collect();
+        let inv_mass: Vec<f32> = vert_mass
+            .into_iter()
+            .zip(vert_fixed.iter())
+            .map(|(m, &fixed)| if fixed { 0.0 } else { 1.0 / m.max(1e-6) })
+            .collect();
 
         let n_total = pos.len();
         let unique_edges = extract_unique_edges(&all_tris);
@@ -373,12 +490,14 @@ impl GarmentSolver {
             pos,
             uv,
             inv_mass,
+            vertex_deactivated,
             coll_radius,
             layers,
             panel_ids,
             panel_name_to_id,
             panel_grain_rad,
             panel_density_gsm,
+            panel_solidify_angle_strength,
             triangles: all_tris,
             unique_edges,
             tri_craft,
@@ -387,6 +506,7 @@ impl GarmentSolver {
             seam_constraints,
             button_constraints: compiled_seams.button_constraints,
             attach_constraints: Vec::new(),
+            pin_tacks: Vec::new(),
             pressure_zones: Vec::new(),
             pressure_zone_rest_volumes: Vec::new(),
             weld_pairs: compiled_seams.weld_pairs,
@@ -412,6 +532,212 @@ impl GarmentSolver {
         self.body_bvh = MortonLbvh::build(&aabbs);
         self.body_verts = verts;
         self.body_tris = tris;
+    }
+
+    /// Install a custom `.obj` / triangle-mesh `AvatarSpec` as the active body collision collider.
+    pub fn set_avatar_spec(&mut self, avatar: &AvatarSpec) -> Result<(), SolverError> {
+        if avatar.custom_mesh_verts.is_empty() || avatar.custom_mesh_tris.is_empty() {
+            return Ok(());
+        }
+        let n_v = avatar.custom_mesh_verts.len() as u32;
+        for &[a, b, c] in &avatar.custom_mesh_tris {
+            if a >= n_v || b >= n_v || c >= n_v {
+                return Err(SolverError::InvalidParam(format!(
+                    "avatar triangle index [{a}, {b}, {c}] out of bounds (verts={n_v})"
+                )));
+            }
+        }
+        self.set_body_collider(
+            avatar.custom_mesh_verts.clone(),
+            avatar.custom_mesh_tris.clone(),
+        );
+        Ok(())
+    }
+
+    fn nearest_vertex_on_panel(&self, panel_id: &str, target_uv: [f32; 2]) -> Option<usize> {
+        let &pid = self.panel_name_to_id.get(panel_id)?;
+        let mut best_vi = None;
+        let mut best_d2 = f32::INFINITY;
+        for (vi, &p) in self.panel_ids.iter().enumerate() {
+            if p != pid {
+                continue;
+            }
+            let du = self.uv[vi][0] - target_uv[0];
+            let dv = self.uv[vi][1] - target_uv[1];
+            let d2 = du * du + dv * dv;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_vi = Some(vi);
+            }
+        }
+        best_vi
+    }
+
+    /// Compile and register MD `PinSpec` and `TackSpec` constraints for both XPBD and AVBD solvers.
+    /// - `PinSpec`: holds nearest panel UV vertex to `target_xyz` (or its current 3D position).
+    /// - `TackKind::PanelToPanel`: compiled into stiff `SeamConstraintPod` with `rest_len = rest_length_mm * 1e-3`.
+    /// - `TackKind::PanelToAvatar`: compiled into stiff `CompiledPinTack` anchoring to `avatar_xyz`.
+    pub fn set_pins_and_tacks(
+        &mut self,
+        pins: &[PinSpec],
+        tacks: &[TackSpec],
+    ) -> Result<usize, SolverError> {
+        for pin in pins {
+            pin.validate()
+                .map_err(|e| SolverError::InvalidParam(e.to_string()))?;
+        }
+        for tack in tacks {
+            tack.validate()
+                .map_err(|e| SolverError::InvalidParam(e.to_string()))?;
+        }
+
+        self.pin_tacks.clear();
+        let mut added = 0usize;
+        let mut new_seams: Vec<SeamConstraintPod> = Vec::new();
+
+        for pin in pins {
+            if !pin.enabled {
+                continue;
+            }
+            if let Some(vi) = self.nearest_vertex_on_panel(&pin.panel_id, pin.uv) {
+                let target = pin.target_xyz.unwrap_or(self.pos[vi]);
+                self.pin_tacks.push(CompiledPinTack {
+                    cloth_v: vi as u32,
+                    target,
+                    rest_len_m: 0.0,
+                    stiffness: pin.stiffness.max(1_000.0),
+                    is_pin: true,
+                });
+                added += 1;
+            }
+        }
+
+        for tack in tacks {
+            if !tack.enabled {
+                continue;
+            }
+            let Some(va) = self.nearest_vertex_on_panel(&tack.panel_a, tack.uv_a) else {
+                continue;
+            };
+            match tack.kind {
+                TackKind::PanelToPanel => {
+                    if let (Some(pb), Some(uv_b)) = (tack.panel_b.as_deref(), tack.uv_b)
+                        && let Some(vb) = self.nearest_vertex_on_panel(pb, uv_b)
+                        && va != vb
+                    {
+                        new_seams.push(SeamConstraintPod {
+                            v_a: va as u32,
+                            v_b: vb as u32,
+                            rest_len: tack.rest_length_mm * 1e-3,
+                            compliance: (1.0 / tack.stiffness.max(100.0)).min(1e-6),
+                            tension_ratio: 1.0,
+                            sublayer_bias: 0,
+                            is_elastic: 0,
+                            is_taped: 0,
+                            weld_ready: 0,
+                            _pad: [0; 3],
+                        });
+                        added += 1;
+                    }
+                }
+                TackKind::PanelToAvatar => {
+                    if let Some(avatar_xyz) = tack.avatar_xyz {
+                        self.pin_tacks.push(CompiledPinTack {
+                            cloth_v: va as u32,
+                            target: avatar_xyz,
+                            rest_len_m: tack.rest_length_mm * 1e-3,
+                            stiffness: tack.stiffness.max(1_000.0),
+                            is_pin: false,
+                        });
+                        added += 1;
+                    }
+                }
+            }
+        }
+
+        if !new_seams.is_empty() {
+            let mut all_seams = self.seam_constraints.items.clone();
+            all_seams.extend(new_seams);
+            self.seam_constraints = color_constraints(all_seams, |c| vec![c.v_a, c.v_b]);
+        }
+
+        Ok(added)
+    }
+
+    /// Apply MD radial `SteamZoneSpec` zones with C1 smoothstep falloff controlled by `hardness in [0, 1]`.
+    pub fn apply_steam_zones(&mut self, zones: &[SteamZoneSpec]) -> Result<usize, SolverError> {
+        for z in zones {
+            z.validate()
+                .map_err(|e| SolverError::InvalidParam(e.to_string()))?;
+        }
+        let mut total_affected = 0usize;
+        for z in zones {
+            let Some(&pid) = self.panel_name_to_id.get(&z.panel_id) else {
+                continue;
+            };
+            let radius_m = (z.radius_mm * 1e-3).max(1e-4);
+            let hardness = z.hardness.clamp(0.0, 1.0);
+            let r_inner = radius_m * hardness;
+            let weight_at = |uv_pt: [f32; 2]| -> f32 {
+                let r = (uv_pt[0] - z.center_uv[0]).hypot(uv_pt[1] - z.center_uv[1]);
+                if r >= radius_m {
+                    0.0
+                } else if r <= r_inner || (radius_m - r_inner) < 1e-6 {
+                    1.0
+                } else {
+                    let t = ((r - r_inner) / (radius_m - r_inner)).clamp(0.0, 1.0);
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                }
+            };
+
+            let mut zone_hits = 0usize;
+            for (ti, tc) in self.tri_constraints.items.iter_mut().enumerate() {
+                if tc.panel_id != pid {
+                    continue;
+                }
+                let u0 = self.uv[tc.v[0] as usize];
+                let u1 = self.uv[tc.v[1] as usize];
+                let u2 = self.uv[tc.v[2] as usize];
+                let c_uv = [
+                    (u0[0] + u1[0] + u2[0]) / 3.0,
+                    (u0[1] + u1[1] + u2[1]) / 3.0,
+                ];
+                let w = weight_at(c_uv);
+                if w > 1e-4 {
+                    let s_eff = (1.0 + w * (z.shrinkage - 1.0)).clamp(0.5, 1.5);
+                    if (s_eff - 1.0).abs() > 1e-5 {
+                        let inv_s = 1.0 / s_eff;
+                        for d in &mut tc.dm_inv {
+                            *d *= inv_s;
+                        }
+                        tc.rest_area *= s_eff * s_eff;
+                    }
+                    if ti < self.tri_craft.len() {
+                        self.tri_craft[ti].steam_relax = self.tri_craft[ti].steam_relax.max(w);
+                    }
+                    zone_hits += 1;
+                }
+            }
+
+            for bc in &mut self.bend_constraints.items {
+                if self.panel_ids[bc.v[0] as usize] != pid {
+                    continue;
+                }
+                let u0 = self.uv[bc.v[0] as usize];
+                let u1 = self.uv[bc.v[1] as usize];
+                let mid = [0.5 * (u0[0] + u1[0]), 0.5 * (u0[1] + u1[1])];
+                let w = weight_at(mid);
+                if w > 1e-4 {
+                    bc.rest_angle *= 1.0 - 0.85 * w;
+                }
+            }
+
+            if zone_hits > 0 {
+                self.steam_zones_applied += 1;
+                total_affected += zone_hits;
+            }
+        }
+        Ok(total_affected)
     }
 
     pub fn pin_vertex(&mut self, idx: usize) {
@@ -595,7 +921,7 @@ impl GarmentSolver {
             };
             existing_edges.insert(k, true);
         }
-        let mut edge_adj: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut edge_adj: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
         for &[a, b, c] in &self.triangles {
             if a == b || b == c || c == a {
                 continue;
@@ -673,6 +999,9 @@ impl GarmentSolver {
         for btn in &mut self.button_constraints {
             btn.v_button = find(&mut parent, btn.v_button as usize) as u32;
             btn.v_hole = find(&mut parent, btn.v_hole as usize) as u32;
+        }
+        for pt in &mut self.pin_tacks {
+            pt.cloth_v = find(&mut parent, pt.cloth_v as usize) as u32;
         }
         self.unique_edges = extract_unique_edges(&self.triangles);
         self.welded = true;
@@ -834,6 +1163,7 @@ impl GarmentSolver {
                     }
 
                     // 2. Anisotropic bending + Buckling Dropoff + Plasticity (parallel per color batch)
+                    let weld_stage = params.weld_stage;
                     for batch in &self.bend_constraints.batches {
                         let slice = &mut self.bend_constraints.items
                             [batch.start..batch.start + batch.count];
@@ -865,18 +1195,38 @@ impl GarmentSolver {
                                         pos_ptr.read(i3),
                                     )
                                 };
-                                if let Some([d0, d1, d2, d3]) = compute_bend_buckling_deltas(
-                                    bc,
-                                    p0,
-                                    p1,
-                                    p2,
-                                    p3,
-                                    inv_mass[i0],
-                                    inv_mass[i1],
-                                    inv_mass[i2],
-                                    inv_mass[i3],
-                                    h,
-                                ) {
+                                let deltas = if weld_stage == 0
+                                    && bc.is_seam_fold == 1
+                                    && bc.rest_angle.abs() > 1e-4
+                                {
+                                    let mut gated = avbd::active_bend_for_stage(bc, weld_stage);
+                                    compute_bend_buckling_deltas(
+                                        &mut gated,
+                                        p0,
+                                        p1,
+                                        p2,
+                                        p3,
+                                        inv_mass[i0],
+                                        inv_mass[i1],
+                                        inv_mass[i2],
+                                        inv_mass[i3],
+                                        h,
+                                    )
+                                } else {
+                                    compute_bend_buckling_deltas(
+                                        bc,
+                                        p0,
+                                        p1,
+                                        p2,
+                                        p3,
+                                        inv_mass[i0],
+                                        inv_mass[i1],
+                                        inv_mass[i2],
+                                        inv_mass[i3],
+                                        h,
+                                    )
+                                };
+                                if let Some([d0, d1, d2, d3]) = deltas {
                                     unsafe {
                                         pos_ptr.write(i0, add(p0, d0));
                                         pos_ptr.write(i1, add(p1, d1));
@@ -887,7 +1237,15 @@ impl GarmentSolver {
                             });
                         } else {
                             for bc in slice {
-                                project_bend_buckling(bc, &mut self.pos, &self.inv_mass, h);
+                                if weld_stage == 0
+                                    && bc.is_seam_fold == 1
+                                    && bc.rest_angle.abs() > 1e-4
+                                {
+                                    let mut gated = avbd::active_bend_for_stage(bc, weld_stage);
+                                    project_bend_buckling(&mut gated, &mut self.pos, &self.inv_mass, h);
+                                } else {
+                                    project_bend_buckling(bc, &mut self.pos, &self.inv_mass, h);
+                                }
                             }
                         }
                     }
@@ -959,7 +1317,20 @@ impl GarmentSolver {
                         );
                     }
 
-                    // 6. MD Solidify sculptural shape retention
+                    // 5b. MD Pin & Panel-to-Avatar Tack constraints
+                    for pt in &self.pin_tacks {
+                        project_pin_tack(
+                            pt.cloth_v as usize,
+                            pt.target,
+                            pt.rest_len_m,
+                            pt.stiffness,
+                            &mut self.pos,
+                            &self.inv_mass,
+                            h,
+                        );
+                    }
+
+                    // 6. MD Solidify sculptural shape & angle retention
                     apply_solidify_shape_retention(
                         &mut self.pos,
                         &self.solidify_rest_pos,
@@ -967,6 +1338,12 @@ impl GarmentSolver {
                         &self.triangles,
                         &self.tri_craft,
                         &self.panel_ids,
+                    );
+                    apply_solidify_angle_retention(
+                        &mut self.bend_constraints.items,
+                        &self.pos,
+                        &self.panel_ids,
+                        &self.panel_solidify_angle_strength,
                     );
                 }
 
@@ -1039,6 +1416,7 @@ impl GarmentSolver {
                         &mut self.pos,
                         &self.prev_pos,
                         &self.inv_mass,
+                        &self.vertex_deactivated,
                         &self.coll_radius,
                         &self.layers,
                         &self.triangles,
@@ -1049,7 +1427,7 @@ impl GarmentSolver {
                     overflow_cnt += s_ovf;
                 }
 
-                // Polish passes: re-enforce seam/elastic/button/attach after collision resolution
+                // Polish passes: re-enforce seam/elastic/button/attach/pin-tack after collision resolution
                 for _ in 0..local_params.polish_passes {
                     for sc in &self.seam_constraints.items {
                         if self.welded
@@ -1071,6 +1449,17 @@ impl GarmentSolver {
                             &self.inv_mass,
                             &self.body_verts,
                             &self.body_tris,
+                        );
+                    }
+                    for pt in &self.pin_tacks {
+                        project_pin_tack(
+                            pt.cloth_v as usize,
+                            pt.target,
+                            pt.rest_len_m,
+                            pt.stiffness,
+                            &mut self.pos,
+                            &self.inv_mass,
+                            h,
                         );
                     }
                 }
@@ -1167,6 +1556,7 @@ impl GarmentSolver {
             &mut self.prev_pos,
             &mut self.vel,
             &self.inv_mass,
+            &self.vertex_deactivated,
             &self.coll_radius,
             &self.uv,
             &self.panel_ids,
@@ -1174,11 +1564,13 @@ impl GarmentSolver {
             &self.triangles,
             &self.tri_craft,
             &self.solidify_rest_pos,
+            &self.panel_solidify_angle_strength,
             &self.tri_constraints.items,
             &mut self.bend_constraints.items,
             &self.seam_constraints.items,
             &self.button_constraints,
             &mut self.attach_constraints,
+            &self.pin_tacks,
             &self.pressure_zones,
             &self.pressure_zone_rest_volumes,
             self.welded,
@@ -1656,6 +2048,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-6,
+            ..Default::default()
         }];
         let panels = vec![p_left, p_right];
         let mut panel_vertex_offsets = HashMap::new();
@@ -2181,6 +2574,7 @@ mod tests {
             weld: true,
             add_bend_across_weld: false,
             compliance: 1e-6,
+            ..Default::default()
         }];
         let compiled =
             garment_seam::compile_seams_elastics_and_trims(&seams, &[], &[], &offsets).unwrap();
@@ -2555,5 +2949,872 @@ mod tests {
             fd_su,
             err_su * 100.0
         );
+    }
+
+    /// Helper to build a rectangular `PanelSpecV2` with semantic edges (`bottom`, `right`, `top`, `left`).
+    fn rect_spec(id: &str, w: f32, h: f32, particle_mm: f32, layer: i32, fabric: &str) -> garment_ir::PanelSpecV2 {
+        use garment_ir::{NamedEdge, PanelSpecV2};
+        PanelSpecV2 {
+            id: id.into(),
+            fabric: fabric.into(),
+            layer,
+            grain_deg: 0.0,
+            particle_distance_mm: particle_mm,
+            outer_loop: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]],
+            named_edges: vec![
+                NamedEdge {
+                    name: "bottom".into(),
+                    vertex_indices: vec![0, 1],
+                },
+                NamedEdge {
+                    name: "right".into(),
+                    vertex_indices: vec![1, 2],
+                },
+                NamedEdge {
+                    name: "top".into(),
+                    vertex_indices: vec![2, 3],
+                },
+                NamedEdge {
+                    name: "left".into(),
+                    vertex_indices: vec![3, 0],
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// Helper to step a solver using either `XpbdLegacy` or `AvbdSchurPaa`.
+    fn run_frames_paradigm(
+        solver: &mut GarmentSolver,
+        paradigm: SolverParadigm,
+        frames: usize,
+    ) -> DiagnosticsPod {
+        let params = solver.params;
+        let mut last = DiagnosticsPod::default();
+        for _ in 0..frames {
+            last = match paradigm {
+                SolverParadigm::XpbdLegacy => solver.step(&params).unwrap(),
+                SolverParadigm::AvbdSchurPaa => solver.step_v3().unwrap(),
+            };
+        }
+        last
+    }
+
+    fn make_offsets(meshes: &[PanelMesh]) -> garment_seam::GarmentPanelOffsets {
+        let mut panel_vertex_offsets = HashMap::new();
+        let mut panel_meshes = HashMap::new();
+        let mut off = 0u32;
+        for m in meshes {
+            panel_vertex_offsets.insert(m.panel_id.clone(), off);
+            off += m.uv.len() as u32;
+            panel_meshes.insert(m.panel_id.clone(), m.clone());
+        }
+        garment_seam::GarmentPanelOffsets {
+            panel_vertex_offsets,
+            panel_meshes,
+        }
+    }
+
+    #[test]
+    fn md_core_freeze_and_deactivate_behavior_both_solvers() {
+        use garment_ir::{EdgeRef, SeamSpecV2};
+        use garment_mesh::mesh_panel;
+        use garment_seam::compile_seams_with_specs;
+
+        let fabs = HashMap::from([(
+            "cotton_poplin".into(),
+            FabricPhysicsV2::preset("cotton_poplin").unwrap(),
+        )]);
+
+        for paradigm in [SolverParadigm::XpbdLegacy, SolverParadigm::AvbdSchurPaa] {
+            // --- 1. Freeze: frozen lower panel stays at 0 displacement and blocks falling cloth ---
+            let mut frozen_panel = rect_spec("frozen_floor", 0.30, 0.30, 50.0, 0, "cotton_poplin");
+            frozen_panel.frozen = true;
+            frozen_panel.thickness_mm = 2.0;
+
+            let mut active_panel = rect_spec("falling_top", 0.16, 0.16, 50.0, 1, "cotton_poplin");
+            active_panel.thickness_mm = 2.0;
+
+            let mut m_frozen = mesh_panel(&frozen_panel).unwrap();
+            let mut m_active = mesh_panel(&active_panel).unwrap();
+            let n_f = m_frozen.uv.len();
+
+            // Place frozen panel horizontally at y = 0.0, active panel horizontally at y = 0.03 above it
+            for (i, &[u, v]) in m_frozen.uv.iter().enumerate() {
+                m_frozen.pos_3d[i] = [u - 0.15, 0.0, v - 0.15];
+            }
+            for (i, &[u, v]) in m_active.uv.iter().enumerate() {
+                m_active.pos_3d[i] = [u - 0.08, 0.03, v - 0.08];
+            }
+            let pos_frozen_orig = m_frozen.pos_3d.clone();
+
+            let mut solver = GarmentSolver::from_panels(
+                &[m_frozen.clone(), m_active.clone()],
+                &fabs,
+                CompiledSeams::default(),
+            )
+            .unwrap();
+            solver.params.substeps = 4;
+            solver.params.gs_iters = 8;
+            solver.params.enable_body_collision = 0;
+            solver.params.enable_self_collision = 1;
+            solver.params.post_collision_passes = 3;
+            solver.config_v3.contact_mode = garment_ir::ContactBarrierMode::BarrierFreeCcd;
+
+            run_frames_paradigm(&mut solver, paradigm, 25);
+
+            let max_frozen_disp = (0..n_f)
+                .map(|i| norm(sub(solver.pos[i], pos_frozen_orig[i])))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_frozen_disp < 1e-6,
+                "[{paradigm:?}] Frozen panel moved by {max_frozen_disp:.6} m!"
+            );
+            let min_active_y = solver.pos[n_f..]
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                min_active_y >= -0.002,
+                "[{paradigm:?}] Unfrozen cloth tunneled through frozen panel: min_y={min_active_y:.4} m"
+            );
+
+            // --- 2. Deactivate: stays at 0 displacement, does NOT block falling cloth, skips seam ---
+            let mut deact_panel = rect_spec("deact_floor", 0.30, 0.30, 50.0, 0, "cotton_poplin");
+            deact_panel.deactivated = true;
+            deact_panel.deactivate_sewing = true;
+
+            let mut m_deact = mesh_panel(&deact_panel).unwrap();
+            for (i, &[u, v]) in m_deact.uv.iter().enumerate() {
+                m_deact.pos_3d[i] = [u - 0.15, 0.0, v - 0.15];
+            }
+            let seam = SeamSpecV2 {
+                id: "deact_seam".into(),
+                side_m: vec![EdgeRef::boundary("deact_floor", "top", 0.0, 1.0)],
+                side_n: vec![EdgeRef::boundary("falling_top", "bottom", 0.0, 1.0)],
+                ..Default::default()
+            };
+            let offsets = make_offsets(&[m_deact.clone(), m_active.clone()]);
+            let pmap = HashMap::from([
+                ("deact_floor".into(), deact_panel),
+                ("falling_top".into(), active_panel),
+            ]);
+            let compiled =
+                compile_seams_with_specs(&[seam], &[], &[], &offsets, &pmap).unwrap();
+            assert!(
+                compiled.seam_constraints.is_empty(),
+                "Seam touching deactivated panel (deactivate_sewing=true) should be skipped!"
+            );
+
+            let mut solver_d =
+                GarmentSolver::from_panels(&[m_deact, m_active], &fabs, compiled).unwrap();
+            solver_d.params.substeps = 4;
+            solver_d.params.enable_body_collision = 0;
+            solver_d.params.enable_self_collision = 1;
+            solver_d.config_v3.contact_mode = garment_ir::ContactBarrierMode::BarrierFreeCcd;
+
+            run_frames_paradigm(&mut solver_d, paradigm, 25);
+
+            let max_deact_disp = (0..n_f)
+                .map(|i| norm(sub(solver_d.pos[i], pos_frozen_orig[i])))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_deact_disp < 1e-6,
+                "[{paradigm:?}] Deactivated panel moved by {max_deact_disp:.6} m!"
+            );
+            let mean_active_y = solver_d.pos[n_f..].iter().map(|p| p[1]).sum::<f32>()
+                / (solver_d.pos.len() - n_f) as f32;
+            assert!(
+                mean_active_y < -0.15,
+                "[{paradigm:?}] Falling cloth was blocked by deactivated panel: mean_y={mean_active_y:.4} m"
+            );
+        }
+    }
+
+    #[test]
+    fn md_core_strengthen_pin_tack_and_zipper_both_solvers() {
+        use garment_ir::{PinSpec, TackKind, TackSpec, ZipperSpec};
+        use garment_mesh::mesh_panel;
+        use garment_seam::compile_md_core_trims;
+
+        let mut fab_soft = FabricPhysicsV2::preset("cotton_poplin").unwrap();
+        fab_soft.bend_warp = 0.05;
+        fab_soft.bend_weft = 0.05;
+        let fabs = HashMap::from([
+            (
+                "cotton_poplin".into(),
+                FabricPhysicsV2::preset("cotton_poplin").unwrap(),
+            ),
+            ("soft_silk".into(), fab_soft),
+        ]);
+
+        for paradigm in [SolverParadigm::XpbdLegacy, SolverParadigm::AvbdSchurPaa] {
+            // --- 1. Strengthen reduces cantilever gravity sag ---
+            let mut base_panel = rect_spec("cantilever", 0.24, 0.16, 40.0, 0, "soft_silk");
+            base_panel.strengthened = false;
+            let mut strong_panel = base_panel.clone();
+            strong_panel.strengthened = true;
+            strong_panel.strengthen_scale = 5.0;
+
+            let mut m_base = mesh_panel(&base_panel).unwrap();
+            let mut m_strong = mesh_panel(&strong_panel).unwrap();
+            for (i, &[u, v]) in m_base.uv.iter().enumerate() {
+                m_base.pos_3d[i] = [u, 0.5, v];
+            }
+            for (i, &[u, v]) in m_strong.uv.iter().enumerate() {
+                m_strong.pos_3d[i] = [u, 0.5, v];
+            }
+
+            let mut s_base =
+                GarmentSolver::from_panels(&[m_base.clone()], &fabs, CompiledSeams::default())
+                    .unwrap();
+            let mut s_strong =
+                GarmentSolver::from_panels(&[m_strong], &fabs, CompiledSeams::default()).unwrap();
+            for (i, &[u, _]) in m_base.uv.iter().enumerate() {
+                if u <= 0.045 {
+                    s_base.inv_mass[i] = 0.0;
+                    s_strong.inv_mass[i] = 0.0;
+                }
+            }
+            s_base.params.enable_body_collision = 0;
+            s_base.params.enable_self_collision = 0;
+            s_strong.params.enable_body_collision = 0;
+            s_strong.params.enable_self_collision = 0;
+
+            run_frames_paradigm(&mut s_base, paradigm, 15);
+            run_frames_paradigm(&mut s_strong, paradigm, 15);
+
+            let tip_y = |s: &GarmentSolver| -> f32 {
+                let mut sum = 0.0;
+                let mut cnt = 0;
+                for (i, &[u, _]) in m_base.uv.iter().enumerate() {
+                    if u >= 0.22 {
+                        sum += s.pos[i][1];
+                        cnt += 1;
+                    }
+                }
+                sum / cnt.max(1) as f32
+            };
+            let sag_base = 0.5 - tip_y(&s_base);
+            let sag_strong = 0.5 - tip_y(&s_strong);
+            assert!(
+                sag_strong < sag_base * 0.90,
+                "[{paradigm:?}] Strengthen did not reduce cantilever sag: strong={sag_strong:.4} m vs base={sag_base:.4} m"
+            );
+
+            // --- 2. Pin (< 1.0 mm) & PanelToAvatar Tack (< 2.0 mm) ---
+            let panel = rect_spec("pinned", 0.20, 0.20, 50.0, 0, "cotton_poplin");
+            let mut mesh = mesh_panel(&panel).unwrap();
+            for (i, &[u, v]) in mesh.uv.iter().enumerate() {
+                mesh.pos_3d[i] = [u, 1.0 + v, 0.0];
+            }
+            let mut s_pt =
+                GarmentSolver::from_panels(&[mesh], &fabs, CompiledSeams::default()).unwrap();
+            s_pt.params.enable_body_collision = 0;
+            s_pt.params.enable_self_collision = 0;
+            let pin_target = [0.0, 1.20, 0.0];
+            let tack_target = [0.20, 1.20, 0.0];
+            let pin = PinSpec {
+                id: "p1".into(),
+                group: "top".into(),
+                panel_id: "pinned".into(),
+                uv: [0.0, 0.20],
+                target_xyz: Some(pin_target),
+                stiffness: 1.0e5,
+                enabled: true,
+            };
+            let avatar_tack = TackSpec {
+                id: "t_av".into(),
+                kind: TackKind::PanelToAvatar,
+                panel_a: "pinned".into(),
+                uv_a: [0.20, 0.20],
+                panel_b: None,
+                uv_b: None,
+                avatar_xyz: Some(tack_target),
+                rest_length_mm: 0.0,
+                stiffness: 1.0e5,
+                enabled: true,
+            };
+            let n_added = s_pt.set_pins_and_tacks(&[pin], &[avatar_tack]).unwrap();
+            assert_eq!(n_added, 2);
+            let v_pin = s_pt.pin_tacks[0].cloth_v as usize;
+            let v_tack = s_pt.pin_tacks[1].cloth_v as usize;
+
+            run_frames_paradigm(&mut s_pt, paradigm, 25);
+
+            let pin_err_mm = norm(sub(s_pt.pos[v_pin], pin_target)) * 1000.0;
+            let tack_err_mm = norm(sub(s_pt.pos[v_tack], tack_target)) * 1000.0;
+            assert!(
+                pin_err_mm < 1.0,
+                "[{paradigm:?}] Pin error {pin_err_mm:.3} mm exceeded 1.0 mm"
+            );
+            assert!(
+                tack_err_mm < 2.0,
+                "[{paradigm:?}] PanelToAvatar Tack error {tack_err_mm:.3} mm exceeded 2.0 mm"
+            );
+
+            // --- 3. PanelToPanel Tack (< 2.0 mm) ---
+            let p_a = rect_spec("pa", 0.16, 0.16, 40.0, 0, "cotton_poplin");
+            let p_b = rect_spec("pb", 0.16, 0.16, 40.0, 0, "cotton_poplin");
+            let mut ma = mesh_panel(&p_a).unwrap();
+            let mut mb = mesh_panel(&p_b).unwrap();
+            for (i, &[u, v]) in ma.uv.iter().enumerate() {
+                ma.pos_3d[i] = [u, 1.0 + v, 0.0];
+            }
+            for (i, &[u, v]) in mb.uv.iter().enumerate() {
+                mb.pos_3d[i] = [u + 0.18, 1.0 + v, 0.0];
+            }
+            let mut s_p2p =
+                GarmentSolver::from_panels(&[ma, mb], &fabs, CompiledSeams::default()).unwrap();
+            s_p2p.params.enable_body_collision = 0;
+            s_p2p.params.enable_self_collision = 0;
+            s_p2p.params.gravity = [0.0, 0.0, 0.0];
+            let p2p_tack = TackSpec {
+                id: "t_p2p".into(),
+                kind: TackKind::PanelToPanel,
+                panel_a: "pa".into(),
+                uv_a: [0.16, 0.08],
+                panel_b: Some("pb".into()),
+                uv_b: Some([0.0, 0.08]),
+                avatar_xyz: None,
+                rest_length_mm: 0.0,
+                stiffness: 1.0e6,
+                enabled: true,
+            };
+            s_p2p.set_pins_and_tacks(&[], &[p2p_tack]).unwrap();
+            let sc_tack = s_p2p.seam_constraints.items[0];
+            run_frames_paradigm(&mut s_p2p, paradigm, 25);
+            let p2p_gap_mm = norm(sub(
+                s_p2p.pos[sc_tack.v_a as usize],
+                s_p2p.pos[sc_tack.v_b as usize],
+            )) * 1000.0;
+            assert!(
+                p2p_gap_mm < 2.0,
+                "[{paradigm:?}] PanelToPanel Tack gap {p2p_gap_mm:.3} mm exceeded 2.0 mm"
+            );
+
+            // --- 4. Zipper: open_ratio = 0.0 closes < 1 mm; open_ratio = 0.5 opens top half cleanly ---
+            let zl = rect_spec("zip_l", 0.16, 0.30, 50.0, 0, "cotton_poplin");
+            let zr = rect_spec("zip_r", 0.16, 0.30, 50.0, 0, "cotton_poplin");
+            let mut mzl = mesh_panel(&zl).unwrap();
+            let mut mzr = mesh_panel(&zr).unwrap();
+            let n_zl = mzl.uv.len();
+            for (i, &[u, v]) in mzl.uv.iter().enumerate() {
+                mzl.pos_3d[i] = [u - 0.18, v, 0.0];
+            }
+            for (i, &[u, v]) in mzr.uv.iter().enumerate() {
+                mzr.pos_3d[i] = [u + 0.02, v, 0.0];
+            }
+            let z_offsets = make_offsets(&[mzl.clone(), mzr.clone()]);
+            let z_pmap = HashMap::from([("zip_l".into(), zl), ("zip_r".into(), zr)]);
+
+            // 4a. Closed zipper (open_ratio = 0.0)
+            let zip_closed = ZipperSpec {
+                id: "z_closed".into(),
+                panel_a: "zip_l".into(),
+                edge_a: "right".into(),
+                panel_b: "zip_r".into(),
+                edge_b: "left".into(),
+                open_ratio: 0.0,
+                tape_width_mm: 12.0,
+                teeth_gauge_mm: 5.0,
+                slider_style: "standard".into(),
+                reverse: false,
+            };
+            let mut c_closed = CompiledSeams::default();
+            compile_md_core_trims(
+                &z_offsets,
+                Some(&z_pmap),
+                &[],
+                &[zip_closed],
+                &[],
+                &[],
+                &mut c_closed,
+            )
+            .unwrap();
+            let mut s_zc =
+                GarmentSolver::from_panels(&[mzl.clone(), mzr.clone()], &fabs, c_closed).unwrap();
+            s_zc.params.enable_body_collision = 0;
+            s_zc.params.enable_self_collision = 0;
+            s_zc.params.gravity = [0.0, 0.0, 0.0];
+            run_frames_paradigm(&mut s_zc, paradigm, 30);
+            let max_closed_gap_mm = s_zc
+                .seam_constraints
+                .items
+                .iter()
+                .filter(|sc| sc.is_elastic == 0 && sc.is_taped == 0)
+                .map(|sc| norm(sub(s_zc.pos[sc.v_a as usize], s_zc.pos[sc.v_b as usize])) * 1000.0)
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_closed_gap_mm < 1.0,
+                "[{paradigm:?}] Closed zipper (open_ratio=0.0) gap {max_closed_gap_mm:.3} mm exceeded 1.0 mm"
+            );
+
+            // 4b. Half-open zipper (open_ratio = 0.5)
+            // Note: zip_l's "right" edge runs bottom->top (t=0 at y=0, t=1 at y=0.30).
+            // `compile_md_core_trims` leaves t < open_ratio free (bottom half) and stitches t >= open_ratio (top half).
+            let zip_half = ZipperSpec {
+                id: "z_half".into(),
+                panel_a: "zip_l".into(),
+                edge_a: "right".into(),
+                panel_b: "zip_r".into(),
+                edge_b: "left".into(),
+                open_ratio: 0.5,
+                tape_width_mm: 12.0,
+                teeth_gauge_mm: 5.0,
+                slider_style: "standard".into(),
+                reverse: false,
+            };
+            let mut c_half = CompiledSeams::default();
+            compile_md_core_trims(
+                &z_offsets,
+                Some(&z_pmap),
+                &[],
+                &[zip_half],
+                &[],
+                &[],
+                &mut c_half,
+            )
+            .unwrap();
+            let mut s_zh =
+                GarmentSolver::from_panels(&[mzl.clone(), mzr.clone()], &fabs, c_half).unwrap();
+            s_zh.params.enable_body_collision = 0;
+            s_zh.params.enable_self_collision = 0;
+            s_zh.params.gravity = [0.0, 0.0, 0.0];
+            // Pull outer-bottom corners apart so the unzipped t < 0.5 half opens cleanly
+            let mut pin_open_l = None;
+            let mut pin_open_r = None;
+            for (i, &[u, v]) in mzl.uv.iter().enumerate() {
+                if u <= 0.01 && v <= 0.01 {
+                    pin_open_l = Some(i);
+                }
+            }
+            for (i, &[u, v]) in mzr.uv.iter().enumerate() {
+                if u >= 0.15 && v <= 0.01 {
+                    pin_open_r = Some(n_zl + i);
+                }
+            }
+            if let (Some(il), Some(ir)) = (pin_open_l, pin_open_r) {
+                s_zh.inv_mass[il] = 0.0;
+                s_zh.pos[il][0] -= 0.04;
+                s_zh.inv_mass[ir] = 0.0;
+                s_zh.pos[ir][0] += 0.04;
+            }
+            run_frames_paradigm(&mut s_zh, paradigm, 30);
+
+            let closed_half_gap_mm = s_zh
+                .seam_constraints
+                .items
+                .iter()
+                .filter(|sc| sc.is_elastic == 0 && sc.is_taped == 0)
+                .map(|sc| norm(sub(s_zh.pos[sc.v_a as usize], s_zh.pos[sc.v_b as usize])) * 1000.0)
+                .fold(0.0_f32, f32::max);
+            let bot_l = mzl
+                .uv
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    ((a[0] - 0.16).hypot(a[1])).total_cmp(&((b[0] - 0.16).hypot(b[1])))
+                })
+                .unwrap()
+                .0;
+            let bot_r = n_zl
+                + mzr
+                    .uv
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| (a[0].hypot(a[1])).total_cmp(&(b[0].hypot(b[1]))))
+                    .unwrap()
+                    .0;
+            let open_half_gap_mm = norm(sub(s_zh.pos[bot_l], s_zh.pos[bot_r])) * 1000.0;
+            assert!(
+                closed_half_gap_mm < 1.0 && open_half_gap_mm > 15.0,
+                "[{paradigm:?}] Half-open zipper failed: closed_gap={closed_half_gap_mm:.3} mm, open_gap={open_half_gap_mm:.3} mm"
+            );
+        }
+    }
+
+    #[test]
+    fn md_core_fold_press_shrinkage_steam_solidify_tape_and_custom_obj_both_solvers() {
+        use garment_ir::{
+            AvatarSpec, EdgeRef, InternalLine, SeamLineType, SeamSpecV2, SeamTapeSpec,
+            SteamZoneSpec,
+        };
+        use garment_mesh::mesh_panel;
+        use garment_seam::{compile_md_core_trims, compile_seams_with_specs};
+
+        let mut jersey = FabricPhysicsV2::preset("cotton_poplin").unwrap();
+        jersey.density_gsm = 220.0;
+        jersey.stretch_warp = 5.0;
+        jersey.stretch_weft = 5.0;
+        jersey.shear = 2.0;
+        jersey.strain_limit_warp = 0.40;
+        jersey.strain_limit_weft = 0.40;
+        let fabs = HashMap::from([
+            (
+                "cotton_poplin".into(),
+                FabricPhysicsV2::preset("cotton_poplin").unwrap(),
+            ),
+            ("soft_jersey".into(), jersey),
+        ]);
+
+        for paradigm in [SolverParadigm::XpbdLegacy, SolverParadigm::AvbdSchurPaa] {
+            // --- 1. InternalLineFold (120 deg interior -> 60 deg dihedral deviation from flat) ---
+            let mut fold_panel = rect_spec("pleat", 0.24, 0.24, 40.0, 0, "cotton_poplin");
+            fold_panel.internal_lines.push(InternalLine {
+                id: "fold_mid".into(),
+                points_2d: vec![[0.0, 0.12], [0.24, 0.12]],
+                fold_angle_deg: Some(120.0),
+                fold_strength: 60.0,
+            });
+            let mut m_fold = mesh_panel(&fold_panel).unwrap();
+            for (i, &[u, v]) in m_fold.uv.iter().enumerate() {
+                m_fold.pos_3d[i] = [u, v, 0.0];
+            }
+            let mut s_fold =
+                GarmentSolver::from_panels(&[m_fold.clone()], &fabs, CompiledSeams::default())
+                    .unwrap();
+            s_fold.params.enable_body_collision = 0;
+            s_fold.params.enable_self_collision = 0;
+            s_fold.params.gravity = [0.0, 0.0, 0.0];
+            s_fold.params.damping = 0.08;
+            // Pin lower edge so upper half swings into a crisp fold
+            for (i, &[_, v]) in m_fold.uv.iter().enumerate() {
+                if v <= 0.01 {
+                    s_fold.inv_mass[i] = 0.0;
+                }
+            }
+            // Tiny out-of-plane seed on upper half to break exact coplanar saddle symmetry
+            for (i, &[_, v]) in m_fold.uv.iter().enumerate() {
+                if v > 0.125 {
+                    s_fold.pos[i][2] = 0.002 * (v - 0.12) / 0.12;
+                }
+            }
+            run_frames_paradigm(&mut s_fold, paradigm, 40);
+
+            let fold_angles_deg: Vec<f32> = s_fold
+                .bend_constraints
+                .items
+                .iter()
+                .filter(|b| b.is_seam_fold == 1)
+                .filter_map(|b| {
+                    signed_dihedral_angle(
+                        s_fold.pos[b.v[0] as usize],
+                        s_fold.pos[b.v[1] as usize],
+                        s_fold.pos[b.v[2] as usize],
+                        s_fold.pos[b.v[3] as usize],
+                    )
+                    .map(|a| a.abs().to_degrees())
+                })
+                .collect();
+            assert!(
+                !fold_angles_deg.is_empty(),
+                "[{paradigm:?}] Expected internal-line fold bends to be generated"
+            );
+            let mean_fold_dev =
+                fold_angles_deg.iter().sum::<f32>() / fold_angles_deg.len() as f32;
+            let interior_deg = 180.0 - mean_fold_dev;
+            assert!(
+                (interior_deg - 120.0).abs() < 25.0 && mean_fold_dev > 25.0,
+                "[{paradigm:?}] InternalLineFold failed to bend toward 120 deg: interior={interior_deg:.1} deg (dev={mean_fold_dev:.1} deg)"
+            );
+
+            // --- 2. Press (SeamLineType::Turned = 180 deg flat-pressed seam) ---
+            let pa_p = rect_spec("press_l", 0.16, 0.16, 40.0, 0, "cotton_poplin");
+            let pb_p = rect_spec("press_r", 0.16, 0.16, 40.0, 0, "cotton_poplin");
+            let mut mpa = mesh_panel(&pa_p).unwrap();
+            let mut mpb = mesh_panel(&pb_p).unwrap();
+            let c45 = std::f32::consts::FRAC_1_SQRT_2;
+            for (i, &[u, v]) in mpa.uv.iter().enumerate() {
+                let d = 0.16 - u;
+                mpa.pos_3d[i] = [-d * c45, v, -d * c45];
+            }
+            for (i, &[u, v]) in mpb.uv.iter().enumerate() {
+                let d = u;
+                mpb.pos_3d[i] = [d * c45, v, -d * c45];
+            }
+            let p_offsets = make_offsets(&[mpa.clone(), mpb.clone()]);
+            let p_pmap = HashMap::from([("press_l".into(), pa_p), ("press_r".into(), pb_p)]);
+
+            let seam_custom = SeamSpecV2 {
+                id: "s_press".into(),
+                side_m: vec![EdgeRef::boundary("press_l", "right", 0.0, 1.0)],
+                side_n: vec![EdgeRef::boundary("press_r", "left", 0.0, 1.0)],
+                reverse: garment_ir::ReverseMode::Reversed,
+                seam_line_type: SeamLineType::Custom,
+                fold_strength: 0.0,
+                ..Default::default()
+            };
+            let mut seam_turned = seam_custom.clone();
+            seam_turned.seam_line_type = SeamLineType::Turned;
+
+            let c_unpressed =
+                compile_seams_with_specs(&[seam_custom], &[], &[], &p_offsets, &p_pmap).unwrap();
+            let c_pressed =
+                compile_seams_with_specs(&[seam_turned], &[], &[], &p_offsets, &p_pmap).unwrap();
+            assert!(
+                !c_pressed.seam_fold_bends.is_empty(),
+                "Turned seam should generate cross-seam fold bends"
+            );
+
+            let mut s_unp =
+                GarmentSolver::from_panels(&[mpa.clone(), mpb.clone()], &fabs, c_unpressed)
+                    .unwrap();
+            let mut s_prs =
+                GarmentSolver::from_panels(&[mpa, mpb], &fabs, c_pressed).unwrap();
+            for s in [&mut s_unp, &mut s_prs] {
+                s.params.enable_body_collision = 0;
+                s.params.enable_self_collision = 0;
+                s.params.gravity = [0.0, 0.0, 0.0];
+                s.params.damping = 0.10;
+            }
+            run_frames_paradigm(&mut s_unp, paradigm, 30);
+            run_frames_paradigm(&mut s_prs, paradigm, 30);
+
+            let tent_depth = |s: &GarmentSolver| -> f32 {
+                let z_min = s.pos.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+                let z_max = s.pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+                z_max - z_min
+            };
+            let d_unp = tent_depth(&s_unp);
+            let d_prs = tent_depth(&s_prs);
+            assert!(
+                d_prs < d_unp * 0.75,
+                "[{paradigm:?}] Turned/Press seam failed to flatten 90-deg tent: pressed_depth={d_prs:.4} m vs unpressed={d_unp:.4} m"
+            );
+
+            // --- 3. Shrinkage (0.85) shrinks simulated panel width cleanly ---
+            let mut sh_panel = rect_spec("shrink", 0.30, 0.20, 50.0, 0, "cotton_poplin");
+            sh_panel.shrinkage_warp = 0.85;
+            sh_panel.shrinkage_weft = 1.0;
+            let mut m_sh = mesh_panel(&sh_panel).unwrap();
+            for (i, &[u, v]) in m_sh.uv.iter().enumerate() {
+                m_sh.pos_3d[i] = [u, v, 0.0];
+            }
+            let mut s_sh =
+                GarmentSolver::from_panels(&[m_sh], &fabs, CompiledSeams::default()).unwrap();
+            s_sh.params.enable_body_collision = 0;
+            s_sh.params.enable_self_collision = 0;
+            s_sh.params.gravity = [0.0, 0.0, 0.0];
+            s_sh.params.damping = 0.15;
+            run_frames_paradigm(&mut s_sh, paradigm, 35);
+            let x_min = s_sh.pos.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let x_max = s_sh.pos.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            let width_ratio = (x_max - x_min) / 0.30;
+            assert!(
+                (0.81..=0.89).contains(&width_ratio),
+                "[{paradigm:?}] Shrinkage 0.85 width ratio out of bounds: {width_ratio:.3}"
+            );
+
+            // --- 4. SteamZoneSpec locally shrinks around center_uv ---
+            let st_panel = rect_spec("steam_p", 0.30, 0.20, 50.0, 0, "cotton_poplin");
+            let mut m_st = mesh_panel(&st_panel).unwrap();
+            for (i, &[u, v]) in m_st.uv.iter().enumerate() {
+                m_st.pos_3d[i] = [u, v, 0.0];
+            }
+            let mut s_st =
+                GarmentSolver::from_panels(&[m_st], &fabs, CompiledSeams::default()).unwrap();
+            s_st.params.enable_body_collision = 0;
+            s_st.params.enable_self_collision = 0;
+            s_st.params.gravity = [0.0, 0.0, 0.0];
+            s_st.params.damping = 0.15;
+            let tri_area_2d = |pos: &[[f32; 3]], tri: [u32; 3]| -> f32 {
+                let p0 = pos[tri[0] as usize];
+                let p1 = pos[tri[1] as usize];
+                let p2 = pos[tri[2] as usize];
+                let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                let cx = e1[1] * e2[2] - e1[2] * e2[1];
+                let cy = e1[2] * e2[0] - e1[0] * e2[2];
+                let cz = e1[0] * e2[1] - e1[1] * e2[0];
+                0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
+            };
+            let inner_tris: Vec<[u32; 3]> = s_st
+                .tri_constraints
+                .items
+                .iter()
+                .filter(|tc| {
+                    let u0 = s_st.uv[tc.v[0] as usize];
+                    let u1 = s_st.uv[tc.v[1] as usize];
+                    let u2 = s_st.uv[tc.v[2] as usize];
+                    let cu = (u0[0] + u1[0] + u2[0]) / 3.0;
+                    let cv = (u0[1] + u1[1] + u2[1]) / 3.0;
+                    (cu - 0.15).hypot(cv - 0.10) < 0.08
+                })
+                .map(|tc| tc.v)
+                .collect();
+            let area_before: f32 = inner_tris.iter().map(|&t| tri_area_2d(&s_st.pos, t)).sum();
+            let affected = s_st
+                .apply_steam_zones(&[SteamZoneSpec {
+                    id: "st1".into(),
+                    panel_id: "steam_p".into(),
+                    center_uv: [0.15, 0.10],
+                    radius_mm: 120.0,
+                    shrinkage: 0.80,
+                    hardness: 0.6,
+                }])
+                .unwrap();
+            assert!(affected > 0);
+            run_frames_paradigm(&mut s_st, paradigm, 30);
+            let area_after: f32 = inner_tris.iter().map(|&t| tri_area_2d(&s_st.pos, t)).sum();
+            let area_ratio = area_after / area_before.max(1e-8);
+            let st_width = s_st.pos.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max)
+                - s_st.pos.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            eprintln!(
+                "[SteamZone {paradigm:?}] affected={affected}, inner_tris={}, area_ratio={area_ratio:.4}, st_width={st_width:.4}",
+                inner_tris.len()
+            );
+            assert!(
+                area_ratio < 0.80,
+                "[{paradigm:?}] SteamZoneSpec did not shrink steamed interior area: area_ratio={area_ratio:.4}, st_width={st_width:.4}"
+            );
+
+            // --- 5. Solidify angle strength updates rest_angle toward bent pose ---
+            let mut sol_panel = rect_spec("solid_p", 0.20, 0.20, 50.0, 0, "cotton_poplin");
+            sol_panel.solidify_angle_strength = 0.9;
+            let mut m_sol = mesh_panel(&sol_panel).unwrap();
+            for (i, &[u, v]) in m_sol.uv.iter().enumerate() {
+                let z = if v > 0.10 { (v - 0.10) * 0.8 } else { 0.0 };
+                m_sol.pos_3d[i] = [u, v, z];
+            }
+            let mut s_sol =
+                GarmentSolver::from_panels(&[m_sol], &fabs, CompiledSeams::default()).unwrap();
+            s_sol.params.enable_body_collision = 0;
+            s_sol.params.enable_self_collision = 0;
+            s_sol.params.gravity = [0.0, 0.0, 0.0];
+            run_frames_paradigm(&mut s_sol, paradigm, 10);
+            let max_rest_ang = s_sol
+                .bend_constraints
+                .items
+                .iter()
+                .map(|b| b.rest_angle.abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_rest_ang > 0.10,
+                "[{paradigm:?}] solidify_angle_strength did not update bend rest angles: max={max_rest_ang:.4} rad"
+            );
+
+            // --- 6. SeamTape reduces edge elongation under tension ---
+            let tp_panel = rect_spec("taped_p", 0.24, 0.12, 40.0, 0, "soft_jersey");
+            let mut m_tp = mesh_panel(&tp_panel).unwrap();
+            for (i, &[u, v]) in m_tp.uv.iter().enumerate() {
+                m_tp.pos_3d[i] = [u, v, 0.0];
+            }
+            let tp_offsets = make_offsets(&[m_tp.clone()]);
+            let tp_pmap = HashMap::from([("taped_p".into(), tp_panel)]);
+            let tape = SeamTapeSpec {
+                id: "tape_top".into(),
+                panel_id: "taped_p".into(),
+                edge_name: "top".into(),
+                stretch_scale: 1.0,
+                width_mm: 10.0,
+            };
+            let mut c_taped = CompiledSeams::default();
+            compile_md_core_trims(
+                &tp_offsets,
+                Some(&tp_pmap),
+                &[],
+                &[],
+                &[],
+                &[tape],
+                &mut c_taped,
+            )
+            .unwrap();
+            let mut s_untaped =
+                GarmentSolver::from_panels(&[m_tp.clone()], &fabs, CompiledSeams::default())
+                    .unwrap();
+            let mut s_taped =
+                GarmentSolver::from_panels(&[m_tp.clone()], &fabs, c_taped).unwrap();
+            for s in [&mut s_untaped, &mut s_taped] {
+                for (i, &[u, _]) in m_tp.uv.iter().enumerate() {
+                    if u <= 0.005 {
+                        s.inv_mass[i] = 0.0;
+                    }
+                }
+                s.params.enable_body_collision = 0;
+                s.params.enable_self_collision = 0;
+                s.params.gravity = [30.0, 0.0, 0.0];
+                s.params.damping = 0.15;
+            }
+            run_frames_paradigm(&mut s_untaped, paradigm, 25);
+            run_frames_paradigm(&mut s_taped, paradigm, 25);
+
+            let top_len = |s: &GarmentSolver| -> f32 {
+                let mut xs: Vec<f32> = m_tp
+                    .uv
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &[_, v])| v >= 0.115)
+                    .map(|(i, _)| s.pos[i][0])
+                    .collect();
+                xs.sort_by(f32::total_cmp);
+                xs.last().copied().unwrap_or(0.0) - xs.first().copied().unwrap_or(0.0)
+            };
+            let len_untaped = top_len(&s_untaped);
+            let len_taped = top_len(&s_taped);
+            assert!(
+                len_taped < len_untaped - 0.003,
+                "[{paradigm:?}] SeamTape did not resist edge elongation: taped={len_taped:.4} m vs untaped={len_untaped:.4} m"
+            );
+
+            // --- 7. Custom .obj Avatar Collision (<= 0.5 mm penetration) ---
+            let obj_cube = "\
+v -0.20 0.00 -0.20
+v  0.20 0.00 -0.20
+v  0.20 0.00  0.20
+v -0.20 0.00  0.20
+v -0.20 0.40 -0.20
+v  0.20 0.40 -0.20
+v  0.20 0.40  0.20
+v -0.20 0.40  0.20
+f 1 2 3
+f 1 3 4
+f 5 8 7
+f 5 7 6
+f 1 5 6
+f 1 6 2
+f 2 6 7
+f 2 7 3
+f 3 7 8
+f 3 8 4
+f 4 8 5
+f 4 5 1
+";
+            let (av_verts, av_tris) = garment_arrange::parse_obj_avatar(obj_cube).unwrap();
+            let avatar = AvatarSpec {
+                custom_mesh_verts: av_verts,
+                custom_mesh_tris: av_tris,
+                auto_fit_bv_from_mesh: true,
+                ..AvatarSpec::default()
+            };
+            let bvs = garment_arrange::fit_bounding_volumes_from_avatar_spec(&avatar, &[]).unwrap();
+            assert!(!bvs.is_empty());
+
+            let cloth = rect_spec("drape_obj", 0.24, 0.24, 40.0, 0, "cotton_poplin");
+            let mut m_c = mesh_panel(&cloth).unwrap();
+            for (i, &[u, v]) in m_c.uv.iter().enumerate() {
+                m_c.pos_3d[i] = [u - 0.12, 0.43, v - 0.12];
+            }
+            let mut s_obj =
+                GarmentSolver::from_panels(&[m_c], &fabs, CompiledSeams::default()).unwrap();
+            s_obj.set_avatar_spec(&avatar).unwrap();
+            s_obj.params.enable_body_collision = 1;
+            s_obj.params.enable_self_collision = 0;
+            s_obj.params.substeps = 4;
+            s_obj.config_v3.contact_mode = garment_ir::ContactBarrierMode::BarrierFreeCcd;
+
+            let diag = run_frames_paradigm(&mut s_obj, paradigm, 25);
+            let min_cloth_y = s_obj
+                .pos
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                diag.max_penetration_mm <= 0.5 && min_cloth_y >= 0.399,
+                "[{paradigm:?}] Custom OBJ avatar penetration too high: max_pen={:.4} mm, min_y={:.4} m",
+                diag.max_penetration_mm,
+                min_cloth_y
+            );
+        }
     }
 }

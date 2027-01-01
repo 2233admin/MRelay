@@ -1,18 +1,20 @@
-/* MRelay Studio v0.3.5 — Interactive 2D Pattern B-Rep Canvas
+/* MRelay Studio v0.4.0 — Interactive 2D Pattern B-Rep & MD Core Canvas
  * Zero external CDN dependencies. High-DPI HTML5 Canvas2D renderer with:
  * - Metric adaptive grid + mm/cm scale bar + pan/zoom/fit
  * - Automatic non-overlapping 2D drafting sheet layout
  * - Sew Line (outer_loop solid), Cut Line (cut_loop dashed coral/red),
  *   Internal Lines (amber darts/stitches & purple fold/pleats), Holes,
  *   Notches (slit / V / T ticks), Grainline arrows (grain_deg), Named Edge labels,
- *   and Color-Coded Matched Seam Edges with hover pair highlighting & Bezier arc preview
- * - 6 Intuitive Modes:
+ *   Topstitch polylines, MD Core state tints (frozen cyan / strengthened amber /
+ *   deactivated dashed), 2D pins & steam zones, and live >25.4mm red seam alerts
+ * - 7 Intuitive Modes:
  *   1. select   (Inspect dimensions, drag vertex handle to scale, drag panel to translate)
  *   2. fit      (Inline popover sliders for Waist / Bust / Hip / Length / Sleeve -> adjust_fit)
  *   3. sew      (Click Edge A -> Click Edge B -> manage_seam add)
  *   4. sa_notch (Set seam allowance mm / click edge to drop notch -> set_seam_allowance / add_notch)
  *   5. walk     (Click Edge A -> Click Edge B -> walk_edges + 1-click True Edge)
  *   6. add      (1-click Chest Patch Pocket, Collar, Dart, Pleats -> add_component)
+ *   7. md_core  (Freeze/Strengthen/Solidify/Press/Deactivate, Layer Clone, Auto-Sew, Topstitch, Pin, Steam, Zipper)
  */
 
 (function () {
@@ -714,6 +716,215 @@
         "已添加 6 褶刀褶线"
       );
     });
+
+    // --- Mode 7: MD Core Simulation & Finishing ---
+    function targetPanelForMd() {
+      const sel = document.getElementById("md-target-panel");
+      if (sel && sel.value) return sel.value;
+      if (self.selectedPanelId) return self.selectedPanelId;
+      const panels = (self.scene && self.scene.panels) || [];
+      return panels.length ? panels[0].id : null;
+    }
+
+    async function runMdCmd(cmd, okMsg) {
+      try {
+        const res = await Studio.api.runCommand(cmd);
+        Studio.api.toast(okMsg, "ok");
+        return res;
+      } catch (err) {
+        Studio.api.toast("MD 指令失败: " + err.message, "err");
+        return null;
+      }
+    }
+
+    bindClick("btn-md-freeze", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      const p = self._getPanel(pid);
+      const nextAction = p && p.frozen ? "unfreeze" : "freeze";
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: nextAction },
+        (nextAction === "freeze" ? "已冻结裁片 " : "已解冻裁片 ") + pid
+      );
+    });
+
+    bindClick("btn-md-strengthen", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      const p = self._getPanel(pid);
+      const nextAction = p && p.strengthened ? "unstrengthen" : "strengthen";
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: nextAction, strengthen_scale: 10.0 },
+        (nextAction === "strengthen" ? "已硬化裁片 " : "已取消硬化 ") + pid
+      );
+    });
+
+    bindClick("btn-md-solidify", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: "solidify", solidify_strength: 0.6 },
+        "已对 " + pid + " 应用固化 (0.6)"
+      );
+    });
+
+    bindClick("btn-md-press", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: "press" },
+        "已熨烫 " + pid + " 相关缝线为 180° 折缝"
+      );
+    });
+
+    bindClick("btn-md-deactivate", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      const p = self._getPanel(pid);
+      const nextAction = p && p.deactivated ? "activate" : "deactivate";
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: nextAction },
+        (nextAction === "deactivate" ? "已停用裁片 " : "已重新启用裁片 ") + pid
+      );
+    });
+
+    bindClick("btn-md-layer-clone", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      runMdCmd(
+        { type: "layer_clone", panel_id: pid, direction: "over", sew_perimeter: true },
+        "已向上层克隆裁片 " + pid + " 并缝合外周"
+      );
+    });
+
+    bindClick("btn-md-auto-sew", function () {
+      runMdCmd(
+        { type: "auto_sew", length_tol_pct: 15.0, replace_existing: false },
+        "已完成自动几何缝合推演"
+      );
+    });
+
+    bindClick("btn-md-add-topstitch", function () {
+      const pid = targetPanelForMd();
+      const p = self._getPanel(pid);
+      if (!p) return;
+      let edgeName = null;
+      if (self.selectedEdge && self.selectedEdge.panelId === pid) {
+        edgeName = self.selectedEdge.edgeName;
+      } else if (Array.isArray(p.named_edges) && p.named_edges.length) {
+        edgeName = p.named_edges[0].name;
+      }
+      if (!edgeName) {
+        Studio.api.toast("该裁片暂无可用命名边", "warn");
+        return;
+      }
+      runMdCmd(
+        {
+          type: "manage_topstitch",
+          op: "add",
+          panel_id: pid,
+          edge_name: edgeName,
+          offset_mm: 5.0,
+          stitch_length_mm: 4.0,
+          rows: 1,
+          color_hex: "#D97706",
+        },
+        "已在 " + pid + "." + edgeName + " 添加装饰明线"
+      );
+    });
+
+    bindClick("btn-md-add-pin", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      runMdCmd(
+        { type: "manage_pin", op: "add", panel_id: pid, uv: [0.5, 0.5], group: "studio" },
+        "已在 " + pid + " 中心添加固定大头针"
+      );
+    });
+
+    bindClick("btn-md-add-steam", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      runMdCmd(
+        {
+          type: "manage_steam_zone",
+          op: "add",
+          panel_id: pid,
+          center_uv: [0.5, 0.5],
+          radius_mm: 40.0,
+          shrinkage: 0.92,
+          hardness: 0.6,
+        },
+        "已在 " + pid + " 添加局部蒸汽缩皱区"
+      );
+    });
+
+    bindClick("btn-md-thickness", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      const thk = Number((document.getElementById("md-thickness-input") || {}).value || 1.5);
+      runMdCmd(
+        { type: "set_panel_sim_state", panel_ids: [pid], action: "thickness", thickness_mm: thk },
+        "已设置 " + pid + " 厚度为 " + thk.toFixed(1) + " mm"
+      );
+    });
+
+    bindClick("btn-md-shrinkage", function () {
+      const pid = targetPanelForMd();
+      if (!pid) return;
+      const pct = Number((document.getElementById("md-shrinkage-input") || {}).value || 100);
+      const scale = clamp(pct / 100.0, 0.5, 1.5);
+      runMdCmd(
+        {
+          type: "set_panel_sim_state",
+          panel_ids: [pid],
+          action: "shrinkage",
+          shrinkage_warp: scale,
+          shrinkage_weft: scale,
+        },
+        "已设置 " + pid + " 经纬缩水率 " + pct.toFixed(0) + "%"
+      );
+    });
+
+    const zipSlider = document.getElementById("md-zipper-slider");
+    const zipVal = document.getElementById("md-zipper-val");
+    if (zipSlider && zipVal) {
+      zipSlider.addEventListener("input", function () {
+        zipVal.textContent = zipSlider.value + "%";
+      });
+    }
+
+    bindClick("btn-md-add-zipper", function () {
+      const ratio = clamp(Number((zipSlider && zipSlider.value) || 0) / 100.0, 0, 1);
+      const existing = (self.scene && Array.isArray(self.scene.zippers) && self.scene.zippers) || [];
+      if (existing.length) {
+        const z = existing[0];
+        runMdCmd(
+          { type: "manage_zipper", op: "set_open", zipper_id: z.id, open_ratio: ratio },
+          "已调整拉链 " + z.id + " 开合度至 " + Math.round(ratio * 100) + "%"
+        );
+        return;
+      }
+      const seams = (self.scene && self.scene.seams) || [];
+      if (seams.length && seams[0].side_m && seams[0].side_m.length && seams[0].side_n && seams[0].side_n.length) {
+        const a = seams[0].side_m[0];
+        const b = seams[0].side_n[0];
+        runMdCmd(
+          {
+            type: "manage_zipper",
+            op: "add",
+            panel_a: a.panel,
+            edge_a: a.edge,
+            panel_b: b.panel,
+            edge_b: b.edge,
+            open_ratio: ratio,
+          },
+          "已创建拉链 (" + a.panel + "." + a.edge + " ↔ " + b.panel + "." + b.edge + ")"
+        );
+      } else {
+        Studio.api.toast("请先建立至少一条配对缝线后再添加拉链", "warn");
+      }
+    });
   };
 
   Canvas2DController.prototype.setTool = function (tool) {
@@ -731,8 +942,9 @@
       fit: "popover-fit",
       sa_notch: "popover-sa-notch",
       add: "popover-add",
+      md_core: "popover-md-core",
     };
-    ["popover-fit", "popover-sa-notch", "popover-add"].forEach(function (id) {
+    ["popover-fit", "popover-sa-notch", "popover-add", "popover-md-core"].forEach(function (id) {
       const el = document.getElementById(id);
       if (el) el.hidden = popMap[tool] !== id;
     });
@@ -743,6 +955,8 @@
       this._showBanner("滚边验长：1. 请点击基准边 (Edge A)");
     } else if (tool === "sa_notch") {
       this._showBanner("缝份/剪口：可在右侧设置缝份，或直接点击任意裁片边落点剪口");
+    } else if (tool === "md_core") {
+      this._showBanner("MD 仿真：可冻结/硬化/固化/熨烫裁片、层克隆、添加明线/大头针/蒸汽或控制拉链");
     } else {
       this._hideBanner();
     }
@@ -1021,9 +1235,10 @@
     this.scene = state.scene2d;
     const panels = (this.scene && this.scene.panels) || [];
 
-    // Populate panel dropdowns in Fit & Add popovers
+    // Populate panel dropdowns in Fit, Add & MD Core popovers
     const fitSel = document.getElementById("fit-target");
     const addSel = document.getElementById("add-target-panel");
+    const mdSel = document.getElementById("md-target-panel");
     if (fitSel) {
       const prev = fitSel.value;
       fitSel.innerHTML = '<option value="*">全部相关裁片 (All)</option>';
@@ -1035,20 +1250,33 @@
       });
       if (prev && fitSel.querySelector('option[value="' + prev + '"]')) fitSel.value = prev;
     }
-    if (addSel) {
-      const prevAdd = addSel.value;
-      addSel.innerHTML = "";
+    const syncPanelSelect = function (sel, selectedId) {
+      if (!sel) return;
+      const prevVal = sel.value;
+      sel.innerHTML = "";
       panels.forEach(function (p) {
         const opt = document.createElement("option");
         opt.value = p.id;
         opt.textContent = p.id;
-        addSel.appendChild(opt);
+        sel.appendChild(opt);
       });
-      if (prevAdd && addSel.querySelector('option[value="' + prevAdd + '"]')) {
-        addSel.value = prevAdd;
-      } else if (this.selectedPanelId && addSel.querySelector('option[value="' + this.selectedPanelId + '"]')) {
-        addSel.value = this.selectedPanelId;
+      if (prevVal && sel.querySelector('option[value="' + prevVal + '"]')) {
+        sel.value = prevVal;
+      } else if (selectedId && sel.querySelector('option[value="' + selectedId + '"]')) {
+        sel.value = selectedId;
       }
+    };
+    syncPanelSelect(addSel, this.selectedPanelId);
+    syncPanelSelect(mdSel, this.selectedPanelId);
+
+    // Sync zipper slider if zippers exist
+    const zips = (this.scene && Array.isArray(this.scene.zippers) && this.scene.zippers) || [];
+    const zipSlider = document.getElementById("md-zipper-slider");
+    const zipVal = document.getElementById("md-zipper-val");
+    if (zips.length && zipSlider && zipVal) {
+      const pct = Math.round(clamp(Number(zips[0].open_ratio || 0), 0, 1) * 100);
+      zipSlider.value = String(pct);
+      zipVal.textContent = pct + "%";
     }
 
     const newKey = panels
@@ -1183,6 +1411,18 @@
     const bb = p.bbox || { width: 0, height: 0 };
     const wCm = (bb.width * 100).toFixed(1);
     const hCm = (bb.height * 100).toFixed(1);
+    const mdTags = [];
+    if (p.frozen) mdTags.push("冻结");
+    if (p.strengthened) mdTags.push("硬化");
+    if (p.deactivated) mdTags.push("停用");
+    if (Number(p.solidify_strength || 0) > 0) {
+      mdTags.push("固化 " + Number(p.solidify_strength).toFixed(1));
+    }
+    const alerts = (this.scene && Array.isArray(this.scene.seam_length_alerts) && this.scene.seam_length_alerts) || [];
+    const activeAlerts = alerts.filter(function (a) {
+      return Boolean(a.alert || a.exceeds_threshold || Number(a.diff_mm || 0) > 25.4);
+    });
+
     let html =
       "<div><strong>" +
       this._esc(p.id) +
@@ -1199,6 +1439,11 @@
       " mm · " +
       Number(p.grain_deg || 0).toFixed(0) +
       "°</span></div>" +
+      '<div class="insp-row"><span>厚度 / 缩水</span><span>' +
+      Number(p.thickness_mm || 1.0).toFixed(1) +
+      " mm · " +
+      Math.round(Number(p.shrinkage_warp || 1.0) * 100) +
+      "%</span></div>" +
       '<div class="insp-row"><span>顶点 / 剪口 / 内部线</span><span>' +
       (p.outer_loop ? p.outer_loop.length : 0) +
       " / " +
@@ -1206,6 +1451,19 @@
       " / " +
       (p.internal_lines ? p.internal_lines.length : 0) +
       "</span></div>";
+
+    if (mdTags.length) {
+      html +=
+        '<div class="insp-row"><span>MD 状态</span><strong>' +
+        this._esc(mdTags.join(" · ")) +
+        "</strong></div>";
+    }
+    if (activeAlerts.length) {
+      html +=
+        '<div class="insp-row"><span>缝长告警 (&gt;25.4mm)</span><strong style="color:#dc2626">' +
+        activeAlerts.length +
+        " 条</strong></div>";
+    }
 
     if (this.selectedEdge && this.selectedEdge.panelId === p.id) {
       const lenMm = this._edgeLengthMm(p.id, this.selectedEdge.edgeName);
@@ -1390,6 +1648,14 @@
     const panels = this.scene.panels;
     const seams = this.scene.seams || [];
 
+    // Build seam length alert lookup (> 25.4mm highlighted in red)
+    const alertBySeamId = {};
+    (this.scene.seam_length_alerts || []).forEach(function (al) {
+      if (al && (al.alert || al.exceeds_threshold || Number(al.diff_mm || 0) > 25.4)) {
+        alertBySeamId[al.seam_id || al.id] = al;
+      }
+    });
+
     // 1. Draw each panel (Cut Line, Fill, Sew Line, Holes, Internal Lines, Grainline, Notches, Label)
     panels.forEach(function (panel) {
       const baseOff = self.panelOffsets[panel.id] || { dx: 0, dy: 0 };
@@ -1421,12 +1687,12 @@
         ctx.restore();
       }
 
-      // Sew Line (outer_loop solid crisp stroke)
+      // Sew Line (outer_loop solid crisp stroke, tinted for MD Core states)
       const loop = panel.outer_loop || [];
       if (loop.length >= 3) {
         const fabMeta =
           (Studio.api && Studio.api.FABRIC_META && Studio.api.FABRIC_META[panel.fabric]) || null;
-        const tintFill = fabMeta
+        let tintFill = fabMeta
           ? "rgba(" +
             fabMeta.color[0] +
             "," +
@@ -1434,12 +1700,24 @@
             "," +
             fabMeta.color[2] +
             "," +
-            (isSelected ? "0.18)" : "0.10)")
+            (isSelected ? "0.18" : "0.10") + ")"
           : isSelected
           ? "rgba(37, 99, 235, 0.11)"
           : "rgba(255, 255, 255, 0.88)";
+        let strokeCol = isSelected ? "#2563eb" : isHovered ? "#334155" : "#1e293b";
+        if (panel.frozen) {
+          tintFill = "rgba(56, 189, 248, 0.24)";
+          strokeCol = "#0284c7";
+        } else if (panel.strengthened) {
+          tintFill = "rgba(245, 158, 11, 0.24)";
+          strokeCol = "#d97706";
+        }
 
         ctx.save();
+        if (panel.deactivated) {
+          ctx.globalAlpha = 0.45;
+          ctx.setLineDash([6, 4]);
+        }
         ctx.beginPath();
         loop.forEach(function (pt, idx) {
           const sc = self.worldToScreen(pt[0] + off.dx, pt[1] + off.dy);
@@ -1451,7 +1729,7 @@
         ctx.fill();
         ctx.fillStyle = tintFill;
         ctx.fill();
-        ctx.strokeStyle = isSelected ? "#2563eb" : isHovered ? "#334155" : "#1e293b";
+        ctx.strokeStyle = strokeCol;
         ctx.lineWidth = isSelected ? 2.1 : 1.65;
         ctx.stroke();
         ctx.restore();
@@ -1512,20 +1790,88 @@
         ctx.save();
         ctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillStyle = isSelected ? "#1d4ed8" : "#334155";
+        ctx.fillStyle = panel.frozen ? "#0369a1" : panel.strengthened ? "#b45309" : isSelected ? "#1d4ed8" : "#334155";
         const saTag =
           Number(panel.seam_allowance_default_mm || 0) > 0
             ? " · SA " + Number(panel.seam_allowance_default_mm).toFixed(0) + "mm"
             : "";
-        ctx.fillText(panel.id + saTag, center.x, center.y);
+        const mdTag =
+          (panel.frozen ? " [冻结]" : "") +
+          (panel.strengthened ? " [硬化]" : "") +
+          (panel.deactivated ? " [停用]" : "");
+        ctx.fillText(panel.id + saTag + mdTag, center.x, center.y);
         ctx.restore();
       }
     });
 
-    // 2. Color-coded matched seam overlays + hover pair Bezier link
+    // 1b. Decorative Topstitch Polylines
+    (this.scene.topstitch_polylines || []).forEach(function (ts) {
+      const off = self.panelOffsets[ts.panel_id] || { dx: 0, dy: 0 };
+      const rows = Array.isArray(ts.polylines) ? ts.polylines : Array.isArray(ts.points_2d) ? [ts.points_2d] : [];
+      const col = ts.color_hex || "#d97706";
+      rows.forEach(function (pts) {
+        if (!Array.isArray(pts) || pts.length < 2) return;
+        ctx.save();
+        ctx.beginPath();
+        pts.forEach(function (pt, idx) {
+          const sc = self.worldToScreen(pt[0] + off.dx, pt[1] + off.dy);
+          if (idx === 0) ctx.moveTo(sc.x, sc.y);
+          else ctx.lineTo(sc.x, sc.y);
+        });
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.restore();
+      });
+    });
+
+    // 1c. MD Steam Zones & 2D Pins
+    (this.scene.steam_zones || []).forEach(function (sz) {
+      const p = self._getPanel(sz.panel_id);
+      if (!p || !p.bbox) return;
+      const off = self.panelOffsets[p.id] || { dx: 0, dy: 0 };
+      const uv = Array.isArray(sz.center_uv) ? sz.center_uv : [0.5, 0.5];
+      const wx = p.bbox.min_x + clamp(Number(uv[0]), 0, 1) * p.bbox.width + off.dx;
+      const wy = p.bbox.min_y + clamp(Number(uv[1]), 0, 1) * p.bbox.height + off.dy;
+      const sc = self.worldToScreen(wx, wy);
+      const rPx = Math.max(8, ((Number(sz.radius_mm) || 40) / 1000) * self.pxPerMeter);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(124, 58, 237, 0.12)";
+      ctx.fill();
+      ctx.strokeStyle = "#7c3aed";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    (this.scene.pins || []).forEach(function (pin) {
+      const p = self._getPanel(pin.panel_id);
+      if (!p || !p.bbox) return;
+      const off = self.panelOffsets[p.id] || { dx: 0, dy: 0 };
+      const uv = Array.isArray(pin.uv) ? pin.uv : [0.5, 0.5];
+      const wx = p.bbox.min_x + clamp(Number(uv[0]), 0, 1) * p.bbox.width + off.dx;
+      const wy = p.bbox.min_y + clamp(Number(uv[1]), 0, 1) * p.bbox.height + off.dy;
+      const sc = self.worldToScreen(wx, wy);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#ef4444";
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // 2. Color-coded matched seam overlays + >25.4mm alert red highlights + hover pair Bezier link
     seams.forEach(function (seam) {
       const isHighlighted = self.hoveredSeamIds.has(seam.id);
-      const color = seam.color_hex || "#2563EB";
+      const alertInfo = alertBySeamId[seam.id] || null;
+      const color = alertInfo ? "#dc2626" : seam.color_hex || "#2563EB";
       const midsM = [];
       const midsN = [];
 
@@ -1545,8 +1891,8 @@
             else ctx.lineTo(sc.x, sc.y);
           });
           ctx.strokeStyle = color;
-          ctx.lineWidth = isHighlighted ? 4.4 : 2.6;
-          ctx.globalAlpha = isHighlighted ? 1.0 : 0.72;
+          ctx.lineWidth = isHighlighted ? 4.4 : alertInfo ? 3.6 : 2.6;
+          ctx.globalAlpha = isHighlighted || alertInfo ? 1.0 : 0.72;
           ctx.lineCap = "round";
           ctx.stroke();
           ctx.restore();
@@ -1558,6 +1904,20 @@
 
       drawSide(seam.side_m, midsM);
       drawSide(seam.side_n, midsN);
+
+      if (alertInfo && midsM.length) {
+        const pt = midsM[0];
+        const txt = "Δ" + Number(alertInfo.diff_mm || 0).toFixed(1) + "mm";
+        ctx.save();
+        ctx.font = "700 10px ui-monospace, Menlo, monospace";
+        const tw = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = "#dc2626";
+        ctx.fillRect(pt.x - tw * 0.5, pt.y - 16, tw, 15);
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.fillText(txt, pt.x, pt.y - 5);
+        ctx.restore();
+      }
 
       if (isHighlighted && midsM.length && midsN.length) {
         const a = midsM[0];

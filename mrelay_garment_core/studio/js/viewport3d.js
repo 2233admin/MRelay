@@ -1,8 +1,9 @@
-/* MRelay Studio v0.3.5 — Native HTML5 Canvas 3D Live Drape Viewport
+/* MRelay Studio v0.4.0 — Native HTML5 Canvas 3D Live Drape Viewport
  * Zero external CDN dependencies. 60 FPS perspective projection, smooth Orbit/Pan/Zoom,
  * depth-sorted lit triangle rasterizer (directional + rim + ambient + Phong specular),
- * fabric swatch shading, Strain/Fit Heatmap, wireframe overlay, translucent avatar mesh,
- * and live bottom health telemetry pills.
+ * fabric swatch shading, MD Core state tinting (frozen cyan, strengthened amber,
+ * deactivated ghost), 3D pin/tack overlays, Strain/Fit Heatmap, wireframe overlay,
+ * translucent/custom OBJ avatar mesh, and live bottom health telemetry pills.
  */
 
 (function () {
@@ -16,6 +17,14 @@
 
   function lerp(a, b, t) {
     return a + (b - a) * t;
+  }
+
+  function blendRGB(base, target, ratio) {
+    return [
+      Math.round(lerp(base[0], target[0], ratio)),
+      Math.round(lerp(base[1], target[1], ratio)),
+      Math.round(lerp(base[2], target[2], ratio)),
+    ];
   }
 
   // Smooth Strain (%) -> RGB color ramp:
@@ -102,6 +111,7 @@
     this.btnReset = document.getElementById("btn-3d-reset");
     this.strainLegend = document.getElementById("strain-legend");
     this.emptyOverlay = document.getElementById("viewport3d-empty");
+    this.mdStatusEl = document.getElementById("viewport3d-md-status");
 
     this.viewMode = "shaded"; // shaded | strain | wireframe
     this.showAvatar = true;
@@ -130,6 +140,9 @@
     this.avatarData = null;
     this.panelColorByVert = null;
     this.panelSpecByVert = null;
+    this.panelAlphaByVert = null;
+    this.mdPins = [];
+    this.mdTacks = [];
 
     this._bindEvents();
     this._resize();
@@ -349,29 +362,47 @@
       }
     }
 
-    // Build panel->fabric lookup from 2D scene
+    // Build panel->fabric & MD state lookup from 2D & 3D scenes
     const panelFabricMap = {};
+    const panelStateMap = {};
     if (scene2d && Array.isArray(scene2d.panels)) {
       scene2d.panels.forEach(function (p) {
         panelFabricMap[p.id] = p.fabric || "cotton_poplin";
+        panelStateMap[p.id] = {
+          frozen: Boolean(p.frozen),
+          strengthened: Boolean(p.strengthened),
+          deactivated: Boolean(p.deactivated),
+          solidify_strength: Number(p.solidify_strength || 0),
+          thickness_mm: Number(p.thickness_mm || 0),
+        };
       });
     }
+    if (scene3d && scene3d.panel_states && typeof scene3d.panel_states === "object") {
+      Object.keys(scene3d.panel_states).forEach(function (pid) {
+        panelStateMap[pid] = Object.assign({}, panelStateMap[pid] || {}, scene3d.panel_states[pid]);
+      });
+    }
+
+    this.mdPins = (scene3d && Array.isArray(scene3d.pins) ? scene3d.pins : scene2d && scene2d.pins) || [];
+    this.mdTacks = (scene3d && Array.isArray(scene3d.tacks) ? scene3d.tacks : scene2d && scene2d.tacks) || [];
 
     if (scene3d && Array.isArray(scene3d.vertices) && scene3d.vertices.length > 0) {
       this.garmentData = scene3d;
       this.avatarData = scene3d.avatar_mesh || state.avatarMesh || this.fallbackAvatar;
       if (this.emptyOverlay) this.emptyOverlay.hidden = true;
 
-      // Build per-vertex fabric color & specular lookup from panel_vertex_offsets
+      // Build per-vertex fabric color, specular & alpha lookup from panel_vertex_offsets
       const nV = scene3d.vertices.length;
       const colors = new Array(nV);
       const specs = new Float32Array(nV);
+      const alphas = new Float32Array(nV);
       const fallbackFab =
         (summary && summary.fabrics && summary.fabrics[0]) || "cotton_poplin";
       const defaultStyle = getFabricStyle(fallbackFab);
       for (let i = 0; i < nV; i++) {
         colors[i] = defaultStyle.color;
         specs[i] = defaultStyle.spec;
+        alphas[i] = 1.0;
       }
 
       const offsets = scene3d.panel_vertex_offsets || {};
@@ -384,28 +415,46 @@
         });
 
       for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+        const pid = entries[eIdx].id;
         const start = entries[eIdx].start;
         const end = eIdx + 1 < entries.length ? entries[eIdx + 1].start : nV;
-        const fab = panelFabricMap[entries[eIdx].id] || fallbackFab;
+        const fab = panelFabricMap[pid] || fallbackFab;
         const st = getFabricStyle(fab);
+        const pState = panelStateMap[pid] || {};
         // Subtle per-panel shade variation so multi-panel garments read cleanly
         const tint = (eIdx % 3 - 1) * 6;
-        const col = [
+        let col = [
           clamp(st.color[0] + tint, 20, 245),
           clamp(st.color[1] + tint, 20, 245),
           clamp(st.color[2] + tint, 20, 245),
         ];
+        let specVal = st.spec;
+        let alphaVal = 1.0;
+        if (pState.frozen) {
+          // Cool cyan tint for frozen panels (matching MD Freeze visualization)
+          col = blendRGB(col, [56, 189, 248], 0.58);
+          specVal = Math.max(specVal, 0.24);
+        } else if (pState.strengthened) {
+          // Warm amber tint for strengthened panels (matching MD Strengthen visualization)
+          col = blendRGB(col, [245, 158, 11], 0.55);
+        }
+        if (pState.deactivated) {
+          alphaVal = 0.22;
+        }
         for (let vi = start; vi < Math.min(end, nV); vi++) {
           colors[vi] = col;
-          specs[vi] = st.spec;
+          specs[vi] = specVal;
+          alphas[vi] = alphaVal;
         }
       }
       this.panelColorByVert = colors;
       this.panelSpecByVert = specs;
+      this.panelAlphaByVert = alphas;
 
       this._fitCameraToBounds(scene3d.vertices);
     } else {
       this.garmentData = null;
+      this.panelAlphaByVert = null;
       this.avatarData = state.avatarMesh || this.fallbackAvatar;
       if (this.emptyOverlay) this.emptyOverlay.hidden = false;
       if (this.avatarData && this.avatarData.vertices) {
@@ -413,8 +462,61 @@
       }
     }
 
+    this._updateMdStatus(scene3d, scene2d, summary, panelStateMap);
     this._updateTelemetry(scene3d, summary);
     this.requestRender();
+  };
+
+  Viewport3DController.prototype._updateMdStatus = function (scene3d, scene2d, summary, panelStateMap) {
+    if (!this.mdStatusEl) return;
+    const badges = [];
+    const customAvatar = Boolean(
+      (scene3d && scene3d.avatar_obj_loaded) || (summary && summary.avatar_obj_loaded)
+    );
+    if (customAvatar) {
+      badges.push({ cls: "md-badge-3d", text: "OBJ 人台" });
+    }
+
+    let frozenN = 0;
+    let strengthN = 0;
+    let deactN = 0;
+    Object.keys(panelStateMap || {}).forEach(function (pid) {
+      const s = panelStateMap[pid] || {};
+      if (s.frozen) frozenN++;
+      if (s.strengthened) strengthN++;
+      if (s.deactivated) deactN++;
+    });
+    if (frozenN > 0) badges.push({ cls: "md-badge-3d md-badge-frozen", text: "冻结 " + frozenN });
+    if (strengthN > 0) badges.push({ cls: "md-badge-3d md-badge-strength", text: "硬化 " + strengthN });
+    if (deactN > 0) badges.push({ cls: "md-badge-3d", text: "停用 " + deactN });
+
+    const zips = (scene3d && Array.isArray(scene3d.zippers) ? scene3d.zippers : scene2d && scene2d.zippers) || [];
+    zips.forEach(function (z) {
+      const pct = Math.round(clamp(Number(z.open_ratio || 0), 0, 1) * 100);
+      badges.push({ cls: "md-badge-3d", text: "拉链 " + (z.id || "zip") + " " + pct + "%" });
+    });
+
+    if (this.mdPins.length > 0) {
+      badges.push({ cls: "md-badge-3d", text: "大头针 " + this.mdPins.length });
+    }
+    if (this.mdTacks.length > 0) {
+      badges.push({ cls: "md-badge-3d", text: "假缝 " + this.mdTacks.length });
+    }
+
+    if (!badges.length) {
+      this.mdStatusEl.innerHTML = "";
+      this.mdStatusEl.hidden = true;
+      return;
+    }
+    this.mdStatusEl.innerHTML = "";
+    const self = this;
+    badges.forEach(function (b) {
+      const sp = document.createElement("span");
+      sp.className = b.cls;
+      sp.textContent = b.text;
+      self.mdStatusEl.appendChild(sp);
+    });
+    this.mdStatusEl.hidden = false;
   };
 
   Viewport3DController.prototype._setPill = function (pillId, valId, text, level) {
@@ -635,7 +737,7 @@
     // Collect draw triangles from both avatar (if visible) and garment for proper depth sorting
     const drawList = [];
 
-    const pushMesh = function (verts, tris, kind, strainArr, vertColors, vertSpecs) {
+    const pushMesh = function (verts, tris, kind, strainArr, vertColors, vertSpecs, vertAlphas) {
       if (!verts || !tris || !verts.length || !tris.length) return;
       const proj = this._projectVertices(verts, basis, focal, cx, cy);
       const sx = proj.sx,
@@ -715,6 +817,7 @@
         const ndoth = Math.max(0, nx * hx + ny * hy + nz * hz);
 
         let baseR, baseG, baseB, specStrength, alpha;
+        const alphaMult = vertAlphas ? vertAlphas[i0] : 1.0;
         if (kind === "avatar") {
           baseR = 132;
           baseG = 142;
@@ -729,14 +832,14 @@
           baseG = rgb[1];
           baseB = rgb[2];
           specStrength = 0.08;
-          alpha = 0.98;
+          alpha = 0.98 * alphaMult;
         } else {
           const c = (vertColors && vertColors[i0]) || [170, 185, 206];
           baseR = c[0];
           baseG = c[1];
           baseB = c[2];
           specStrength = vertSpecs ? vertSpecs[i0] : 0.14;
-          alpha = this.viewMode === "wireframe" ? 0.55 : 0.98;
+          alpha = (this.viewMode === "wireframe" ? 0.55 : 0.98) * alphaMult;
         }
 
         const light = 0.28 + 0.62 * keyDiff + 0.20 * fillDiff + 0.14 * rimDiff;
@@ -757,14 +860,14 @@
           y1: y1,
           x2: x2,
           y2: y2,
-          fill: "rgba(" + r + "," + g + "," + b + "," + alpha + ")",
+          fill: "rgba(" + r + "," + g + "," + b + "," + alpha.toFixed(3) + ")",
           kind: kind,
         });
       }
     }.bind(this);
 
     if (this.showAvatar && this.avatarData) {
-      pushMesh(this.avatarData.vertices, this.avatarData.triangles, "avatar", null, null, null);
+      pushMesh(this.avatarData.vertices, this.avatarData.triangles, "avatar", null, null, null, null);
     }
     if (this.garmentData) {
       pushMesh(
@@ -773,7 +876,8 @@
         "garment",
         this.garmentData.strain_per_vertex,
         this.panelColorByVert,
-        this.panelSpecByVert
+        this.panelSpecByVert,
+        this.panelAlphaByVert
       );
     }
 
@@ -806,6 +910,53 @@
         ctx.lineWidth = 0.4;
         ctx.stroke();
       }
+    }
+
+    // 3D MD Pin & Avatar Tack markers
+    const projectPoint = function (pt) {
+      if (!Array.isArray(pt) || pt.length < 3) return null;
+      const dx = pt[0] - basis.pos[0];
+      const dy = pt[1] - basis.pos[1];
+      const dz = pt[2] - basis.pos[2];
+      const camZ = dx * basis.forward[0] + dy * basis.forward[1] + dz * basis.forward[2];
+      if (camZ <= 0.08) return null;
+      const inv = focal / camZ;
+      return {
+        x: cx + (dx * basis.right[0] + dy * basis.right[1] + dz * basis.right[2]) * inv,
+        y: cy - (dx * basis.up[0] + dy * basis.up[1] + dz * basis.up[2]) * inv,
+      };
+    };
+
+    if (this.mdPins.length) {
+      ctx.save();
+      this.mdPins.forEach(function (pin) {
+        const sc = projectPoint(pin.target_xyz);
+        if (!sc) return;
+        ctx.beginPath();
+        ctx.arc(sc.x, sc.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#ef4444";
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    if (this.mdTacks.length) {
+      ctx.save();
+      this.mdTacks.forEach(function (tack) {
+        const sc = projectPoint(tack.avatar_xyz);
+        if (!sc) return;
+        ctx.beginPath();
+        ctx.rect(sc.x - 4, sc.y - 4, 8, 8);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fill();
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      });
+      ctx.restore();
     }
   };
 

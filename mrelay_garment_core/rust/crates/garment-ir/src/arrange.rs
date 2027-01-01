@@ -103,6 +103,13 @@ pub struct InternalLine {
     pub fold_strength: f32,
 }
 
+impl InternalLine {
+    /// Effective fold angle in degrees (`180.0` = flat when omitted/None).
+    pub fn effective_fold_angle_deg(&self) -> f32 {
+        self.fold_angle_deg.unwrap_or(180.0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalRefinement {
     pub edge_or_line: String,
@@ -184,6 +191,9 @@ fn default_notch_width() -> f32 {
 }
 fn default_notch_count() -> u8 {
     1
+}
+fn default_strengthen_scale() -> f32 {
+    4.0
 }
 
 /// Linked symmetry / instance relationship between two pattern panels (CLO/MD Symmetric Pattern with Sewing).
@@ -281,6 +291,36 @@ pub struct PanelSpecV2 {
     /// Point-wise ASTM/AAMA grading displacement rules (mm per size step).
     #[serde(default)]
     pub grading_rules: Vec<PointGradeRule>,
+    /// MD Freeze: vertices have `inv_mass = 0` while remaining active collision obstacles.
+    #[serde(default)]
+    pub frozen: bool,
+    /// MD Strengthen: temporarily boosts stretch, shear, and bending stiffness by `strengthen_scale`.
+    #[serde(default)]
+    pub strengthened: bool,
+    /// Stiffness multiplier when `strengthened == true` (default `4.0`).
+    #[serde(default = "default_strengthen_scale")]
+    pub strengthen_scale: f32,
+    /// MD Deactivate: skipped during integration, gravity, and collision.
+    #[serde(default)]
+    pub deactivated: bool,
+    /// When `deactivated == true`, also disable sewing constraints touching this panel (default `true`).
+    #[serde(default = "default_true")]
+    pub deactivate_sewing: bool,
+    /// MD Solidify strength in `[0, 1]` (blends rest shape / edge lengths toward simulated pose).
+    #[serde(default)]
+    pub solidify_strength: f32,
+    /// MD Solidify dihedral angle retention strength in `[0, 1]`.
+    #[serde(default)]
+    pub solidify_angle_strength: f32,
+    /// MD Warp Shrinkage multiplier (`< 1.0` shrinks rest length, `> 1.0` stretches; default `1.0`).
+    #[serde(default = "default_one")]
+    pub shrinkage_warp: f32,
+    /// MD Weft Shrinkage multiplier (`< 1.0` shrinks rest length, `> 1.0` stretches; default `1.0`).
+    #[serde(default = "default_one")]
+    pub shrinkage_weft: f32,
+    /// Physical / render thickness in mm for collision & Thick OBJ export (default `1.0`).
+    #[serde(default = "default_one")]
+    pub thickness_mm: f32,
 }
 
 impl Default for PanelSpecV2 {
@@ -306,6 +346,16 @@ impl Default for PanelSpecV2 {
             cut_loop: Vec::new(),
             symmetry_group: None,
             grading_rules: Vec::new(),
+            frozen: false,
+            strengthened: false,
+            strengthen_scale: default_strengthen_scale(),
+            deactivated: false,
+            deactivate_sewing: true,
+            solidify_strength: 0.0,
+            solidify_angle_strength: 0.0,
+            shrinkage_warp: 1.0,
+            shrinkage_weft: 1.0,
+            thickness_mm: 1.0,
         }
     }
 }

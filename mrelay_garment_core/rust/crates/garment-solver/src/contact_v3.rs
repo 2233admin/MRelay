@@ -549,6 +549,7 @@ pub fn detect_contacts_v3(
     pos: &mut [[f32; 3]],
     prev_pos: &[[f32; 3]],
     inv_mass: &[f32],
+    vertex_deactivated: &[bool],
     coll_radius: &[f32],
     uv: &[[f32; 2]],
     panel_ids: &[u32],
@@ -563,6 +564,7 @@ pub fn detect_contacts_v3(
     state: &mut ContactV3State,
 ) {
     let n_v = pos.len();
+    let is_deact = |vi: usize| -> bool { vertex_deactivated.get(vi).copied().unwrap_or(false) };
     let d_hat = (cfg.barrier_dhat_mm * 1e-3).max(5e-4);
     let eta = (cfg.barrier_eta_mm * 1e-3).clamp(0.0, d_hat * 0.9);
     let sigma = (cfg.long_range_sigma_mm * 1e-3).max(d_hat * 1.5);
@@ -587,7 +589,7 @@ pub fn detect_contacts_v3(
         let body_results: Vec<(Option<[f32; 3]>, Option<ActiveContact>, u32)> = (0..n_v)
             .into_par_iter()
             .map(|i| {
-                if inv_mass[i] <= 0.0 {
+                if inv_mass[i] <= 0.0 || is_deact(i) {
                     return (None, None, 0u32);
                 }
                 let p_prev = prev_pos[i];
@@ -700,6 +702,8 @@ pub fn detect_contacts_v3(
     }
 
     // 2. Cloth-cloth self-contact detection with stencil-neighbor filtering
+    //    Note: Frozen triangles (`inv_mass == 0 && !deactivated`) stay active obstacles,
+    //    while Deactivated triangles (`deactivated == true`) are completely skipped!
     if params.enable_self_collision != 0 && !cloth_tris.is_empty() {
         let tri_aabbs: Vec<Aabb> = cloth_tris
             .par_iter()
@@ -723,24 +727,33 @@ pub fn detect_contacts_v3(
         let self_bvh = MortonLbvh::build(&tri_aabbs);
         let dual_cache = &state.dual_cache;
 
-        let self_results: Vec<(Option<ActiveContact>, u32, u32)> = (0..n_v)
+        type SelfContactStep = (Option<[f32; 3]>, Option<ActiveContact>, u32, u32);
+        let self_results: Vec<SelfContactStep> = (0..n_v)
             .into_par_iter()
             .map(|i| {
-                if inv_mass[i] <= 0.0 {
-                    return (None, 0u32, 0u32);
+                if inv_mass[i] <= 0.0 || is_deact(i) {
+                    return (None, None, 0u32, 0u32);
                 }
-                let p_cur = pos[i];
+                let mut p_cur = pos[i];
                 let p_prev = prev_pos[i];
                 let r_i = coll_radius[i].max(eta * 0.5).max(3e-4);
                 let q = Aabb::swept_segment(p_prev, p_cur, query_dist.max(r_i));
                 let mut hits = Vec::with_capacity(max_hits.min(32));
                 let ovf = self_bvh.query_aabb_filtered(&q, max_hits, &mut hits, |ti| {
-                    !is_stencil_neighbor_filtered(i, cloth_tris[ti], one_ring, uv, panel_ids, d_hat)
+                    let tri = cloth_tris[ti];
+                    if is_deact(tri[0] as usize)
+                        || is_deact(tri[1] as usize)
+                        || is_deact(tri[2] as usize)
+                    {
+                        return false;
+                    }
+                    !is_stencil_neighbor_filtered(i, tri, one_ring, uv, panel_ids, d_hat)
                 });
                 if hits.is_empty() {
-                    return (None, ovf, 0u32);
+                    return (None, None, ovf, 0u32);
                 }
 
+                let mut clamped_pos: Option<[f32; 3]> = None;
                 let mut best_d = f64::INFINITY;
                 let mut best_contact: Option<ActiveContact> = None;
                 let mut pen_flag = 0u32;
@@ -750,9 +763,11 @@ pub fn detect_contacts_v3(
                     let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                     let r_tri = (coll_radius[ia] + coll_radius[ib] + coll_radius[ic]) / 3.0;
                     let min_sep = (r_i + r_tri).max(eta);
+                    let tri_frozen =
+                        inv_mass[ia] <= 0.0 && inv_mass[ib] <= 0.0 && inv_mass[ic] <= 0.0;
 
-                    if cfg.contact_mode == ContactBarrierMode::BarrierFreeCcd
-                        && let Some((_toi, cp_ccd, n_ccd)) = point_moving_triangle_ccd_toi(
+                    if (cfg.contact_mode == ContactBarrierMode::BarrierFreeCcd || tri_frozen)
+                        && let Some((toi, cp_ccd, n_ccd)) = point_moving_triangle_ccd_toi(
                             p_prev,
                             p_cur,
                             prev_pos[ia],
@@ -764,6 +779,51 @@ pub fn detect_contacts_v3(
                             min_sep,
                         )
                     {
+                        // For frozen cloth obstacles, backtrack to 0.85 * TOI & push outside
+                        // the approach side so fast falling cloth never tunnels through frozen panels.
+                        if tri_frozen {
+                            let safe_t = (0.85 * toi) as f32;
+                            let mut p_safe = add(scale(p_prev, 1.0 - safe_t), scale(p_cur, safe_t));
+                            let approach = sub(p_prev, [cp_ccd[0] as f32, cp_ccd[1] as f32, cp_ccd[2] as f32]);
+                            let mut out_n = n_ccd;
+                            if dot3d(v3_from_f32(approach), out_n) < 0.0 {
+                                out_n = scale3d(out_n, -1.0);
+                            }
+                            let sd = dot3d(sub3d(v3_from_f32(p_safe), cp_ccd), out_n);
+                            if sd < min_sep as f64 {
+                                let push = (min_sep as f64 - sd) as f32;
+                                p_safe = add(
+                                    p_safe,
+                                    scale([out_n[0] as f32, out_n[1] as f32, out_n[2] as f32], push),
+                                );
+                            }
+                            p_cur = p_safe;
+                            clamped_pos = Some(p_safe);
+                            let (_, bary, _) =
+                                closest_point_on_triangle(p_cur, pos[ia], pos[ib], pos[ic]);
+                            let sd_now = dot3d(sub3d(v3_from_f32(p_cur), cp_ccd), out_n);
+                            if sd_now < best_d {
+                                best_d = sd_now;
+                                let key = (i as u32, true, ti as u32);
+                                let (lam, beta) =
+                                    dual_cache.get(&key).copied().unwrap_or((0.0, beta_init));
+                                best_contact = Some(ActiveContact {
+                                    cloth_v: i,
+                                    target_id: ti as u32,
+                                    is_self: true,
+                                    tri_verts: tri,
+                                    bary,
+                                    closest_pt: cp_ccd,
+                                    normal: out_n,
+                                    signed_dist: sd_now,
+                                    min_sep: min_sep as f64,
+                                    lambda_n: lam,
+                                    beta,
+                                });
+                            }
+                            continue;
+                        }
+
                         let (cp_now, bary, tri_n) =
                             closest_point_on_triangle(p_cur, pos[ia], pos[ib], pos[ic]);
                         let diff = sub(p_cur, cp_now);
@@ -803,20 +863,46 @@ pub fn detect_contacts_v3(
                         closest_point_on_triangle(p_cur, pos[ia], pos[ib], pos[ic]);
                     let diff = sub(p_cur, cp);
                     let dist = norm(diff) as f64;
-                    let act = match cfg.contact_mode {
-                        ContactBarrierMode::LongRangeSmoothDiff => sigma as f64,
-                        ContactBarrierMode::BarrierFilteredThickness => d_hat as f64,
-                        _ => (min_sep + 0.5 * d_hat) as f64,
+                    let act = if tri_frozen {
+                        (min_sep * 4.0 + 0.008).max(d_hat) as f64
+                    } else {
+                        match cfg.contact_mode {
+                            ContactBarrierMode::LongRangeSmoothDiff => sigma as f64,
+                            ContactBarrierMode::BarrierFilteredThickness => d_hat as f64,
+                            _ => (min_sep + 0.5 * d_hat) as f64,
+                        }
                     };
                     if dist < act && dist < best_d {
-                        best_d = dist;
                         let mut out_n = if dist > 1e-7 {
                             scale3d(v3_from_f32(diff), 1.0 / dist)
                         } else {
                             v3_from_f32(tri_n)
                         };
                         let mut sd = dist;
-                        if layers[i] > layers[ia] {
+                        if tri_frozen {
+                            let prev_side = dot(sub(p_prev, cp), tri_n);
+                            let obs_n = if prev_side < -1e-9 {
+                                scale(tri_n, -1.0)
+                            } else if prev_side > 1e-9 {
+                                tri_n
+                            } else if dot(diff, tri_n) < 0.0 {
+                                scale(tri_n, -1.0)
+                            } else {
+                                tri_n
+                            };
+                            let s_obs = dot(diff, obs_n) as f64;
+                            out_n = v3_from_f32(obs_n);
+                            sd = s_obs;
+                            if s_obs < min_sep as f64 {
+                                if s_obs < 0.0 {
+                                    pen_flag = 1;
+                                }
+                                let push = (min_sep as f64 - s_obs) as f32;
+                                p_cur = add(p_cur, scale(obs_n, push));
+                                clamped_pos = Some(p_cur);
+                                sd = min_sep as f64;
+                            }
+                        } else if layers[i] > layers[ia] {
                             let s_layer = dot(diff, tri_n);
                             if s_layer < 0.0 {
                                 pen_flag = 1;
@@ -824,29 +910,35 @@ pub fn detect_contacts_v3(
                                 out_n = v3_from_f32(tri_n);
                             }
                         }
-                        let key = (i as u32, true, ti as u32);
-                        let (lam, beta) =
-                            dual_cache.get(&key).copied().unwrap_or((0.0, beta_init));
-                        best_contact = Some(ActiveContact {
-                            cloth_v: i,
-                            target_id: ti as u32,
-                            is_self: true,
-                            tri_verts: tri,
-                            bary,
-                            closest_pt: v3_from_f32(cp),
-                            normal: out_n,
-                            signed_dist: sd,
-                            min_sep: min_sep as f64,
-                            lambda_n: lam,
-                            beta,
-                        });
+                        if sd < best_d {
+                            best_d = sd;
+                            let key = (i as u32, true, ti as u32);
+                            let (lam, beta) =
+                                dual_cache.get(&key).copied().unwrap_or((0.0, beta_init));
+                            best_contact = Some(ActiveContact {
+                                cloth_v: i,
+                                target_id: ti as u32,
+                                is_self: true,
+                                tri_verts: tri,
+                                bary,
+                                closest_pt: v3_from_f32(cp),
+                                normal: out_n,
+                                signed_dist: sd,
+                                min_sep: min_sep as f64,
+                                lambda_n: lam,
+                                beta,
+                            });
+                        }
                     }
                 }
-                (best_contact, ovf, pen_flag)
+                (clamped_pos, best_contact, ovf, pen_flag)
             })
             .collect();
 
-        for (maybe_c, ovf, pen) in self_results {
+        for (i, (maybe_p, maybe_c, ovf, pen)) in self_results.into_iter().enumerate() {
+            if let Some(p_new) = maybe_p {
+                pos[i] = p_new;
+            }
             if let Some(c) = maybe_c {
                 new_contacts.push(c);
             }

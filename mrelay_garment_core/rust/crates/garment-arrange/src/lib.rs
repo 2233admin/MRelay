@@ -1,5 +1,5 @@
 use garment_ir::{
-    ArrangeSpecV2, BoundingVolume, BvGroup, EdgeRef, ReverseMode, SeamSpecV2, SeamType,
+    ArrangeSpecV2, AvatarSpec, BoundingVolume, BvGroup, EdgeRef, ReverseMode, SeamSpecV2, SeamType,
     SublayerOrder, SuperimposeMode,
 };
 use garment_mesh::PanelMesh;
@@ -10,10 +10,121 @@ use thiserror::Error;
 pub enum ArrangeError {
     #[error("avatar mesh is empty or degenerate")]
     EmptyAvatar,
+    #[error("invalid avatar OBJ: {0}")]
+    InvalidObj(String),
     #[error("bounding volume group '{0:?}' not found")]
     MissingBv(BvGroup),
     #[error("superimpose/clone target panel '{0}' not arranged yet")]
     MissingTargetPanel(String),
+}
+
+/// Parsed Wavefront OBJ avatar mesh `(vertices_m, triangle_indices)`.
+pub type AvatarObjMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>);
+
+/// Parse a Wavefront `.obj` avatar mesh string into `(verts, tris)` in meters.
+/// Supports `v`, `f` (triangles and arbitrary convex/fan n-gons), `v/vt/vn`, `v//vn`, and negative indices.
+pub fn parse_obj_avatar(obj_text: &str) -> Result<AvatarObjMesh, ArrangeError> {
+    let mut verts: Vec<[f32; 3]> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+
+    for (line_no, raw) in obj_text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(tag) = parts.next() else {
+            continue;
+        };
+        match tag {
+            "v" => {
+                let coords: Vec<f32> = parts
+                    .take(3)
+                    .map(|s| {
+                        s.parse::<f32>().map_err(|_| {
+                            ArrangeError::InvalidObj(format!(
+                                "line {}: invalid vertex coordinate '{s}'",
+                                line_no + 1
+                            ))
+                        })
+                    })
+                    .collect::<Result<_, _>>()?;
+                if coords.len() < 3
+                    || !coords[0].is_finite()
+                    || !coords[1].is_finite()
+                    || !coords[2].is_finite()
+                {
+                    return Err(ArrangeError::InvalidObj(format!(
+                        "line {}: vertex needs 3 finite coordinates",
+                        line_no + 1
+                    )));
+                }
+                verts.push([coords[0], coords[1], coords[2]]);
+            }
+            "f" => {
+                let n_v = verts.len() as i64;
+                let mut face_idx: Vec<u32> = Vec::new();
+                for tok in parts {
+                    let v_str = tok.split('/').next().unwrap_or("");
+                    if v_str.is_empty() {
+                        continue;
+                    }
+                    let idx_i64 = v_str.parse::<i64>().map_err(|_| {
+                        ArrangeError::InvalidObj(format!(
+                            "line {}: invalid face vertex index '{tok}'",
+                            line_no + 1
+                        ))
+                    })?;
+                    let resolved = if idx_i64 > 0 {
+                        idx_i64 - 1
+                    } else if idx_i64 < 0 {
+                        n_v + idx_i64
+                    } else {
+                        return Err(ArrangeError::InvalidObj(format!(
+                            "line {}: OBJ face index 0 is invalid",
+                            line_no + 1
+                        )));
+                    };
+                    if resolved < 0 || resolved >= n_v {
+                        return Err(ArrangeError::InvalidObj(format!(
+                            "line {}: face index {idx_i64} out of range (verts={n_v})",
+                            line_no + 1
+                        )));
+                    }
+                    face_idx.push(resolved as u32);
+                }
+                if face_idx.len() >= 3 {
+                    let a = face_idx[0];
+                    for w in face_idx[1..].windows(2) {
+                        let b = w[0];
+                        let c = w[1];
+                        if a != b && b != c && c != a {
+                            tris.push([a, b, c]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if verts.is_empty() || tris.is_empty() {
+        return Err(ArrangeError::EmptyAvatar);
+    }
+    Ok((verts, tris))
+}
+
+/// Fit anatomical Bounding Volumes from an `AvatarSpec` when a custom mesh is supplied,
+/// falling back to `fallback_avatar_verts` when `custom_mesh_verts` is empty.
+pub fn fit_bounding_volumes_from_avatar_spec(
+    avatar: &AvatarSpec,
+    fallback_avatar_verts: &[[f32; 3]],
+) -> Result<HashMap<BvGroup, BoundingVolume>, ArrangeError> {
+    if !avatar.custom_mesh_verts.is_empty() {
+        fit_bounding_volumes(&avatar.custom_mesh_verts)
+    } else {
+        fit_bounding_volumes(fallback_avatar_verts)
+    }
 }
 
 /// Fit the 7 anatomical elliptic-cylinder Bounding Volumes (Torso, Neck, Pelvis, ArmL/R, LegL/R)
@@ -300,7 +411,9 @@ pub fn layer_clone_panel(
             SuperimposeMode::Under => SublayerOrder::Back,
             SuperimposeMode::Side => SublayerOrder::Auto,
         };
-        for edge_name in source.named_edge_verts.keys() {
+        let mut edge_names: Vec<&String> = source.named_edge_verts.keys().collect();
+        edge_names.sort_unstable();
+        for edge_name in edge_names {
             seams.push(SeamSpecV2 {
                 id: format!("clone_{}_{}_{}", source.panel_id, clone_id, edge_name),
                 side_m: vec![EdgeRef {
@@ -328,6 +441,7 @@ pub fn layer_clone_panel(
                 weld: true,
                 add_bend_across_weld: true,
                 compliance: 1e-5,
+                ..Default::default()
             });
         }
     }
@@ -460,5 +574,45 @@ mod tests {
         assert_eq!(seams.len(), 1);
         assert_eq!(seams[0].seam_type, SeamType::Turned);
         assert_eq!(seams[0].sublayer, SublayerOrder::Back);
+    }
+
+    #[test]
+    fn custom_obj_avatar_parse_and_bv_fit() {
+        // Build a synthetic cylinder-like OBJ mannequin with quads and v/vt/vn indices
+        let mut obj = String::from("# synthetic custom mannequin\n");
+        let n_y = 20usize;
+        let n_a = 12usize;
+        for iy in 0..n_y {
+            let y = iy as f32 * (1.72 / (n_y - 1) as f32);
+            let rx = if y > 0.90 && y < 1.40 { 0.17 } else { 0.14 };
+            let rz = if y > 0.90 && y < 1.40 { 0.12 } else { 0.10 };
+            for ia in 0..n_a {
+                let a = ia as f32 * std::f32::consts::TAU / n_a as f32;
+                obj.push_str(&format!("v {:.5} {:.5} {:.5}\n", rx * a.sin(), y, rz * a.cos()));
+            }
+        }
+        for iy in 0..(n_y - 1) {
+            for ia in 0..n_a {
+                let i0 = iy * n_a + ia + 1;
+                let i1 = iy * n_a + ((ia + 1) % n_a) + 1;
+                let i2 = (iy + 1) * n_a + ((ia + 1) % n_a) + 1;
+                let i3 = (iy + 1) * n_a + ia + 1;
+                // Quad face with v//vn tokens (should fan-triangulate into 2 tris)
+                obj.push_str(&format!("f {i0}//{i0} {i1}//{i1} {i2}//{i2} {i3}//{i3}\n"));
+            }
+        }
+        let (verts, tris) = parse_obj_avatar(&obj).expect("custom OBJ should parse");
+        assert_eq!(verts.len(), n_y * n_a);
+        assert_eq!(tris.len(), 2 * (n_y - 1) * n_a);
+
+        let avatar = AvatarSpec {
+            name: "custom_mannequin".into(),
+            custom_mesh_verts: verts,
+            custom_mesh_tris: tris,
+            auto_fit_bv_from_mesh: true,
+        };
+        let bvs = fit_bounding_volumes_from_avatar_spec(&avatar, &[]).expect("BV fit should work");
+        assert_eq!(bvs.len(), 7);
+        assert!((bvs[&BvGroup::Torso].rx - 0.17).abs() < 0.03);
     }
 }

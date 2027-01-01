@@ -138,25 +138,40 @@ pub fn compute_tri_stvk_deltas(
         );
     }
 
-    let stretch_u = norm(f_u);
-    let stretch_v = norm(f_v);
+    // Evaluate strain limit sequentially on the post-StVK positions to avoid
+    // double-projecting large shrinkage / steam rest-metric updates.
+    let nx0 = add(x0, dx0);
+    let nx1 = add(x1, dx1);
+    let nx2 = add(x2, dx2);
+    let ne1 = sub(nx1, nx0);
+    let ne2 = sub(nx2, nx0);
+    let f_u_post = add(scale(ne1, d00), scale(ne2, d10));
+    let f_v_post = add(scale(ne1, d01), scale(ne2, d11));
+    let stretch_u = norm(f_u_post);
+    let stretch_v = norm(f_v_post);
     let max_u = 1.0 + c.strain_limit_u;
     let max_v = 1.0 + c.strain_limit_v;
     if stretch_u > max_u {
+        let gu0 = scale(f_u_post, b0_u);
+        let gu1 = scale(f_u_post, b1_u);
+        let gu2 = scale(f_u_post, b2_u);
         let c_lim = 0.5 * (stretch_u * stretch_u - max_u * max_u);
-        let denom = j_m_jt(g_u0, g_u1, g_u2, g_u0, g_u1, g_u2) + 1e-9;
+        let denom = j_m_jt(gu0, gu1, gu2, gu0, gu1, gu2) + 1e-9;
         let dl = -c_lim / denom;
-        dx0 = add(dx0, scale(g_u0, w0 * dl));
-        dx1 = add(dx1, scale(g_u1, w1 * dl));
-        dx2 = add(dx2, scale(g_u2, w2 * dl));
+        dx0 = add(dx0, scale(gu0, w0 * dl));
+        dx1 = add(dx1, scale(gu1, w1 * dl));
+        dx2 = add(dx2, scale(gu2, w2 * dl));
     }
     if stretch_v > max_v {
+        let gv0 = scale(f_v_post, b0_v);
+        let gv1 = scale(f_v_post, b1_v);
+        let gv2 = scale(f_v_post, b2_v);
         let c_lim = 0.5 * (stretch_v * stretch_v - max_v * max_v);
-        let denom = j_m_jt(g_v0, g_v1, g_v2, g_v0, g_v1, g_v2) + 1e-9;
+        let denom = j_m_jt(gv0, gv1, gv2, gv0, gv1, gv2) + 1e-9;
         let dl = -c_lim / denom;
-        dx0 = add(dx0, scale(g_v0, w0 * dl));
-        dx1 = add(dx1, scale(g_v1, w1 * dl));
-        dx2 = add(dx2, scale(g_v2, w2 * dl));
+        dx0 = add(dx0, scale(gv0, w0 * dl));
+        dx1 = add(dx1, scale(gv1, w1 * dl));
+        dx2 = add(dx2, scale(gv2, w2 * dl));
     }
 
     let inv_1mnu2 = 1.0 / (1.0 - nu * nu).max(0.1);
@@ -647,6 +662,77 @@ pub fn apply_solidify_shape_retention(
     }
 }
 
+/// Blend dihedral bending `rest_angle` toward current simulated angles for panels with
+/// `solidify_angle_strength > 0.0` so sculptural folds lock into their draped angles.
+pub fn apply_solidify_angle_retention(
+    bends: &mut [BendConstraintPod],
+    pos: &[[f32; 3]],
+    panel_ids: &[u32],
+    panel_solidify_angle_strength: &[f32],
+) {
+    if panel_solidify_angle_strength.iter().all(|&s| s <= 1e-4) {
+        return;
+    }
+    for bc in bends {
+        let pid = panel_ids[bc.v[0] as usize] as usize;
+        let s = panel_solidify_angle_strength.get(pid).copied().unwrap_or(0.0);
+        if s <= 1e-4 {
+            continue;
+        }
+        if let Some(phi) = signed_dihedral_angle(
+            pos[bc.v[0] as usize],
+            pos[bc.v[1] as usize],
+            pos[bc.v[2] as usize],
+            pos[bc.v[3] as usize],
+        ) {
+            let alpha = (s.clamp(0.0, 1.0) * 0.12).clamp(0.0, 0.25);
+            let mut dphi = phi - bc.rest_angle;
+            if dphi > std::f32::consts::PI {
+                dphi -= std::f32::consts::TAU;
+            } else if dphi < -std::f32::consts::PI {
+                dphi += std::f32::consts::TAU;
+            }
+            bc.rest_angle = (bc.rest_angle + alpha * dphi)
+                .clamp(-std::f32::consts::PI, std::f32::consts::PI);
+        }
+    }
+}
+
+/// Project an XPBD MD Pin or Panel-to-Avatar Tack constraint holding vertex `cloth_v`
+/// to `target` (or within `rest_len_m` of `target`).
+pub fn project_pin_tack(
+    cloth_v: usize,
+    target: [f32; 3],
+    rest_len_m: f32,
+    stiffness: f32,
+    pos: &mut [[f32; 3]],
+    inv_mass: &[f32],
+    dt: f32,
+) {
+    if cloth_v >= pos.len() {
+        return;
+    }
+    let w = inv_mass[cloth_v];
+    if w <= 0.0 {
+        return;
+    }
+    let compliance = 1.0 / stiffness.max(100.0);
+    let alpha = compliance / (dt * dt).max(1e-12);
+    let cur = pos[cloth_v];
+    let diff = sub(cur, target);
+    if rest_len_m <= 1e-6 {
+        let coeff = w / (w + alpha);
+        pos[cloth_v] = sub(cur, scale(diff, coeff));
+    } else {
+        let len = norm(diff);
+        if len > 1e-9 {
+            let c_val = len - rest_len_m;
+            let coeff = (w * c_val) / (w + alpha);
+            pos[cloth_v] = sub(cur, scale(diff, coeff / len));
+        }
+    }
+}
+
 /// Parallel body-cloth collision with Vellum `Inflate Collisions` (Deflate -> Inflate progressive recovery),
 /// Swept-AABB continuous collision detection (CCD) to stop thin-cloth tunneling,
 /// and explicit contact-buffer overflow tracking.
@@ -773,6 +859,7 @@ pub fn resolve_self_collisions_layer_shock(
     pos: &mut [[f32; 3]],
     prev_pos: &[[f32; 3]],
     inv_mass: &[f32],
+    vertex_deactivated: &[bool],
     coll_radius: &[f32],
     layers: &[i32],
     tris: &[[u32; 3]],
@@ -783,6 +870,7 @@ pub fn resolve_self_collisions_layer_shock(
         return (0, 0);
     }
     let n_v = pos.len();
+    let is_deact = |vi: usize| -> bool { vertex_deactivated.get(vi).copied().unwrap_or(false) };
     let max_hits = params.max_contacts_per_vert as usize;
     let shock_base = params.layer_shock.max(1.0);
     let stiffness = params.contact_stiffness.clamp(0.2, 1.0);
@@ -805,6 +893,9 @@ pub fn resolve_self_collisions_layer_shock(
     let mut vert_n = vec![[0.0_f32; 3]; n_v];
     for &[a, b, c] in tris {
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if is_deact(ia) || is_deact(ib) || is_deact(ic) {
+            continue;
+        }
         let n = cross(sub(pos[ib], pos[ia]), sub(pos[ic], pos[ia]));
         vert_n[ia] = add(vert_n[ia], n);
         vert_n[ib] = add(vert_n[ib], n);
@@ -825,7 +916,7 @@ pub fn resolve_self_collisions_layer_shock(
         .into_par_iter()
         .map(|vi| {
             let wi = inv_mass[vi];
-            if wi <= 0.0 {
+            if wi <= 0.0 || is_deact(vi) {
                 return (vi, [0.0; 3], Vec::new(), 0u32);
             }
             let ri = coll_radius[vi];
@@ -834,7 +925,13 @@ pub fn resolve_self_collisions_layer_shock(
             let mut hits = Vec::with_capacity(max_hits.min(64));
             let ovf = bvh.query_aabb_filtered(&q, max_hits, &mut hits, |ti| {
                 let [a, b, c] = tris[ti];
-                vi != a as usize && vi != b as usize && vi != c as usize
+                let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+                vi != ia
+                    && vi != ib
+                    && vi != ic
+                    && !is_deact(ia)
+                    && !is_deact(ib)
+                    && !is_deact(ic)
             });
 
             let mut tri_deltas: Vec<(usize, [f32; 3])> = Vec::new();
@@ -850,9 +947,11 @@ pub fn resolve_self_collisions_layer_shock(
 
                 let tri_layer = layers[ia];
                 let vert_layer = layers[vi];
+                let tri_frozen =
+                    inv_mass[ia] <= 0.0 && inv_mass[ib] <= 0.0 && inv_mass[ic] <= 0.0;
 
-                // Swept CCD guard against rapid same-layer cloth-cloth tunneling
-                if vert_layer == tri_layer
+                // Swept CCD guard against rapid same-layer cloth-cloth tunneling or frozen panel obstacles
+                if (vert_layer == tri_layer || tri_frozen)
                     && let Some((_toi, ccd_cp, ccd_n)) = segment_triangle_ccd_toi(
                         prev_pos[vi],
                         p_vi,
@@ -864,13 +963,17 @@ pub fn resolve_self_collisions_layer_shock(
                 {
                     let sdist = dot(sub(p_vi, ccd_cp), ccd_n);
                     if sdist < min_sep {
-                        let pen = (min_sep - sdist) * stiffness;
-                        let push = scale(ccd_n, pen * 0.75);
-                        p_vi = add(p_vi, push);
-                        let tri_push = scale(ccd_n, -pen * 0.25 / 3.0);
-                        tri_deltas.push((ia, tri_push));
-                        tri_deltas.push((ib, tri_push));
-                        tri_deltas.push((ic, tri_push));
+                        let pen = (min_sep - sdist) * if tri_frozen { 1.0 } else { stiffness };
+                        if tri_frozen {
+                            p_vi = add(p_vi, scale(ccd_n, pen));
+                        } else {
+                            let push = scale(ccd_n, pen * 0.75);
+                            p_vi = add(p_vi, push);
+                            let tri_push = scale(ccd_n, -pen * 0.25 / 3.0);
+                            tri_deltas.push((ia, tri_push));
+                            tri_deltas.push((ib, tri_push));
+                            tri_deltas.push((ic, tri_push));
+                        }
                     }
                 }
 
@@ -879,7 +982,24 @@ pub fn resolve_self_collisions_layer_shock(
                 let dist = norm(diff);
                 let co_oriented = dot(vn_i, tri_n) > 0.1;
 
-                if vert_layer > tri_layer && co_oriented {
+                if tri_frozen {
+                    let prev_side = dot(sub(prev_pos[vi], cp), tri_n);
+                    let obs_n = if prev_side < -1e-9 {
+                        scale(tri_n, -1.0)
+                    } else if prev_side > 1e-9 {
+                        tri_n
+                    } else if dot(diff, tri_n) < 0.0 {
+                        scale(tri_n, -1.0)
+                    } else {
+                        tri_n
+                    };
+                    let sdist = dot(diff, obs_n);
+                    if sdist < min_sep && dist < min_sep * 4.0 + 0.008 {
+                        let pen = min_sep - sdist;
+                        let corr = pen * stiffness.max(0.9);
+                        p_vi = add(p_vi, scale(obs_n, corr));
+                    }
+                } else if vert_layer > tri_layer && co_oriented {
                     let sdist = dot(diff, tri_n);
                     if sdist < min_sep && dist < min_sep * 4.0 + 0.004 {
                         let pen = min_sep - sdist;
@@ -932,7 +1052,7 @@ pub fn resolve_self_collisions_layer_shock(
         overflow_total += ovf;
         self_deltas[vi] = sd;
         for (idx, d) in t_deltas {
-            if inv_mass[idx] > 0.0 {
+            if inv_mass[idx] > 0.0 && !is_deact(idx) {
                 tri_sum[idx] = add(tri_sum[idx], d);
                 tri_cnt[idx] += 1;
             }
@@ -965,6 +1085,9 @@ pub fn resolve_self_collisions_layer_shock(
             .enumerate()
             .map(|(ei, &[a0, a1])| {
                 let (ia0, ia1) = (a0 as usize, a1 as usize);
+                if is_deact(ia0) || is_deact(ia1) {
+                    return Vec::new();
+                }
                 let wa = 0.5 * (inv_mass[ia0] + inv_mass[ia1]);
                 if wa <= 0.0 {
                     return Vec::new();
@@ -978,7 +1101,13 @@ pub fn resolve_self_collisions_layer_shock(
                         return false;
                     }
                     let [b0, b1] = unique_edges[ej];
-                    layers[b0 as usize] == la && b0 != a0 && b0 != a1 && b1 != a0 && b1 != a1
+                    !is_deact(b0 as usize)
+                        && !is_deact(b1 as usize)
+                        && layers[b0 as usize] == la
+                        && b0 != a0
+                        && b0 != a1
+                        && b1 != a0
+                        && b1 != a1
                 });
                 let mut out = Vec::new();
                 for ej in hits {
@@ -1015,7 +1144,7 @@ pub fn resolve_self_collisions_layer_shock(
         let mut ee_cnt = vec![0u32; n_v];
         for rec in ee_records {
             for (idx, d) in rec {
-                if inv_mass[idx] > 0.0 {
+                if inv_mass[idx] > 0.0 && !is_deact(idx) {
                     ee_sum[idx] = add(ee_sum[idx], d);
                     ee_cnt[idx] += 1;
                 }
@@ -1033,7 +1162,7 @@ pub fn resolve_self_collisions_layer_shock(
     let layer_inversions: u32 = (0..n_v)
         .into_par_iter()
         .map(|vi| {
-            if inv_mass[vi] <= 0.0 {
+            if inv_mass[vi] <= 0.0 || is_deact(vi) {
                 return 0u32;
             }
             let ri = coll_radius[vi];
@@ -1042,7 +1171,13 @@ pub fn resolve_self_collisions_layer_shock(
             let mut hits = Vec::with_capacity(16);
             let _ = bvh.query_aabb_filtered(&q, 16, &mut hits, |ti| {
                 let [a, b, c] = tris[ti];
-                vi != a as usize && vi != b as usize && vi != c as usize
+                let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+                vi != ia
+                    && vi != ib
+                    && vi != ic
+                    && !is_deact(ia)
+                    && !is_deact(ib)
+                    && !is_deact(ic)
             });
             let mut inv = 0u32;
             for &ti in &hits {

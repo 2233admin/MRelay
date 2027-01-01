@@ -1,12 +1,14 @@
-/* MRelay Studio v0.3.5 — Agent-First NL Pattern Drafting Copilot & Studio App Bootstrap
+/* MRelay Studio v0.4.0 — Agent-First NL & Image-to-Pattern Copilot + Studio App Bootstrap
  * Handles:
  * - Quick-Start Prompt Chips (loaded from GET /api/catalog quick_prompts)
- * - Natural-Language Chat Composer + auto_drape toggle -> POST /api/copilot
+ * - Natural-Language Chat Composer + Image-to-Pattern upload -> POST /api/copilot & POST /api/image-to-pattern
  * - Step-by-Step Action Trace Cards with MD/CLO stage badge, executed CAD command log,
  *   clickable next-step suggestion chips, and "撤销本轮 / Undo Turn" rollback
  * - Collapsible SHA-256 History Timeline with 1-click rollback
  * - Top Action Bar, 7-Stage MD/CLO Workflow Stepper, File Import (.dxf/.mrproj/.rul/.obj),
- *   Undo/Redo, Drape CTA, Export Menu, and Stage 1 Avatar Modal
+ *   Raw 2D Pattern Ingest (/api/ingest-raw), Custom Avatar OBJ (/api/avatar-obj),
+ *   0-1 UV Pack Modal (/api/uv-pack & /api/export/uv_svg), Undo/Redo, Drape CTA,
+ *   OpenUSD (.usda) & Thick OBJ Export Menu, and Stage 1 Avatar Modal
  */
 
 (function () {
@@ -33,19 +35,64 @@
     this.historyList = document.getElementById("history-list");
     this.historyCount = document.getElementById("history-count-badge");
 
+    // Image-to-Pattern composer controls
+    this.btnImage = document.getElementById("btn-copilot-image");
+    this.imageInput = document.getElementById("copilot-image-input");
+    this.imageMode = document.getElementById("copilot-image-mode");
+    this.imageChip = document.getElementById("copilot-image-chip");
+    this.imageName = document.getElementById("copilot-image-name");
+    this.btnImageClear = document.getElementById("btn-copilot-image-clear");
+    this.pendingImage = null; // { dataUrl, name }
+
     this.sending = false;
     this._bindEvents();
     this.renderQuickPrompts(Studio.api.DEFAULT_QUICK_PROMPTS);
     this._appendWelcome();
   }
 
+  CopilotController.prototype._clearPendingImage = function () {
+    this.pendingImage = null;
+    if (this.imageInput) this.imageInput.value = "";
+    if (this.imageName) this.imageName.textContent = "";
+    if (this.imageChip) this.imageChip.hidden = true;
+  };
+
   CopilotController.prototype._bindEvents = function () {
     const self = this;
+
+    if (this.btnImage && this.imageInput) {
+      this.btnImage.addEventListener("click", function () {
+        self.imageInput.value = "";
+        self.imageInput.click();
+      });
+      this.imageInput.addEventListener("change", function () {
+        const file = self.imageInput.files && self.imageInput.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          self.pendingImage = { dataUrl: String(reader.result || ""), name: file.name };
+          if (self.imageName) self.imageName.textContent = file.name;
+          if (self.imageChip) self.imageChip.hidden = false;
+          Studio.api.toast("已附加图片 " + file.name + "，点击发送即可图生纸样", "ok");
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    if (this.btnImageClear) {
+      this.btnImageClear.addEventListener("click", function () {
+        self._clearPendingImage();
+      });
+    }
 
     if (this.form) {
       this.form.addEventListener("submit", function (e) {
         e.preventDefault();
         const text = (self.input && self.input.value ? self.input.value : "").trim();
+        if (self.pendingImage) {
+          self.sendImagePrompt(text, self.pendingImage);
+          return;
+        }
         if (!text) return;
         self.sendPrompt(text);
       });
@@ -56,7 +103,11 @@
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           const text = self.input.value.trim();
-          if (text) self.sendPrompt(text);
+          if (self.pendingImage) {
+            self.sendImagePrompt(text, self.pendingImage);
+          } else if (text) {
+            self.sendPrompt(text);
+          }
         }
       });
     }
@@ -285,6 +336,132 @@
         escHtml(err.message || String(err)) +
         "</div>";
       Studio.api.toast("Copilot 执行失败: " + err.message, "err");
+    } finally {
+      this.sending = false;
+      if (this.btnSend) this.btnSend.disabled = false;
+      this.feed.scrollTop = this.feed.scrollHeight;
+    }
+  };
+
+  CopilotController.prototype.sendImagePrompt = async function (promptText, imageObj) {
+    if (this.sending || !imageObj || !imageObj.dataUrl) return;
+    this.sending = true;
+    if (this.btnSend) this.btnSend.disabled = true;
+    if (this.input) this.input.value = "";
+
+    const modeVal = this.imageMode ? this.imageMode.value : "auto";
+    const autoDrapeVal = this.autoDrape ? Boolean(this.autoDrape.checked) : true;
+    const sizeEl = document.getElementById("size-select");
+    const sizeVal = sizeEl ? sizeEl.value : null;
+
+    const preState = Studio.api.getState();
+    const preHistoryCursor =
+      preState.summary && typeof preState.summary.history_cursor === "number"
+        ? preState.summary.history_cursor
+        : Math.max(0, (preState.history || []).length - 1);
+
+    const userEl = document.createElement("div");
+    userEl.className = "chat-msg msg-user";
+    userEl.innerHTML =
+      '<div class="msg-head"><span>你 / Designer</span><span class="stage-pill">图生纸样 · ' +
+      escHtml(modeVal) +
+      "</span></div>" +
+      '<div class="msg-body">[图片: ' +
+      escHtml(imageObj.name || "image") +
+      "]" +
+      (promptText ? " " + escHtml(promptText) : "") +
+      "</div>";
+    this.feed.appendChild(userEl);
+
+    const pendingEl = document.createElement("div");
+    pendingEl.className = "chat-msg msg-assistant";
+    pendingEl.innerHTML =
+      '<div class="msg-head"><span>MRelay Copilot</span><span class="stage-pill">图像解析中...</span></div>' +
+      '<div class="msg-body">正在提取图像轮廓/服装特征并生成 2D 纸样...</div>';
+    this.feed.appendChild(pendingEl);
+    this.feed.scrollTop = this.feed.scrollHeight;
+
+    this._clearPendingImage();
+
+    try {
+      const resp = await Studio.api.imageToPattern({
+        image: imageObj.dataUrl,
+        prompt: promptText || "",
+        mode: modeVal,
+        size: sizeVal,
+        auto_drape: autoDrapeVal,
+      });
+      const parsed = this._normalizeCopilotResponse(resp);
+      const stageName = Studio.api.STAGE_LABELS[parsed.stage] || "";
+
+      pendingEl.innerHTML = "";
+      const head = document.createElement("div");
+      head.className = "msg-head";
+      head.innerHTML =
+        "<span>MRelay Copilot</span>" +
+        '<span class="stage-pill">Stage ' +
+        parsed.stage +
+        (stageName ? " · " + escHtml(stageName) : "") +
+        "</span>";
+      pendingEl.appendChild(head);
+
+      const body = document.createElement("div");
+      body.className = "msg-body";
+      body.textContent = parsed.reply;
+      pendingEl.appendChild(body);
+
+      if (parsed.steps.length) {
+        const traceList = document.createElement("div");
+        traceList.className = "trace-list";
+        parsed.steps.forEach(function (st) {
+          const row = document.createElement("div");
+          row.className = "trace-item";
+          row.innerHTML =
+            '<span class="trace-dot' +
+            (st.ok ? "" : " is-fail") +
+            '"></span>' +
+            '<div class="trace-content">' +
+            '<div class="trace-cmd">' +
+            escHtml(st.command) +
+            "</div>" +
+            '<div class="trace-sum">' +
+            escHtml(st.summary) +
+            "</div>" +
+            "</div>";
+          traceList.appendChild(row);
+        });
+        pendingEl.appendChild(traceList);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "msg-actions";
+      const undoTurnBtn = document.createElement("button");
+      undoTurnBtn.type = "button";
+      undoTurnBtn.className = "btn btn-ghost btn-xs";
+      undoTurnBtn.textContent = "撤销本轮 / Undo Turn";
+      undoTurnBtn.addEventListener("click", async function () {
+        try {
+          await Studio.api.runCommand({ type: "rollback", index: preHistoryCursor });
+          Studio.api.toast("已撤销本轮并回滚至步骤 #" + (preHistoryCursor + 1), "ok");
+        } catch (_err) {
+          try {
+            await Studio.api.undo();
+            Studio.api.toast("已撤销上一步操作", "ok");
+          } catch (err2) {
+            Studio.api.toast("撤销失败: " + err2.message, "err");
+          }
+        }
+      });
+      actions.appendChild(undoTurnBtn);
+      pendingEl.appendChild(actions);
+    } catch (err) {
+      pendingEl.className = "chat-msg msg-error";
+      pendingEl.innerHTML =
+        '<div class="msg-head"><span>图生纸样失败</span></div>' +
+        '<div class="msg-body">' +
+        escHtml(err.message || String(err)) +
+        "</div>";
+      Studio.api.toast("图生纸样失败: " + err.message, "err");
     } finally {
       this.sending = false;
       if (this.btnSend) this.btnSend.disabled = false;
@@ -533,6 +710,118 @@
       });
     }
 
+    // Raw 2D Pattern Ingest button -> POST /api/ingest-raw
+    const btnIngestRaw = document.getElementById("btn-ingest-raw");
+    const fileIngestRaw = document.getElementById("file-ingest-raw-input");
+    if (btnIngestRaw && fileIngestRaw) {
+      btnIngestRaw.addEventListener("click", function () {
+        fileIngestRaw.value = "";
+        fileIngestRaw.click();
+      });
+      fileIngestRaw.addEventListener("change", function () {
+        const file = fileIngestRaw.files && fileIngestRaw.files[0];
+        if (!file) return;
+        const ext = (file.name.split(".").pop() || "").toLowerCase();
+        const isImg = ["png", "jpg", "jpeg", "webp"].indexOf(ext) !== -1;
+        const fmt = isImg ? "image" : ext === "json" ? "garmentcode" : ext || "auto";
+        const reader = new FileReader();
+        reader.onload = async function () {
+          try {
+            const res = await api.ingestRaw({
+              content: String(reader.result || ""),
+              format: fmt,
+              auto_sew: true,
+              auto_drape: false,
+            });
+            const pCount = (res.summary && res.summary.panel_count) || 0;
+            const sCount = (res.summary && res.summary.seam_count) || 0;
+            api.toast("已自愈导入 " + file.name + " (" + pCount + " 片 · " + sCount + " 缝线)", "ok");
+          } catch (err) {
+            api.toast("纸样自愈导入失败: " + err.message, "err");
+          }
+        };
+        if (isImg) reader.readAsDataURL(file);
+        else reader.readAsText(file, "utf-8");
+      });
+    }
+
+    // Custom Avatar OBJ import -> POST /api/avatar-obj
+    const btnAvatarObj = document.getElementById("btn-import-avatar-obj");
+    const fileAvatarObj = document.getElementById("file-avatar-obj-input");
+    if (btnAvatarObj && fileAvatarObj) {
+      btnAvatarObj.addEventListener("click", function () {
+        fileAvatarObj.value = "";
+        fileAvatarObj.click();
+      });
+      fileAvatarObj.addEventListener("change", function () {
+        const file = fileAvatarObj.files && fileAvatarObj.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async function () {
+          try {
+            const res = await api.importAvatarObj(String(reader.result || ""), true);
+            const data = (res && res.result && res.result.data) || {};
+            api.toast(
+              "已载入自定义人台 " +
+                file.name +
+                (data.vertex_count ? " (" + data.vertex_count + "V/" + data.face_count + "F)" : ""),
+              "ok"
+            );
+          } catch (err) {
+            api.toast("人台 OBJ 导入失败: " + err.message, "err");
+          }
+        };
+        reader.readAsText(file, "utf-8");
+      });
+    }
+
+    // UV Atlas Pack Preview Modal -> GET /api/uv-pack & GET /api/export/uv_svg
+    const btnUvPack = document.getElementById("btn-uv-pack");
+    const modalUvPack = document.getElementById("modal-uv-pack");
+    const uvPackUtil = document.getElementById("uv-pack-util");
+    const uvPackHost = document.getElementById("uv-pack-svg-host");
+    const btnUvClose = document.getElementById("btn-uv-pack-close");
+    const btnUvDone = document.getElementById("btn-uv-pack-done");
+    const btnUvDownload = document.getElementById("btn-uv-pack-download");
+
+    function closeUvPackModal() {
+      if (modalUvPack) modalUvPack.hidden = true;
+    }
+
+    if (btnUvClose) btnUvClose.addEventListener("click", closeUvPackModal);
+    if (btnUvDone) btnUvDone.addEventListener("click", closeUvPackModal);
+    if (btnUvDownload) {
+      btnUvDownload.addEventListener("click", async function () {
+        try {
+          const res = await api.exportFormat("uv_svg");
+          api.toast("已下载 " + res.filename, "ok");
+        } catch (err) {
+          api.toast(err.message, "err");
+        }
+      });
+    }
+    if (btnUvPack && modalUvPack) {
+      btnUvPack.addEventListener("click", async function () {
+        modalUvPack.hidden = false;
+        if (uvPackUtil) uvPackUtil.textContent = "计算中...";
+        if (uvPackHost) uvPackHost.innerHTML = "";
+        try {
+          const results = await Promise.all([api.getUvPack(0.015), api.getUvSvg(0.015)]);
+          const packInfo = results[0] || {};
+          const svgText = results[1] || "";
+          const util =
+            packInfo.utilization_pct !== undefined
+              ? Number(packInfo.utilization_pct)
+              : Number(packInfo.utilization || 0) * 100;
+          if (uvPackUtil) uvPackUtil.textContent = util.toFixed(1) + " %";
+          if (uvPackHost) uvPackHost.innerHTML = svgText;
+        } catch (err) {
+          if (uvPackUtil) uvPackUtil.textContent = "失败";
+          api.toast("UV 排布计算失败: " + err.message, "err");
+        }
+      });
+    }
+
     // Undo / Redo buttons + keyboard shortcuts
     if (btnUndo) {
       btnUndo.addEventListener("click", async function () {
@@ -581,7 +870,8 @@
           exportMenu.hidden = true;
           btnExportMenu.setAttribute("aria-expanded", "false");
           try {
-            const res = await api.exportFormat(fmt);
+            const qParams = fmt === "usda" ? { strain: 1 } : null;
+            const res = await api.exportFormat(fmt, qParams);
             api.toast("已导出 " + res.filename + " (" + res.bytes + " B)", "ok");
           } catch (err) {
             api.toast(err.message, "err");
@@ -608,7 +898,10 @@
     window.addEventListener("keydown", function (e) {
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-        if (e.key === "Escape") closeAvatarModal();
+        if (e.key === "Escape") {
+          closeAvatarModal();
+          closeUvPackModal();
+        }
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -623,6 +916,7 @@
         if (btnRedo && !btnRedo.disabled) btnRedo.click();
       } else if (e.key === "Escape") {
         closeAvatarModal();
+        closeUvPackModal();
         canvas2d.setTool("select");
       }
     });

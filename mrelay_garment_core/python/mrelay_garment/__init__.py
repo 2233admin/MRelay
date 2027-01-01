@@ -1,6 +1,6 @@
-"""MRelay Garment Core — Thin Python control plane over Rust 2024 + CUDA compute engine (v0.3.5)."""
+"""MRelay Garment Core — Thin Python control plane over Rust 2024 + CUDA compute engine (v0.4.0)."""
 
-from . import catalog, document
+from . import catalog, document, ingest
 from .catalog import (
     CN_STANDARD_SIZES,
     DRAFTING_PROFILES,
@@ -19,11 +19,22 @@ from .document import (
     HistoryEntry,
     HistoryStack,
     canonical_state_hash,
+    export_obj_thick,
+    export_obj_thin,
+    export_openusd_usda,
+    export_uv_svg,
+    pack_project_uvs,
+    parse_obj_mesh,
 )
 from .fabrics import (
     FabricLibrary,
     export_presets_json,
     legacy_cloth_v1_to_v2,
+)
+from .ingest import (
+    IngestResult,
+    auto_sew_and_audit,
+    ingest_raw_pattern,
 )
 from .native import (
     DiagnosticsPodC,
@@ -33,19 +44,25 @@ from .native import (
     add_edge_dart,
     add_internal_dart_native,
     add_notch,
+    auto_infer_seams,
     check_finite,
+    check_sewing_lengths,
     compute_cut_loop,
     convert_line_to_hole,
     create_solver_session,
     cut_and_sew,
     cut_by_polyline,
     export_rul,
+    export_thick_obj,
     get_bridge,
     grade_pointwise,
+    heal_dxf,
     import_rul,
     inspect_mesh_quality,
+    layer_clone_panel,
     merge_panels,
     mesh_panel,
+    pack_panel_uvs,
     pattern_op,
     promote_to_brep,
     propagate_symmetry,
@@ -56,6 +73,7 @@ from .native import (
     slash_and_spread,
     sync_seam_anchors_from_notches,
     tessellate_brep,
+    topstitch_polylines,
     trace_internal_shape,
     unfold_panel,
     walk_pattern,
@@ -64,6 +82,7 @@ from .native import (
 __all__ = [
     "catalog",
     "document",
+    "ingest",
     "BodyMeasurements",
     "DRAFTING_PROFILES",
     "SIZE_GRADE_SCALE",
@@ -79,6 +98,15 @@ __all__ = [
     "canonical_state_hash",
     "CommandBus",
     "CommandResult",
+    "parse_obj_mesh",
+    "pack_project_uvs",
+    "export_uv_svg",
+    "export_obj_thin",
+    "export_obj_thick",
+    "export_openusd_usda",
+    "IngestResult",
+    "ingest_raw_pattern",
+    "auto_sew_and_audit",
     "DiagnosticsPodC",
     "GarmentFfiError",
     "GarmentNativeBridge",
@@ -110,6 +138,13 @@ __all__ = [
     "import_rul",
     "remap_topology_after_edit",
     "sync_seam_anchors_from_notches",
+    "heal_dxf",
+    "layer_clone_panel",
+    "auto_infer_seams",
+    "check_sewing_lengths",
+    "pack_panel_uvs",
+    "export_thick_obj",
+    "topstitch_polylines",
     "run_pipeline",
     "create_solver_session",
     "FabricLibrary",

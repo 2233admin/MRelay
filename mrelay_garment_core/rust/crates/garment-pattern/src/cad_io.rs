@@ -2641,6 +2641,7 @@ pub fn extract_panels_from_obj_uv(
             weld: true,
             add_bend_across_weld: true,
             compliance: 1e-5,
+            ..Default::default()
         });
     }
 
