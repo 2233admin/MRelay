@@ -53,7 +53,8 @@ def _place(context, p):
     drawn = _boxes(p["boxes"])
     unknown = sorted({n for boxes in drawn.values() for n in boxes} - set(parts))
     drawn = {t: {n: b for n, b in boxes.items() if n in parts} for t, boxes in drawn.items()}
-    found, note = place.moves(drawn, parts)
+    askew = {float(t): {n: float(v) for n, v in q.items()} for t, q in _told(p["askew"]).items()}
+    found, note = place.moves(drawn, parts, askew)
     out = {"parts": found, **note, "unknown": unknown}
     if p["path"]:
         path = prefs.project_file(p["path"])
@@ -65,6 +66,9 @@ def _place(context, p):
     said += f"。其余 {len(found) - len(sure)} 件的两条边要的距离不一样，是大小或形状不同，看 larger"
     if note["missing"]:
         said += f"。画里看得见、模型上看不见的有 {len(note['missing'])} 处"
+    for turn, told in note["turned"].items():
+        angles = sorted(set(told.values()))
+        said += f"。{turn:g} 度那张图里 {len(told)} 件其实是按 {angles} 度画的：{'、'.join(told)}"
     return Result(True, said, out)
 
 
@@ -74,7 +78,8 @@ REGISTRY.add(
         label="零件该挪多少",
         description="Turns boxes marked in the drawing into metres: how far every part of the figure has to move, and how much "
         "larger it is drawn. Mark the boxes yourself, looking at the drawing cut into views and enlarged four times; leave out "
-        "what you cannot tell. Move a part by `move` and ask again; None means that no view tells it.",
+        "what you cannot tell. A drawn side view is often not in profile all over: pairs (左/右, .L/.R) tell at which turn "
+        "they are drawn, and are reckoned with by themselves; say by `askew` what hangs beside them. Move a part by `move` and ask again; None means that no view tells it.",
         params=(
             Param(
                 "boxes",
@@ -83,6 +88,12 @@ REGISTRY.add(
                 "像素坐标，左上角是 0,0；0 是正面，90 是角色左侧，180 背面，270 角色右侧。",
             ),
             Param("parts", "str", "零件表，和 asset.whole 的一样。不写就一个对象算一件", default=""),
+            Param(
+                "askew",
+                "str",
+                '哪些没有左右成对的零件也不是按那张图的角度画的：{"90": {"腰间流苏": 48}}。数字照结果里 turned 的写',
+                default="",
+            ),
             Param("path", "str", "把结果存成项目里的哪个 JSON；不写就不存", default=""),
         ),
         run=_place,

@@ -17,6 +17,12 @@ LEAST = 25  # pixels; what shows less has no box
 TIGHT = 0.007  # of the height: both edges of a box have to ask for the same move, and all views too
 APART = 0.15  # of the height: only parts this far from each other tell the scale
 FEW = 4  # parts a view needs in common
+ASKEW = (
+    12.0  # degrees: a side view turned less than this beside what it is called is taken for what it is called
+)
+LIKE = 0.15  # a part that shows this much less high than in the other view is partly hidden
+SIDES = (("左", "右"), ("left", "right"), ("Left", "Right"))  # how the names of a pair begin
+ENDS = ((".L", ".R"), ("_L", "_R"), (".l", ".r"), ("_l", "_r"))  # or end; the left one is on +x
 
 
 def _view(points, turn):
@@ -87,19 +93,80 @@ def _fitted(drawn, own):
     return scale, {t: (float(q[0]), float(-q[1])) for t, q in at.items()}
 
 
-def moves(drawn, parts):
-    """({part: {"move": [x, y, z] in metres, "larger": {view: [wide, high]}}}, {"scale", "at", "missing", "extra"}).
+def _other(name):
+    """What the right one of a pair is called, given the left one; "" if the name is not that of a left one."""
+    for a, b in SIDES:
+        if name.startswith(a):
+            return b + name[len(a) :]
+    for a, b in ENDS:
+        if name.endswith(a):
+            return name[: -len(a)] + b
+    return ""
+
+
+def turned(drawn):
+    """{turn: {part: the turn it is really drawn at}} of the pairs that are not drawn at the turn of their view. Who
+    draws a figure from the side likes to turn a skirt towards us while the shoes stay in profile. Both parts of a
+    pair lie equally far out, so how much nearer they come to each other than in the front view tells the turn."""
+    out = {}
+    front = drawn.get(0, {})
+    middle = {t: {n: (b[0] + b[2]) / 2 for n, b in boxes.items()} for t, boxes in drawn.items()}
+    for turn, boxes in drawn.items():
+        if abs(np.cos(np.radians(turn))) > 0.5:
+            continue
+        for left in boxes:
+            right = _other(left)
+            if not right or right not in boxes or left not in front or right not in front:
+                continue
+            high = [[b[n][3] - b[n][1] for b in (front, boxes)] for n in (left, right)]
+            if any(max(h) - min(h) > max(LIKE * max(h), 3) for h in high):
+                continue
+            wide = middle[0][left] - middle[0][right]
+            near = (middle[turn][left] - middle[turn][right]) / wide if wide > 0 else 2.0
+            if abs(near) >= 1:
+                continue
+            real = float(np.degrees(np.arccos(near)))
+            real = real if np.sin(np.radians(turn)) > 0 else 360 - real
+            if abs(real - turn % 360) > ASKEW:
+                out.setdefault(turn, {}).update({left: real, right: real})
+    return out
+
+
+def _agreed(says, tight):
+    """The mean of [(move, weight)], or None where there is none or they lie further apart than `tight`."""
+    v, w = np.array(says).reshape(-1, 2).T
+    return round(float((v * w).sum() / w.sum()), 4) if len(v) and np.ptp(v) <= tight else None
+
+
+def moves(drawn, parts, askew=None):
+    """({part: {"move": [x, y, z] in metres, "larger": {view: [wide, high]}}}, {"scale", "at", "turned", "missing",
+    "extra"}).
 
     `drawn` is {turn: {part: (left, top, right, bottom) in pixels of the drawing}}. A number of a move is None where no
     view tells it or the views do not agree. `larger` is how much larger the part shows in the drawing; what lies
-    over it counts too. A part whose edges ask for different moves has another size or shape, so it gets no number."""
+    over it counts too. A part whose edges ask for different moves has another size or shape, so it gets no number.
+
+    `askew`, as from `turned`, names parts that a view shows at another turn than its own; what is found by pairs is
+    used without asking, what is given here goes before it."""
+    real = {t: dict(q) for t, q in turned(drawn).items()}
+    for turn, told in (askew or {}).items():
+        real.setdefault(turn, {}).update(told)
     own = {t: shown(parts, t) for t in drawn}
-    scale, at = _fitted(drawn, own)
+    # the place of a view is told by what it shows at its own turn, if there is enough of that
+    true = {t: {n: b for n, b in boxes.items() if n not in real.get(t, {})} for t, boxes in drawn.items()}
+    fair = {t: b if sum(n in own[t] for n in b) >= FEW else drawn[t] for t, b in true.items()}
+    scale, at = _fitted(fair, own)
+    for turn, told in real.items():
+        for angle in sorted(set(told.values())):
+            seen = shown(parts, angle)
+            for n in (n for n, v in told.items() if v == angle and n in drawn.get(turn, {})):
+                own[turn].pop(n, None)
+                own[turn].update({n: seen[n]} if n in seen else {})
     tall = np.ptp(np.concatenate([np.asarray(p)[np.unique(t)] for p, t in parts.values() if len(t)])[:, 2])
     tight = TIGHT * tall
     out = {}
     for name in dict.fromkeys(n for boxes in drawn.values() for n in boxes):
-        says, larger = ([], [], []), {}
+        says, larger, slant = ([], [], []), {}, []
         for turn, boxes in drawn.items():
             if name not in boxes or name not in own[turn]:
                 continue
@@ -110,23 +177,28 @@ def moves(drawn, parts):
             off = want - have
             size = (want[2:] - want[:2]) / np.maximum(have[2:] - have[:2], 1 / scale)
             larger[turn] = [round(float(v), 2) for v in size]
-            a = np.radians(turn)
+            a = np.radians(real.get(turn, {}).get(name, turn))
+            if abs(np.sin(a)) <= 0.9 and abs(np.cos(a)) <= 0.9:
+                slant.append((a, off[0], off[2]))
             for axis, along, k in ((0, np.cos(a), 0), (1, np.sin(a), 0), (2, 1.0, 1)):
                 apart = abs(off[k] - off[k + 2])
                 if abs(along) > 0.9 and apart <= tight:
                     says[axis].append(((off[k] + off[k + 2]) / 2 / along, 1 / (1 + apart * scale)))
         if not larger:
             continue
-        move = []
-        for s in says:
-            v, w = np.array(s).reshape(-1, 2).T
-            sure = len(v) > 0 and np.ptp(v) <= tight
-            move.append(round(float((v * w).sum() / w.sum()), 4) if sure else None)
+        move = [_agreed(s, tight) for s in says]
+        if move[0] is not None:  # a slanting view mixes two directions; the front view has told one of them
+            for a, first, last in slant:
+                if abs(first - last) <= tight:
+                    away = ((first + last) / 2 - move[0] * np.cos(a)) / np.sin(a)
+                    says[1].append((away, 1 / (1 + abs(first - last) * scale)))
+            move[1] = _agreed(says[1], 2 * tight if slant else tight)
         out[name] = {"move": move, "larger": larger}
     far = {n: float(np.linalg.norm([v or 0 for v in q["move"]])) for n, q in out.items()}
     out = {n: out[n] for n in sorted(out, key=lambda n: -far[n])}
     both = {(t, n) for t in drawn for n in drawn[t]}, {(t, n) for t in own for n in own[t]}
     note = {"scale": round(scale, 2), "at": at}
+    note["turned"] = {t: {n: round(v) for n, v in q.items()} for t, q in real.items()}
     note["missing"] = [list(q) for q in sorted(both[0] - both[1])]  # drawn, but hidden or absent on the model
     note["extra"] = [
         list(q) for q in sorted(both[1] - both[0])

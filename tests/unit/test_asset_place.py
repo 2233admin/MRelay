@@ -73,3 +73,52 @@ def test_boxes_that_cannot_be_this_model_are_refused():
         place.moves(upside, figure())
     with pytest.raises(ValueError, match="至少要"):
         place.moves({0: dict(list(drawn(figure())[0].items())[:2])}, figure())
+
+
+def skirted(moved=None):
+    """A figure with a pair of bows on the front of its skirt and things that are seen from the side."""
+    at = {
+        "trunk": ((0, 0, 0.5), (0.1, 0.1, 0.6)),
+        "head": ((0, 0, 0.95), (0.3, 0.3, 0.3)),
+        "foot": ((0, 0, 0.1), (0.1, 0.3, 0.2)),
+        "heel": ((0, 0.25, 0.05), (0.05, 0.1, 0.1)),
+        "nose": ((0, -0.17, 0.95), (0.04, 0.04, 0.04)),
+        "左结": ((0.12, -0.1, 0.5), (0.05, 0.05, 0.05)),
+        "右结": ((-0.12, -0.1, 0.5), (0.05, 0.05, 0.05)),
+    }
+    return {n: block(np.add(p, (moved or {}).get(n, (0, 0, 0))), np.array(s)) for n, (p, s) in at.items()}
+
+
+def test_a_skirt_turned_towards_us_in_a_side_view_is_noticed_and_reckoned_with():
+    moved = {"左结": (0, 0.08, 0), "右结": (0, 0.08, 0)}  # the model has them 8 cm too far back
+    boxes = drawn(skirted())
+    for i, (turn, real) in enumerate(((90, 48), (270, 312))):
+        x, y = 300 + 500 * (1 + 2 * i), 760 - 7 * (1 + 2 * i)
+        shown = place.shown(skirted(), real)
+        for n in moved:
+            left, low, right, high = shown[n]
+            boxes[turn][n] = (x + left * SCALE, y - high * SCALE, x + right * SCALE, y - low * SCALE)
+    told = place.turned(boxes)
+    assert set(told) == {90, 270} and set(told[90]) == set(moved)
+    assert told[90]["左结"] == pytest.approx(48, abs=2) and told[270]["左结"] == pytest.approx(312, abs=2)
+    found, note = place.moves(boxes, skirted(moved))
+    for n in moved:
+        assert found[n]["move"] == pytest.approx([0, -0.08, 0], abs=0.006)
+    assert found["heel"]["move"][1] == pytest.approx(0, abs=0.004)  # in profile, so measured as that
+    assert note["turned"][90]["左结"] == pytest.approx(48, abs=2)
+
+
+def test_a_view_that_is_what_it_is_called_is_left_alone():
+    assert place.turned(drawn(skirted())) == {}
+
+
+def test_a_part_without_a_pair_can_be_told_to_be_turned():
+    boxes = drawn(skirted())
+    left, low, right, high = place.shown(skirted(), 48)["左结"]
+    boxes[90] = {n: b for n, b in boxes[90].items() if n not in ("左结", "右结")}
+    boxes[90]["左结"] = [800 + left * SCALE, 753 - high * SCALE, 800 + right * SCALE, 753 - low * SCALE]
+    for n in ("左结", "右结"):
+        boxes[270].pop(n, None)
+    model = skirted({"左结": (0, 0.08, 0)})
+    found, _ = place.moves(boxes, model, {90: {"左结": 48}})
+    assert found["左结"]["move"][1] == pytest.approx(-0.08, abs=0.006)
