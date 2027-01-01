@@ -94,6 +94,9 @@ class Layout:
         assert 0.0 <= factor <= 1.0
         self.log["labels"].append(text)
 
+    def template_icon(self, icon_value, scale=1.0):
+        assert icon_value
+
     def separator(self, **kw):
         pass
 

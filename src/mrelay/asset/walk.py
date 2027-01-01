@@ -16,6 +16,7 @@ from . import checks, cover, steps, tries
 from .ops import _folder
 
 PART, COVER = "mrelay_part", "mrelay_cover"
+ASSET = "mrelay_asset"  # on a scene: whose parts are in it
 VIEWS = (("front", 0), ("left", -90), ("back", 180), ("front45", -40))
 PANE = 880, 720  # pixels of one view, high and wide
 FILL = 0.92  # of the height of a pane is the figure
@@ -86,6 +87,31 @@ def _with_needs(objects):
     return out
 
 
+def _started(ctx, v, home, have, covers):
+    """Keeps a figure that somebody liked from being started over by mistake: (the parts that are there, those that
+    are covers, how many moments there were if this is a new start)."""
+    from . import moments, moments_ops  # it draws with this module
+
+    path = home / "walk.json"
+    if not path.is_file():
+        return have, covers, None
+    state = json.loads(path.read_text("utf-8"))
+    if not v["anew"]:
+        good = moments.good(moments.read(home), tries.read(home), state.get("anew", 0))
+        if good and len(covers) == len(have):
+            raise ValueError(
+                f"{v['name']} 第 {good} 步有人说过好，从那里接着做：asset.back name={v['name']} number={good}，"
+                "会把它放进这个场景。人要求从零做才带 anew=true，以前的步都留着"
+            )
+        return have, covers, None
+    if have:
+        ctx.view_layer.update()
+        moments_ops.keep(home, state, "从零开始之前自动存的")
+    for obj in [o for q in have.values() for o in q]:
+        _drop(obj)
+    return {}, [], len(moments.read(home))
+
+
 def _cover(ctx, v):
     folder, told = _pack(v["pack"])
     state = _folder(v["name"])
@@ -94,6 +120,7 @@ def _cover(ctx, v):
         if "exr" in told["views"].get(side, {}):
             views[side] = sheaf.Sheaf((folder / side / f"{side}.exr").read_bytes())
     have, covers = _tagged()
+    have, covers, anew = _started(ctx, v, state, have, covers)
     collection = bpy.data.collections.get("Cover") or bpy.data.collections.new("Cover")
     if collection.name not in ctx.scene.collection.children:
         ctx.scene.collection.children.link(collection)
@@ -133,6 +160,11 @@ def _cover(ctx, v):
         sheet = json.loads(path.read_text("utf-8")) | {
             q: sheet[q] for q in ("pack", "height", "lacks", "kind")
         }
+    if anew is not None:
+        sheet |= steps.new() | {"anew": anew}
+        for key in ("only", "drawn"):
+            sheet.pop(key, None)
+    ctx.scene[ASSET] = v["name"]
     path.write_text(json.dumps(sheet, ensure_ascii=False, indent=1), "utf-8")
     said = f"罩出 {len(made)} 件。用 asset.walk 看整个人，再一步步换成真做的"
     if lacks:
@@ -530,17 +562,20 @@ def _walk(ctx, v):
         tries.add(home, row)
         from . import moments_ops  # it draws with this module
 
+        ctx.scene[ASSET] = v["name"]
         moments_ops.keep(
             home,
             state,
             state["seen"][-1]["seen"] if state.get("seen") else "",
             **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
         )
+        out |= moments_ops.news(home, state)
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
+        said += moments_ops.say(out)
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
@@ -599,7 +634,8 @@ for operation in (
         label="罩出整个人的大形",
         description="First step of a whole character. From a package of vision.pack it builds every part as one plain closed "
         "body with the outline it has in front and from the side, in its place and colour: the whole figure in seconds. "
-        "Later steps replace these covers. Parts that are already real stay. Not a finished model.",
+        "Later steps replace these covers. Parts that are already real stay. Not a finished model. If a person liked a moment "
+        "of this figure it refuses: go on from there with asset.back.",
         params=(
             _NAME,
             Param("pack", "path", "素材包文件夹", required=True),
@@ -611,6 +647,7 @@ for operation in (
                 default="anime",
                 choices=("anime", "real"),
             ),
+            Param("anew", "bool", "人要求从零做：已有说好的步也重新开始，以前的都留着", default=False),
         ),
         run=_cover,
     ),

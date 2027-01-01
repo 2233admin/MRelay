@@ -8,9 +8,15 @@ import base64
 import json
 from pathlib import Path
 
-from . import checks
+import numpy as np
+
+from ..vision import parcel
+from . import checks, record, steps, tries
 
 FOLDER = "moments"
+MOST = 3000  # operations the page lists
+ORANGE = 224, 138, 40  # what changed
+KINDS = "own", "whole", "head"  # what is being worked on, all of it, the head close
 PAGE = Path(__file__).with_name("moments.html")
 
 
@@ -76,19 +82,181 @@ def failed(row):
     return out
 
 
-def page(home, name, pane, heads=()):
-    """One file that plays the whole history, with its pictures inside. `heads`: what the tries say, by moment."""
-    rows = read(home)
-    shown = []
-    for row in rows:
-        pictures = {}
-        for kind, file in row.get("pictures", {}).items():
-            data = (home / FOLDER / file).read_bytes()
-            pictures[kind] = "data:image/png;base64," + base64.b64encode(data).decode()
-        shown.append(
-            {**row, "pictures": pictures, "failed": failed(row), "said": dict(heads).get(row.get("try"))}
-        )
-    data = json.dumps(
-        {"name": name, "moments": shown, "lanes": lanes(rows), "pane": pane}, ensure_ascii=False
+def spoken(rows, looks):
+    """{number of a moment: what a person last said of it}. A look at which nothing had changed has no moment of its
+    own: what was said of it goes to the one that was there."""
+    out = {}
+    for look in looks:
+        if look.get("good") is None:
+            continue
+        there = [r for r in rows if r.get("try") == look["try"]]
+        there = there or [r for r in rows if r.get("at", 0) <= look.get("at", 0)]
+        if there:
+            out[there[-1]["number"]] = {"good": look["good"], "words": look["words"]}
+    return out
+
+
+def good(rows, looks, after=0):
+    """The number of the last moment that a person liked, 0 if there is none."""
+    said = spoken(rows, looks)
+    return max((n for n, q in said.items() if q["good"] and n > after), default=0)
+
+
+def strayed(rows, only):
+    """The parts that changed in the newest moment though only others were to; `only`: parts, from which moment."""
+    if not only or not rows:
+        return []
+    was, now = find(rows, only["from"])["parts"], rows[-1]["parts"]
+    return [p for p in {**was, **now} if was.get(p) != now.get(p) and p not in only["parts"]]
+
+
+def done(rows, log, looks):
+    """The operations as the page lists them. `at`: the place of the moment they led to, one past the last if it is
+    not kept yet; what a person said stands where it was said of."""
+    place = {r["number"]: n for n, r in enumerate(rows)}
+    said = {r["try"]: n for n, r in enumerate(rows) if "try" in r}
+    out = []
+    for q in log[-MOST:]:
+        at = place.get(q["to"], len(rows))
+        if q["op"] == "asset.said":
+            at = said.get(q.get("params", {}).get("number"), at - 1)
+        out.append({**{k: q[k] for k in q if k != "to"}, "at": at})
+    return sorted(out, key=lambda q: q["at"])
+
+
+def own(parts, step):
+    return [p for p in parts if steps.step_of(p) == step]
+
+
+def near(kind, step, parts):
+    """Whether a picture shows only the head of the figure."""
+    return kind == "head" or (kind == "own" and step in ("head", "hair") and bool(own(parts, step)))
+
+
+def show(row, was):
+    """The kind of picture in which the change since the moment before is best seen."""
+    step, have = row.get("step"), row.get("pictures", {})
+    changed = (
+        [p for p in {**row["parts"], **was["parts"]} if row["parts"].get(p) != was["parts"].get(p)]
+        if was
+        else []
     )
-    return PAGE.read_text("utf-8").replace("/*DATA*/null", data.replace("</", "<\\/"))
+    if changed and len(own(changed, step)) < len(changed):
+        kind = "head" if all(steps.step_of(p) in ("head", "hair") for p in changed) else "whole"
+    else:
+        kind = "own"
+    return kind if kind in have else next(iter(have), "whole")
+
+
+def marks_of(file):
+    return file.removesuffix(".png") + "_marks.png"
+
+
+def marked(whose, top, wires):
+    """Two things in one grey picture: whose part is seen at each pixel, and where the edge of a face runs. 0 is
+    paper, else twice the number of the part in the moment, from 1, and one more on an edge."""
+    there = np.where(top >= 0, np.minimum(whose[top], 125) + 1, 0)
+    return (there * 2 + ((there > 0) & wires)).astype(np.uint8)
+
+
+def moved(row, was, marks, marks_was):
+    """Where a part is seen that is another version than in the moment before, or was seen then."""
+    out = np.zeros(marks.shape, bool)
+    for one, other, seen in ((row, was, marks), (was, row, marks_was)):
+        hot = [False] + [other["parts"].get(p) != v for p, v in one["parts"].items()]
+        out |= np.array(hot)[np.minimum(seen >> 1, len(hot) - 1)]
+    return out
+
+
+def wrapped(text, wide, most=2):
+    """Broken into lines of so many Chinese signs; Blender breaks a line only at a blank."""
+    lines, used = [""], 0
+    for sign in text.replace("\n", " "):
+        room = 1 if ord(sign) > 0x2E7F or sign in "“”…" else 0.62
+        if used + room > wide:
+            if len(lines) == most:
+                lines[-1] = lines[-1][:-1] + "…"
+                break
+            lines.append("")
+            used = 0
+        lines[-1] += sign
+        used += room
+    return "\n".join(lines)
+
+
+def lit(now, was, where):
+    """Grey clay, 0 to 1, in three colours, with what differs from the clay before in orange, as on the page."""
+    far = abs(now - was) * 255
+    much = (far > 2) & where
+    paper = now > 0.955
+    share = np.where(much, np.where(paper, 0.3, 0.3 + 0.5 * np.minimum(1, (far - 2) / 14)), 0)[..., None]
+    light = np.where(paper, 1, 0.45 + 0.55 * now / 0.8)[..., None]
+    return now[..., None] * (1 - share) + np.array(ORANGE) / 255 * light * share
+
+
+def drawing(home):
+    """What is known of the original drawing: pictures {whole, head, bare}, and for each which sides are drawn."""
+    path = home / FOLDER / "drawing.json"
+    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+def lay(home, told):
+    (home / FOLDER / "drawing.json").write_text(json.dumps(told, ensure_ascii=False), "utf-8")
+
+
+def stamp(home):
+    """Changes when there is something new to show."""
+    names = f"{FOLDER}/moments.jsonl", f"{FOLDER}/drawing.json", record.FILE, tries.FILE
+    files = [home / n for n in names]
+    return "-".join(f"{q.stat().st_mtime_ns:x}.{q.stat().st_size:x}" if q.is_file() else "0" for q in files)
+
+
+def told(home, name, pane):
+    """Everything the page shows but the pictures, which are named only."""
+    rows, sheet, looks = read(home), drawing(home), tries.read(home)
+    said = spoken(rows, looks)
+    shown = []
+    for row, was in zip(rows, [None, *rows], strict=False):
+        pictures = row.get("pictures", {})
+        marks = {f: marks_of(f) for f in pictures.values() if (home / FOLDER / marks_of(f)).is_file()}
+        close = {k: near(k, row.get("step"), row["parts"]) for k in pictures}
+        shown.append(
+            {
+                **{
+                    k: row[k]
+                    for k in ("number", "at", "step", "note", "parts", "from", "outside", "strayed")
+                    if k in row
+                },
+                "pictures": pictures,
+                "marks": marks,
+                "near": close,
+                "show": show(row, was),
+                "checked": bool(row.get("checks")),
+                "failed": failed(row),
+                "said": said.get(row["number"]),
+            }
+        )
+    return {
+        "name": name,
+        "pane": pane,
+        "moments": shown,
+        "lanes": lanes(rows),
+        "done": done(rows, record.read(home), looks),
+        "names": {p: parcel.label(p) for row in rows for p in row["parts"]},
+        "steps": {n: what for n, what, _ in steps.STEPS},
+        "drawing": sheet.get("pictures", {}),
+        "sides": sheet.get("sides", {}),
+    }
+
+
+def page(home, name, pane):
+    """One file that plays the whole history, with its pictures inside."""
+    data = told(home, name, pane)
+    files = {f for m in data["moments"] for q in (m["pictures"], m["marks"]) for f in q.values()}
+    data["files"] = {
+        f: "data:image/png;base64," + base64.b64encode((home / FOLDER / f).read_bytes()).decode()
+        for f in sorted(files | set(data["drawing"].values()))
+    }
+    return PAGE.read_text("utf-8").replace(
+        "/*DATA*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    )

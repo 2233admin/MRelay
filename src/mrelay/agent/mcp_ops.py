@@ -82,13 +82,27 @@ class MainThreadRunner:
                 return None
         return DRAIN_INTERVAL
 
+    def rest(self) -> None:
+        """Stop the timer; what is still waiting, from the MCP service or a page, is told so and not run."""
+        if bpy.app.timers.is_registered(self.drain):
+            bpy.app.timers.unregister(self.drain)
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                break
+            job.error = RuntimeError("the service was stopped")
+            job.done.set()
+        with self._lock:
+            self._armed = False
+
 
 _runner = MainThreadRunner()
 _ingress: Ingress | None = None
 presenter = None  # set by tools/headless.py --show
 
 
-def _execute(fn: Callable[[], Any]) -> Any:
+def on_main(fn: Callable[[], Any]) -> Any:
     """Run on the main thread, in the active sandbox when one is open, with Blender's full context."""
 
     def run():
@@ -101,7 +115,7 @@ def _execute(fn: Callable[[], Any]) -> Any:
 
 
 def scope() -> Scope:
-    """Called inside _execute, so the context already points at the agent's scene."""
+    """Called inside on_main, so the context already points at the agent's scene."""
     scene = bpy.context.scene
     return Scope(
         context=bpy.context,
@@ -121,8 +135,7 @@ def shutdown() -> None:
         _ingress.stop()
         _ingress = None
     rust_host.stop()
-    if bpy.app.timers.is_registered(_runner.drain):
-        bpy.app.timers.unregister(_runner.drain)
+    _runner.rest()
 
 
 def _start(ctx, v):
@@ -137,7 +150,7 @@ def _start(ctx, v):
         registry=REGISTRY,
         root=root,
         scope=scope,
-        executor=_execute,
+        executor=on_main,
         skills_root=SKILLS,
         core=CORE,
         presenter=presenter,

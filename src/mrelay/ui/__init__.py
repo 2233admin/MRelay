@@ -9,13 +9,14 @@ import contextlib
 
 
 def panels() -> tuple[type, ...]:
-    from . import agent, groom, library, production, project, services, viewport
+    from . import agent, groom, history, library, production, project, services, viewport
 
     return (
         *project.classes,
         *library.PANELS,
         *production.classes[:2],
-        *groom.PANELS,  # right below 建模
+        *history.PANELS,
+        *groom.PANELS,  # below 建模
         *production.classes[2:],
         *viewport.classes,
         *agent.classes,
@@ -41,13 +42,14 @@ def _first_load():
 def register():
     import bpy
 
-    from . import common, groom, library, menu, viewport
+    from . import common, groom, history, library, menu, viewport
 
     common.register()
     for cls in panels():
         bpy.utils.register_class(cls)
     library.register()
     groom.register()
+    history.register()
     menu.register()
     viewport.register()
     bpy.app.handlers.load_post.append(bpy.app.handlers.persistent(_reload_logs))
@@ -57,7 +59,7 @@ def register():
 def unregister():
     import bpy
 
-    from . import common, groom, library, menu, viewport
+    from . import common, groom, history, library, menu, viewport
 
     if bpy.app.timers.is_registered(_first_load):
         bpy.app.timers.unregister(_first_load)
@@ -65,6 +67,7 @@ def unregister():
         bpy.app.handlers.load_post.remove(_reload_logs)
     viewport.unregister()
     menu.unregister()
+    history.unregister()
     groom.unregister()
     library.unregister()
     for cls in reversed(panels()):

@@ -1,57 +1,203 @@
 <!doctype html>
-<html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:">
 <title>回放</title>
 <style>
-:root{--bg:#1d1f22;--panel:#26292d;--line:#3a3f45;--ink:#e8e8e6;--dim:#9aa0a6;--clip:#4f6b86;--on:#e0a458}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
-header,.bar{display:flex;gap:10px;align-items:center;padding:8px 14px;flex-wrap:wrap}header b{font-size:16px}
-.stage{flex:1;min-height:180px;position:relative;background:#f5f5f5;overflow:hidden}
-.stage{display:grid;place-items:center}.stage .shot{grid-area:1/1;background-repeat:no-repeat}
-#cut{position:absolute;top:0;bottom:0;width:2px;background:var(--on);display:none}
-button,select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:5px 11px;font:inherit;cursor:pointer}
-button:focus-visible,select:focus-visible{outline:2px solid var(--on)}button.on{border-color:var(--on);color:var(--on)}
-#note{color:var(--dim);padding:0 14px 6px;min-height:28px;max-height:66px;overflow:auto}
-.tracks{overflow:auto;max-height:34vh;border-top:1px solid var(--line)}
-.row{display:flex;height:22px;border-bottom:1px solid #2c3034}.row span{width:130px;flex:none;position:sticky;left:0;background:var(--panel);padding:0 8px;overflow:hidden;white-space:nowrap;font-size:12px;line-height:22px;z-index:2}
-.lane{position:relative;flex:1;min-width:300px}.clip{position:absolute;top:3px;bottom:3px;background:var(--clip);border-radius:3px;cursor:pointer}.clip.now{background:var(--on)}
-.tick{position:absolute;top:0;font-size:11px;line-height:22px;text-align:center;cursor:pointer;color:var(--dim)}.tick.now{color:var(--on);font-weight:700}
-input[type=range]{flex:1;min-width:120px;accent-color:var(--on)}
-</style>
-<header><b id="name"></b><span id="what"></span><span id="said"></span></header>
-<div class="stage"><div class="shot" id="a" role="img" aria-label="模型"></div><div class="shot" id="b" hidden></div><div id="cut"></div></div>
+:root{--bg:#1d1f22;--panel:#26292d;--line:#3a3f45;--ink:#e8e8e6;--dim:#a3a9af;--clip:#4f6b86;--on:#e0a458;--good:#7fc08a;--bad:#ee8a7c;--side:104px}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden}
+header{display:flex;gap:4px 12px;align-items:baseline;padding:8px 12px;flex-wrap:wrap}header b{font-size:15px}#state{margin-left:auto;color:var(--dim);font-size:12px}
+#stage{flex:1;min-height:150px;width:100%;position:relative;background:#f5f5f5;touch-action:none;overflow:hidden}#stage canvas{position:absolute;inset:0;width:100%;height:100%}
+#empty{position:absolute;inset:0;display:grid;place-items:center;color:#555;padding:20px;text-align:center}
+.bar{display:flex;gap:6px;align-items:center;padding:6px 12px 0;flex-wrap:wrap}
+button,select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:0 10px;height:30px;font:inherit;cursor:pointer;white-space:nowrap}
+button:hover,select:hover{border-color:#5a6169}button:disabled,select:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--on);outline-offset:1px}button[aria-pressed=true]{border-color:var(--on);color:var(--on)}
+.icon{width:34px;padding:0;display:grid;place-items:center}.icon svg{width:14px;height:14px;fill:currentColor}
+#at{flex:1;min-width:90px;accent-color:var(--on);height:30px;margin:0}#back{margin-left:auto}
+#note{padding:6px 12px;min-height:50px;max-height:92px;overflow:auto;font-size:13px}#note div{overflow-wrap:anywhere}.dim{color:var(--dim)}.good{color:var(--good)}.bad{color:var(--bad)}
+#tracks{overflow:auto;max-height:30vh;border-top:1px solid var(--line);flex:none}
+.row{display:flex;height:22px;border-bottom:1px solid #2c3034;min-width:calc(var(--side) + var(--n)*26px)}
+.row>button,.row>span{width:var(--side);flex:none;position:sticky;left:0;background:var(--panel);padding:0 8px;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:20px;height:21px;z-index:2;border:0;border-radius:0;text-align:left}
+.row>button:focus-visible{outline-offset:-2px}
+.lane{position:relative;flex:1}.lane::before{content:"";position:absolute;inset:0 auto 0 calc(var(--i)/var(--n)*100%);width:calc(100%/var(--n));background:#e0a45824}
+.clip{position:absolute;top:3px;bottom:3px;background:var(--clip);border-radius:3px;cursor:pointer}.clip.now{background:#7d9fbd}.clip.now.cut{background:var(--on)}
+.row.top{height:36px;position:sticky;top:0;background:var(--bg);z-index:3}.row.top>span{height:35px;line-height:34px}
+.tick{position:absolute;top:0;height:35px;padding:2px 0;border:0;background:none;font-size:11px;line-height:15px;text-align:center;color:var(--dim)}.tick.now{color:var(--on);font-weight:700}.tick i{display:block;font-style:normal;font-weight:700}
+#more{width:100%;height:24px;border:0;border-radius:0;font-size:12px;color:var(--dim);text-align:left;position:sticky;left:0}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:16px;width:min(360px,calc(100vw - 32px))}dialog::backdrop{background:#0009}
+dialog p{margin:0 0 12px}dialog div{display:flex;gap:8px;justify-content:flex-end}#ask code{display:block;background:var(--bg);padding:8px;border-radius:5px;margin-bottom:12px;overflow-wrap:anywhere;user-select:all}
+#yes{border-color:var(--on);color:var(--on)}
+main{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}#tabs{display:flex;gap:6px;padding:0 12px 6px}#tabs button{height:26px;font-size:12px}
+#log{overflow:auto;height:30vh;flex:none;border-top:1px solid var(--line);font-size:12px}#log h2{margin:0;padding:5px 12px;font-size:12px;font-weight:600;position:sticky;top:0;background:var(--panel);cursor:pointer;z-index:1}#log .now h2{color:var(--on)}
+#log button{display:block;width:100%;height:auto;min-height:24px;padding:3px 12px;border:0;border-left:2px solid transparent;border-radius:0;background:none;text-align:left;white-space:normal;overflow-wrap:anywhere;font-size:12px}#log button:hover{background:#2c3034}#log button.at{border-color:var(--on);background:#e0a4581f}
+body[data-low=log] #tracks,body[data-low=tracks] #log{display:none}
+@media(min-width:900px){:root{--side:150px}body{flex-direction:row}#note{max-height:110px}#tabs{display:none}body #tracks,body #log{display:block!important}#log{height:auto;width:320px;border-top:0;border-left:1px solid var(--line)}}
+</style></head><body data-low="tracks"><main>
+<header><b id="name"></b><span id="what"></span><button id="fresh" hidden></button><span id="state" role="status"></span></header>
+<div id="stage"><canvas id="view" role="img" aria-label="模型"></canvas><div id="empty">正在读…</div></div>
 <div class="bar">
-<button id="prev" aria-label="上一步">◀</button><button id="play">播放</button><button id="next" aria-label="下一步">▶</button>
+<button class="icon" id="prev" aria-label="上一步" title="上一步 ←"><svg viewBox="0 0 14 14"><path d="M2 1h2v12H2zM13 1v12L5 7z"/></svg></button>
+<button class="icon" id="play" aria-label="播放" title="播放 空格"><svg viewBox="0 0 14 14"><path id="sign" d=""/></svg></button>
+<button class="icon" id="next" aria-label="下一步" title="下一步 →"><svg viewBox="0 0 14 14"><path d="M10 1h2v12h-2zM1 1v12l8-6z"/></svg></button>
 <input type="range" id="at" min="0" value="0" aria-label="时间">
-<select id="kind" aria-label="看哪里"></select><select id="side" aria-label="从哪面看"><option value="-1">四面</option><option value="0">正面</option><option value="1">左面</option><option value="2">背面</option><option value="3">斜侧</option></select>
-<button id="pin" title="把现在这一步钉住，再挪时间，左右拖着比">钉住对比</button><button id="copy">回到这一步</button>
+<select id="speed" aria-label="快慢"><option value=".5">0.5 倍</option><option value="1" selected>1 倍</option><option value="2">2 倍</option><option value="4">4 倍</option></select>
+<button id="loop" aria-pressed="false">循环</button>
 </div>
-<div id="note"></div><div class="tracks" id="tracks"></div>
+<div class="bar">
+<select id="kind" aria-label="看哪里"><option value="own">正在做的</option><option value="head">头</option><option value="whole">全身</option></select>
+<select id="side" aria-label="从哪面看"><option value="0">正面</option><option value="1">侧面</option><option value="2">背面</option><option value="3">斜侧</option><option value="-1">四面</option></select>
+<button id="wire" aria-pressed="false">线框</button><button id="mark" aria-pressed="true" title="橙色是和上一步不一样的地方">标出改动</button><button id="sheet" aria-pressed="false">原画</button>
+<button id="pin" aria-pressed="false" title="钉住这一步，再挪时间，在画面上左右拖着比">钉住对比</button>
+<button id="back">回到这一步</button>
+</div>
+<div id="note"></div>
+<div id="tabs"><button id="to-tracks" aria-pressed="true">零件</button><button id="to-log" aria-pressed="false">做过的事</button></div>
+<div id="tracks"></div></main><aside id="log" aria-label="做过的事"></aside>
+<dialog id="ask"><p id="asked"></p><code id="order" hidden></code><div><button id="no">取消</button><button id="yes"></button></div></dialog>
 <script>
-const D=/*DATA*/null, $=q=>document.getElementById(q), M=D.moments, N=M.length, LABEL={own:"正在做的",whole:"全身",head:"头"};
-let i=N-1, pin=null, timer=null, cut=.5, part=null;
-$("name").textContent=D.name; $("at").max=N-1;
-for(const k of Object.keys(M[0].pictures)) $("kind").add(new Option(LABEL[k]||k,k));
-$("kind").value=M[0].pictures.own?"own":"whole";if(innerWidth<700)$("side").value="0";
-function shot(el,src){const s=+$("side").value,r=document.querySelector(".stage").getBoundingClientRect(),q=D.pane[1]/D.pane[0]*(s<0?4:1),h=Math.min(r.height,r.width/q);el.style.height=h+"px";el.style.width=h*q+"px";el.style.backgroundImage=src?`url(${src})`:"none";el.style.backgroundSize=s<0?"100% 100%":"400% 100%";el.style.backgroundPosition=s<0?"0 0":`${s/3*100}% 0`}
-function lane(title){const r=document.createElement("div"),s=document.createElement("span"),l=document.createElement("div");r.className="row";s.textContent=title;s.title=title;l.className="lane";r.append(s,l);$("tracks").append(r);return l}
-const head=lane("步");
-M.forEach((m,n)=>{const t=document.createElement("div");t.className="tick";t.textContent=m.number;t.style.left=n/N*100+"%";t.style.width=100/N+"%";t.onclick=()=>go(n);head.append(t)});
-const order=Object.entries(D.lanes).sort((a,b)=>b[1].length-a[1].length);
-for(const [name,clips] of order){const l=lane(name);for(const [v,from,to] of clips){const c=document.createElement("div");c.className="clip";c.dataset.from=from;c.dataset.to=to;c.style.left=`calc(${from/N*100}% + 1px)`;c.style.width=`calc(${(to-from+1)/N*100}% - 2px)`;c.title=`${name} 第 ${M[from].number}～${M[to].number} 步`;c.onclick=()=>{part=name;go(from)};l.append(c)}}
-function command(){const m=M[i];return part?`把 ${part} 退回第 ${m.number} 步（asset.back number=${m.number} parts=${part}）`:`退回第 ${m.number} 步（asset.back number=${m.number}）`}
-function go(n){i=Math.max(0,Math.min(N-1,n));const m=M[i],k=$("kind").value;$("at").value=i;shot($("a"),m.pictures[k]);
-$("what").textContent=`第 ${m.number} 步 / ${N}`+(m.from?`　从第 ${m.from} 步取回`:"");$("note").textContent=(m.note||"")+(m.checks&&Object.keys(m.checks).length?(m.failed.length?"　没过："+m.failed.join("；"):"　检查全过"):"");
-$("said").textContent=m.said?(m.said.good?"✔ ":"✘ ")+m.said.words:"";
-document.querySelectorAll(".clip").forEach(c=>c.classList.toggle("now",+c.dataset.from<=i&&i<=+c.dataset.to));
-document.querySelectorAll(".tick").forEach((t,q)=>t.classList.toggle("now",q===i));
-$("copy").textContent=part?`${part} 回到这一步`:"回到这一步";
-const b=$("b");if(pin!==null){b.hidden=false;shot(b,M[pin].pictures[k]);{const w=document.querySelector(".stage").clientWidth,x=b.clientWidth;b.style.clipPath=`inset(0 ${Math.max(0,x-(cut*w-(w-x)/2))}px 0 0)`}$("cut").style.display="block";$("cut").style.left=cut*100+"%"}else{b.hidden=true;$("cut").style.display="none"}}
-function stop(){clearInterval(timer);timer=null;$("play").textContent="播放"}
-$("play").onclick=()=>{if(timer)return stop();if(i===N-1)go(0);$("play").textContent="停";timer=setInterval(()=>{if(i===N-1)return stop();go(i+1)},1000)};
-$("prev").onclick=()=>{stop();go(i-1)};$("next").onclick=()=>{stop();go(i+1)};$("at").oninput=e=>{stop();go(+e.target.value)};$("kind").onchange=$("side").onchange=()=>go(i);onresize=()=>go(i);
-$("pin").onclick=()=>{pin=pin===null?i:null;$("pin").classList.toggle("on",pin!==null);$("pin").textContent=pin===null?"钉住对比":`左边是第 ${M[pin].number} 步`;go(i)};
-document.querySelector(".stage").onpointermove=e=>{if(pin===null)return;const r=e.currentTarget.getBoundingClientRect();cut=(e.clientX-r.left)/r.width;go(i)};
-$("copy").onclick=async()=>{const t=command();try{await navigator.clipboard.writeText(t);$("copy").textContent="已复制，发给 AI 就行"}catch{$("note").textContent=t}};
-addEventListener("keydown",e=>{if(e.target.tagName==="SELECT")return;if(e.key==="ArrowLeft"){e.preventDefault();stop();go(i-1)}if(e.key==="ArrowRight"){e.preventDefault();stop();go(i+1)}if(e.key===" "&&e.target.tagName!=="BUTTON"){e.preventDefault();$("play").click()}if(e.key==="Escape"){part=null;go(i)}});
-go(i);
-</script></html>
+"use strict";
+const SAVED=/*DATA*/null,$=q=>document.getElementById(q),KEY=location.hash.slice(1),SIDES=["正面","侧面","背面","斜侧"],STEP=2000,ON=[224,138,40];
+const PLAY="M3 1v12l9-6z",PAUSE="M3 1h3v12H3zM8 1h3v12H8z",CALM=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let D=null,M=[],N=0,i=0,pin=null,part=null,cut=.5,playing=false,once=false,spent=0,last=0,live=!SAVED,all=false,busy=false,shown=0;
+const say=(el,text,kind)=>{const d=document.createElement("div");d.textContent=text;if(kind)d.className=kind;el.append(d)};
+const name=p=>D.names[p]||p,pressed=q=>$(q).getAttribute("aria-pressed")==="true",toggle=(q,on=!pressed(q))=>$(q).setAttribute("aria-pressed",on);
+
+// pictures: the grey values of a file, kept for the last few
+const kept=new Map();
+function keep(key,make,most){if(kept.has(key)){const q=kept.get(key);kept.delete(key);kept.set(key,q);return q}const q=make();kept.set(key,q);for(const k of kept.keys()){if(kept.size<=most)break;kept.delete(k)}return q}
+const ask=(path,more={})=>fetch(path,{...more,headers:{Authorization:"Bearer "+KEY}});
+async function bitmap(file){if(SAVED){const im=new Image();im.src=D.files[file];await im.decode();return im}const r=await ask("/picture/"+file);if(!r.ok)throw Error(file);return createImageBitmap(await r.blob())}
+const grey=file=>keep(file,async()=>{const im=await bitmap(file),c=new OffscreenCanvas(im.width,im.height),x=c.getContext("2d",{willReadFrequently:true});x.drawImage(im,0,0);const p=x.getImageData(0,0,c.width,c.height).data,g=new Uint8Array(p.length/4);for(let k=0;k<g.length;k++)g[k]=p[4*k];return g},36);
+const sheetOf=(m,k)=>!m.near[k]?"whole":k==="own"&&m.step==="head"&&D.drawing.bare?"bare":"head";
+
+// one moment as a picture: clay, its wires, what is not as in `base`, and all but one part faded
+function changed(a,b){const A=a.parts,B=b.parts;return{now:Object.keys(A).filter(p=>A[p]!==B[p]),gone:Object.keys(B).filter(p=>!(p in A))}}
+const kindOf=n=>$("kind").value==="own"?M[n].show:$("kind").value;
+const same=(a,b,k)=>a.near[k]===b.near[k];
+function paint(n,base,wire,k=kindOf(i)){const m=M[n],b=base===null||!same(m,M[base],k)?null:M[base];
+return keep(["p",n,b&&base,k,wire,part].join(),async()=>{
+const f=m.pictures[k],[W,H]=[D.pane[1]*4,D.pane[0]],none=Promise.resolve(null),of=(q,w)=>q&&q.pictures[k]&&(!w||q.marks[q.pictures[k]])?grey(w?q.marks[q.pictures[k]]:q.pictures[k]):none;
+const[g,w,g0,w0]=await Promise.all([of(m),of(m,1),of(b),of(b,1)]),c=new OffscreenCanvas(W,H),x=c.getContext("2d"),im=x.createImageData(W,H),o=im.data;
+const names=Object.keys(m.parts),names0=b?Object.keys(b.parts):[],moved=new Set(b?changed(m,b).now:[]),left=new Set(b?names0.filter(p=>m.parts[p]!==b.parts[p]):[]);
+const hot=names.map(p=>moved.has(p)),hot0=names0.map(p=>left.has(p)),mine=names.indexOf(part),known=w&&w0;
+for(let q=0;q<g?.length;q++){let v=g[q],r=v,s=v,t=v;const own=w?(w[q]>>1)-1:-2;
+if(wire&&w&&w[q]&1)r=s=t=v*.45;
+if(w&&part!==null&&own!==mine&&own!==-1)r=s=t=245-(245-r)*.3;
+if(b){const d=Math.abs(v-g0[q]);if(d>2&&(!known||hot[own]||hot0[(w0[q]>>1)-1])){const e=Math.min(1,(d-2)/14),a=.3+.5*e;
+if(own===-1||!w&&v===245){r+=(ON[0]-r)*.3;s+=(ON[1]-s)*.3;t+=(ON[2]-t)*.3}else{const l=.45+.55*r/204;r+=(ON[0]*l-r)*a;s+=(ON[1]*l-s)*a;t+=(ON[2]*l-t)*a}}}
+o[4*q]=r;o[4*q+1]=s;o[4*q+2]=t;o[4*q+3]=255}
+x.putImageData(im,0,0);return c},36)}
+
+// where the panes lie: the arrangement in which they are largest
+let cells=[];
+function arrange(w,h,drawn){const s=+$("side").value,sides=s<0?[0,1,2,3]:[s],two=drawn.length>0&&sides.some(q=>drawn[q]),[ph,pw]=D.pane;let best=null;
+for(const cols of[1,2,4])for(const beside of two?[true,false]:[true]){if(cols>sides.length)continue;const bw=pw*(two&&beside?2:1),bh=ph*(two&&!beside?2:1),rows=Math.ceil(sides.length/cols),z=Math.min(w/(cols*bw),h/(rows*bh));if(!best||z>best.z)best={z,cols,rows,bw,bh,beside}}
+const{z,cols,rows,bw,bh,beside}=best,X=(w-cols*bw*z)/2,Y=(h-rows*bh*z)/2;
+return sides.flatMap((side,n)=>{const x=X+n%cols*bw*z,y=Y+(n/cols|0)*bh*z,c={side,x,y,w:pw*z,h:ph*z};return two?[c,{...c,sheet:true,x:x+(beside?c.w:0),y:y+(beside?0:c.h)}]:[c]})}
+
+let turn=0;
+async function draw(){if(!N)return;const mine=++turn,m=M[i],k=kindOf(i),wire=pressed("wire"),mark=pressed("mark"),base=pin??(i?i-1:null);
+const cutTo=base===null||!same(m,M[base],k),p=playing?Math.min(1,spent/STEP):null;
+const sort=sheetOf(m,k),file=pressed("sheet")&&D.drawing[sort],drawn=file?D.sides[sort]:[];let now,lit,old,sheet;
+try{[now,lit,old,sheet]=await Promise.all([paint(i,null,wire),mark&&base!==null?paint(i,base,wire):null,pin!==null?paint(pin,null,wire):playing&&!cutTo?paint(base,null,wire):null,file?keep("d"+file,()=>bitmap(file),36):null])}catch(e){kept.clear();return lost(e)}
+if(mine!==turn)return;
+const el=$("view"),z=devicePixelRatio||1,w=el.clientWidth,h=el.clientHeight;if(el.width!==Math.round(w*z)||el.height!==Math.round(h*z)){el.width=Math.round(w*z);el.height=Math.round(h*z)}
+const x=el.getContext("2d");x.setTransform(z,0,0,z,0,0);x.fillStyle="#f5f5f5";x.globalAlpha=1;x.fillRect(0,0,w,h);x.imageSmoothingQuality="high";
+const[ph,pw]=D.pane,put=(im,c,a=1,from=0,to=1)=>{if(im&&a>0){x.globalAlpha=a;x.drawImage(im,(c.side+from)*pw,0,pw*(to-from),ph,c.x+c.w*from,c.y,c.w*(to-from),c.h);x.globalAlpha=1}};
+cells=arrange(w,h,drawn);x.font="12px system-ui,sans-serif";x.textBaseline="top";
+for(const c of cells){if(c.sheet){put(sheet,c);x.fillStyle="#555";x.fillText(drawn[c.side]?"原画":"没有原画",c.x+8,c.y+6);continue}
+if(pin!==null){put(lit||now,c,1,cut,1);put(old,c,1,0,cut);x.fillStyle="#b06a10";x.fillRect(c.x+c.w*cut-1,c.y,2,c.h);x.fillStyle="#555";x.fillText("第 "+M[pin].number+" 步",c.x+8,c.y+c.h-20);const t="第 "+m.number+" 步";x.fillText(t,c.x+c.w-8-x.measureText(t).width,c.y+c.h-20)}
+else if(p===null||CALM||cutTo)put(p!==null&&p>.6?now:lit||now,c);
+else if(p<.25){put(old,c);put(lit||now,c,p/.25)}else{put(now,c);put(lit,c,p<.6?1:1-(p-.6)/.25)}
+if(+$("side").value<0){x.fillStyle="#555";x.fillText(SIDES[c.side],c.x+8,c.y+6)}}
+shown=i;if(playing&&i+1<N){paint(i+1,null,wire,kindOf(i+1)).catch(()=>{});if(mark)paint(i+1,pin??i,wire,kindOf(i+1)).catch(()=>{})}}
+
+// words and tracks
+function tell(){const m=M[i],el=$("note");el.replaceChildren();$("at").value=i;$("tracks").style.setProperty("--i",i);
+$("what").textContent=`第 ${m.number} 步 / ${M[N-1].number}　${D.steps[m.step]||""}`;
+if(m.note)say(el,m.note);
+if(i){const c=changed(m,M[i-1]),t=[c.now.length&&"改了 "+c.now.map(name).join("、"),c.gone.length&&"拿掉了 "+c.gone.map(name).join("、")].filter(Boolean).join("；");if(t)say(el,(m.from?`从第 ${m.from} 步取回。`:"")+t,"dim")}
+if(m.said)say(el,(m.said.good?"✓ 人说好：":"✗ 人说不对：")+m.said.words,m.said.good?"good":"bad");
+if(m.outside)say(el,"工具之外改过："+m.outside.map(name).join("、"),"bad");if(m.strayed)say(el,"说好不动的也变了："+m.strayed.map(name).join("、"),"bad");
+if(m.failed.length)say(el,"没过："+m.failed.join("；"),"bad");else if(m.checked)say(el,"检查全过","dim");
+const old=!m.marks[m.pictures[kindOf(i)]];$("wire").disabled=old;if(old&&pressed("wire"))say(el,"这一步是旧的，没存线框；asset.play 带 fill 可以补","dim");
+document.querySelectorAll(".clip").forEach(c=>{c.classList.toggle("now",+c.dataset.from<=i&&i<=+c.dataset.to);c.classList.toggle("cut",i>0&&+c.dataset.from===i)});
+document.querySelectorAll(".tick").forEach((t,q)=>{t.classList.toggle("now",q===i);if(q===i){const a=t.getBoundingClientRect(),b=$("tracks").getBoundingClientRect(),w=$("tracks").querySelector("span").offsetWidth;if(a.right>b.right||a.left<b.left+w)$("tracks").scrollLeft+=a.left-b.left-w-(b.width-w)/2}});
+document.querySelectorAll(".row>button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.part===part));
+$("back").textContent=part?`只退“${name(part)}”`:"回到这一步";$("fresh").hidden=!(shown<N-1&&$("fresh").textContent&&i<N-1)}
+function pick(p){part=part===p?null:p;tell();draw()}
+function tracks(){const box=$("tracks"),n=N;box.replaceChildren();box.style.setProperty("--n",n);
+const row=(title,cls)=>{const r=document.createElement("div"),l=document.createElement("div");r.className="row "+(cls||"");l.className="lane";r.append(title,l);box.append(r);return l};
+const s=document.createElement("span");s.textContent="步";const top=row(s,"top");
+M.forEach((m,q)=>{const t=document.createElement("button"),f=document.createElement("i");t.className="tick";t.textContent=m.number;t.style.left=q/n*100+"%";t.style.width=100/n+"%";t.onclick=()=>{stop();go(q)};
+const marks=[m.said&&(m.said.good?["✓","good","人说好"]:["✗","bad","人说不对"]),m.failed.length&&["!","bad","检查没过"],(m.outside||m.strayed)&&["?","bad",m.outside?"工具之外改过":"说好不动的也变了"],m.from&&["↩","dim","从第 "+m.from+" 步取回"]].filter(Boolean);for(const[c,k]of marks){const q=document.createElement("span");q.textContent=c;q.className=k;f.append(q)}t.title=["第 "+m.number+" 步",m.note,...marks.map(q=>q[2])].filter(Boolean).join("，");t.append(f);top.append(t)});
+const lanes=Object.entries(D.lanes).sort((a,b)=>b[1].length-a[1].length),still=([,c])=>c.length===1&&c[0][1]===0&&c[0][2]===n-1,quiet=lanes.filter(still);
+for(const[p,clips]of lanes){if(!all&&p!==part&&quiet.length<lanes.length&&still([p,clips]))continue;const b=document.createElement("button");b.textContent=name(p);b.title="只看 "+name(p);b.dataset.part=p;b.onclick=()=>pick(p);const l=row(b);
+for(const[,a,z]of clips){const c=document.createElement("div");c.className="clip";c.dataset.from=a;c.dataset.to=z;c.style.left=`calc(${a/n*100}% + 1px)`;c.style.width=`calc(${(z-a+1)/n*100}% - 2px)`;c.title=`${name(p)}，第 ${M[a].number}～${M[z].number} 步`;c.onclick=()=>{stop();go(a)};l.append(c)}}
+if(quiet.length&&quiet.length<lanes.length){const b=document.createElement("button");b.id="more";b.textContent=all?"收起没动过的":`另外 ${quiet.length} 件一直没动`;b.onclick=()=>{all=!all;tracks();tell()};box.append(b)}}
+
+// what was done, in the order of the moments it led to
+const brief=q=>Object.entries(q.params||{}).filter(([k,v])=>k!=="name"&&v!==""&&v!==false&&v!==null).map(([k,v])=>k+"="+(typeof v==="object"?JSON.stringify(v):v)).join(" ");
+function list(){const box=$("log");box.replaceChildren();const head=(at,text)=>{const d=document.createElement("section"),h=document.createElement("h2");d.dataset.at=at;h.textContent=text;h.onclick=()=>{if(at<N){stop();go(at)}};d.append(h);box.append(d);return d};
+const by=new Map();for(const q of D.done){if(!by.has(q.at))by.set(q.at,[]);by.get(q.at).push(q)}
+for(let n=0;n<=N;n++){const own=by.get(n)||[];if(n===N&&!own.length)break;const d=head(n,n<N?`第 ${M[n].number} 步　${M[n].note||""}`:"还没存成一步");
+if(!own.length)say(d,"没有记录","dim");for(const q of own){const b=document.createElement("button"),l=document.createElement("span"),t=brief(q);
+l.textContent=(q.ok?"":"✗ ")+q.label;if(!q.ok)l.className="bad";b.append(l);
+const more=(k,c)=>{const e=document.createElement("span");e.textContent="　"+k;e.className=c||"dim";b.append(e)};
+if(q.op==="asset.said")more("“"+q.params.words+"”",q.params.good?"good":"bad");else if(t)more(t.length>90?t.slice(0,90)+"…":t);
+if(!q.ok)more(q.said,"bad");if(q.changed.length)more("改了 "+q.changed.map(name).join("、"));if(q.ms>=100)more((q.ms/1000).toFixed(1)+" 秒");
+b.style.paddingLeft=12+12*q.deep+"px";b.title=[q.op,new Date(q.ts).toLocaleString(),t,q.said].filter(Boolean).join("\n");b.onclick=()=>{stop();go(Math.min(n,N-1))};d.append(b)}}
+for(const d of box.querySelectorAll("section>.dim"))d.style.padding="3px 12px"}
+let marked=null;
+function follow(){const box=$("log"),d=box.children[i];if(!d)return;const own=d.querySelectorAll("button"),q=own[playing?Math.min(own.length-1,Math.floor(spent/STEP*1.25*own.length)):-1]||d;if(marked===q)return;marked=q;
+for(const e of box.querySelectorAll(".at,.now"))e.classList.remove("at","now");d.classList.add("now");if(q!==d)q.classList.add("at");
+if(box.offsetParent)box.scrollTo({top:(q===d?d.offsetTop:q.offsetTop-40)-box.offsetTop,behavior:CALM?"auto":"smooth"})}
+const low=q=>{document.body.dataset.low=q;toggle("to-tracks",q==="tracks");toggle("to-log",q==="log");marked=null;if(N)follow()};
+$("to-tracks").onclick=()=>low("tracks");$("to-log").onclick=()=>low("log");
+
+// time
+function go(n){i=Math.max(0,Math.min(N-1,n));spent=0;tell();follow();draw()}
+function stop(){playing=once=false;$("sign").setAttribute("d",PLAY);$("play").setAttribute("aria-label","播放")}
+function start(){if(N<2)return;playing=true;spent=i?0:STEP*.5;last=performance.now();$("sign").setAttribute("d",PAUSE);$("play").setAttribute("aria-label","暂停")}
+let drawing=false;
+setInterval(async()=>{if(!playing)return;const now=performance.now();follow();if(drawing){last=now;return}spent+=Math.min(200,now-last)*+$("speed").value;last=now;
+if(spent>=STEP){if(i<N-1)go(i+1);else if(pressed("loop")&&!once)go(0);else{stop();draw()}return}
+drawing=true;try{await draw()}finally{drawing=false}},33);
+
+// what comes from Blender
+function lost(){live=false;$("state").textContent=SAVED?"":"和 Blender 断开了";}
+function take(d){const first=!D,end=i===N-1,was=N;D=d;M=d.moments;N=M.length;$("name").textContent=d.name;document.title=d.name+" 回放";$("at").max=Math.max(0,N-1);$("empty").hidden=N>0;
+if(!N){$("empty").textContent="还没有第一步。asset.walk 每看一次会自己存一步";return}
+for(const b of document.querySelectorAll("button,select,#at"))if(b.id!=="wire")b.disabled=false;
+tracks();list();marked=null;
+if(first){$("sheet").disabled=!d.drawing.whole;toggle("sheet",!!d.drawing.whole);go(N-1)}else if(N>was&&end&&!playing){go(N-1);if(!CALM&&N>1){start();spent=0;once=true}}else{if(N>was&&i<N-1)$("fresh").textContent=`新到第 ${M[N-1].number} 步`;$("sheet").disabled=!d.drawing.whole;kept.clear();tell();follow();draw()}}
+async function poll(){if(SAVED)return;try{const r=await ask("/history?"+(D?D.stamp:""));if(r.status===200)take(await r.json());else if(r.status!==204)throw Error(r.status);if(!live||!$("state").textContent){live=true;$("state").textContent="跟着 Blender"}}catch{lost();if(!D)$("empty").textContent=KEY?"连不上 Blender。再跑一次 asset.watch 拿新地址":"地址不全，要用 asset.watch 给的整个地址"}
+setTimeout(poll,document.hidden?4000:1200)}
+
+// going back
+function command(){const m=M[i];return part?`把 ${name(part)} 退回第 ${m.number} 步（asset.back number=${m.number} parts=${part}）`:`整个退回第 ${m.number} 步（asset.back number=${m.number}）`}
+$("back").onclick=()=>{stop();const m=M[i],what=part?`“${name(part)}”`:"整个模型";$("asked").textContent=(live?`把${what}退回第 ${m.number} 步？`:"这里连不到 Blender。把下面这句发给 AI：")+(live?"现在的样子会先存成一步，什么都不会丢。":"");
+$("order").hidden=live;$("order").textContent=command();$("yes").textContent=live?"退回":"复制";$("ask").showModal()};
+$("no").onclick=()=>$("ask").close();
+$("yes").onclick=async()=>{if(!live){try{await navigator.clipboard.writeText(command());$("yes").textContent="已复制"}catch{getSelection().selectAllChildren($("order"));$("yes").textContent="按 Ctrl+C"}return}
+if(busy)return;busy=true;$("ask").close();$("back").disabled=true;$("state").textContent="正在退回…";let t;
+try{const r=await ask("/back",{method:"POST",body:JSON.stringify({number:M[i].number,parts:part||""})});if(r.ok){const q=await r.json();t=q.ok?q.message.split("。")[0]:q.message}else t="没退成："+r.status;i=N-1}catch{t="没退成，Blender 没有回应"}
+busy=false;$("back").disabled=false;$("state").textContent=t};
+
+$("play").onclick=()=>{if(playing){stop();draw()}else{if(i===N-1)go(0);start()}};
+$("prev").onclick=()=>{stop();go(i-1)};$("next").onclick=()=>{stop();go(i+1)};$("at").oninput=e=>{stop();go(+e.target.value)};$("fresh").onclick=()=>{stop();$("fresh").textContent="";go(N-1)};
+for(const q of["wire","mark","sheet","loop"])$(q).onclick=()=>{toggle(q);tell();draw()};
+$("kind").onchange=$("side").onchange=()=>{tell();draw()};
+$("pin").onclick=()=>{pin=pin===null?i:null;toggle("pin",pin!==null);$("pin").textContent=pin===null?"钉住对比":`钉着第 ${M[pin].number} 步`;cut=.5;draw()};
+const at=e=>{const r=$("stage").getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;return[x,y,cells.find(c=>x>=c.x&&x<c.x+c.w&&y>=c.y&&y<c.y+c.h)]};
+let from=null;
+$("stage").onpointerdown=e=>{from=[e.clientX,e.clientY];$("stage").setPointerCapture(e.pointerId)};
+$("stage").onpointermove=e=>{if(pin===null||!from&&e.pointerType!=="mouse")return;const[x,,c]=at(e);if(c&&!c.sheet){cut=Math.max(0,Math.min(1,(x-c.x)/c.w));draw()}};
+$("stage").onpointerup=async e=>{const still=from&&Math.hypot(e.clientX-from[0],e.clientY-from[1])<5;from=null;if(!still||!N)return;const[x,y,c]=at(e),m=M[i],f=m.marks[m.pictures[kindOf(i)]];if(!c||c.sheet||!f)return;
+const[ph,pw]=D.pane,g=await grey(f),p=Math.floor((y-c.y)/c.h*ph)*pw*4+Math.floor((c.side+(x-c.x)/c.w)*pw),n=(g[p]>>1)-1;part=n<0?null:part===Object.keys(m.parts)[n]?null:Object.keys(m.parts)[n];tracks();tell();draw()};
+addEventListener("keydown",e=>{if(e.target.tagName==="SELECT"||$("ask").open||!N)return;const k=e.key,to={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:N-1}[k];if(to!==undefined){e.preventDefault();stop();go(to)}else if(k===" "&&e.target.tagName!=="BUTTON"){e.preventDefault();$("play").click()}else if(k==="Escape"&&part){part=null;tell();draw()}});
+new ResizeObserver(()=>draw()).observe($("stage"));
+for(const b of document.querySelectorAll(".bar button,select,#at"))b.disabled=true;$("sign").setAttribute("d",PLAY);
+if(SAVED)take(SAVED);else poll();
+</script></body></html>
