@@ -173,5 +173,5 @@ def sunk(heights, depths):
     """How far a profile lies behind the straight line from forehead to cheek, above the eye. `heights` from the
     eye up, `depths` to the back, both in distances from eye to chin; a brow that stands out is below zero."""
     top, low = np.interp([-0.3, 0.6], heights, depths)
-    look = np.linspace(0.15, 0.4, 6)
+    look = np.linspace(0.2, 0.4, 6)  # lower down a wide eye is open, and the hole is no hollow
     return float((np.interp(look, heights, depths) - (top + (low - top) * (look + 0.3) / 0.9)).max())

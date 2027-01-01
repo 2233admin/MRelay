@@ -26,6 +26,7 @@ class Check:
     level: str = STOP
     kind: str = ""  # only for this kind of figure
     show: str = ".2f"
+    crowd: tuple = ()  # (how many finished models it was tried on, the value 95 in 100 of them stay within)
 
     def fails(self, value):
         return value < self.gate if self.low else value > self.gate
@@ -118,12 +119,13 @@ TABLE = (
         "EYE_HOLLOW",
         "head",
         "眼睛上方凹陷",
-        0.06,
+        0.08,
         "眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋",
-        {"素体 lady": 0.009, "素体 maid": 0.044, "鲸鱼娘第 6 版": 0.048},
-        {"鲸鱼娘第 3 版": 0.205},
+        {"素体 lady": -0.008, "素体 maid": 0.031, "鲸鱼娘第 6 版": 0.019},
+        {"鲸鱼娘第 3 版": 0.152},
         kind="anime",
         show=".1%",
+        crowd=(34, 0.08),
     ),
     Check(
         "BROW_BOW",
@@ -135,6 +137,7 @@ TABLE = (
         {"鲸鱼娘第 3 版": 0.244},
         kind="anime",
         show=".1%",
+        crowd=(34, 0.15),
     ),
     Check(
         "EYE_FORWARD",
@@ -223,9 +226,10 @@ def document():
     ]
     for c in TABLE:
         good, bad = ("、".join(f"{k} {v:{c.show}}" for k, v in q.items()) for q in (c.good, c.bad))
+        crowd = f"{c.crowd[0]} 个里 95% 在 {c.crowd[1]:{c.show}} 以内" if c.crowd else "还没试"
         lines.append(
             f"| `{c.code}` | {c.step or '每一步'} | {c.what}{'（只查二次元）' if c.kind == 'anime' else ''} "
-            f"| {'≥' if c.low else '≤'} {c.gate:{c.show}} | {good} | {bad} | {'拦下' if c.level == STOP else '提醒'} |"
+            f"| {'≥' if c.low else '≤'} {c.gate:{c.show}} | {good} | {bad} | {crowd} | {'拦下' if c.level == STOP else '提醒'} |"
         )
     return "\n".join(lines)
 
