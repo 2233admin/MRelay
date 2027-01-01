@@ -2,6 +2,7 @@
 """A whole figure: covered at once, then made real step by step."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -351,3 +352,134 @@ def test_the_sidebar_plays_without_touching_the_scene(pack, enabled):
     assert back.values == {"name": "doll", "number": 1} and history.now()[2] == 0
     bpy.ops.mrelay.playback(action="PLAY")
     assert history._beat() is None and history.now()[2] == 1 and not history._shown["playing"]
+
+
+def part(name):
+    return next(o for o in bpy.context.scene.objects if o.get("mrelay_part") == name)
+
+
+@pytest.fixture
+def push():
+    """An operation that moves a point of a part."""
+    from mrelay.core.ops import Operation, Param, Result
+
+    def move(ctx, v):
+        part(v["part"]).data.vertices[0].co.x += 0.1
+        if v["fail"]:
+            raise ValueError("坏了 D:/secret place/x/y.png")
+        return Result(True, "挪了")
+
+    params = (
+        Param("part", "str", "x", required=True),
+        Param("fail", "bool", "x", default=False),
+        Param("token", "str", "x", default=""),
+    )
+    REGISTRY.add(Operation("test.push", "推一点", "x", move, params=params))
+    yield lambda **v: run("test.push", **v)
+    REGISTRY._ops.pop("test.push")
+
+
+def test_everything_that_was_done_is_recorded(pack, push, enabled):
+    from mrelay.asset import moments, record
+
+    home = pack / "assets" / "doll"
+    push_free = not (home / record.FILE).exists()
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    push(part="head", token="abcd")
+    push(part="head", fail=True)
+    run("asset.keep", name="doll", note="头")
+    rows = record.read(home)
+    assert push_free and [r["op"] for r in rows] == [
+        "asset.cover",
+        "asset.walk",
+        "test.push",
+        "test.push",
+        "asset.keep",
+    ]
+    assert rows[0]["changed"] == ["head", "skirt"] and rows[1]["changed"] == [] and rows[1]["to"] == 1
+    assert rows[2]["changed"] == ["head"] and rows[2]["params"]["token"] == "***" and rows[2]["to"] == 2
+    assert not rows[3]["ok"] and "y.png" in rows[3]["said"] and "secret" not in rows[3]["said"]
+    assert str(pack) not in (home / record.FILE).read_text("utf-8")
+    assert "outside" not in moments.read(home)[-1]
+
+    part("skirt").data.vertices[0].co.x += 0.1  # a script without the tool
+    push(part="head")
+    kept = run("asset.keep", name="doll", note="头和裙子")
+    assert kept.outputs["outside"] == ["skirt"] == moments.read(home)[-1]["outside"]
+    part("skirt").data.vertices[0].co.x += 0.1
+    from mrelay.asset import recorder
+
+    recorder._forget()  # as if the scene had been saved and opened again
+    assert run("asset.keep", name="doll", note="又改").outputs["outside"] == ["skirt"]
+    back = run("asset.back", name="doll", number=1)
+    assert back.ok and "outside" not in moments.read(home)[-1]
+
+
+def test_work_goes_on_from_the_last_good_moment(pack, push):
+    from mrelay.asset import moments
+
+    home = pack / "assets" / "doll"
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    assert "还没有人说过好" in run("asset.back", name="doll").message
+    liked = [tuple(q.co) for q in part("head").data.vertices]
+    versions = moments.read(home)[-1]["parts"]
+    run("asset.said", name="doll", number=1, good=True, words="这版就行")
+    push(part="head")
+    run("asset.walk", name="doll")
+    run("asset.said", name="doll", number=2, good=False, words="头歪了")
+
+    bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)
+    refused = run("asset.cover", name="doll", pack="pack", height=2.0)
+    assert not refused.ok and "第 1 步有人说过好" in refused.message and not bpy.context.scene.objects
+    on = run("asset.back", name="doll")
+    assert on.ok and [tuple(q.co) for q in part("head").data.vertices] == liked
+    assert on.outputs["step"] == "cover" and on.outputs["parts"] == ["head", "skirt"]
+    assert on.outputs["said"]["words"] == "头歪了" and on.outputs["failed"] is None
+    assert moments.read(home)[-1]["parts"] == versions
+    assert (
+        run("asset.cover", name="doll", pack="pack", height=2.0).ok is False
+    )  # covers only, and one is liked
+
+    count = len(moments.read(home))
+    assert run("asset.cover", name="doll", pack="pack", height=2.0, anew=True).ok
+    assert (
+        len(moments.read(home)) >= count
+        and json.loads((home / "walk.json").read_text("utf-8"))["step"] == "cover"
+    )
+    assert run("asset.cover", name="doll", pack="pack", height=2.0).ok  # the new start is not stopped again
+
+    bpy.context.scene["mrelay_asset"] = "other"
+    assert "换个空场景" in run("asset.back", name="doll", number=1).message
+
+
+def test_parts_that_were_to_stay_are_named_with_the_way_back(pack, push):
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    assert not run("asset.only", name="doll", parts="wing").ok
+    assert run("asset.only", name="doll", parts="head").outputs == {"parts": ["head"], "from": 1}
+    push(part="head")
+    assert "strayed" not in run("asset.walk", name="doll").outputs
+    push(part="skirt")
+    kept = run("asset.keep", name="doll", note="x")
+    assert kept.outputs["strayed"] == ["skirt"] and "asset.back number=1 parts=skirt" in kept.message
+    assert run("asset.walk", name="doll").outputs["strayed"] == ["skirt"]
+    assert run("asset.back", name="doll", **kept.outputs["undo"]).ok
+    assert "strayed" not in run("asset.walk", name="doll").outputs
+    assert run("asset.only", name="doll").ok
+    push(part="skirt")
+    assert "strayed" not in run("asset.walk", name="doll").outputs
+
+
+def test_the_history_is_written_as_a_film(pack, push):
+    assert not run("asset.film", name="doll").ok
+    run("asset.cover", name="doll", pack="pack", height=2.0)
+    run("asset.walk", name="doll")
+    push(part="head")
+    run("asset.keep", name="doll", note="头")
+    size, here = len(bpy.data.user_map()), bpy.context.scene.name
+    film = run("asset.film", name="doll", seconds=0.6)
+    assert film.ok and film.outputs["moments"] == 2, film.message
+    assert Path(film.outputs["film"]).read_bytes()[4:8] == b"ftyp"
+    assert len(bpy.data.user_map()) == size and bpy.context.scene.name == here

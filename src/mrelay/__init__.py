@@ -15,9 +15,11 @@ from .agent.skills import ops as _skills_ops  # noqa: F401  registers operations
 from .agent.squad import ops as _squad_ops  # noqa: F401  registers operations
 from .agent.themes import ops as _theme_ops  # noqa: F401  registers operations
 from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
+from .asset import film_ops as _asset_film  # noqa: F401  registers operations
 from .asset import live_ops as _asset_live
 from .asset import moments_ops as _asset_moments  # noqa: F401  registers operations
 from .asset import ops as _asset_ops  # noqa: F401  registers operations
+from .asset import recorder as _asset_recorder
 from .asset import sections_ops as _asset_sections  # noqa: F401  registers operations
 from .asset import walk as _asset_walk  # noqa: F401  registers operations
 from .asset import wires_ops as _asset_wires  # noqa: F401  registers operations
@@ -139,12 +141,14 @@ def register():
     _library_ops.register_timers()
     ui.register()
     rust_host.register()
+    _asset_recorder.register()
     _agent_logic.export_tool_schemas(REGISTRY, prefs.project_root() / ".mrelay" / "tool_schemas.json")
 
 
 def unregister():
     global _infheart
     _asset_live.unregister()
+    _asset_recorder.unregister()
     mcp_ops.shutdown()
     rust_host.unregister()
     ui.unregister()

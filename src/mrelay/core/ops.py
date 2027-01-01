@@ -152,12 +152,14 @@ def confine(op: Operation, values: Mapping[str, Any], root: Path | None) -> None
 
 
 Observer = Callable[[Operation, Actor, dict[str, Any], Result], None]
+Before = Callable[[Operation, Actor, dict[str, Any]], None]
 
 
 class Registry:
     def __init__(self):
         self._ops: dict[str, Operation] = {}
         self._observers: list[Observer] = []
+        self._before: list[Before] = []
 
     def add(self, op: Operation) -> Operation:
         if op.id in self._ops:
@@ -176,6 +178,15 @@ class Registry:
     def remove_observer(self, callback: Observer) -> None:
         if callback in self._observers:
             self._observers.remove(callback)
+
+    def add_before(self, callback: Before) -> None:
+        """Called just before an operation runs, not for a refused one; observers get the same `values`."""
+        if callback not in self._before:
+            self._before.append(callback)
+
+    def remove_before(self, callback: Before) -> None:
+        if callback in self._before:
+            self._before.remove(callback)
 
     def relabel(self, ident: str, effect: str) -> Operation:
         """Set the effect of an operation defined elsewhere; unknown ids are an error."""
@@ -223,6 +234,7 @@ class Registry:
                 pending = True
                 result = Result(False, f"需人工确认：{ident}（{tier}）", {"pending": True})
             else:
+                self._tell(self._before, record, op, actor, values)
                 result = op.run(context, values)
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
@@ -232,19 +244,18 @@ class Registry:
             result = Result(False, message)
             record["trace"] = traceback.format_exc(limit=3)
         if op is not None:
-            self._notify(op, actor, values, result, record)
+            self._tell(self._observers, record, op, actor, values, result)
         record.update(ok=result.ok, message=result.message, outputs=result.outputs)
         if pending:
             record["pending"] = True
         audit.append(log_path, record)
         return result
 
-    def _notify(
-        self, op: Operation, actor: Actor, values: dict[str, Any], result: Result, record: dict
-    ) -> None:
-        for callback in list(self._observers):
+    @staticmethod
+    def _tell(callbacks: list, record: dict, *what) -> None:
+        for callback in list(callbacks):
             try:
-                callback(op, actor, values, result)
+                callback(*what)
             except Exception as error:
                 record["observer_error"] = f"{type(error).__name__}: {error}"
 

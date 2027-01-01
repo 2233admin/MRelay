@@ -11,8 +11,8 @@ import bpy
 import numpy as np
 
 from ..core.ops import REGISTRY, Operation, Param, Result
-from ..vision import photo
-from . import moments, steps, walk
+from ..vision import parcel, photo
+from . import moments, recorder, steps, tries, walk
 from .ops import _folder
 
 PANE = 520, 430  # one view of a picture of the playback
@@ -166,6 +166,10 @@ def keep(home, state, note, **more):
         file = folder / f"{part}-{version}.blend"
         if not file.is_file():
             bpy.data.libraries.write(str(file), set(walk._with_needs(have[part])), compress=True)
+    only = state.get("only")
+    strayed = moments.strayed([*rows, {"parts": parts}], only)
+    strange = recorder.strange(home, rows[-1] if rows else None, parts)
+    more |= {k: q for k, q in (("outside", strange), ("strayed", strayed)) if q}
     return moments.add(
         home,
         {
@@ -178,6 +182,24 @@ def keep(home, state, note, **more):
             **more,
         },
     )
+
+
+def news(home, state):
+    """What the newest moment says of parts that were not to change, or changed without the tool."""
+    rows = moments.read(home)
+    strayed = moments.strayed(rows, state.get("only"))
+    out = {"outside": rows[-1]["outside"]} if rows and "outside" in rows[-1] else {}
+    if strayed:
+        out |= {"strayed": strayed, "undo": {"number": state["only"]["from"], "parts": ",".join(strayed)}}
+    return out
+
+
+def say(news):
+    said = f"。工具之外改过：{'、'.join(news['outside'])}" if "outside" in news else ""
+    if "strayed" in news:
+        undo = news["undo"]
+        said += f"。说好不动的也变了：{'、'.join(news['strayed'])}；不是有意的就 asset.back number={undo['number']} parts={undo['parts']}"
+    return said
 
 
 def _fetch(home, part, version):
@@ -227,19 +249,47 @@ def _state(home):
 def _keep(ctx, v):
     home = _folder(v["name"])
     ctx.view_layer.update()
-    row = keep(home, _state(home)[1], v["note"])
-    if row is None:
-        return Result(True, "和最新一步一样，没有新存", {"number": len(moments.read(home))})
-    return Result(True, f"存成第 {row['number']} 步", {"number": row["number"]})
+    state = _state(home)[1]
+    row = keep(home, state, v["note"])
+    ctx.scene[walk.ASSET] = v["name"]
+    out = news(home, state)
+    said = f"存成第 {row['number']} 步" if row else "和最新一步一样，没有新存"
+    return Result(True, said + say(out), {"number": len(moments.read(home)), **out})
+
+
+def _only(ctx, v):
+    home = _folder(v["name"])
+    path, state = _state(home)
+    parts = [p.strip() for p in v["parts"].split(",") if p.strip()]
+    state.pop("only", None)
+    if parts:
+        have = walk._tagged()[0]
+        if strange := [p for p in parts if p not in have]:
+            raise ValueError(f"场景里没有 {'、'.join(strange)}；有 {'、'.join(have)}")
+        ctx.view_layer.update()
+        keep(home, state, f"从这里起只改 {'、'.join(parts)}")
+        state["only"] = {"parts": parts, "from": len(moments.read(home))}
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
+    if not parts:
+        return Result(True, "哪件都可以改了")
+    return Result(
+        True, f"从第 {state['only']['from']} 步起只改 {'、'.join(parts)}，别的变了会说出来", state["only"]
+    )
 
 
 def _back(ctx, v):
     home = _folder(v["name"])
     path, state = _state(home)
-    row = moments.find(moments.read(home), v["number"])
+    rows = moments.read(home)
+    number = v["number"] or moments.good(rows, tries.read(home))
+    if not number:
+        raise ValueError(f"还没有人说过好的步。给 number；最新是第 {len(rows)} 步")
+    row = moments.find(rows, number)
     parts = [p.strip() for p in v["parts"].split(",") if p.strip()]
     ctx.view_layer.update()
     have = walk._tagged()[0]
+    if have and (other := ctx.scene.get(walk.ASSET, v["name"])) != v["name"]:
+        raise ValueError(f"这个场景里是 {other}，不是 {v['name']}；换个空场景再来")
     if have:
         keep(home, state, "退回之前自动存的")
     now = {p: _version(q) for p, q in have.items()}
@@ -263,12 +313,31 @@ def _back(ctx, v):
     ) < steps.NAMES.index(state["step"]):
         state |= {"step": first, "round": len(steps.ROUNDS) - 1}
     state.pop("drawn", None)
+    what = "、".join(parcel.label(p) for p in parts) if parts else "整个人"
+    more = {"from": row["number"]}
+    if not parts:
+        more |= {k: row[k] for k in ("checks", "kind") if k in row}  # the same figure, the same findings
+    keep(home, state, f"{what}退回第 {row['number']} 步", **more)
+    now = len(moments.read(home))
+    if not parts and "only" in state:
+        state["only"]["from"] = now
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
-    what = "、".join(parts) if parts else "整个人"
-    new = keep(home, state, f"{what}退回第 {row['number']} 步", **{"from": row["number"]})
+    ctx.scene[walk.ASSET] = v["name"]
     said = f"{what}回到第 {row['number']} 步，换了 {len(change)} 件" if change else "本来就是那样，没有动"
-    number = new["number"] if new else len(moments.read(home))
-    return Result(True, f"{said}。现在是第 {number} 步，之前的都还在", {"number": number, "changed": change})
+    spoken = [q for q in tries.read(home) if q["good"] is not None]
+    out = {
+        "number": now,
+        "changed": change,
+        "step": state["step"],
+        "round": state["round"],
+        "parts": list(after),
+        "failed": moments.failed(row) if row.get("checks") else None,  # None: it was not checked
+        "said": {k: spoken[-1][k] for k in ("try", "good", "words")} if spoken else None,
+    }
+    said += f"。现在是第 {now} 步，之前的都还在。接着做{steps.told(state).split('：')[0]}"
+    said += f"。没过：{'；'.join(out['failed'])}" if out["failed"] else ""
+    said += f"。人最后说：{out['said']['words']}" if spoken else ""
+    return Result(True, said, out)
 
 
 def _play(ctx, v):
@@ -305,15 +374,26 @@ for operation in (
         id="asset.back",
         label="回到时间轴上的一步",
         description="Takes the whole figure, or only the named parts, back to how they were at a moment. The state before is kept "
-        "first and nothing is lost: it becomes a new moment. So the head of one moment can go with the hair of another.",
+        "first and nothing is lost: it becomes a new moment. So the head of one moment can go with the hair of another. "
+        "In an empty scene it brings the figure in, to go on from there: without `number` the last moment that a person liked. "
+        "It tells the step, the parts, what fails and what was said last.",
         params=(
             _NAME,
-            Param("number", "int", "第几步", required=True, min=1),
+            Param("number", "int", "第几步；0 是人最后说好的那步", default=0, min=0),
             Param("parts", "str", "只退哪几件，用逗号隔开；空着整个退", default=""),
         ),
         run=_back,
         effect="destructive",
         ask=True,
+    ),
+    Operation(
+        id="asset.only",
+        label="只许改这几件",
+        description="Says which parts may change from here on. asset.walk and asset.keep then name every other part that did "
+        "change and the way back; nothing is taken back by itself. Empty `parts` lifts it.",
+        params=(_NAME, Param("parts", "str", "可以改的零件，用逗号隔开；空着就不限", default="")),
+        run=_only,
+        effect="writes_files",
     ),
     Operation(
         id="asset.play",
