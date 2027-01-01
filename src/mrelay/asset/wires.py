@@ -10,6 +10,10 @@ import numpy as np
 
 QUADS = 0.95  # of the faces of a part
 RINGS = 3  # closed lines round each eye and the mouth, at the least
+KINDS = ("anime", "real")
+SUNK = (
+    0.06  # how far an anime face may lie behind the line from forehead to cheek; finished ones 0.01 to 0.05
+)
 SPOTS = {  # size of the window, in distances from the eyes to the chin
     "head": 3.1,
     "eye": 0.85,
@@ -112,6 +116,45 @@ def wrong(read_):
         if read_[key] < RINGS:
             out.append(f"{name}外面只有 {read_[key]} 圈闭合的环线，至少 {RINGS} 圈")
     return out
+
+
+def flaws(points, faces):
+    """Small faults nobody asks about but everybody trips over: {what: [where (x, y, z)]}."""
+    edges, around = defaultdict(list), defaultdict(set)
+    for n, face in enumerate(faces):
+        for a, b in zip(face, (*face[1:], face[0]), strict=True):
+            edges[(a, b) if a < b else (b, a)].append(n)
+            around[a].add(b)
+            around[b].add(a)
+    turn = []
+    for face in faces:  # Newell: also right for a bent quad
+        p = points[face]
+        turn.append(np.cross(p, np.roll(p, -1, 0)).sum(0))
+    turn = np.array(turn).reshape(-1, 3)
+    size = np.linalg.norm(turn, axis=1)
+    turn = turn / (size[:, None] + 1e-15)
+    out = defaultdict(list)
+    for (a, b), of in edges.items():
+        place = ((points[a] + points[b]) / 2).round(4).tolist()
+        if len(of) > 2:
+            out["一条边接了三个以上的面"].append(place)
+        elif (
+            len(of) == 2 and min(size[of]) > 1e-12 and turn[of[0]] @ turn[of[1]] < -0.94
+        ):  # lips and lids do turn back, but not flat onto themselves
+            out["面对折了"].append(place)
+    out["一个点接了六条以上的边"] = [points[q].round(4).tolist() for q, n in around.items() if len(n) > 5]
+    out["面缩成了一条线或一个点"] = [
+        points[faces[i]].mean(0).round(4).tolist() for i in np.flatnonzero(size <= 1e-12)
+    ]
+    return {k: q for k, q in out.items() if q}
+
+
+def sunk(heights, depths):
+    """How far a profile lies behind the straight line from forehead to cheek, above the eye. `heights` from the
+    eye up, `depths` to the back, both in distances from eye to chin; a brow that stands out is below zero."""
+    top, low = np.interp([-0.3, 0.6], heights, depths)
+    look = np.linspace(0.15, 0.4, 6)
+    return float((np.interp(look, heights, depths) - (top + (low - top) * (look + 0.3) / 0.9)).max())
 
 
 def heavy(read_, most):

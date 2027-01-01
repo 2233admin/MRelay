@@ -114,5 +114,5 @@ def told(state):
     turn, what = ROUNDS[state.get("round", 0)]
     first = ""
     if state["step"] == "head" and not state.get("round"):
-        first = "动手前先用 asset.wires 看参考怎么布线。先用少量四边面把环线搭对：两只眼睛和嘴各绕几圈，再顺着鼻梁、脸颊、下巴接起来；布线对了再挪点调形状，最后才细分。"
+        first = "动手前先用 asset.wires 看参考怎么布线。先用少量四边面把环线搭对：两只眼睛和嘴各绕几圈，再顺着鼻梁、脸颊、下巴接起来；布线对了再挪点调形状。分级细分：低面调准大形，细分一级看平顺，再细分一级只修局部，每一级看准了才到下一级。"
     return f"{name}，第 {state.get('round', 0) + 1} 遍{turn}：{first}{what}。{look}"

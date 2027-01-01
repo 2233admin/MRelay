@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import bmesh
 import bpy
 import numpy as np
+from mathutils.bvhtree import BVHTree
 
 from ..blender import prefs
 from ..character.ops import ASSETS
@@ -123,10 +124,10 @@ def skin(made, at):
     return best, read[best]
 
 
-def wrong(home, folder, told, height, parts):
+def wrong(home, folder, told, height, parts, kind="anime"):
     """What is wrong with the wires of these parts, {part: objects}, in words: too few quads, and for the head no
     rings round the eyes and the mouth."""
-    out, head = [], {}
+    out, head, skins = [], {}, []
     for part, objects in parts.items():
         made = cages([o for o in objects if o.type == "MESH"])
         faces = [f for _, q in made.values() for f in q]
@@ -134,9 +135,71 @@ def wrong(home, folder, told, height, parts):
             out.append(f"{part} 的四边面只占 {wires.quads(faces):.0%}，要 {wires.QUADS:.0%} 以上")
         if steps.step_of(part) == "head":
             head |= made
+            skins += objects
     if head and (at := marks(home, folder, told, height, np.concatenate([p for p, _ in head.values()]))):
         out += [q for q in wires.wrong(skin(head, at)[1]) if q not in out and "四边面" not in q]
+        out += small(head, skins, at, kind)
     return out
+
+
+def small(made, objects, at, kind):
+    """The small faults of a head, in words, with where they are."""
+    name = skin(made, at)[0]
+    out = [
+        f"{name}：{what} {len(where)} 处，比如 {where[0]}" for what, where in wires.flaws(*made[name]).items()
+    ]
+    if kind == "anime" and (deep := hollow([o for o in objects if o.name == name], at)) > wires.SUNK:
+        out.append(
+            f"眉骨和眼窝像写实人：眼睛上方陷进去 {deep:.0%}，成品动漫脸 1%～5%，不要超过 {wires.SUNK:.0%}。眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋"
+        )
+    return out
+
+
+def hollow(objects, at):
+    """`wires.sunk` of a face as it is seen, smoothed, over the middle and the outer part of the eyes."""
+    shapes = walk._gathered(objects)[0]
+    shapes = shapes[np.abs(shapes[..., 2].mean(1) - at["eye"][2]) < at["eye"][2] - at["chin"]]
+    if not len(shapes):
+        return 0.0
+    tree = BVHTree.FromPolygons(
+        shapes.reshape(-1, 3).tolist(), np.arange(3 * len(shapes)).reshape(-1, 3).tolist()
+    )
+    far, found = at["eye"][2] - at["chin"], []
+    up = np.linspace(-0.35, 0.65, 21)
+    for x in (0.7, 1.0, 1.3, -0.7, -1.0, -1.3):
+        hits = [
+            tree.ray_cast((x * at["eye"][0], at["eye"][1] - far, at["eye"][2] + q * far), (0, 1, 0))[0]
+            for q in up
+        ]
+        there = [(q, h.y / far) for q, h in zip(up, hits, strict=True) if h is not None]
+        if len(there) > 15:
+            found.append(wires.sunk(*np.array(there).T))
+    return max(found) if found else 0.0
+
+
+def _smooth(objects, at):
+    """The head as it is seen, above in clay, below under stripes: where they kink, the skin has a dent or a fold."""
+    far = at["eye"][2] - at["chin"]
+    figure = walk._gathered(objects)
+    keep = np.abs(figure[0][..., 2].mean(1) - at["eye"][2] - 0.2 * far) < 1.6 * far
+    figure = [q[keep] for q in figure]
+    shapes, clay = figure[0], np.full((len(figure[0]), 3), 0.8)
+    turn = np.cross(shapes[:, 1] - shapes[:, 0], shapes[:, 2] - shapes[:, 0])
+    turn /= np.linalg.norm(turn, axis=1)[:, None] + 1e-15
+    frame = (
+        0,
+        float(shapes[..., 1].min() + 1.25 * far),
+        at["eye"][2] + 0.2 * far,
+        SIZE / (wires.SPOTS["head"] * far),
+        SIZE,
+        SIZE,
+    )
+    seen = walk._seen([shapes, clay, *figure[2:]], frame)
+    stripe = 0.5 + 0.45 * np.sin(14 * turn[:, 2])
+    under = [
+        np.where((t >= 0)[..., None], stripe[t][..., None], 0.96).repeat(3, 2)[..., :3] for t in seen["top"]
+    ]
+    return np.concatenate([np.concatenate(seen["clay"], 1), np.concatenate(under, 1)], 0)
 
 
 def _figure(parts):
@@ -175,16 +238,17 @@ def _wires(ctx, v):
     spots = [q.strip() for q in v["at"].split(",") if q.strip()]
     if strange := [q for q in spots if q not in wires.SPOTS]:
         raise ValueError(f"at 里没有 {'、'.join(strange)}；有 {'、'.join(wires.SPOTS)}")
-    known = {k: (q, *_reference(q)) for k, q in _known().items()}
+    home = _folder(v["name"]) if v["name"] else prefs.project_root() / "references"
+    state = json.loads((home / "walk.json").read_text("utf-8")) if (home / "walk.json").is_file() else {}
+    kind = state.get("kind", "anime")
+    known = {k: (q, *_reference(q)) for k, q in _known().items() if kind == "anime" or "object" not in q}
     counts = {k: {"faces": len(f), "label": q["label"]} for k, (q, _, f) in known.items()}
     for k, (q, p, f) in known.items():
         counts[k] |= wires.read(
             p, f, q
         )  # of a game file fewer than it had: not every triangle finds its partner
     mine, at, out = {}, None, {"references": counts}
-    home = _folder(v["name"]) if v["name"] else prefs.project_root() / "references"
-    if v["name"] and (home / "walk.json").is_file():
-        state = json.loads((home / "walk.json").read_text("utf-8"))
+    if v["name"] and state:
         folder, told = walk._pack(state["pack"])
         have = walk._tagged()[0]
         objects = [o for p in have for o in have[p] if steps.step_of(p) == "head" and walk.COVER not in o]
@@ -194,7 +258,7 @@ def _wires(ctx, v):
     said = "上面几排是参考，看环线怎么绕、哪里密哪里疏、几条线在哪里并成一条；只学走法，形状照原画"
     if at:
         out["face"], out["mine"] = skin(mine, at)
-        out["wrong"] = wires.wrong(out["mine"])
+        out["wrong"] = wires.wrong(out["mine"]) + small(mine, objects, at, kind)
         said += f"。最下面是自己的：{out['mine']['faces']} 面，左眼 {out['mine']['eye_L']} 圈，右眼 {out['mine']['eye_R']} 圈，嘴 {out['mine']['mouth']} 圈"
         said += f"。{'；'.join(out['wrong'])}" if out["wrong"] else ""
         if wires.heavy(out["mine"], CAGE):
@@ -209,6 +273,11 @@ def _wires(ctx, v):
         file = folder / f"{spot}.png"
         file.write_bytes(photo.encode_png(np.concatenate(rows, 0), color=True))
         out["pictures"][spot] = str(file)
+    if at:
+        file = folder / "smooth.png"
+        file.write_bytes(photo.encode_png(_smooth(objects, at), color=True))
+        out["pictures"]["smooth"] = str(file)
+        said += "。smooth.png 下排的条纹照坑和褶：条纹平顺就平顺，打结的地方要修"
     return Result(True, said, out)
 
 
@@ -219,7 +288,7 @@ REGISTRY.add(
         description="How finished heads are wired, close up, from front, left, back and three-quarter: a realistic one (all quads, ear "
         "and lips in full) and game faces (few faces, ears and mouth simplified, shown with triangles joined again). References "
         "to learn the edge flow from, not meshes to start from. With the name of an asset in `asset.walk`, its own head is the "
-        "last row, and the closed rings round its eyes and mouth are counted. Use it before a head is built and after "
+        "last row; `smooth.png` shows it smoothed, in clay and under stripes that kink at every dent and fold; the closed rings round its eyes and mouth are counted. Use it before a head is built and after "
         "the first cage.",
         params=(
             Param("name", "str", "资产名；空着只看参考", default=""),

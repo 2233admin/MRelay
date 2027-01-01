@@ -114,10 +114,12 @@ def _cover(ctx, v):
         collection.objects.link(obj)
         made.append(part)
     state.mkdir(parents=True, exist_ok=True)
-    sheet = steps.new() | {"pack": str(folder), "height": v["height"], "lacks": lacks}
+    sheet = steps.new() | {"pack": str(folder), "height": v["height"], "lacks": lacks, "kind": v["kind"]}
     path = state / "walk.json"
     if path.is_file():
-        sheet = json.loads(path.read_text("utf-8")) | {q: sheet[q] for q in ("pack", "height", "lacks")}
+        sheet = json.loads(path.read_text("utf-8")) | {
+            q: sheet[q] for q in ("pack", "height", "lacks", "kind")
+        }
     path.write_text(json.dumps(sheet, ensure_ascii=False, indent=1), "utf-8")
     said = f"罩出 {len(made)} 件。用 asset.walk 看整个人，再一步步换成真做的"
     if lacks:
@@ -436,7 +438,9 @@ def _walk(ctx, v):
         from . import wires_ops  # it draws with this module
 
         own = [p for p in here if steps.step_of(p) == state["step"]]
-        out["wires"] = wires_ops.wrong(home, folder, told, state["height"], {p: have[p] for p in own})
+        out["wires"] = wires_ops.wrong(
+            home, folder, told, state["height"], {p: have[p] for p in own}, state.get("kind", "anime")
+        )
     if v["seen"]:
         if out.get("wires"):
             raise ValueError(
@@ -584,6 +588,13 @@ for operation in (
             _NAME,
             Param("pack", "path", "素材包文件夹", required=True),
             Param("height", "float", "整个人多高，米，算到图里最高处", default=1.7, min=0.1, max=10.0),
+            Param(
+                "kind",
+                "enum",
+                "动漫脸还是写实脸；参考和检查按它来",
+                default="anime",
+                choices=("anime", "real"),
+            ),
         ),
         run=_cover,
     ),
