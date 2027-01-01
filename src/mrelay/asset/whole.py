@@ -20,14 +20,15 @@ AIR = 0.002  # closer than this share of the height is attached
 RAYS = 60  # along either side of every view
 VIEWS = tuple((a, t) for t in (0, 25, -25) for a in range(0, 360, 30))
 
-KEYS = {"objects", "over", "round", "loose"}
+KEYS = {"objects", "over", "round", "loose", "on", "note"}
 
 
 def listed(told, there):
-    """{part: {"objects": [...], "over": [...], "round", "loose"}} with the names of objects spelled out; `told` may
-    use * in them. Without a list every object is a part of its own."""
+    """{part: {"objects": [...], "over": [...], "round", "loose", "on"}} with the names of objects spelled out; `told`
+    may use * in them, and a part that names none is the objects called after it: 花, 花.001, 花.瓣. "on" is the part
+    it hangs from or is sewn to. Without a list every object is a part of its own."""
     if not told:
-        return {n: {"objects": [n], "over": [], "round": False, "loose": False} for n in there}
+        return {n: {"objects": [n], "over": [], "round": False, "loose": False, "on": ""} for n in there}
     out = {}
     for part, q in told.items():
         if not isinstance(q, dict):
@@ -37,14 +38,33 @@ def listed(told, there):
                 f"{part}：不认识 {'、'.join(sorted(set(q) - KEYS))}，只有 {'、'.join(sorted(KEYS))}"
             )
         names, over = (
-            ([v] if isinstance(v, str) else list(v)) for v in (q.get("objects", ()), q.get("over", ()))
+            ([v] if isinstance(v, str) else list(v))
+            for v in (q.get("objects", [part, f"{part}.*"]), q.get("over", ()))
         )
         found = [n for n in there if any(fnmatch.fnmatchcase(n, p) for p in names)]
         out[part] = {"objects": found, "over": over} | {k: bool(q.get(k)) for k in ("round", "loose")}
+        out[part]["on"] = q.get("on", "")
     for part, q in out.items():
         if wrong := [o for o in q["over"] if o not in out or o == part]:
             raise ValueError(f"{part} 盖在 {'、'.join(wrong)} 外面，可是表里没有这一件")
+    _hangs(out)
     return out
+
+
+def _hangs(parts):
+    """Refuse a list in which a part hangs on nothing, or two parts lie each over the other."""
+    if any(q["on"] for q in parts.values()):
+        for part, q in parts.items():
+            if q["on"] and q["on"] not in parts:
+                raise ValueError(f"{part} 挂在 {q['on']} 上，可是表里没有这一件")
+        if len(free := [n for n, q in parts.items() if not q["on"]]) != 1:
+            raise ValueError(f"只有身体可以不写挂在哪（on），现在有 {len(free)} 件没写：{'、'.join(free)}")
+    for what, said in (("on", "挂来挂去挂回了自己"), ("over", "一层压一层压回了自己")):
+        left = {n: {q["on"]} - {""} if what == "on" else set(q["over"]) for n, q in parts.items()}
+        while done := {n for n, under in left.items() if not under & left.keys()}:
+            left = {n: under for n, under in left.items() if n not in done}
+        if left:
+            raise ValueError(f"{'、'.join(left)}：{said}")
 
 
 def pieces(points, triangles, near):

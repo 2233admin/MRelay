@@ -68,7 +68,8 @@ REGISTRY.add(
                 "str",
                 "零件表，JSON 或项目里的文件。每一层布单独写一件："
                 '{"外罩裙": {"objects": ["Skirt.Over"], "over": ["黑裙"]}, "花心": {"objects": ["Flower.c"], "round": true}}。'
-                "objects 可以带 *；over 是它盖住的件；round 是原画里本来就圆或方；loose 是本来就不连着",
+                "objects 可以带 *；over 是它盖住的件；round 是原画里本来就圆或方；loose 是本来就不连着；on 是挂在哪一件上，只有身体不写；note 是说明。"
+                "不写 objects 就找和零件同名的对象：花、花.001",
                 default="",
             ),
         ),

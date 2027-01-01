@@ -96,6 +96,19 @@ def test_a_list_that_makes_no_sense_is_refused():
         whole.listed({"外": {"objects": "A", "over": "里"}}, ["A"])
     with pytest.raises(ValueError, match="不认识"):
         whole.listed({"外": {"object": "A"}}, ["A"])
+    with pytest.raises(ValueError, match="2 件没写：身、花"):
+        whole.listed({"身": {}, "花": {}, "结": {"on": "花"}}, [])
+    with pytest.raises(ValueError, match="没有这一件"):
+        whole.listed({"身": {}, "花": {"on": "发"}}, [])
+    with pytest.raises(ValueError, match="挂回了自己"):
+        whole.listed({"身": {}, "花": {"on": "结"}, "结": {"on": "花"}}, [])
+    with pytest.raises(ValueError, match="压回了自己"):
+        whole.listed({"外": {"over": "里"}, "里": {"over": "外"}}, [])
+
+
+def test_a_part_that_names_no_objects_is_the_objects_called_after_it():
+    got = whole.listed({"身": {}, "花": {"on": "身", "note": "两层瓣"}}, ["身", "花", "花.001", "花心"])
+    assert got["花"]["objects"] == ["花", "花.001"]
 
 
 def test_the_operation_names_what_to_mend():
