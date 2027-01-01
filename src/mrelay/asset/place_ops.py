@@ -35,7 +35,8 @@ def _joined(meshes):
     )
 
 
-def _place(context, p):
+def _parts(context, told):
+    """({part: (points, triangles)} of what gets rendered, the list as `whole.listed`)."""
     meshes = {
         o.name: _mesh(context, o)
         for o in context.scene.objects
@@ -43,8 +44,12 @@ def _place(context, p):
     }
     if not meshes:
         raise ValueError("场景里没有会被渲染的网格")
-    listed = whole.listed(_told(p["parts"]), list(meshes))
-    parts = {n: _joined([meshes[o] for o in q["objects"]]) for n, q in listed.items() if q["objects"]}
+    listed = whole.listed(_told(told), list(meshes))
+    return {n: _joined([meshes[o] for o in q["objects"]]) for n, q in listed.items() if q["objects"]}, listed
+
+
+def _place(context, p):
+    parts, _ = _parts(context, p["parts"])
     drawn = _boxes(p["boxes"])
     unknown = sorted({n for boxes in drawn.values() for n in boxes} - set(parts))
     drawn = {t: {n: b for n, b in boxes.items() if n in parts} for t, boxes in drawn.items()}

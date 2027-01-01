@@ -32,9 +32,9 @@ def _view(points, turn):
     )
 
 
-def shown(parts, turn):
-    """{part: (left, low, right, high)} in metres of what shows of every part in a view; `parts` is {part: (points,
-    triangles)}."""
+def looked(parts, turn):
+    """(names, which of them is in front at every pixel or -1, metres at the left edge, metres at the top, pixels a
+    metre) of a view; `parts` is {part: (points, triangles)}."""
     names = [n for n, (_, t) in parts.items() if len(t)]
     seen = [_view(np.asarray(parts[n][0], float), turn) for n in names]
     faces = [np.asarray(parts[n][1]) for n in names]
@@ -47,7 +47,12 @@ def shown(parts, turn):
     )
     first, _ = raster.frontmost(corners, TALL + 1, int((right - left) * scale) + 2)
     of = np.concatenate([np.full(len(t), i) for i, t in enumerate(faces)])
-    part = np.where(first >= 0, of[first], -1)
+    return names, np.where(first >= 0, of[first], -1), left, high, scale
+
+
+def shown(parts, turn):
+    """{part: (left, low, right, high)} in metres of what shows of every part in a view."""
+    names, part, left, high, scale = looked(parts, turn)
     out = {}
     for i, n in enumerate(names):
         r, c = np.nonzero(part == i)

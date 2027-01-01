@@ -23,6 +23,7 @@ from .asset import moments_ops as _asset_moments  # noqa: F401  registers operat
 from .asset import ops as _asset_ops  # noqa: F401  registers operations
 from .asset import place_ops as _asset_place  # noqa: F401  registers operations
 from .asset import recorder as _asset_recorder
+from .asset import rim_ops as _asset_rim  # noqa: F401  registers operations
 from .asset import sections_ops as _asset_sections  # noqa: F401  registers operations
 from .asset import story_ops as _asset_story  # noqa: F401  registers operations
 from .asset import views_ops as _asset_views  # noqa: F401  registers operations

@@ -180,3 +180,30 @@ def test_boxes_in_a_drawing_become_moves_of_objects(tmp_path):
     x, y, z = done["parts"]["b"]["move"]
     assert y is None and abs(x - 0.04) < 0.005 and abs(z + 0.02) < 0.005
     assert json.loads(kept.read_text(encoding="utf-8"))["parts"]["b"]["move"] == [x, y, z]
+
+
+def test_a_sheet_tells_where_the_outline_is_off(tmp_path):
+    from mrelay.asset import place
+
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    parts = {"head": ball((0, 0, 0.75), (0.2, 0.2, 0.25)), "skirt": ball((0, 0, 0.3), (0.3, 0.3, 0.3))}
+    for name, (p, t) in parts.items():
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(p.tolist(), [], t.tolist())
+        bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
+    parts["skirt"] = ball((0, 0, 0.3), (0.36, 0.3, 0.3))
+    views = [np.pad(place.looked(parts, t)[1] >= 0, 40) for t in (0, 90)]
+    sheet = np.ones((*np.hstack(views).shape, 4), np.float32)
+    sheet[np.hstack(views), :3] = 0.3
+    image = bpy.data.images.new("sheet", sheet.shape[1], sheet.shape[0])
+    image.pixels.foreach_set(sheet[::-1].ravel())
+    image.filepath_raw, image.file_format = str(tmp_path / "sheet.png"), "PNG"
+    image.save()
+    ask = {"path": str(tmp_path / "sheet.png"), "turns": "0,90"}
+    got = REGISTRY.invoke("asset.rim", ask, bpy.context, actor="test")
+    assert got.ok, got.message
+    done = got.outputs
+    near = min(done["views"]["0"]["sides"], key=lambda q: abs(q[0] - 0.3))
+    assert abs(near[1] - 0.06) < 0.006 and abs(near[2] - 0.06) < 0.006 and near[3:] == ["skirt", "skirt"]
+    assert done["mean"]["90"] < 0.004
