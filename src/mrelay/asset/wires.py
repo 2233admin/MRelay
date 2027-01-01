@@ -69,9 +69,9 @@ def lines(faces):
     return out
 
 
-def rings(points, runs, middle, reach, deep=np.inf):
+def round_(points, runs, middle, reach, deep=np.inf):
     """The closed lines that go once round `middle` (x, z), seen from the front, no further out than `reach`
-    (x, z): [half their size to the side], from the inside out. Lines that lie
+    (x, z): [(half their size to the side, which points)], from the inside out. Lines that lie
     further back than `deep` (y) are in the socket or the bag of the mouth, not round it."""
     out = []
     for chain, closed in runs:
@@ -84,31 +84,40 @@ def rings(points, runs, middle, reach, deep=np.inf):
         turn = np.diff(np.append(angle, angle[0]))
         turn = (turn + np.pi) % (2 * np.pi) - np.pi
         if abs(abs(turn.sum()) - 2 * np.pi) < 0.1:
-            out.append(float(np.ptp(flat[:, 0]) / 2))
+            out.append((float(np.ptp(flat[:, 0]) / 2), chain))
     return sorted(out)
+
+
+def rings(points, runs, middle, reach, deep=np.inf):
+    """How wide each of `round_` is."""
+    return [half for half, _ in round_(points, runs, middle, reach, deep)]
 
 
 def read(points, faces, marks):
     """{faces, quads, eye_L, eye_R, mouth: how many rings} of a skin. `marks`: eye, mouth (x, y, z) and chin (z)."""
+    count = {name: len(found) for name, found in openings(points, faces, marks).items()}
+    return {"faces": len(faces), "quads": round(quads(faces), 3)} | count
+
+
+def openings(points, faces, marks):
+    """{eye_L, eye_R, mouth: `round_` of it}; the first is the edge of the lids or of the lips."""
     far = marks["eye"][2] - marks["chin"]
     wide = abs(marks["eye"][0])
     runs = lines(faces)
-    count = {}
-    for name, x, z, reach in (
-        ("eye_L", wide, marks["eye"][2], (wide, 0.75 * far)),
-        ("eye_R", -wide, marks["eye"][2], (wide, 0.75 * far)),
-        ("mouth", 0, marks["mouth"][2], (1.2 * wide, 0.6 * far)),
-    ):
-        count[name] = len(
-            rings(
-                points,
-                runs,
-                np.array([x, z]),
-                np.array(reach),
-                marks[name[:3] if name != "mouth" else name][1] + (0.15 if name == "mouth" else 0.3) * far,
-            )
+    return {
+        name: round_(
+            points,
+            runs,
+            np.array([x, z]),
+            np.array(reach),
+            marks[name[:3] if name != "mouth" else name][1] + (0.15 if name == "mouth" else 0.3) * far,
         )
-    return {"faces": len(faces), "quads": round(quads(faces), 3)} | count
+        for name, x, z, reach in (
+            ("eye_L", wide, marks["eye"][2], (wide, 0.75 * far)),
+            ("eye_R", -wide, marks["eye"][2], (wide, 0.75 * far)),
+            ("mouth", 0, marks["mouth"][2], (1.2 * wide, 0.6 * far)),
+        )
+    }
 
 
 def flaws(points, faces):

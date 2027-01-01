@@ -23,12 +23,15 @@ class Check:
     good: dict = field(default_factory=dict)  # {whose: measured}
     bad: dict = field(default_factory=dict)
     low: bool = False  # bad when below the gate, else when above it
+    both: bool = False  # the sign says which way it is off; bad when further from 0 than the gate
     level: str = STOP
     kind: str = ""  # only for this kind of figure
     show: str = ".2f"
     crowd: tuple = ()  # (how many finished models it was tried on, the value 95 in 100 of them stay within)
 
     def fails(self, value):
+        if self.both:
+            return abs(value) > self.gate
         return value < self.gate if self.low else value > self.gate
 
 
@@ -152,6 +155,61 @@ TABLE = (
         show=".1%",
     ),
     Check(
+        "HEAD_WIDTH",
+        "head",
+        "正面轮廓比原画宽（负的是窄）",
+        0.05,
+        "正面轮廓按原画收放：只动点名的这一段，点往两侧推，正中和五官不动",
+        {"鲸鱼娘第 6 版额头": 0.003, "鲸鱼娘第 6 版头顶": 0.004, "鲸鱼娘第 6 版下颌": -0.028},
+        {"鲸鱼娘第 1 版额头": 0.14, "鲸鱼娘第 1 版头顶": 0.6},
+        both=True,
+        show="+.1%",
+    ),
+    Check(
+        "NECK_WIDTH",
+        "head",
+        "脖子比原画宽（负的是窄）",
+        0.08,
+        "脖子按原画收放，下颌线不动",
+        {"Gemini 娘的图画两遍": -0.035, "同一角色的图再画两遍": 0.049},
+        {"鲸鱼娘第 6 版": 0.128},
+        both=True,
+        show="+.1%",
+    ),
+    Check(
+        "HEAD_PROFILE",
+        "head",
+        "侧面轮廓比原画靠外（负的是靠里）",
+        0.03,
+        "侧面轮廓对着原画的线推，鼻尖不动",
+        {"鲸鱼娘第 6 版下巴": 0.021, "鲸鱼娘第 6 版额头": 0.008, "鲸鱼娘第 6 版后脑": -0.02},
+        {"鲸鱼娘第 1 版额头": -0.164, "鲸鱼娘第 5 版鼻根": -0.039},
+        both=True,
+        show="+.1%",
+    ),
+    Check(
+        "EYE_PLACE",
+        "head",
+        "眼睛开口的中心离原画",
+        0.06,
+        "把这只眼睛连同睫毛、眼窝整个挪到原画的位置",
+        {"鲸鱼娘第 6 版": 0.017, "Claude 娘的图画两遍": 0.01},
+        {"Claude 娘套了鲸鱼娘的脸": 0.08},
+        show=".1%",
+    ),
+    Check(
+        "FACE_SAME",
+        "head",
+        "这张脸的图和别的角色差多少",
+        0.12,
+        "两个角色几乎是同一张脸：先核对素材是不是照了别人的脸画的；原画本来就像，就不用管",
+        {"Claude 娘和鲸鱼娘": 0.364, "Claude 娘和 Gemini 娘": 0.345},
+        {"Claude 娘套了鲸鱼娘的脸": 0.089, "Gemini 娘和鲸鱼娘": 0.106},
+        low=True,
+        level=TELL,
+        kind="anime",
+    ),
+    Check(
         "MOUTH_SLIT",
         "head",
         "口腔深度",
@@ -190,7 +248,7 @@ def judged(measures, kind="anime", level=STOP):
         if c.level != level or (c.kind and c.kind != kind) or not c.fails(m["value"]):
             continue
         said = f"[{c.code}] {m['of'] + '：' if m['of'] else ''}{c.what} {m['value']:{c.show}}，"
-        said += f"{'至少' if c.low else '最多'} {c.gate:{c.show}}"
+        said += f"{'至少' if c.low else '上下最多差' if c.both else '最多'} {c.gate:{c.show}}"
         said += f"（做得好的 {_range(c)}）" if len(set(c.good.values())) > 1 else ""
         said += f"，在 {m['where']}" if m["where"] else ""
         out.append(f"{said}。{c.fix}")
@@ -208,7 +266,8 @@ def worse(before, now):
     out = []
     for key in now.keys() & before.keys():
         c = BY_CODE[key.split("/")[0]]
-        step = (before[key] - now[key]) if c.low else (now[key] - before[key])
+        old, new = (abs(q[key]) if c.both else q[key] for q in (before, now))
+        step = (old - new) if c.low else (new - old)
         if step > max(abs(c.gate) * 0.2, 1e-9):
             out.append(f"[{key}] {c.what} {before[key]:{c.show}} → {now[key]:{c.show}}")
     return sorted(out)
@@ -229,7 +288,7 @@ def document():
         crowd = f"{c.crowd[0]} 个里 95% 在 {c.crowd[1]:{c.show}} 以内" if c.crowd else "还没试"
         lines.append(
             f"| `{c.code}` | {c.step or '每一步'} | {c.what}{'（只查二次元）' if c.kind == 'anime' else ''} "
-            f"| {'≥' if c.low else '≤'} {c.gate:{c.show}} | {good} | {bad} | {crowd} | {'拦下' if c.level == STOP else '提醒'} |"
+            f"| {'≥' if c.low else '±' if c.both else '≤'} {c.gate:{c.show}} | {good} | {bad} | {crowd} | {'拦下' if c.level == STOP else '提醒'} |"
         )
     return "\n".join(lines)
 

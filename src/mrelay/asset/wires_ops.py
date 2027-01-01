@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ from ..blender import prefs
 from ..character.ops import ASSETS
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import checks, steps, walk, wires
+from . import checks, outline, steps, walk, wires
 from .ops import _folder
 
 SIZE = 720
@@ -171,8 +172,66 @@ def measure(home, folder, told, height, parts):
             head |= made
             skins += objects
     if head and (at := marks(home, folder, told, height, np.concatenate([p for p, _ in head.values()]))):
-        out += of_head(head, skins, at)
+        out += of_head(head, skins, at) + like_drawing(home, folder, told, head, skins, at)
     return out
+
+
+def like_drawing(home, folder, told, made, objects, at):
+    """What is measured on a head against the drawing of the bare head."""
+    drawn, far = {}, at["eye"][2] - at["chin"]
+    for side, view in walk.CLOSE.items():
+        if view not in told["views"]:
+            return []
+        frame = told["views"][view]["frame"]
+        drawn[side] = outline.of_mask(
+            walk._flat(home, folder, told, view)[0] != 0,
+            frame["ground"],
+            told["cards"]["iris_L"]["at"]["z"] * frame["high"],
+            frame["middle"],
+        )
+    name = skin(made, at)[0]
+    shapes = walk._gathered([o for o in objects if o.name == name])[0]
+    front, side = (outline.of_shape(shapes, at["chin"], far, axis) for axis in (0, 1))
+    wide = outline.widths(front, drawn["front"], outline.ears(shapes, at["chin"], far, at["ear"][1]))
+    out = [checks.found("NECK_WIDTH" if n == "脖子" else "HEAD_WIDTH", v, n) for n, v in wide.items()]
+    out += [checks.found("HEAD_PROFILE", v, n) for n, v in outline.profile(side, drawn["left"]).items()]
+    points, faces = made[name]
+    lids = wires.openings(points, faces, at)
+    whites = [told["cards"].get(f"eyewhite_{q}") for q in "LR"]
+    if lids["eye_L"] and lids["eye_R"] and all(whites):
+        unit = told["cards"]["iris_L"]["at"]["z"]
+        apart = (
+            (whites[0]["at"]["x"] - whites[1]["at"]["x"]) / 2 / unit
+        )  # the head may be drawn off the middle
+        high = (whites[0]["at"]["z"] + whites[1]["at"]["z"]) / 2 / unit
+        for q, label in (("eye_L", "左眼"), ("eye_R", "右眼")):
+            rim = points[lids[q][0][1]]
+            x, _, z = (rim.min(0) + rim.max(0)) / 2
+            out.append(
+                checks.found(
+                    "EYE_PLACE", np.hypot(abs(x) / far - apart, (z - at["chin"]) / far - high), label
+                )
+            )
+    near = {
+        k: outline.unlike((drawn["front"], drawn["left"]), (np.array(q["front"]), np.array(q["left"])))
+        for k, q in _faces().items()
+        if k != told.get("name")
+    }
+    if near:
+        closest = min(near, key=near.get)
+        out.append(checks.found("FACE_SAME", near[closest], f"和 {closest}"))
+    return out
+
+
+@functools.cache
+def _faces():
+    """{character: {front, left}}: outlines of bare heads drawn so far, to tell a new face from a copied one."""
+    file = ASSETS / "heads" / "drawn.json"
+    told = json.loads(file.read_text("utf-8")) if file.is_file() else {"faces": {}}
+    return {
+        k: {side: [told["up"], *(np.array(e, float) for e in q[side])] for side in q}
+        for k, q in told["faces"].items()
+    }
 
 
 def of_head(made, objects, at):
@@ -346,6 +405,7 @@ def _wires(ctx, v):
     if at:
         out["face"], out["mine"] = skin(mine, at)
         found = [checks.found("MESH_QUADS", out["mine"]["quads"]), *of_head(mine, objects, at)]
+        found += like_drawing(home, folder, told, mine, objects, at)
         out["checks"] = checks.row(found)
         out["wrong"] = checks.judged(found, kind)
         said += f"。最下面是自己的：{out['mine']['faces']} 面，左眼 {out['mine']['eye_L']} 圈，右眼 {out['mine']['eye_R']} 圈，嘴 {out['mine']['mouth']} 圈"
