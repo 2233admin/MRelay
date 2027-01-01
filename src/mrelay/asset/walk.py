@@ -371,7 +371,7 @@ def _head_at(home, folder, told):
     crown = np.flatnonzero(body.any(1))[0]
     column = np.arange(body.shape[1]) + 0.5 - at["middle"]
     best = 0, 0
-    for size in np.linspace(0.06, 0.3, 121):
+    for size in np.linspace(0.06, 0.5, 221):
         k = near["high"] / (size * at["high"])  # pixels of the large drawing to one of the small
         own = body[crown : crown + int(size * at["high"])]
         row = (near["top"] + (np.arange(len(own)) + 0.5) * k).astype(int).clip(0, len(face) - 1)

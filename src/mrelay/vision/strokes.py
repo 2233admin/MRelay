@@ -4,9 +4,12 @@ And from a picture of how near things are, which side of a border lies over the 
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 TURN = 0.5  # the most a line turns from one step to the next, in radians
+TURNS = np.linspace(-TURN, TURN, 9).tolist()
 
 
 def blur(m, wide):
@@ -75,17 +78,18 @@ def _crest(v, way):
 def _next(v, way, keep, x, y, t, low, high):
     """The best pixel to go on to, or None."""
     h, w = v.shape
+    own = round(y), round(x)
     for r in (1.5, 2.5):
         best = None
-        for d in np.linspace(-TURN, TURN, 9):
-            j, i = round(x + r * np.cos(t + d)), round(y + r * np.sin(t + d))
-            if not (0 <= i < h and 0 <= j < w and keep[i, j] and v[i, j] > low) or (i, j) == (
-                round(y),
-                round(x),
-            ):
+        for d in TURNS:
+            j, i = round(x + r * math.cos(t + d)), round(y + r * math.sin(t + d))
+            if not (0 <= i < h and 0 <= j < w) or (i, j) == own or not keep[i, j]:
                 continue
-            bend = (way[i, j] - t + np.pi / 2) % np.pi - np.pi / 2
-            score = v[i, j] / high - 1.2 * abs(d) - abs(bend)
+            here = float(v[i, j])
+            if not here > low:
+                continue
+            bend = (float(way[i, j]) - t + math.pi / 2) % math.pi - math.pi / 2
+            score = here / high - 1.2 * abs(d) - abs(bend)
             if abs(bend) < TURN + 0.1 and (best is None or score > best[0]):
                 best = score, j, i, bend
         if best:
@@ -101,11 +105,11 @@ def _follow(v, way, keep, low, high, gap):
             continue
         ends = []
         for back in (0, np.pi):
-            x, y, t, run, miss = float(xs[k]), float(ys[k]), way[ys[k], xs[k]] + back, [], 0
+            x, y, t, run, miss = float(xs[k]), float(ys[k]), float(way[ys[k], xs[k]]) + back, [], 0
             while miss < gap and len(run) < sum(v.shape):
                 found = _next(v, way, keep, x, y, t, low, high)
                 if found is None:
-                    miss, x, y = miss + 1, x + np.cos(t), y + np.sin(t)
+                    miss, x, y = miss + 1, x + math.cos(t), y + math.sin(t)
                     continue
                 x, y, bend = found
                 miss, t = 0, t + bend / 2

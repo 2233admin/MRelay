@@ -470,7 +470,7 @@ def _stack(context, p, stem=""):
     return Result(True, f"{len(done)} 层放回原位，看得见的地方换回了原画。{said}", out)
 
 
-def _window(context, p):
+def _enlarged(context, p):
     try:
         left, top, right, low = (float(v) for v in json.loads(p["box"]))
         if right - left < 8 or low - top < 8:
@@ -625,7 +625,13 @@ def _parts_out(told, side, given, done, place, home):
             picture, box, where = parcel.normal(layer, at)
             piece, frame = (picture, box), layers.get(parcel.INSIDE.get(part))
             if frame is not None:
-                piece = parcel.normal(stack.within(layer, frame), at)[:2]
+                shown = stack.within(layer, frame)
+                if not (shown[..., 3] > 0.02).any():
+                    raise ValueError(
+                        f"{parcel.VIEWS[side]}的{parcel.label(name)}不在{parcel.label(parcel.INSIDE[part])}里面："
+                        "两件里有一件位置不对，看 check.png，重出那一件"
+                    )
+                piece = parcel.normal(shown, at)[:2]
             if name in closer:
                 shot, square, larger = parcel.close(closer[name])
                 square = [round(v * k + d, 2) for v, d in zip(square, (left, top) * 2, strict=True)]
@@ -734,6 +740,10 @@ def _pack(context, p):
         for name, layer in got["layers"].items():
             if layer["wrong"] > WRONG and layer["seen"] < HIDDEN:
                 look.append(f"{view_}的{parcel.label(name)}只露出 {layer['seen']:.0%}，其余全是补画的")
+            elif WRONG < layer["wrong"] < 2 * WRONG and layer["meets"] > MEETS:
+                look.append(
+                    f"{view_}的{parcel.label(name)}线都对得上，只是描得和原图差一点，看一眼 check.png"
+                )
             elif layer["wrong"] > WRONG:
                 redo.append(f"{view_}的{parcel.label(name)}有 {layer['wrong']:.0%} 和原图不同，要重出")
         row["parts"], at, row["put_back"], near = _parts_out(told, side, given, got, place, root / "盒子")
@@ -954,7 +964,8 @@ def _ask(context, p):
 
 BY = ("原画", "补画")
 BLURRED = 4.0  # times larger than it was drawn, and a close-up shows no more than it did before
-PLACES = 2  # goes up when layers are laid another way, so that no old place is taken again
+MEETS = 0.53  # lines that meet this well are the drawn ones, a pixel or two off: nothing to ask for again
+PLACES = 3
 WRONG = 0.25  # a layer that differs from the drawing over more than this of what is seen of it is made again
 HIDDEN = 0.05  # a layer of which less is seen shows only rims, too little to judge it by
 MISSING = 0.03  # of the figure may be in no layer: rims and loose hairs
@@ -1430,7 +1441,7 @@ _add(
     "从大图里裁一块放大，拿去拆件。头、手、领结这些在全身图里太小的，先裁再拆：直接从全身图里要，"
     "出图模型会把它们画大、挪位。框会补成 1:1、3:2 或 2:3；记住返回的 box，交给 vision.layers 时带上",
     (PICTURE, Param("box", "str", "裁哪一块 [左, 上, 右, 下]，像素", required=True)),
-    _window,
+    _enlarged,
 )
 _add(
     "vision.layers",

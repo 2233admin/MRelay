@@ -113,6 +113,18 @@ def test_a_small_part_goes_to_its_own_colours_and_not_to_lines_elsewhere():
     assert (got & red).sum() / (got | red).sum() > 0.8
 
 
+def test_a_thin_line_left_in_its_place_is_not_sent_to_a_broader_one_of_its_colour():
+    """A lower lash: drawn again a pixel off, with a brow of the same paint further up."""
+    y, x = np.mgrid[:400, :400]
+    sheet = np.ones((400, 400, 3)) * [1.0, 0.9, 0.85]
+    sheet[(abs(x - 200) < 50) & (abs(y - 90 - (x - 200) ** 2 / 400) < 7)] = [0.5, 0.2, 0.1]
+    lash = (abs(x - 200) < 40) & (abs(y - 190 + (x - 200) ** 2 / 300) < 2)
+    sheet[lash] = [0.5, 0.2, 0.1]
+    layer = np.dstack([np.full((400, 400, 3), [0.5, 0.2, 0.1]), np.roll(lash, 1, 0).astype(float)])
+    _, _, down, right, _ = stack.laid(layer, sheet, np.zeros((400, 400)))
+    assert abs(down) < 6 and abs(right) < 6
+
+
 def test_white_things_are_not_laid_on_white_paper():
     y, x = np.mgrid[:400, :300]
     sheet = np.ones((400, 300, 3))

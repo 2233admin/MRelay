@@ -20,6 +20,9 @@ VEIL = 0.16  # an empty part of a layer is never quite empty
 FULL = 0.94
 STAY = 2.0  # what a move over the whole picture costs; a place that suits a layer perfectly is worth 2
 NEAR = 0.17  # colours this close are the same paint, of 1
+STIRS = 0.015  # of the picture: as far as a layer that was left in its place still strays
+FURTHEST = 0.11  # of the picture: no model puts a part further off than this
+GAIN = 0.03  # a place further off has to meet the drawn lines so much better, 1 being all of them
 
 
 def clear(rgba):
@@ -86,9 +89,11 @@ class _Sheet:
         self.paints = paints
         y, x = (np.abs(np.fft.fftfreq(n)) * n for n in self.shape)
         self.far = STAY * np.hypot(y[:, None], x[None]) / max(self.shape)
-        self.shut = (y[:, None] > self.shape[0] // 5) | (x[None] > self.shape[1] // 5)
+        self.shut = (y[:, None] > FURTHEST * self.shape[0]) | (x[None] > FURTHEST * self.shape[1])
+        few = max(STIRS * max(self.shape), 1)
+        self.stirs = (y[:, None] > few) | (x[None] > few)
 
-    def best(self, layer):
+    def best(self, layer, near=False):
         """(score, down, right, how well the lines meet) of the shift that suits the layer best: its lines on
         drawn lines, its colours on the same colours. Much of it may be covered, so what does not fit is not
         held against it, but bare paper covers nothing. A layer that fits as well where it was stays there."""
@@ -102,7 +107,7 @@ class _Sheet:
         under = np.fft.irfft2(self.power * np.conj(np.fft.rfft2(solid * 1.0)), self.shape)
         meets = hit / np.sqrt(np.maximum(under, 1e-3 * under.max()) * (line**2).sum() + 1e-12)
         score = same / solid.sum() + meets - self.far
-        score[self.shut] = -1
+        score[self.stirs if near else self.shut] = -1
         row, column = np.unravel_index(score.argmax(), self.shape)
         down, right = ((q + n // 2) % n - n // 2 for q, n in zip((row, column), self.shape, strict=True))
         return float(score[row, column]), int(down), int(right), float(meets[row, column])
@@ -143,7 +148,7 @@ def laid(rgba, sheet, paper=None, known=None):
     paints = _paints(rgba[..., :3], rgba[..., 3] > 0.9)
     bare = empty(sheet) * 1.0 if paper is None else paper * 1.0
 
-    def tried(small, sizes):
+    def tried(small, sizes, near=False):
         """The best of these sizes, looked for in a drawing that many times smaller."""
         less = np.dstack([shrunk(sheet[..., c], small) for c in range(3)])
         drawn = _Sheet(less, shrunk(bare, small), paints)
@@ -156,13 +161,17 @@ def laid(rgba, sheet, paper=None, known=None):
         for k in sizes:
             layer = moved(q, k * size[0] / q.shape[0], 0, 0, size)
             layer = np.pad(layer, ((0, drawn.shape[0] - size[0]), (0, drawn.shape[1] - size[1]), (0, 0)))
-            score, down, right, meets = drawn.best(layer)
+            score, down, right, meets = drawn.best(layer, near)
             found.append((score - 0.5 * abs(np.log(k)), k, down * small, right * small, meets))
         return max(found)
 
+    # picture models of today mostly leave a part where it was; what is small or plain would suit many places
+    stays = tried(max(tall / 900, 1.0), np.linspace(1 - STIRS, 1 + STIRS, 5), near=True)
     k = tried(max(tall / 320, 1.0), np.linspace(0.76, 1.16, 21))[1]
     k = tried(max(tall / 480, 1.0), k + np.linspace(-0.015, 0.015, 7))[1]
-    _, k, down, right, meets = tried(max(tall / 900, 1.0), (k - 0.0025, k, k + 0.0025))
+    goes = tried(max(tall / 900, 1.0), (k - 0.0025, k, k + 0.0025))
+    lost = stays[0] < goes[0] / 2  # where it was, neither its lines nor its colours are in the drawing
+    _, k, down, right, meets = goes if lost or goes[4] > stays[4] + GAIN else stays
     down, right = round(down), round(right)
     return moved(rgba, k * whole, down, right, (tall, wide)), k, down, right, meets
 
