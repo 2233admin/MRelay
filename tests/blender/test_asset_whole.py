@@ -106,6 +106,21 @@ def test_a_list_that_makes_no_sense_is_refused():
         whole.listed({"外": {"over": "里"}, "里": {"over": "外"}}, [])
 
 
+PIN = {
+    "身": {"of": "身体"},
+    "花": {"on": "身", "of": "发饰"},
+    "结": {"on": "花", "of": "发饰"},
+}
+
+
+def test_a_thing_is_held_in_one_place_and_every_part_belongs_to_one():
+    assert whole.things(whole.listed(PIN, [])) == {"身体": ["身"], "发饰": ["花", "结"]}
+    with pytest.raises(ValueError, match="发饰 拿下来不是一整件：花、结"):
+        whole.listed(PIN | {"结": {"on": "身", "of": "发饰"}}, [])
+    with pytest.raises(ValueError, match="结：没写属于哪一整件"):
+        whole.listed(PIN | {"结": {"on": "花"}}, [])
+
+
 def test_a_part_that_names_no_objects_is_the_objects_called_after_it():
     got = whole.listed({"身": {}, "花": {"on": "身", "note": "两层瓣"}}, ["身", "花", "花.001", "花心"])
     assert got["花"]["objects"] == ["花", "花.001"]

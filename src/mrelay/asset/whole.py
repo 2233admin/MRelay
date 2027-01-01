@@ -20,15 +20,17 @@ AIR = 0.002  # closer than this share of the height is attached
 RAYS = 60  # along either side of every view
 VIEWS = tuple((a, t) for t in (0, 25, -25) for a in range(0, 360, 30))
 
-KEYS = {"objects", "over", "round", "loose", "on", "note"}
+KEYS = {"objects", "over", "round", "loose", "on", "of", "note"}
 
 
 def listed(told, there):
     """{part: {"objects": [...], "over": [...], "round", "loose", "on"}} with the names of objects spelled out; `told`
     may use * in them, and a part that names none is the objects called after it: 花, 花.001, 花.瓣. "on" is the part
-    it hangs from or is sewn to. Without a list every object is a part of its own."""
+    it hangs from or is sewn to, "of" the thing it comes off with: a hairpin is flower, bow, ribbon and tassel. Without a list every object is a part of its own."""
     if not told:
-        return {n: {"objects": [n], "over": [], "round": False, "loose": False, "on": ""} for n in there}
+        return {
+            n: {"objects": [n], "over": [], "round": False, "loose": False, "on": "", "of": ""} for n in there
+        }
     out = {}
     for part, q in told.items():
         if not isinstance(q, dict):
@@ -43,7 +45,7 @@ def listed(told, there):
         )
         found = [n for n in there if any(fnmatch.fnmatchcase(n, p) for p in names)]
         out[part] = {"objects": found, "over": over} | {k: bool(q.get(k)) for k in ("round", "loose")}
-        out[part]["on"] = q.get("on", "")
+        out[part] |= {k: q.get(k, "") for k in ("on", "of")}
     for part, q in out.items():
         if wrong := [o for o in q["over"] if o not in out or o == part]:
             raise ValueError(f"{part} 盖在 {'、'.join(wrong)} 外面，可是表里没有这一件")
@@ -65,6 +67,25 @@ def _hangs(parts):
             left = {n: under for n, under in left.items() if n not in done}
         if left:
             raise ValueError(f"{'、'.join(left)}：{said}")
+    if any(q["of"] for q in parts.values()):
+        if lost := [n for n, q in parts.items() if not q["of"]]:
+            raise ValueError(f"{'、'.join(lost)}：没写属于哪一整件（of）")
+        for thing, own in things(parts).items():
+            held = [n for n in own if parts[n]["on"] not in own]
+            if len(held) != 1:
+                raise ValueError(
+                    f"{thing} 拿下来不是一整件：{'、'.join(held)} 各挂各的。一样东西只有一处固定在别的东西上，"
+                    "其余的都挂在它自己身上；不然就是两样东西"
+                )
+
+
+def things(parts):
+    """{thing: its parts}"""
+    out = {}
+    for part, q in parts.items():
+        if q["of"]:
+            out.setdefault(q["of"], []).append(part)
+    return out
 
 
 def pieces(points, triangles, near):
