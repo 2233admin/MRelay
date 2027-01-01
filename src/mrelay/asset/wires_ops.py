@@ -75,6 +75,28 @@ def _as_cage(objects):
         bpy.context.view_layer.update()
 
 
+def _smoothed(obj):
+    """(points, faces) of an object as it is seen."""
+    own = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh, turn = own.to_mesh(), np.array(own.matrix_world)
+    points = np.array([v.co for v in mesh.vertices]).reshape(-1, 3) @ turn[:3, :3].T + turn[:3, 3]
+    faces = [list(p.vertices) for p in mesh.polygons]
+    own.to_mesh_clear()
+    return points, faces
+
+
+def mouth_depth(made, at):
+    """How far the skin goes in behind the lips, in distances from eye to chin: a bag, or only a line."""
+    points = made[skin(made, at)[0]][0]
+    far = at["eye"][2] - at["chin"]
+    there = (np.abs(points[:, 0]) < 0.5 * abs(at["eye"][0])) & (
+        np.abs(points[:, 2] - at["mouth"][2]) < 0.2 * far
+    )
+    deep = (points[there, 1] - at["mouth"][1]) / far
+    deep = deep[deep < 0.9]  # beyond it is the nape
+    return float(deep.max()) if len(deep) else 0.0
+
+
 def cages(objects):
     """{name: (points, faces)} as they are wired, before smoothing."""
     out = {}
@@ -148,6 +170,13 @@ def small(made, objects, at, kind):
     out = [
         f"{name}：{what} {len(where)} 处，比如 {where[0]}" for what, where in wires.flaws(*made[name]).items()
     ]
+    face = next(o for o in objects if o.name == name)
+    if any(m.type in SMOOTH and m.show_viewport for m in face.modifiers):
+        long, where = wires.creases(*_smoothed(face), at)
+        if long > wires.CREASE:
+            out.append(
+                f"耳朵像贴上去的：耳根的硬折线长 {long:.2f}，成品 0.07～0.16，不要超过 {wires.CREASE}，最硬在 {where}。耳朵前缘和耳屏要顺着脸颊长出来，耳后留一道圆的沟"
+            )
     if kind == "anime" and (deep := hollow([o for o in objects if o.name == name], at)) > wires.SUNK:
         out.append(
             f"眉骨和眼窝像写实人：眼睛上方陷进去 {deep:.0%}，成品动漫脸 1%～5%，不要超过 {wires.SUNK:.0%}。眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋"
@@ -202,23 +231,25 @@ def hollow(objects, at):
     return max(found) if found else 0.0
 
 
-def _smooth(objects, at):
-    """The head as it is seen, above in clay, below under stripes: where they kink, the skin has a dent or a fold."""
+def _smooth(objects, at, spot="head"):
+    """The head, or a place on it, as it is seen, above in clay, below under stripes: where they kink, the skin has a dent or a fold."""
     far = at["eye"][2] - at["chin"]
     figure = walk._gathered(objects)
-    keep = np.abs(figure[0][..., 2].mean(1) - at["eye"][2] - 0.2 * far) < 1.6 * far
+    size = wires.SPOTS[spot] * far
+    if spot == "head":
+        keep = np.abs(figure[0][..., 2].mean(1) - at["eye"][2] - 0.2 * far) < 1.6 * far
+    else:
+        keep = np.linalg.norm(figure[0].mean(1) - at[spot], axis=1) < 1.1 * size
     figure = [q[keep] for q in figure]
     shapes, clay = figure[0], np.full((len(figure[0]), 3), 0.8)
     turn = np.cross(shapes[:, 1] - shapes[:, 0], shapes[:, 2] - shapes[:, 0])
     turn /= np.linalg.norm(turn, axis=1)[:, None] + 1e-15
-    frame = (
-        0,
-        float(shapes[..., 1].min() + 1.25 * far),
-        at["eye"][2] + 0.2 * far,
-        SIZE / (wires.SPOTS["head"] * far),
-        SIZE,
-        SIZE,
+    middle = (
+        at[spot]
+        if spot != "head"
+        else (0, float(shapes[..., 1].min() + 1.25 * far), at["eye"][2] + 0.2 * far)
     )
+    frame = (*middle, SIZE / size, SIZE, SIZE)
     seen = walk._seen([shapes, clay, *figure[2:]], frame)
     stripe = 0.5 + 0.45 * np.sin(14 * turn[:, 2])
     under = [
@@ -302,6 +333,13 @@ def _wires(ctx, v):
         file = folder / "smooth.png"
         file.write_bytes(photo.encode_png(_smooth(objects, at), color=True))
         out["pictures"]["smooth"] = str(file)
+        if "ear" in spots:
+            file = folder / "smooth_ear.png"
+            file.write_bytes(photo.encode_png(_smooth(objects, at, "ear"), color=True))
+            out["pictures"]["smooth_ear"] = str(file)
+        out["mouth_depth"] = round(mouth_depth(mine, at), 2)
+        if out["mouth_depth"] < 0.25:
+            said += "。嘴里只有一道缝，要张嘴说话得从唇缝往里接口腔，再放牙和舌头"
         said += "。smooth.png 下排的条纹照坑和褶：条纹平顺就平顺，打结的地方要修"
     return Result(True, said, out)
 

@@ -217,3 +217,19 @@ def test_an_eye_too_near_the_nose_is_found():
         bpy.context.view_layer.update()
         assert far > 0 and (wires_ops.eye_back([obj], known) > wires.BACK) is good
         bpy.data.objects.remove(obj)
+
+
+def test_an_ear_that_was_stuck_on_is_found():
+    from mrelay.asset import wires
+
+    marks = {"eye": [0.3, -1.0, 0.0], "chin": -1.0}
+    found = []
+    for soft in (0.3, 0.01):  # a bump on the side of a wall: rising gently, or straight out of it
+        y, z = np.meshgrid(np.linspace(-1, 1, 81), np.linspace(-1, 1, 81))
+        up = np.clip((0.35 + soft - np.hypot(y, z)) / soft, 0, 1)
+        out = 1 + 0.3 * up * up * (3 - 2 * up)
+        points = np.concatenate([np.stack([out, y, z], 2).reshape(-1, 3), [[0, -1.2, 0]]])
+        at = np.arange(81 * 81).reshape(81, 81)
+        faces = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], 2).reshape(-1, 4)
+        found.append(wires.creases(points, faces.tolist(), marks)[0])
+    assert found[0] < wires.CREASE < found[1]

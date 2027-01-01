@@ -15,6 +15,7 @@ SUNK = (
     0.06  # how far an anime face may lie behind the line from forehead to cheek; finished ones 0.01 to 0.05
 )
 BACK = 0.35  # how far behind the tip of the nose an anime eye lies at the least; finished ones 0.40 and 0.44
+CREASE = 0.3  # length of hard creases at one ear, smoothed, in distances from eye to chin; finished ones 0.07 to 0.16
 SPOTS = {  # size of the window, in distances from the eyes to the chin
     "head": 3.1,
     "eye": 0.85,
@@ -148,6 +149,35 @@ def flaws(points, faces):
         points[faces[i]].mean(0).round(4).tolist() for i in np.flatnonzero(size <= 1e-12)
     ]
     return {k: q for k, q in out.items() if q}
+
+
+def creases(points, faces, marks, sharp=35):
+    """(length of the hard inward creases at the ears, for one of them, in distances from eye to chin; where the
+    longest stretch lies). An ear grows out of the cheek in front and has a soft groove behind; one that was
+    stuck on has a crease all round. Of the smoothed skin."""
+    far = marks["eye"][2] - marks["chin"]
+    sides = defaultdict(list)
+    turn, middle = np.zeros((len(faces), 3)), np.zeros((len(faces), 3))
+    for n, face in enumerate(faces):
+        p = points[face]
+        middle[n], turn[n] = p.mean(0), np.cross(p - p[0], np.roll(p, -1, 0) - p[0]).sum(0)
+        for a, b in zip(face, (*face[1:], face[0]), strict=True):
+            sides[(a, b) if a < b else (b, a)].append(n)
+    turn /= np.linalg.norm(turn, axis=1)[:, None] + 1e-15
+    rows = np.array([(*e, *of) for e, of in sides.items() if len(of) == 2]).reshape(-1, 4)
+    one, two = rows[:, 2], rows[:, 3]
+    bend = np.degrees(np.arccos(np.clip((turn[one] * turn[two]).sum(1), -1, 1)))
+    inward = ((turn[two] - turn[one]) * (middle[two] - middle[one])).sum(1) < 0
+    place = (points[rows[:, 0]] + points[rows[:, 1]]) / 2
+    nose = points[np.abs(points[:, 0]) < 0.1 * far][:, 1].min()
+    level = (place[:, 2] - marks["chin"]) / far
+    ear = (np.abs(place[:, 0]) > 1.35 * abs(marks["eye"][0])) & (place[:, 1] > nose + 0.5 * far)
+    hard = inward & (bend > sharp) & ear & (level > -0.1) & (level < 1.7)
+    if not hard.any():
+        return 0.0, None
+    long = np.linalg.norm(points[rows[:, 0]] - points[rows[:, 1]], axis=1) / far
+    where = place[hard][(long * bend)[hard].argmax()]
+    return float(long[hard].sum() / 2), where.round(4).tolist()
 
 
 def sunk(heights, depths):
