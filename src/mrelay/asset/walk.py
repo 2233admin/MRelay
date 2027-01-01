@@ -28,6 +28,9 @@ CLOSE = {"front": "face", "left": "faceleft"}  # the larger drawings of the head
 LIGHT = np.array([-0.35, -0.75, 0.55]) / np.linalg.norm([-0.35, -0.75, 0.55])
 
 
+replaying = False  # while the steps of a history are run again
+
+
 def _pack(path):
     folder = prefs.project_file(path)
     folder = folder if folder.is_dir() else folder.parent
@@ -96,6 +99,10 @@ def _started(ctx, v, home, have, covers):
     if not path.is_file():
         return have, covers, None
     state = json.loads(path.read_text("utf-8"))
+    if replaying:  # the history itself is being done again: nothing is lost, and nobody has to be asked
+        for obj in [o for q in have.values() for o in q] if v["anew"] else ():
+            _drop(obj)
+        return ({}, [], None) if v["anew"] else (have, covers, None)
     if not v["anew"]:
         good = moments.good(moments.read(home), tries.read(home), state.get("anew", 0))
         if good and len(covers) == len(have):
@@ -435,6 +442,29 @@ def _parts_drawn(home, folder, told, frame):
     return out
 
 
+def _found(home, folder, told, state, have, rest):
+    """What is measured on the parts that are being made at this step; None while covers are left among them."""
+    if state["step"] not in steps.MADE or rest:
+        return None
+    from . import wires_ops  # it draws with this module
+
+    own = [p for p in have if p in told["ids"] and steps.step_of(p) == state["step"]]
+    own = [p for p in own if any(not o.hide_render for o in have[p])]
+    return wires_ops.measure(home, folder, told, state["height"], {p: have[p] for p in own})
+
+
+def _taken(real):
+    """From now on these objects are the parts, {part: objects}; a cover that they stand for goes."""
+    for part, objects in real.items():
+        for obj in _tagged()[0].get(part, ()):
+            if COVER in obj and obj not in objects:
+                _drop(obj)
+        for obj in objects:
+            obj[PART] = part
+            if COVER in obj:  # the cover itself was worked on until it is the thing
+                del obj[COVER]
+
+
 def _walk(ctx, v):
     home = _folder(v["name"])
     path = home / "walk.json"
@@ -455,14 +485,7 @@ def _walk(ctx, v):
         raise ValueError(f"场景里没有 {'、'.join(lost)}")
     if empty := [k for k, q in real.items() if not q or any(o.type not in {"MESH", "CURVE"} for o in q)]:
         raise ValueError(f"{'、'.join(empty)}要给网格或曲线")
-    for part, objects in real.items():
-        for obj in _tagged()[0].get(part, ()):
-            if COVER in obj and obj not in objects:
-                _drop(obj)
-        for obj in objects:
-            obj[PART] = part
-            if COVER in obj:  # the cover itself was worked on until it is the thing
-                del obj[COVER]
+    _taken(real)
     ctx.view_layer.update()
     have, covers = _tagged()
     shown = [o for q in have.values() for o in q if not o.hide_render]
@@ -479,12 +502,9 @@ def _walk(ctx, v):
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
-    if state["step"] in steps.MADE and not rest:
-        from . import wires_ops  # it draws with this module
-
-        own = [p for p in here if steps.step_of(p) == state["step"]]
+    found = _found(home, folder, told, state, have, rest)
+    if found is not None:
         kind = state.get("kind", "anime")
-        found = wires_ops.measure(home, folder, told, state["height"], {p: have[p] for p in own})
         out |= {"wires": checks.judged(found, kind), "checks": checks.row(found)}
         last = next((t["checks"] for t in reversed(tries.read(home)) if t.get("checks")), {})
         out["worse"] = checks.worse(last, out["checks"])

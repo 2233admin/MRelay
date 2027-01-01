@@ -205,10 +205,19 @@ def row(measures):
 def worse(before, now):
     """What moved to the bad side since the last look by more than a fifth of its gate, even if it still passes:
     mending one place often spoils another."""
+    return _moved(before, now, 1)
+
+
+def better(before, now):
+    """The same for what moved to the good side."""
+    return _moved(before, now, -1)
+
+
+def _moved(before, now, way):
     out = []
     for key in now.keys() & before.keys():
         c = BY_CODE[key.split("/")[0]]
-        step = (before[key] - now[key]) if c.low else (now[key] - before[key])
+        step = way * ((before[key] - now[key]) if c.low else (now[key] - before[key]))
         if step > max(abs(c.gate) * 0.2, 1e-9):
             out.append(f"[{key}] {c.what} {before[key]:{c.show}} → {now[key]:{c.show}}")
     return sorted(out)

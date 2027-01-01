@@ -160,6 +160,7 @@ class Registry:
         self._ops: dict[str, Operation] = {}
         self._observers: list[Observer] = []
         self._before: list[Before] = []
+        self._running: list[dict[str, Any]] = []  # what who runs them may do; the outer one first
 
     def add(self, op: Operation) -> Operation:
         if op.id in self._ops:
@@ -235,7 +236,19 @@ class Registry:
                 result = Result(False, f"需人工确认：{ident}（{tier}）", {"pending": True})
             else:
                 self._tell(self._before, record, op, actor, values)
-                result = op.run(context, values)
+                self._running.append(
+                    {
+                        "actor": actor,
+                        "log_path": log_path,
+                        "project_root": project_root,
+                        "tier": tier,
+                        "sandboxed": sandboxed,
+                    }
+                )
+                try:
+                    result = op.run(context, values)
+                finally:
+                    self._running.pop()
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
             text = error.doc if isinstance(error, json.JSONDecodeError) else None
@@ -250,6 +263,12 @@ class Registry:
             record["pending"] = True
         audit.append(log_path, record)
         return result
+
+    def within(self, ident: str, raw: Mapping[str, Any], context: Any) -> Result:
+        """For an operation that runs others: they get the permissions it was given itself, never more."""
+        if not self._running:
+            raise PermissionError(f"{ident}: no operation is running")
+        return self.invoke(ident, raw, context, **self._running[-1])
 
     @staticmethod
     def _tell(callbacks: list, record: dict, *what) -> None:

@@ -10,6 +10,15 @@ metadata:
 
 **第一条：不从零开始。** 先找人最后说好的那步：空场景里跑 `asset.back name=…`（不给 `number` 就是那步），它把整个人放进来，并说做到哪、哪些检查没过、人最后说了什么。只改不对的地方：先用 `asset.only parts=…` 说好这次只动哪几件，之后别的件变了，`asset.walk` 和 `asset.keep` 会点名并给出退回的写法。一步说好的都没有，或者人要求重做，才从零开始；已有说好的步时 `asset.cover` 会拒绝，真要重做带 `anew=true`，以前的都留着。人说了好或不好，当场用 `asset.said` 记原话，下次就从那里接着做。
 
+**改一步的数，别重做后面的。** 时间轴上每一步都是一个函数加几个数，改了中间一步，后面的能照着再做一遍：
+1. 先读 `asset.story`：每一步跑了什么、数是多少、改了哪几件、哪些检查没过、人说了什么。找出是从哪一步开始不对的。
+2. `asset.change step=3 set={"width": 0.8}`：从第 3 步之前开始，用新的数做，再把后面的步照做。原来的线留着，新的是另一条线。回话里有变好和变差的检查。手改的步也有一个数 `amount`：1 是原样，0.5 是一半，0 是不要。
+3. 某一步套不上就停在那里，说明原因，前面做好的都留着。照现在的样子把那一步补上，再用 `asset.again of=原来那条线 after=那一步` 接着做。要改的是形状不是数：`asset.line at=3 call=名字` 回到第 3 步另开一条，动手改，再 `asset.again of=主线 after=3`。
+4. `asset.compare` 比两条线；只想要另一条线上的一件，用 `asset.back number=… parts=…`；`asset.line` 列出线、换线。
+
+哪一步的数都救不了，才重新做那一件。为了以后改得动，自己写的脚本这样写：放在 `assets/<名字>/steps/` 里，一件一个函数，尺寸都做成有默认值的参数（`def hair(width=0.5, locks=12)`），做出来的物体写上 `obj["mrelay_part"] = "hair_front"`，用 `asset.step file=… function=… numbers=…` 跑。脚本只从跑 Python 的那个工具跑，别处调用不会跑，会把该交给它的整段文字放在 `gate` 里还给你。在自己的 Blender 里就 `from mrelay.asset import story_ops`，用 `story_ops.step("名字", "hair.py", hair, {"width": 0.8})`。
+同一件在一步里又跑命令又手改，就分不开、重放不了：手改完先 `asset.keep` 存一步。
+
 照图做角色时，先用 `character-assets` 把图整理成素材包，`vision.pack` 说 `ready` 再开始。
 
 ## 整个人先走一遍（默认这样做）

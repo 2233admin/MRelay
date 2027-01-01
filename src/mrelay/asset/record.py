@@ -25,14 +25,14 @@ PLACES = re.compile(  # a folder may have blanks in its name: then a separator s
 )
 
 
-def clean(value, key="", people=None):
-    """The same without keys, places on this computer and the name of who works on it."""
+def clean(value, key="", people=None, short=True):
+    """The same without keys, places on this computer and the name of who works on it; `short`: long things are cut."""
     people = {getpass.getuser(), Path.home().name} if people is None else people
     if isinstance(value, dict):
-        return {clean(k, people=people): clean(q, k, people) for k, q in value.items()}
+        return {clean(k, people=people, short=short): clean(q, k, people, short) for k, q in value.items()}
     if isinstance(value, list | tuple):
-        rest = [f"…共 {len(value)} 个"] if len(value) > MANY else []
-        return [clean(q, key, people) for q in value[:MANY]] + rest
+        rest = [f"…共 {len(value)} 个"] if short and len(value) > MANY else []
+        return [clean(q, key, people, short) for q in (value[:MANY] if short else value)] + rest
     if not isinstance(value, str):
         return value if value is None or isinstance(value, bool | int | float) else str(type(value).__name__)
     if value and SECRET.search(key):
@@ -41,11 +41,12 @@ def clean(value, key="", people=None):
     for name in people:
         if len(name) > 2:
             value = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "***", value)
-    return value if key == "words" or len(value) <= LONG else value[:LONG] + "…"
+    return value if not short or key == "words" or len(value) <= LONG else value[:LONG] + "…"
 
 
-def add(home, row):
-    audit.append(home / FILE, clean(row))
+def add(home, row, again=None):
+    """`again`: what is needed to do it once more, already without what must not leave this computer (story.portable)."""
+    audit.append(home / FILE, clean(row) | ({"again": again} if again else {}))
 
 
 def read(home):
