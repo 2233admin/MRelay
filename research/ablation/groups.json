@@ -1,0 +1,69 @@
+{
+ "about": "What an agent gets is a list of parts. `operations` can be called only if the part is there; `without` is what src/mrelay/asset/given.py leaves out when it is not; `files` go along with it; `words` must not appear in any text of a run that lacks the part; `prompt` is the only thing in the prompt that differs; `skill` takes its sentences out of the skill, [what is there, what it becomes].",
+ "parts": {
+  "walk": {
+   "what": "看图工具的底子：素材包、全身图、自己的布线图",
+   "operations": ["asset.cover", "asset.walk", "asset.wires", "vision.ask"],
+   "files": ["pack"],
+   "words": ["asset.", "vision.", "op.py"],
+   "prompt": [
+    "You also have operations of a modelling tool. Run them by `bash py.sh op.py steps.json out.blend in.blend`, steps.json being `[[\"operation\", {parameters}], ...]`; `bash py.sh op.py` lists them with their parameters. Answers are printed, pictures are written to files. They only help you look and keep order; build with your own scripts.",
+    "Begin with `asset.cover` {\"name\": \"head\", \"pack\": \"pack\", \"height\": HEIGHT}, then `asset.walk` {\"name\": \"head\", \"made\": {\"head\": [names of all objects of the head]}}: the head from four sides beside the drawings, in clay. `asset.wires` {\"name\": \"head\"} draws the wires of your head close up. `pack/` holds the drawings cut into parts, `vision.ask` {\"exr\": \"pack/face/face.exr\", \"parts\": \"mouth\"} gives their outlines as numbers."
+   ]
+  },
+  "pictures": {
+   "what": "近景和叠线图", "without": "pictures", "words": ["_near", "red: no edge"],
+   "skill": [["、把原画的线叠在灰模上（红：原画有、模型没有；灰：对上了；蓝：模型多出来的）", ""], ["另有一张近景 `near`，是这一步要看的地方放大了和原画并排，最下面多一排布线，**两张都要看**；想看别处就写 `near`。", ""]],
+   "prompt": ["`asset.walk` also lays the drawn lines over the clay (red: drawn, but no edge of the model there; grey: met; blue: an edge that is not drawn) and writes a close-up of the same, `..._near.png`."]
+  },
+  "wires": {
+   "what": "布线参考", "without": "wires", "words": ["参考脸", "finished heads"],
+   "assets": ["heads/human.npz", "heads/wires.json", "figures/lady.blend", "figures/maid.blend"],
+   "skill": [["做头之前先跑 `asset.wires`，看写实头和游戏脸的布线：环线怎么绕眼睛和嘴，鼻梁、脸颊、下巴怎么接，哪里密哪里疏，耳朵怎么做。它们只是参考，学走法，不搬网格，形状照原画。", ""], ["放在参考下面比", "看"], ["和参考脸、旁边的零件", "和旁边的零件"]],
+   "prompt": ["`asset.wires` shows finished heads above yours: learn from them how the loops run, take no shape from them."]
+  },
+  "checks": {
+   "what": "检查表和不合格不放行", "without": "checks", "words": ["out of a table of checks", "不放行"],
+   "skill": [["，布线不对 `asset.walk` 不放行", ""]],
+   "prompt": ["`asset.walk` and `asset.wires` measure the head against a table of checks and say what fails and how to mend it. A check that fails is a hint where to look, the drawings decide."]
+  },
+  "sections": {
+   "what": "截面", "operations": ["asset.section"], "words": ["asset.section", "截面"],
+   "skill": [["看不准就切开看：`asset.section` 在眉、眼、鼻、嘴、下颌各切一刀，和参考脸、旁边的零件、以前的某一步叠在一起。", ""]],
+   "prompt": ["`asset.section` {\"name\": \"head\"} cuts the head through at brow, eye, nose, mouth and jaw and draws the true outlines."]
+  },
+  "history": {
+   "what": "时间轴存档和退回", "without": "history", "operations": ["asset.keep", "asset.back"], "words": ["asset.keep", "asset.back", "时间轴"],
+   "skill": [["`asset.walk` 每看一次，时间轴上自动存一步；大改之前用 `asset.keep` 存一步并写清楚要做什么。改坏了用 `asset.back` 退，可以只退一件；不要自己另存一堆场景文件。", ""], ["、以前的某一步", ""]],
+   "prompt": ["Every look is kept as a moment. `asset.keep` {\"name\": \"head\", \"note\": \"...\"} keeps one more, `asset.back` {\"name\": \"head\", \"number\": 2} goes back to one."]
+  },
+  "skill": {
+   "what": "技能文字", "files": ["SKILL.md"], "words": ["SKILL.md"],
+   "prompt": ["Read `SKILL.md` first: how heads are made with these operations. Where it asks for more than this job, this job counts."]
+  }
+ },
+ "groups": {
+  "bare": [],
+  "all": ["walk", "pictures", "wires", "checks", "sections", "history", "skill"],
+  "no_pictures": ["walk", "wires", "checks", "sections", "history", "skill"],
+  "no_wires": ["walk", "pictures", "checks", "sections", "history", "skill"],
+  "no_checks": ["walk", "pictures", "wires", "sections", "history", "skill"],
+  "no_sections": ["walk", "pictures", "wires", "checks", "history", "skill"],
+  "no_history": ["walk", "pictures", "wires", "checks", "sections", "skill"],
+  "no_skill": ["walk", "pictures", "wires", "checks", "sections", "history"]
+ },
+ "agents": {
+  "codex": {
+   "command": ["codex", "exec", "--json", "--skip-git-repo-check", "-c", "model_provider=magpie", "-m", "codex/gpt-6.3-astra", "-c", "model_reasoning_effort=max", "-s", "workspace-write", "-C", "{run}", "-o", "last.md", "{ask}"]
+  },
+  "claude": {
+   "command": ["claude", "-p", "{ask}", "--output-format", "stream-json", "--verbose", "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep", "--disallowedTools", "WebSearch,WebFetch"],
+   "env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+  },
+  "standin": {
+   "about": "No model: hands in a head made from the answer, to try the whole way through.",
+   "knows_the_answer": true,
+   "command": ["{python}", "{here}/standin.py", "{how}", "{answer}"]
+  }
+ }
+}

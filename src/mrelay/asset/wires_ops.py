@@ -16,7 +16,7 @@ from ..blender import prefs
 from ..character.ops import ASSETS
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo
-from . import checks, steps, walk, wires
+from . import checks, given, steps, walk, wires
 from .ops import _folder
 
 SIZE = 720
@@ -24,6 +24,8 @@ SMOOTH = {"SUBSURF", "MULTIRES"}
 
 
 def _known():
+    if not given.has("wires"):
+        return {}
     told = json.loads((ASSETS / "heads" / "wires.json").read_text("utf-8"))
     return {k: q for k, q in told.items() if isinstance(q, dict)}
 
@@ -342,8 +344,14 @@ def _wires(ctx, v):
         mine = cages(objects)
         if mine:
             at = marks(home, folder, told, state["height"], np.concatenate([p for p, _ in mine.values()]))
-    said = "上面几排是参考，看环线怎么绕、哪里密哪里疏、几条线在哪里并成一条；只学走法，形状照原画"
-    if at:
+    if not known and not at:
+        raise ValueError("还没有自己的头可看：先用 asset.walk 的 made 报上")
+    said = (
+        "上面几排是参考，看环线怎么绕、哪里密哪里疏、几条线在哪里并成一条；只学走法，形状照原画"
+        if known
+        else "自己的头"
+    )
+    if at and given.has("checks"):
         out["face"], out["mine"] = skin(mine, at)
         found = [checks.found("MESH_QUADS", out["mine"]["quads"]), *of_head(mine, objects, at)]
         out["checks"] = checks.row(found)

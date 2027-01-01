@@ -12,7 +12,7 @@ import numpy as np
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
 from ..vision import photo, pixels, raster, sheaf, stack
-from . import checks, cover, steps, tries
+from . import checks, cover, given, steps, tries
 from .ops import _folder
 
 PART, COVER = "mrelay_part", "mrelay_cover"
@@ -411,15 +411,15 @@ def _walk(ctx, v):
     state = json.loads(path.read_text("utf-8"))
     folder, told = _pack(state["pack"])
     try:
-        given = json.loads(v["made"] or "{}")
-        given = {k: [q] if isinstance(q, str) else list(q) for k, q in given.items()}
+        handed = json.loads(v["made"] or "{}")
+        handed = {k: [q] if isinstance(q, str) else list(q) for k, q in handed.items()}
     except (AttributeError, TypeError, json.JSONDecodeError):
         raise ValueError('made 写成 {"零件": ["物体名", ...]}') from None
     wanted = _wanted(told)
-    if strange := [k for k in given if k not in wanted]:
+    if strange := [k for k in handed if k not in wanted]:
         raise ValueError(f"素材包里没有 {'、'.join(strange)}；有 {'、'.join(wanted)}")
-    real = {k: [ctx.scene.objects.get(n) for n in q] for k, q in given.items()}
-    if lost := [n for k, q in given.items() for n, o in zip(q, real[k], strict=True) if o is None]:
+    real = {k: [ctx.scene.objects.get(n) for n in q] for k, q in handed.items()}
+    if lost := [n for k, q in handed.items() for n, o in zip(q, real[k], strict=True) if o is None]:
         raise ValueError(f"场景里没有 {'、'.join(lost)}")
     if empty := [k for k, q in real.items() if not q or any(o.type not in {"MESH", "CURVE"} for o in q)]:
         raise ValueError(f"{'、'.join(empty)}要给网格或曲线")
@@ -447,7 +447,7 @@ def _walk(ctx, v):
     owner = np.repeat([told["ids"][p] for p in here], [len(q[0]) for q in many])
     print_ = hashlib.sha256(shapes.round(5).tobytes() + paints.round(3).tobytes()).hexdigest()[:16]
     out = {"missing": missing, "covers": covers, "left": rest}
-    if state["step"] in steps.MADE and not rest:
+    if state["step"] in steps.MADE and not rest and given.has("checks"):
         from . import wires_ops  # it draws with this module
 
         own = [p for p in here if steps.step_of(p) == state["step"]]
@@ -480,7 +480,7 @@ def _walk(ctx, v):
             drawing, ink = _drawings(home, folder, told, frame, head)
             laid, met = _laid_over(seen["clay"], seen["lines"], ink)
             rows = [drawing, *([np.concatenate(seen["colour"], 1)] if coloured else [])]
-            rows += [np.concatenate(seen["clay"], 1), laid]
+            rows += [np.concatenate(seen["clay"], 1), *([laid] if given.has("pictures") else [])]
             if wires:
                 rows.append(
                     np.concatenate(
@@ -519,7 +519,7 @@ def _walk(ctx, v):
         look = [p.strip() for p in v["near"].split(",") if p.strip()] or steps.near(
             state["step"], wanted, out["off"]
         )
-        if close := _close(told["cards"], look):
+        if given.has("pictures") and (close := _close(told["cards"], look)):
             head = _head_at(home, folder, told) if all(steps.step_of(p) == "head" for p in look) else None
             bare = np.isin(owner, [told["ids"][p] for p in look]) if head else slice(None)
             beside = file.with_name(f"{file.stem}_near.png")
@@ -528,14 +528,15 @@ def _walk(ctx, v):
             out |= {"near": str(beside), "near_parts": look}
             row |= {"near": look, "near_met": close_met}
         tries.add(home, row)
-        from . import moments_ops  # it draws with this module
+        if given.has("history"):
+            from . import moments_ops  # it draws with this module
 
-        moments_ops.keep(
-            home,
-            state,
-            state["seen"][-1]["seen"] if state.get("seen") else "",
-            **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
-        )
+            moments_ops.keep(
+                home,
+                state,
+                state["seen"][-1]["seen"] if state.get("seen") else "",
+                **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
+            )
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
