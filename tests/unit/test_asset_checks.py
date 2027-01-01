@@ -26,7 +26,12 @@ def test_codes_are_unique_and_the_page_is_up_to_date():
 def test_a_finding_says_what_where_and_how_to_mend():
     sunk = [checks.found("EYE_HOLLOW", 0.2, where=[0, 0, 1])]
     (said,) = checks.judged(sunk)
-    assert said.startswith("[EYE_HOLLOW]") and "20.0%" in said and "6.0%" in said and "[0, 0, 1]" in said
+    assert (
+        said.startswith("[EYE_HOLLOW]")
+        and "20.0%" in said
+        and f"{checks.BY_CODE['EYE_HOLLOW'].gate:.1%}" in said
+        and "[0, 0, 1]" in said
+    )
     assert checks.judged(sunk, "real") == []  # a real face has hollows
     slit = [checks.found("MOUTH_SLIT", 0.1)]
     assert checks.judged(slit) == [] and len(checks.judged(slit, level=checks.TELL)) == 1
