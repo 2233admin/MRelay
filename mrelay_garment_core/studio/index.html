@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MRelay Studio v0.3.5 — 2D/3D Pattern Drafting &amp; AI Copilot</title>
+  <link rel="stylesheet" href="css/studio.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- ==================== TOP ACTION BAR ==================== -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" title="MRelay Garment Core v0.3.5">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <div class="brand-text">
+            <span class="brand-name">MRelay Studio</span>
+            <span class="brand-ver">v0.3.5</span>
+          </div>
+        </div>
+
+        <div class="topbar-divider"></div>
+
+        <!-- Template & Size Controls -->
+        <div class="control-group">
+          <label class="sr-only" for="template-select">Garment Template</label>
+          <select id="template-select" class="ui-select" title="选择服装模板 / Template">
+            <option value="bodice_shirt">基础衬衫 / bodice_shirt</option>
+            <option value="tailored_jacket" selected>西装外套 / tailored_jacket</option>
+            <option value="trousers">西装长裤 / trousers</option>
+            <option value="pleated_skirt">百褶裙 / pleated_skirt</option>
+            <option value="a_line_dress">A字连衣裙 / a_line_dress</option>
+            <option value="jacket_and_shirt">外套+衬衫 / jacket_and_shirt</option>
+          </select>
+
+          <label class="sr-only" for="size-select">CN/ISO Size</label>
+          <select id="size-select" class="ui-select ui-select-sm" title="选择号型/尺码 / Size">
+            <optgroup label="中国号型 (GB/T 1335)">
+              <option value="155/80A">155/80A</option>
+              <option value="160/84A">160/84A</option>
+              <option value="165/88A" selected>165/88A</option>
+              <option value="170/92A">170/92A</option>
+              <option value="175/96A">175/96A</option>
+              <option value="170/88A">170/88A (男)</option>
+              <option value="175/92A">175/92A (男)</option>
+            </optgroup>
+            <optgroup label="国际尺码 (ISO)">
+              <option value="XS">XS</option>
+              <option value="S">S</option>
+              <option value="M">M</option>
+              <option value="L">L</option>
+              <option value="XL">XL</option>
+            </optgroup>
+          </select>
+
+          <button id="btn-new-template" class="btn btn-secondary" type="button" title="按所选模板与尺码生成新母版">
+            生成母版 / New
+          </button>
+        </div>
+
+        <div class="topbar-divider"></div>
+
+        <!-- Import & Undo/Redo -->
+        <div class="control-group">
+          <input id="file-import-input" type="file" accept=".dxf,.mrproj,.rul,.obj,.json" hidden />
+          <button id="btn-import" class="btn btn-ghost" type="button" title="导入 .dxf / .mrproj / .rul / .obj">
+            <span class="btn-icon" aria-hidden="true">&#8682;</span> 导入
+          </button>
+
+          <div class="undo-group" role="group" aria-label="Undo and Redo">
+            <button id="btn-undo" class="btn btn-icon-only" type="button" title="撤销 (Ctrl+Z)" disabled>
+              &#8630;
+            </button>
+            <span id="history-counter" class="history-counter" title="历史记录步数">1 / 1</span>
+            <button id="btn-redo" class="btn btn-icon-only" type="button" title="重做 (Ctrl+Y)" disabled>
+              &#8631;
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span id="connection-pill" class="status-pill status-connecting" title="后端引擎状态">
+          <span class="status-dot"></span>
+          <span id="connection-label">连接中...</span>
+        </span>
+
+        <button id="btn-inspect-fit" class="btn btn-ghost" type="button" title="运行合体与网格质量诊断">
+          合体诊断
+        </button>
+
+        <button id="btn-drape" class="btn btn-primary" type="button" title="执行物理 3D 试穿解算 (AVBD/SchurVBD)">
+          <span class="btn-spinner" id="drape-spinner" hidden></span>
+          <span id="btn-drape-label">3D 试穿解算 / Drape</span>
+        </button>
+
+        <!-- Export Dropdown -->
+        <div class="dropdown" id="export-dropdown">
+          <button id="btn-export-menu" class="btn btn-secondary" type="button" aria-haspopup="true" aria-expanded="false">
+            导出 / Export &#9662;
+          </button>
+          <div id="export-menu" class="dropdown-menu" hidden>
+            <button class="dropdown-item" type="button" data-export-fmt="dxf">
+              <span class="fmt-tag">DXF</span> AAMA/ASTM 生产纸样 (.dxf)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="rul">
+              <span class="fmt-tag">RUL</span> 放码规则表 (.rul)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="obj">
+              <span class="fmt-tag">OBJ</span> 3D 试穿网格 (.obj)
+            </button>
+            <button class="dropdown-item" type="button" data-export-fmt="mrproj">
+              <span class="fmt-tag">PRJ</span> 完整工程快照 (.mrproj)
+            </button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" type="button" data-export-fmt="spec_json">
+              <span class="fmt-tag">JSON</span> 纸样规格表 (spec_json)
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== 7-STAGE MD/CLO WORKFLOW STEPPER ==================== -->
+    <nav id="workflow-stepper" class="workflow-stepper" aria-label="7-Stage MD/CLO Garment Workflow">
+      <ol class="stepper-list">
+        <li class="step-item" data-stage="1" title="Stage 1: 人台尺寸与体型配置">
+          <button type="button" class="step-btn" data-stage="1">
+            <span class="step-num">1</span>
+            <span class="step-title">人台尺码</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item is-active" data-stage="2" title="Stage 2: 2D 基础纸样与导入">
+          <button type="button" class="step-btn" data-stage="2">
+            <span class="step-num">2</span>
+            <span class="step-title">基础纸样</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item" data-stage="3" title="Stage 3: 2D B-Rep 改板与结构设计">
+          <button type="button" class="step-btn" data-stage="3">
+            <span class="step-num">3</span>
+            <span class="step-title">2D 改板</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item" data-stage="4" title="Stage 4: 缝合配对与 3D 排片">
+          <button type="button" class="step-btn" data-stage="4">
+            <span class="step-num">4</span>
+            <span class="step-title">缝合排片</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item" data-stage="5" title="Stage 5: 面料分配与 3D 物理试穿">
+          <button type="button" class="step-btn" data-stage="5">
+            <span class="step-num">5</span>
+            <span class="step-title">面料试穿</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item" data-stage="6" title="Stage 6: 应变/穿透合体诊断与精修">
+          <button type="button" class="step-btn" data-stage="6">
+            <span class="step-num">6</span>
+            <span class="step-title">合体诊断</span>
+          </button>
+        </li>
+        <li class="step-sep" aria-hidden="true">&#8594;</li>
+        <li class="step-item" data-stage="7" title="Stage 7: 多码推码与生产交付导出">
+          <button type="button" class="step-btn" data-stage="7">
+            <span class="step-num">7</span>
+            <span class="step-title">推码导出</span>
+          </button>
+        </li>
+      </ol>
+
+      <div class="stepper-meta">
+        <span id="project-meta-badge" class="meta-badge">0 片 · 0 缝线</span>
+        <span id="state-hash-badge" class="hash-badge" title="当前工程状态 SHA-256 哈希">#--------</span>
+      </div>
+    </nav>
+
+    <!-- ==================== MAIN 3-PANE WORKSPACE ==================== -->
+    <main class="workspace-grid">
+      <!-- LEFT-CENTER: 2D PATTERN B-REP CANVAS -->
+      <section class="pane pane-2d" aria-label="2D Pattern B-Rep Canvas">
+        <div class="pane-header">
+          <div class="pane-title-group">
+            <span class="pane-badge">2D</span>
+            <h2 class="pane-title">纸样 B-Rep 画布</h2>
+          </div>
+
+          <!-- 6 Intuitive 2D Modes -->
+          <div id="toolbar-2d" class="toolbar-2d" role="toolbar" aria-label="2D Pattern Tools">
+            <button type="button" class="tool-btn is-active" data-tool="select" title="选择片/边、查看尺寸、拖拽顶点缩放">
+              选择/查看
+            </button>
+            <button type="button" class="tool-btn" data-tool="fit" title="腰围/胸围/臀围/衣长语义合体微调">
+              合体微调
+            </button>
+            <button type="button" class="tool-btn" data-tool="sew" title="依次点击两条边建立缝合配对">
+              缝合配对
+            </button>
+            <button type="button" class="tool-btn" data-tool="sa_notch" title="设置缝份 (mm) 或点击边缘添加剪口">
+              缝份/剪口
+            </button>
+            <button type="button" class="tool-btn" data-tool="walk" title="依次点击两条边比对滚边弧长与吃势">
+              滚边验长
+            </button>
+            <button type="button" class="tool-btn" data-tool="add" title="一键添加贴袋、领片、省道、袖片或百褶">
+              加部件
+            </button>
+          </div>
+        </div>
+
+        <div class="canvas-stage" id="stage-2d">
+          <canvas id="canvas-2d" class="canvas-2d"></canvas>
+
+          <!-- Mode Instruction Banner -->
+          <div id="canvas2d-mode-banner" class="floating-banner" hidden>
+            <span id="canvas2d-mode-text"></span>
+            <button id="canvas2d-mode-cancel" type="button" class="banner-close" title="取消当前操作">&times;</button>
+          </div>
+
+          <!-- Popover: Fit Adjustment (Mode 2) -->
+          <div id="popover-fit" class="tool-popover" hidden>
+            <div class="popover-header">
+              <span>合体微调 / Fit Adjustment (cm)</span>
+              <button type="button" class="popover-close" data-close-popover="popover-fit">&times;</button>
+            </div>
+            <div class="popover-body">
+              <div class="field-row">
+                <label for="fit-target">作用裁片</label>
+                <select id="fit-target" class="ui-select ui-select-xs">
+                  <option value="*">全部相关裁片 (All)</option>
+                </select>
+              </div>
+              <div class="slider-row">
+                <label for="fit-waist">腰围 Waist</label>
+                <input id="fit-waist" type="range" min="-8" max="8" step="0.5" value="0" />
+                <span id="fit-waist-val" class="slider-val">0.0 cm</span>
+              </div>
+              <div class="slider-row">
+                <label for="fit-bust">胸围 Bust</label>
+                <input id="fit-bust" type="range" min="-8" max="8" step="0.5" value="0" />
+                <span id="fit-bust-val" class="slider-val">0.0 cm</span>
+              </div>
+              <div class="slider-row">
+                <label for="fit-hip">臀围 Hip</label>
+                <input id="fit-hip" type="range" min="-8" max="8" step="0.5" value="0" />
+                <span id="fit-hip-val" class="slider-val">0.0 cm</span>
+              </div>
+              <div class="slider-row">
+                <label for="fit-length">衣长 Length</label>
+                <input id="fit-length" type="range" min="-10" max="10" step="0.5" value="0" />
+                <span id="fit-length-val" class="slider-val">0.0 cm</span>
+              </div>
+              <div class="slider-row">
+                <label for="fit-sleeve">袖长 Sleeve</label>
+                <input id="fit-sleeve" type="range" min="-8" max="8" step="0.5" value="0" />
+                <span id="fit-sleeve-val" class="slider-val">0.0 cm</span>
+              </div>
+              <div class="popover-actions">
+                <button id="btn-fit-reset" type="button" class="btn btn-ghost btn-xs">归零</button>
+                <button id="btn-fit-apply" type="button" class="btn btn-primary btn-xs">应用微调 / Apply</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Popover: Seam Allowance & Notch (Mode 4) -->
+          <div id="popover-sa-notch" class="tool-popover" hidden>
+            <div class="popover-header">
+              <span>缝份与剪口 / SA &amp; Notch</span>
+              <button type="button" class="popover-close" data-close-popover="popover-sa-notch">&times;</button>
+            </div>
+            <div class="popover-body">
+              <div class="popover-section-title">缝份宽度 (Seam Allowance)</div>
+              <div class="quick-mm-row">
+                <button type="button" class="chip-btn" data-sa-preset="0">0 mm</button>
+                <button type="button" class="chip-btn" data-sa-preset="5">5 mm</button>
+                <button type="button" class="chip-btn" data-sa-preset="10">10 mm</button>
+                <button type="button" class="chip-btn" data-sa-preset="15">15 mm</button>
+              </div>
+              <div class="field-row">
+                <label for="sa-mm-input">自定义 (mm)</label>
+                <input id="sa-mm-input" type="number" class="ui-input ui-input-xs" min="0" max="50" step="1" value="10" />
+              </div>
+              <div class="popover-actions">
+                <button id="btn-sa-apply-selected" type="button" class="btn btn-secondary btn-xs">仅当前片</button>
+                <button id="btn-sa-apply-all" type="button" class="btn btn-primary btn-xs">全部裁片</button>
+              </div>
+
+              <div class="popover-sep"></div>
+              <div class="popover-section-title">剪口放置 (点击任意边直接落点)</div>
+              <div class="field-row">
+                <label for="notch-shape-select">剪口形状</label>
+                <select id="notch-shape-select" class="ui-select ui-select-xs">
+                  <option value="slit">一字剪口 (Slit)</option>
+                  <option value="v_notch">V 形剪口 (V-Notch)</option>
+                  <option value="t_notch">T 形剪口 (T-Notch)</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="notch-depth-input">深度 (mm)</label>
+                <input id="notch-depth-input" type="number" class="ui-input ui-input-xs" min="1" max="15" step="0.5" value="4" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Popover: Add Component (Mode 6) -->
+          <div id="popover-add" class="tool-popover" hidden>
+            <div class="popover-header">
+              <span>添加部件 / Add Component</span>
+              <button type="button" class="popover-close" data-close-popover="popover-add">&times;</button>
+            </div>
+            <div class="popover-body">
+              <div class="field-row">
+                <label for="add-target-panel">目标裁片</label>
+                <select id="add-target-panel" class="ui-select ui-select-xs"></select>
+              </div>
+
+              <div class="component-grid">
+                <button id="btn-add-pocket" type="button" class="comp-card">
+                  <span class="comp-title">胸前贴袋</span>
+                  <span class="comp-sub">Patch Pocket (11×13cm)</span>
+                </button>
+                <button id="btn-add-dart" type="button" class="comp-card">
+                  <span class="comp-title">腰部省道</span>
+                  <span class="comp-sub">Internal Fisheye Dart</span>
+                </button>
+                <button id="btn-add-collar-lapel" type="button" class="comp-card">
+                  <span class="comp-title">西装翻领</span>
+                  <span class="comp-sub">Collar · Lapel</span>
+                </button>
+                <button id="btn-add-collar-sailor" type="button" class="comp-card">
+                  <span class="comp-title">海军领</span>
+                  <span class="comp-sub">Collar · Sailor</span>
+                </button>
+                <button id="btn-add-collar-hood" type="button" class="comp-card">
+                  <span class="comp-title">连帽结构</span>
+                  <span class="comp-sub">Collar · Hood</span>
+                </button>
+                <button id="btn-add-pleats" type="button" class="comp-card">
+                  <span class="comp-title">刀褶结构</span>
+                  <span class="comp-sub">6 Knife Pleats</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Walk Pattern Result Card -->
+          <div id="walk-result-card" class="floating-card walk-card" hidden>
+            <div class="floating-card-head">
+              <strong>滚边验长 / Walk Result</strong>
+              <button id="btn-walk-close" type="button" class="popover-close">&times;</button>
+            </div>
+            <div id="walk-result-body" class="walk-body"></div>
+            <div class="popover-actions">
+              <button id="btn-walk-true" type="button" class="btn btn-primary btn-xs">一键修顺长度 / True Edge</button>
+            </div>
+          </div>
+
+          <!-- 2D Inspector Overlay (Bottom-Left) -->
+          <div id="inspector-2d" class="canvas-inspector" hidden></div>
+
+          <!-- 2D Legend & Zoom Controls (Bottom-Right) -->
+          <div class="canvas2d-footer">
+            <div class="scale-bar-wrap" id="canvas2d-scale-wrap">
+              <div class="scale-bar-line" id="canvas2d-scale-line"></div>
+              <span class="scale-bar-label" id="canvas2d-scale-label">10 cm</span>
+            </div>
+            <div class="legend-2d">
+              <span class="leg-item"><i class="leg-swatch leg-sew"></i>缝线</span>
+              <span class="leg-item"><i class="leg-swatch leg-cut"></i>净样/缝份</span>
+              <span class="leg-item"><i class="leg-swatch leg-int"></i>内部线/省</span>
+            </div>
+            <div class="zoom-controls">
+              <button id="btn-2d-zoom-out" type="button" class="mini-btn" title="缩小">&minus;</button>
+              <span id="canvas2d-zoom-pct" class="zoom-pct">100%</span>
+              <button id="btn-2d-zoom-in" type="button" class="mini-btn" title="放大">+</button>
+              <button id="btn-2d-fit" type="button" class="mini-btn" title="适配全部裁片">适配</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT-CENTER: 3D LIVE DRAPE VIEWPORT -->
+      <section class="pane pane-3d" aria-label="3D Live Drape Viewport">
+        <div class="pane-header pane-header-3d">
+          <div class="pane-title-group">
+            <span class="pane-badge pane-badge-3d">3D</span>
+            <h2 class="pane-title">3D 实时试穿视口</h2>
+          </div>
+
+          <!-- Compact Top-Right 3D Controls -->
+          <div class="controls-3d">
+            <label class="sr-only" for="fabric-select">Fabric Preset</label>
+            <select id="fabric-select" class="ui-select ui-select-dark ui-select-xs" title="切换面料并更新试穿">
+              <option value="wool_melton">羊毛呢 / wool_melton</option>
+              <option value="cotton_poplin">纯棉府绸 / cotton_poplin</option>
+              <option value="cotton_twill">斜纹棉 / cotton_twill</option>
+              <option value="silk_satin">真丝缎面 / silk_satin</option>
+              <option value="silk_chiffon">真丝雪纺 / silk_chiffon</option>
+              <option value="denim_12oz">12oz 牛仔 / denim_12oz</option>
+              <option value="jersey_knit">针织汗布 / jersey_knit</option>
+              <option value="rib_knit">罗纹针织 / rib_knit</option>
+              <option value="organza">欧根纱 / organza</option>
+              <option value="interlining_canvas">粘合衬 / interlining_canvas</option>
+            </select>
+
+            <div id="view-mode-group" class="segmented-3d" role="group" aria-label="3D Render Mode">
+              <button type="button" class="seg-btn is-active" data-view-mode="shaded">质感着色</button>
+              <button type="button" class="seg-btn" data-view-mode="strain">应变热力图</button>
+              <button type="button" class="seg-btn" data-view-mode="wireframe">线框</button>
+            </div>
+
+            <label class="toggle-3d" title="显示/隐藏人台">
+              <input id="toggle-avatar" type="checkbox" checked />
+              <span>人台</span>
+            </label>
+
+            <button id="btn-3d-reset" type="button" class="mini-btn mini-btn-dark" title="重置相机视角">
+              重置视角
+            </button>
+          </div>
+        </div>
+
+        <div class="viewport3d-stage" id="stage-3d">
+          <canvas id="canvas-3d" class="canvas-3d"></canvas>
+
+          <!-- Quick Camera Presets (Top-Left inside 3D) -->
+          <div class="cam-presets">
+            <button type="button" class="cam-btn" data-cam-view="front" title="前视图">前</button>
+            <button type="button" class="cam-btn" data-cam-view="side" title="侧视图">侧</button>
+            <button type="button" class="cam-btn" data-cam-view="back" title="后视图">后</button>
+            <button type="button" class="cam-btn" data-cam-view="iso" title="3/4 透视">3/4</button>
+          </div>
+
+          <!-- Strain Heatmap Colorbar (Shown in Strain Mode) -->
+          <div id="strain-legend" class="strain-legend" hidden>
+            <div class="strain-legend-title">面内应变 Strain (%)</div>
+            <div class="strain-bar"></div>
+            <div class="strain-ticks">
+              <span>-5%</span>
+              <span>0%</span>
+              <span>+4%</span>
+              <span>+10%+</span>
+            </div>
+          </div>
+
+          <!-- Undraped Empty-State Overlay -->
+          <div id="viewport3d-empty" class="viewport3d-empty">
+            <div class="empty-card">
+              <div class="empty-title">尚未执行 3D 试穿解算</div>
+              <p class="empty-desc">支持鼠标左键旋转、滚轮缩放、Shift+拖拽平移。点击下方按钮或由右侧 Copilot 触发实时物理试穿。</p>
+              <button id="btn-empty-drape" type="button" class="btn btn-primary btn-sm">
+                立即执行 3D 试穿 / Run Drape
+              </button>
+            </div>
+          </div>
+
+          <!-- Bottom Live Health Telemetry Pills -->
+          <div id="telemetry-bar" class="telemetry-bar" aria-label="3D Drape Health Telemetry">
+            <div class="tele-pill" id="pill-mesh">
+              <span class="tele-k">顶点/面片</span>
+              <span class="tele-v" id="tele-mesh-val">--</span>
+            </div>
+            <div class="tele-pill" id="pill-pen">
+              <span class="tele-k">最大穿透</span>
+              <span class="tele-v" id="tele-pen-val">-- mm</span>
+            </div>
+            <div class="tele-pill" id="pill-strain">
+              <span class="tele-k">最大应变</span>
+              <span class="tele-v" id="tele-strain-val">-- %</span>
+            </div>
+            <div class="tele-pill" id="pill-gap">
+              <span class="tele-k">缝线间隙</span>
+              <span class="tele-v" id="tele-gap-val">-- mm</span>
+            </div>
+            <div class="tele-pill" id="pill-inv">
+              <span class="tele-k">层翻转数</span>
+              <span class="tele-v" id="tele-inv-val">--</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT PRIMARY DRAWER: AGENT-FIRST NL COPILOT -->
+      <aside class="pane pane-copilot" aria-label="AI Natural-Language Pattern Drafting Copilot">
+        <div class="pane-header">
+          <div class="pane-title-group">
+            <span class="pane-badge pane-badge-ai">AI</span>
+            <h2 class="pane-title">自然语言制版助手 Copilot</h2>
+          </div>
+          <button id="btn-clear-chat" type="button" class="mini-btn" title="清空对话视图（不影响当前工程）">
+            清屏
+          </button>
+        </div>
+
+        <!-- Quick-Start Prompt Chips -->
+        <div class="quick-prompts-wrap">
+          <div class="quick-prompts-label">快捷指令 / Quick Prompts</div>
+          <div id="quick-prompts-list" class="quick-prompts-list"></div>
+        </div>
+
+        <!-- Conversation & Action Trace Feed -->
+        <div id="copilot-feed" class="copilot-feed" role="log" aria-live="polite"></div>
+
+        <!-- Natural-Language Composer -->
+        <form id="copilot-form" class="copilot-composer">
+          <textarea
+            id="copilot-input"
+            class="copilot-textarea"
+            rows="2"
+            placeholder="输入中/英文制版指令，如：腰围收紧 2cm，左胸加 11×13cm 贴袋，换羊毛呢并试穿..."
+          ></textarea>
+          <div class="composer-footer">
+            <label class="auto-drape-toggle" title="执行完 CAD 指令后自动触发 3D 试穿解算">
+              <input id="copilot-auto-drape" type="checkbox" checked />
+              <span>自动 3D 试穿</span>
+            </label>
+            <button id="btn-copilot-send" type="submit" class="btn btn-primary btn-sm">
+              发送指令 / Send
+            </button>
+          </div>
+        </form>
+
+        <!-- Collapsible SHA-256 History Timeline -->
+        <details id="history-drawer" class="history-drawer">
+          <summary class="history-summary">
+            <span>历史快照 / History Timeline</span>
+            <span id="history-count-badge" class="history-badge">1</span>
+          </summary>
+          <div id="history-list" class="history-list"></div>
+        </details>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Stage 1 Avatar & Measurements Modal -->
+  <div id="modal-avatar" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-avatar-title">
+      <div class="modal-header">
+        <h3 id="modal-avatar-title">Stage 1 · 人台尺码与体型参数 / Avatar &amp; Measurements</h3>
+        <button id="btn-avatar-close" type="button" class="popover-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-grid">
+          <div class="field-col">
+            <label for="avatar-profile-select">制版原型 / Profile</label>
+            <select id="avatar-profile-select" class="ui-select">
+              <option value="womens_bunka">女装文化原型 (womens_bunka)</option>
+              <option value="mens">男装标准原型 (mens)</option>
+              <option value="knit_negative_ease">针织负松量 (knit_negative_ease)</option>
+              <option value="stylized_anime">风格化人台 (stylized_anime)</option>
+            </select>
+          </div>
+          <div class="field-col">
+            <label for="avatar-size-select">号型尺码 / Size</label>
+            <select id="avatar-size-select" class="ui-select">
+              <option value="155/80A">155/80A</option>
+              <option value="160/84A">160/84A</option>
+              <option value="165/88A">165/88A</option>
+              <option value="170/92A">170/92A</option>
+              <option value="175/96A">175/96A</option>
+              <option value="XS">XS</option>
+              <option value="S">S</option>
+              <option value="M">M</option>
+              <option value="L">L</option>
+              <option value="XL">XL</option>
+            </select>
+          </div>
+          <div class="field-col">
+            <label for="avatar-bust">胸围 Bust (cm)</label>
+            <input id="avatar-bust" type="number" class="ui-input" step="0.5" min="60" max="140" />
+          </div>
+          <div class="field-col">
+            <label for="avatar-waist">腰围 Waist (cm)</label>
+            <input id="avatar-waist" type="number" class="ui-input" step="0.5" min="45" max="130" />
+          </div>
+          <div class="field-col">
+            <label for="avatar-hip">臀围 Hip (cm)</label>
+            <input id="avatar-hip" type="number" class="ui-input" step="0.5" min="65" max="150" />
+          </div>
+          <div class="field-col">
+            <label for="avatar-height">身高 Height (cm)</label>
+            <input id="avatar-height" type="number" class="ui-input" step="1" min="130" max="210" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-avatar-cancel" type="button" class="btn btn-ghost">取消</button>
+        <button id="btn-avatar-apply" type="button" class="btn btn-primary">更新人台尺码 / Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Zero-CDN Local Scripts -->
+  <script src="js/api.js"></script>
+  <script src="js/canvas2d.js"></script>
+  <script src="js/viewport3d.js"></script>
+  <script src="js/copilot.js"></script>
+</body>
+</html>

@@ -1,0 +1,544 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mrelay.dev/schemas/agent_tools_v1.schema.json",
+  "title": "MRelay Garment Core v0.3.5 — 14 High-Level Semantic Agent Tools (MD/CLO 7-Stage Workflow)",
+  "description": "Canonical JSON Schema Draft 2020-12 specification for the 14 high-level semantic Agent tools mapped 1-to-1 to Marvelous Designer / CLO 3D Stages 1–7.",
+  "type": "object",
+  "required": ["tool", "arguments"],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "enum": [
+        "set_avatar_measurements",
+        "create_garment_from_template",
+        "import_pattern_file",
+        "adjust_garment_fit",
+        "edit_panel_geometry",
+        "add_garment_component",
+        "set_seam_allowance_and_notches",
+        "walk_and_true_edges",
+        "manage_seams_and_trims",
+        "assign_fabric_and_zones",
+        "simulate_drape",
+        "inspect_fit_diagnostics",
+        "undo_or_rollback",
+        "grade_and_export_deliverables"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "x-md-clo-stages": {
+    "1": { "name": "Avatar & Size", "tools": ["set_avatar_measurements"] },
+    "2": { "name": "2D Block / Import", "tools": ["create_garment_from_template", "import_pattern_file"] },
+    "3": {
+      "name": "2D Pattern Styling",
+      "tools": [
+        "adjust_garment_fit",
+        "edit_panel_geometry",
+        "add_garment_component",
+        "set_seam_allowance_and_notches",
+        "walk_and_true_edges"
+      ]
+    },
+    "4": { "name": "Sewing & Arrange", "tools": ["manage_seams_and_trims"] },
+    "5": { "name": "Fabric & Drape", "tools": ["assign_fabric_and_zones", "simulate_drape"] },
+    "6": { "name": "Fit Inspection", "tools": ["inspect_fit_diagnostics", "undo_or_rollback"] },
+    "7": { "name": "Grade & Export", "tools": ["grade_and_export_deliverables"] }
+  },
+  "x-tools": [
+    {
+      "name": "set_avatar_measurements",
+      "stage": 1,
+      "stage_name": "Avatar & Size",
+      "command_types": ["set_avatar"],
+      "description": "Stage 1 (Avatar & Size): Configure avatar drafting profile, CN GB/T 1335 or alpha size code, and optional custom body measurements."
+    },
+    {
+      "name": "create_garment_from_template",
+      "stage": 2,
+      "stage_name": "2D Block / Import",
+      "command_types": ["create_garment"],
+      "description": "Stage 2 (2D Block / Import): Draft a complete ready-to-drape 2D garment block and seam topology from one of the 6 canonical outfit templates."
+    },
+    {
+      "name": "import_pattern_file",
+      "stage": 2,
+      "stage_name": "2D Block / Import",
+      "command_types": ["import_pattern"],
+      "description": "Stage 2 (2D Block / Import): Import 2D pattern panels or grading rules from AAMA/ASTM DXF, ASTM RUL, or 3D OBJ UV islands."
+    },
+    {
+      "name": "adjust_garment_fit",
+      "stage": 3,
+      "stage_name": "2D Pattern Styling",
+      "command_types": ["adjust_fit"],
+      "description": "Stage 3 (2D Pattern Styling): Parametrically adjust garment ease and dimensions in cm (waist, bust, hip, length, sleeve) or scale_u/scale_v."
+    },
+    {
+      "name": "edit_panel_geometry",
+      "stage": 3,
+      "stage_name": "2D Pattern Styling",
+      "command_types": ["edit_panel"],
+      "description": "Stage 3 (2D Pattern Styling): Execute any of the 43 Rust B-Rep / CAD geometry operations with automatic seam topology remapping."
+    },
+    {
+      "name": "add_garment_component",
+      "stage": 3,
+      "stage_name": "2D Pattern Styling",
+      "command_types": ["add_component"],
+      "description": "Stage 3 (2D Pattern Styling): Add a semantic garment component (patch_pocket, collar, sleeve, dart, pleats) with automatic seams."
+    },
+    {
+      "name": "set_seam_allowance_and_notches",
+      "stage": 3,
+      "stage_name": "2D Pattern Styling",
+      "command_types": ["set_seam_allowance", "add_notch"],
+      "description": "Stage 3 (2D Pattern Styling): Set Cut/Sew seam allowance in mm and/or place alignment notches along named edges."
+    },
+    {
+      "name": "walk_and_true_edges",
+      "stage": 3,
+      "stage_name": "2D Pattern Styling",
+      "command_types": ["walk_edges"],
+      "description": "Stage 3 (2D Pattern Styling): Walk two mating pattern edges to measure arc-length mismatch (mm) and optionally true the mobile edge."
+    },
+    {
+      "name": "manage_seams_and_trims",
+      "stage": 4,
+      "stage_name": "Sewing & Arrange",
+      "command_types": ["manage_seam", "arrange_panel", "add_trim"],
+      "description": "Stage 4 (Sewing & Arrange): Manage M:N or internal-line seams, 7-BV mannequin panel arrangement, and garment trims."
+    },
+    {
+      "name": "assign_fabric_and_zones",
+      "stage": 5,
+      "stage_name": "Fabric & Drape",
+      "command_types": ["assign_fabric"],
+      "description": "Stage 5 (Fabric & Drape): Assign calibrated FabricPhysicsV2 presets and/or Bond/Skive/Tack local interfacing zones."
+    },
+    {
+      "name": "simulate_drape",
+      "stage": 5,
+      "stage_name": "Fabric & Drape",
+      "command_types": ["simulate_drape"],
+      "description": "Stage 5 (Fabric & Drape): Run 3D cloth physics simulation in the Rust solver (AVBD/SchurVBD/PAA-VBD or XPBD)."
+    },
+    {
+      "name": "inspect_fit_diagnostics",
+      "stage": 6,
+      "stage_name": "Fit Inspection",
+      "command_types": ["inspect_diagnostics"],
+      "description": "Stage 6 (Fit Inspection): Inspect Ruppert CDT mesh quality, wearability gate, and 3D drape diagnostics."
+    },
+    {
+      "name": "undo_or_rollback",
+      "stage": 6,
+      "stage_name": "Fit Inspection",
+      "command_types": ["undo", "redo", "rollback"],
+      "description": "Stage 6 (Fit Inspection): Undo/redo steps or roll back directly to a history index or SHA-256 state_hash."
+    },
+    {
+      "name": "grade_and_export_deliverables",
+      "stage": 7,
+      "stage_name": "Grade & Export",
+      "command_types": ["grade_and_export"],
+      "description": "Stage 7 (Grade & Export): Multi-size grading and production export to AAMA DXF, ASTM RUL, 3D OBJ, .mrproj, and Spec JSON."
+    }
+  ],
+  "$defs": {
+    "DraftingProfile": {
+      "type": "string",
+      "enum": ["knit_negative_ease", "mens", "stylized_anime", "womens_bunka"]
+    },
+    "GarmentTemplate": {
+      "type": "string",
+      "enum": ["bodice_shirt", "tailored_jacket", "trousers", "pleated_skirt", "a_line_dress", "jacket_and_shirt"]
+    },
+    "FabricPreset": {
+      "type": "string",
+      "enum": [
+        "cotton_poplin",
+        "cotton_twill",
+        "denim_12oz",
+        "interlining_canvas",
+        "jersey_knit",
+        "organza",
+        "rib_knit",
+        "silk_chiffon",
+        "silk_satin",
+        "wool_melton"
+      ]
+    },
+    "EditPanelOp": {
+      "type": "string",
+      "enum": [
+        "add_edge_dart",
+        "add_internal_dart",
+        "add_internal_line",
+        "add_local_refinement",
+        "add_local_zone",
+        "add_notch",
+        "add_pleats",
+        "add_seam_allowance",
+        "add_symmetry_link",
+        "compute_cut_loop",
+        "convert_line_to_hole",
+        "cut_and_sew",
+        "cut_by_polyline",
+        "draft_patch_pocket",
+        "draft_set_in_sleeve",
+        "export_aama_dxf",
+        "export_rul",
+        "extract_obj_uv",
+        "flatten_3d_patch",
+        "grade_panel",
+        "grade_pointwise",
+        "import_aama_dxf",
+        "import_rul",
+        "merge_panels",
+        "offset_internal_line",
+        "promote_to_brep",
+        "propagate_symmetry",
+        "rotate_dart",
+        "round_corner",
+        "scale_ease",
+        "set_edge_seam_allowance",
+        "set_layer",
+        "set_mesh_mode",
+        "set_particle_distance",
+        "slash_and_spread",
+        "symmetric_clone",
+        "tessellate_brep",
+        "trace_internal_shape",
+        "translate_loop",
+        "true_edge",
+        "unfold",
+        "walk_edge",
+        "walk_pattern"
+      ]
+    },
+    "PanelIdsSelector": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "tool": { "const": "set_avatar_measurements" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "profile": { "$ref": "#/$defs/DraftingProfile" },
+              "size": { "type": "string" },
+              "measurements": {
+                "type": "object",
+                "additionalProperties": { "type": ["number", "string"] }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "create_garment_from_template" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["template"],
+            "properties": {
+              "template": { "$ref": "#/$defs/GarmentTemplate" },
+              "profile": { "$ref": "#/$defs/DraftingProfile" },
+              "size": { "type": "string" },
+              "fabric": { "$ref": "#/$defs/FabricPreset" },
+              "measurements": {
+                "type": "object",
+                "additionalProperties": { "type": ["number", "string"] }
+              },
+              "particle_distance_mm": { "type": "number", "minimum": 8.0, "maximum": 80.0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "import_pattern_file" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["format", "content_or_path"],
+            "properties": {
+              "format": { "type": "string", "enum": ["dxf", "rul", "obj"] },
+              "content_or_path": { "type": "string", "minLength": 1 },
+              "panel_id": { "type": "string", "default": "*" },
+              "fabric": { "$ref": "#/$defs/FabricPreset" },
+              "pd_mm": { "type": "number", "minimum": 8.0, "maximum": 80.0 },
+              "uv_scale_m": { "type": "number", "exclusiveMinimum": 0.0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "adjust_garment_fit" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "panel_ids": { "$ref": "#/$defs/PanelIdsSelector" },
+              "waist_delta_cm": { "type": "number", "minimum": -30.0, "maximum": 30.0 },
+              "bust_delta_cm": { "type": "number", "minimum": -30.0, "maximum": 30.0 },
+              "hip_delta_cm": { "type": "number", "minimum": -30.0, "maximum": 30.0 },
+              "length_delta_cm": { "type": "number", "minimum": -40.0, "maximum": 40.0 },
+              "sleeve_delta_cm": { "type": "number", "minimum": -30.0, "maximum": 30.0 },
+              "scale_u": { "type": "number", "exclusiveMinimum": 0.0 },
+              "scale_v": { "type": "number", "exclusiveMinimum": 0.0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "edit_panel_geometry" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["op"],
+            "properties": {
+              "panel_id": { "type": "string", "default": "*" },
+              "op": { "$ref": "#/$defs/EditPanelOp" },
+              "args": { "type": "object" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "add_garment_component" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["component"],
+            "properties": {
+              "component": { "type": "string", "enum": ["patch_pocket", "collar", "sleeve", "dart", "pleats"] },
+              "target_panel": { "type": "string" },
+              "panel_id": { "type": "string" },
+              "style": { "type": "string" },
+              "side": { "type": "string", "enum": ["left", "right", "center"] },
+              "kind": { "type": "string" },
+              "width_m": { "type": "number", "exclusiveMinimum": 0.0 },
+              "height_m": { "type": "number", "exclusiveMinimum": 0.0 },
+              "center_u": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+              "center_v": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+              "edge_name": { "type": "string" },
+              "dart_width_m": { "type": "number", "exclusiveMinimum": 0.0 },
+              "dart_depth_m": { "type": "number", "exclusiveMinimum": 0.0 },
+              "pleat_type": { "type": "string", "enum": ["knife", "box", "inverted", "accordion", "sunburst"] },
+              "pleat_count": { "type": "integer", "minimum": 1, "maximum": 40 },
+              "add_to_existing": { "type": "boolean" },
+              "auto_sew": { "type": "boolean" },
+              "fabric": { "$ref": "#/$defs/FabricPreset" }
+            },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "set_seam_allowance_and_notches" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "panel_ids": { "$ref": "#/$defs/PanelIdsSelector" },
+              "default_mm": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+              "edge_overrides": {
+                "type": "object",
+                "additionalProperties": { "type": "number", "minimum": 0.0 }
+              },
+              "notches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["panel_id", "edge_name"],
+                  "properties": {
+                    "panel_id": { "type": "string" },
+                    "edge_name": { "type": "string" },
+                    "t": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5 },
+                    "shape": { "type": "string", "enum": ["slit", "v_notch", "t_notch", "castle"], "default": "slit" },
+                    "depth_mm": { "type": "number", "minimum": 0.5, "maximum": 20.0, "default": 4.0 }
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "walk_and_true_edges" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["panel_a", "edge_a", "panel_b", "edge_b"],
+            "properties": {
+              "panel_a": { "type": "string" },
+              "edge_a": { "type": "string" },
+              "panel_b": { "type": "string" },
+              "edge_b": { "type": "string" },
+              "u_walk": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5 },
+              "true_mobile": { "type": "boolean", "default": false }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "manage_seams_and_trims" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["add_seam", "upsert_seam", "remove_seam", "reverse_seam", "sync_notches", "arrange_panel", "add_trim"]
+              },
+              "seam_id": { "type": "string" },
+              "panel_a": { "type": "string" },
+              "edge_a": { "type": "string" },
+              "panel_b": { "type": "string" },
+              "edge_b": { "type": "string" },
+              "side_m": { "type": "array", "items": { "type": "object" } },
+              "side_n": { "type": "array", "items": { "type": "object" } },
+              "seam_type": { "type": "string", "enum": ["flat", "turned", "custom"] },
+              "reverse": { "type": "string", "enum": ["auto", "forward", "reversed"] },
+              "panel_id": { "type": "string" },
+              "arrange": { "type": "object" },
+              "merge": { "type": "boolean" },
+              "trim": { "type": "object" }
+            },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "assign_fabric_and_zones" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "panel_ids": { "$ref": "#/$defs/PanelIdsSelector" },
+              "fabric": {
+                "oneOf": [
+                  { "$ref": "#/$defs/FabricPreset" },
+                  { "type": "object" }
+                ]
+              },
+              "zone": { "type": "object" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "simulate_drape" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "solver_paradigm": { "type": "string", "enum": ["avbd_schur_paa", "xpbd_legacy"] },
+              "contact_mode": {
+                "type": "string",
+                "enum": ["layer_shock_legacy", "barrier_filtered_thickness", "barrier_free_ccd", "long_range_smooth_diff"]
+              },
+              "steps": { "type": "integer", "minimum": 1, "maximum": 120, "default": 10 },
+              "substeps": { "type": "integer", "minimum": 1, "maximum": 32, "default": 4 },
+              "particle_distance_mm": { "type": "number", "minimum": 8.0, "maximum": 80.0 },
+              "two_stage_weld": { "type": "boolean", "default": true }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "inspect_fit_diagnostics" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "include_mesh_quality": { "type": "boolean", "default": true },
+              "include_wearability": { "type": "boolean", "default": true },
+              "panel_id": { "type": "string", "default": "*" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "undo_or_rollback" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": { "type": "string", "enum": ["undo", "redo", "rollback"] },
+              "steps": { "type": "integer", "minimum": 1, "maximum": 50, "default": 1 },
+              "index": { "type": "integer", "minimum": 0 },
+              "state_hash": { "type": "string", "minLength": 4 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "grade_and_export_deliverables" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "sizes": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+              "formats": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["dxf", "rul", "obj", "mrproj", "spec_json"] },
+                "minItems": 1
+              },
+              "output_dir": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}

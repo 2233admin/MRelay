@@ -1,5 +1,25 @@
-"""MRelay Garment Core — Thin Python control plane over Rust 2024 + CUDA compute engine (v0.3.0)."""
+"""MRelay Garment Core — Thin Python control plane over Rust 2024 + CUDA compute engine (v0.3.5)."""
 
+from . import catalog, document
+from .catalog import (
+    CN_STANDARD_SIZES,
+    DRAFTING_PROFILES,
+    SIZE_GRADE_SCALE,
+    BodyMeasurements,
+    build_template_garment,
+    get_profile,
+    list_templates,
+    resolve_measurements,
+    wearability_gate,
+)
+from .document import (
+    CommandBus,
+    CommandResult,
+    GarmentProject,
+    HistoryEntry,
+    HistoryStack,
+    canonical_state_hash,
+)
 from .fabrics import (
     FabricLibrary,
     export_presets_json,
@@ -42,6 +62,23 @@ from .native import (
 )
 
 __all__ = [
+    "catalog",
+    "document",
+    "BodyMeasurements",
+    "DRAFTING_PROFILES",
+    "SIZE_GRADE_SCALE",
+    "CN_STANDARD_SIZES",
+    "get_profile",
+    "resolve_measurements",
+    "list_templates",
+    "build_template_garment",
+    "wearability_gate",
+    "GarmentProject",
+    "HistoryEntry",
+    "HistoryStack",
+    "canonical_state_hash",
+    "CommandBus",
+    "CommandResult",
     "DiagnosticsPodC",
     "GarmentFfiError",
     "GarmentNativeBridge",
