@@ -201,3 +201,19 @@ def test_a_part_that_is_not_there_yet_leaves_its_rows_empty():
     assert all((q == 0.96).all() for q in seen["clay"]) and not any(
         q.any() for q in seen["lines"] + seen["wires"]
     )
+
+
+def test_an_eye_too_near_the_nose_is_found():
+    from mrelay.asset import wires, wires_ops
+
+    known = wires_ops._known()["maid"]
+    points, faces = wires_ops._reference(known)
+    far = known["eye"][2] - known["chin"]
+    for flat, good in ((1.0, True), (0.6, False)):  # the same face, pressed flat from the front
+        mesh = bpy.data.meshes.new("Face")
+        mesh.from_pydata((points * [1, flat, 1]).tolist(), [], [list(f) for f in faces])
+        obj = bpy.data.objects.new("Face", mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        bpy.context.view_layer.update()
+        assert far > 0 and (wires_ops.eye_back([obj], known) > wires.BACK) is good
+        bpy.data.objects.remove(obj)

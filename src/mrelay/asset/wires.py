@@ -14,6 +14,7 @@ KINDS = ("anime", "real")
 SUNK = (
     0.06  # how far an anime face may lie behind the line from forehead to cheek; finished ones 0.01 to 0.05
 )
+BACK = 0.35  # how far behind the tip of the nose an anime eye lies at the least; finished ones 0.40 and 0.44
 SPOTS = {  # size of the window, in distances from the eyes to the chin
     "head": 3.1,
     "eye": 0.85,

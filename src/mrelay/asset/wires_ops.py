@@ -152,7 +152,32 @@ def small(made, objects, at, kind):
         out.append(
             f"眉骨和眼窝像写实人：眼睛上方陷进去 {deep:.0%}，成品动漫脸 1%～5%，不要超过 {wires.SUNK:.0%}。眉弓和眼眶留着，位置照解剖，做浅做圆，不要眼袋"
         )
+    if kind == "anime" and (back := eye_back(objects, at)) is not None and back < wires.BACK:
+        out.append(
+            f"眼睛太靠前：只在鼻尖后面 {back:.0%}（按眼睛到下巴的距离算），成品动漫脸四成左右，至少 {wires.BACK:.0%}。眼睛、睫毛、眉毛和这一片脸一起往后，对着侧面的线"
+        )
     return out
+
+
+def eye_back(objects, at):
+    """How far the eye lies behind the tip of the nose, in distances from eye to chin: the nearer eye."""
+    shapes, far = walk._gathered(objects)[0], at["eye"][2] - at["chin"]
+    middle = shapes[
+        (np.abs(shapes[..., 0]) < 0.1 * far).all(1)
+        & (np.abs(shapes[..., 2] - at["nose"][2]) < 0.25 * far).all(1)
+    ]
+    near = shapes[np.abs(shapes[..., 2].mean(1) - at["eye"][2]) < 0.5 * far]
+    if not len(middle) or not len(near):
+        return None
+    tree = BVHTree.FromPolygons(
+        near.reshape(-1, 3).tolist(), np.arange(3 * len(near)).reshape(-1, 3).tolist()
+    )
+    hits = [
+        tree.ray_cast((side * at["eye"][0], middle[..., 1].min() - far, at["eye"][2]), (0, 1, 0))[0]
+        for side in (1, -1)
+    ]
+    depths = [(h.y - middle[..., 1].min()) / far for h in hits if h is not None]
+    return float(min(depths)) if depths else None
 
 
 def hollow(objects, at):
