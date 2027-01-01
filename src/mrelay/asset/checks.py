@@ -7,6 +7,9 @@ Written out for people in docs/检查规范.md by: python src/mrelay/asset/check
 
 from __future__ import annotations
 
+import ast
+import functools
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -221,6 +224,22 @@ def _moved(before, now, way):
         if step > max(abs(c.gate) * 0.2, 1e-9):
             out.append(f"[{key}] {c.what} {before[key]:{c.show}} → {now[key]:{c.show}}")
     return sorted(out)
+
+
+@functools.cache
+def version():
+    """The sign of the set of checks: another one when a check is added, or when something is measured in another way
+    (read from the code that measures, without its words). A gate that moves changes no measurement."""
+    sign = hashlib.sha256(repr(sorted(c.code for c in TABLE)).encode())
+    for name in ("wires.py", "wires_ops.py"):
+        tree = ast.parse(Path(__file__).with_name(name).read_text("utf-8"))
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            first = body[0] if isinstance(body, list) and body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                first.value = ast.Constant(None)
+        sign.update(ast.dump(tree).encode())
+    return sign.hexdigest()[:8]
 
 
 def _range(c):

@@ -26,6 +26,7 @@ button:hover,select:hover{border-color:#5a6169}button:disabled,select:disabled{o
 .tick{position:absolute;top:0;height:35px;padding:2px 0;border:0;background:none;font-size:11px;line-height:15px;text-align:center;color:var(--dim)}.tick.now{color:var(--on);font-weight:700}.tick i{display:block;font-style:normal;font-weight:700}
 #lines{overflow:auto;max-height:84px;flex:none;border-top:1px solid var(--line);margin-top:4px}#lines .row{min-width:0;height:20px;border:0}#lines .row>button{height:20px;line-height:18px;border:0;border-radius:0;text-align:left}
 #lines .lane i{position:absolute;background:var(--clip)}#lines .lane::before{display:none}.dot{position:absolute;top:5px;width:10px;height:10px;margin-left:-5px;padding:0;border:0;border-radius:50%;background:var(--clip)}.mine .dot{background:#7d9fbd}#lines .dot.now{background:var(--on)}
+#say{display:flex;gap:6px;padding:0 12px 6px}#words{flex:1;min-width:0;height:30px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:0 8px;font:inherit}#heard{padding:0 12px 6px;font-size:12px;overflow-wrap:anywhere}
 #more{width:100%;height:24px;border:0;border-radius:0;font-size:12px;color:var(--dim);text-align:left;position:sticky;left:0}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:16px;width:min(360px,calc(100vw - 32px))}dialog::backdrop{background:#0009}
 dialog p{margin:0 0 12px}dialog div{display:flex;gap:8px;justify-content:flex-end}#ask code{display:block;background:var(--bg);padding:8px;border-radius:5px;margin-bottom:12px;overflow-wrap:anywhere;user-select:all}
@@ -54,6 +55,7 @@ body[data-low=log] #tracks,body[data-low=tracks] #log{display:none}
 <button id="back">回到这一步</button>
 </div>
 <div id="note"></div>
+<form id="say" hidden><input id="words" maxlength="1000" placeholder="给 AI 留句话" aria-label="给 AI 留句话"><button>留话</button></form><div id="heard" class="dim" hidden></div>
 <div id="lines" aria-label="几条线" hidden></div>
 <div id="tabs"><button id="to-tracks" aria-pressed="true">零件</button><button id="to-log" aria-pressed="false">做过的事</button></div>
 <div id="tracks"></div></main><aside id="log" aria-label="做过的事"></aside>
@@ -183,7 +185,9 @@ drawing=true;try{await draw()}finally{drawing=false}},33);
 
 // what comes from Blender
 function lost(){live=false;$("state").textContent=SAVED?"":"和 Blender 断开了";}
-function take(d){const first=!D,end=i===N-1,was=N,on=L&&L.name,home=!D||on===D.here.line;D=d;const l=d.lines.find(q=>q.name===d.here.line),jump=!first&&home&&l&&l.name!==on;L=(home?l:d.lines.find(q=>q.name===on))||d.lines[0];if(L){M=L.moments.map(q=>d.moments[q])}N=M.length;$("name").textContent=d.name;document.title=d.name+" 回放";$("at").max=Math.max(0,N-1);$("empty").hidden=N>0;
+function heard(){const q=D.notes[D.notes.length-1];$("say").hidden=!!SAVED;$("heard").hidden=!q;if(q)$("heard").textContent=`“${q.words}”　`+(q.reply?"AI 回："+q.reply:q.shown?"AI 看到了，还没回":"等 AI 做完手上这一下就会看到")}
+$("say").onsubmit=async e=>{e.preventDefault();const words=$("words").value.trim();if(!words)return;try{const r=await ask("/say",{method:"POST",body:JSON.stringify({words})});if(!r.ok)throw 0;$("words").value=""}catch{$("heard").hidden=false;$("heard").textContent="没留成，Blender 没有回应"}};
+function take(d){const first=!D,end=i===N-1,was=N,on=L&&L.name,home=!D||on===D.here.line;D=d;const l=d.lines.find(q=>q.name===d.here.line),jump=!first&&home&&l&&l.name!==on;L=(home?l:d.lines.find(q=>q.name===on))||d.lines[0];if(L){M=L.moments.map(q=>d.moments[q])}N=M.length;$("name").textContent=d.name;document.title=d.name+" 回放";$("at").max=Math.max(0,N-1);$("empty").hidden=N>0;heard();
 if(!N){$("empty").textContent="还没有第一步。asset.walk 每看一次会自己存一步";return}
 for(const b of document.querySelectorAll("button,select,#at"))if(b.id!=="wire")b.disabled=false;
 graph();tracks();list();marked=null;

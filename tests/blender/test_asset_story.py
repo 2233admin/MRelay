@@ -237,3 +237,46 @@ def test_an_old_history_without_steps_is_read_as_changes_by_hand(doll):
     done = run("asset.change", name="doll", step="5", set='{"amount": 1.5}')
     assert done.ok and "stopped" not in done.outputs, done.message
     assert np.allclose(coords("skirt"), was) and done.outputs["parts"] == ["head"]
+
+
+def test_a_round_says_what_it_moved_and_what_the_person_wants(doll):
+    from mrelay.asset import loop
+
+    row = moments.read(doll)[4]
+    top = coords("head")[:, 2]
+    assert row["moved"]["head"]["most"] == pytest.approx(0.1 / (0.13 * 2), rel=0.05), (
+        row["moved"],
+        np.ptp(top),
+    )
+    loop.say(doll, "头再小一点")
+    first = run("asset.story", name="doll")
+    assert first.outputs["person"] == ["头再小一点"] and "头再小一点" in first.message
+    again = run("asset.story", name="doll")
+    assert "person" not in again.outputs and "还没回" in again.message
+    lean("head", 0.0001)
+    done = run("asset.keep", name="doll", note="试", aim="head", reply="收一圈")
+    assert "几乎没动" in done.outputs["aim"] and "还没回" not in done.message, done.message
+    assert loop.notes(doll)[0]["reply"] == "收一圈"
+    assert "stop" not in run("asset.walk", name="doll", rounds=1).outputs
+    looked = run("asset.walk", name="doll", aim="skirt")
+    assert "1 轮用完" in looked.outputs["stop"] and "skirt" in looked.outputs["aim"], looked.message
+    loop.say(doll, "再说一句")
+    human = REGISTRY.invoke("asset.story", {"name": "doll"}, bpy.context, actor="human")
+    assert "再说一句" not in human.message
+
+
+def test_older_moments_are_measured_again_when_the_checks_change(doll, monkeypatch):
+    from mrelay.asset import checks, moments_ops
+
+    state = json.loads((doll / "walk.json").read_text("utf-8"))
+    path = doll / "moments" / "moments.jsonl"
+    rows = [
+        r | {"checks": {"MESH_QUADS/head": 0.1}, "set": "older", "step": "head"} for r in moments.read(doll)
+    ]
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), "utf-8")
+    here = len(bpy.data.user_map())
+    assert moments_ops.measure_again(doll, state, 6) == 0
+    rows = moments.read(doll)
+    assert {r["set"] for r in rows} == {checks.version()} and rows[0]["checks"]["MESH_QUADS/head"] == 1
+    assert len(bpy.data.user_map()) == here
+    assert moments_ops.measure_again(doll, state, 6, seconds=-1) == 0  # nothing is left to do

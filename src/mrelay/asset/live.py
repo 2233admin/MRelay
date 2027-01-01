@@ -9,7 +9,7 @@ import json
 import re
 
 from ..core.ingress import Door, Ingress, Reply
-from . import moments
+from . import loop, moments
 
 HEADERS = (
     ("Cache-Control", "no-store"),
@@ -56,9 +56,21 @@ class Playback(Door):
         if method == "GET" and (found := PICTURE.fullmatch(path)):
             file = self.home / moments.FOLDER / found[1]
             return _reply(200, "image/png", file.read_bytes()) if file.is_file() else _reply(404)
+        if (method, path) == ("POST", "/say"):
+            return self._say(self.body(head, read_body))
         if (method, path) == ("POST", "/back"):
             return self._back(self.body(head, read_body))
         return _reply(404)
+
+    def _say(self, body):
+        """A note for who works on the figure; it is written down, nothing in Blender is touched."""
+        if isinstance(body, Reply):
+            return body
+        try:
+            loop.say(self.home, json.loads(body)["words"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _reply(400)
+        return _json({"ok": True})
 
     def _back(self, body):
         if isinstance(body, Reply):

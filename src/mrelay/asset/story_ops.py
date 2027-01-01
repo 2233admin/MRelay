@@ -17,7 +17,7 @@ from mathutils import Matrix, Quaternion, Vector
 
 from ..blender import prefs
 from ..core.ops import REGISTRY, Operation, Param, Result
-from . import moments, moments_ops, recorder, steps, story, tries, walk
+from . import loop, moments, moments_ops, recorder, steps, story, tries, walk
 from .ops import _folder
 
 _have: dict = {}  # sign of a script -> its functions, only while a call from the gate for scripts is running
@@ -538,7 +538,8 @@ def _line(ctx, v):
     else:
         said = story._lines(rows, moments.here(home, rows))
     at = moments.here(home, moments.read(home))
-    told = {k: q for k, q in lines.items()}
+    looks = tries.read(home)
+    told = {k: q | {"best": loop.best(rows, looks, q["last"])} for k, q in lines.items()}
     return Result(True, said, {"here": at, "lines": told})
 
 
@@ -576,7 +577,11 @@ def _story(ctx, v):
     if v["of"] and v["of"] not in lines:
         raise ValueError(f"没有叫 {v['of']} 的线；有 {'、'.join(lines)}")
     number = lines[v["of"]]["last"] if v["of"] else at["number"]
-    return Result(True, story.told(rows, tries.read(home), number, at, story.usual, v["room"]), {"here": at})
+    looks = tries.read(home)
+    top = loop.best(rows, looks, number)
+    words = f"\n最好的：第 {'、'.join(map(str, top))} 步" if top else ""
+    text = story.told(rows, looks, number, at, story.usual, v["room"] - len(words))
+    return Result(True, text + words, {"here": at, "best": top})
 
 
 def _step(ctx, v):

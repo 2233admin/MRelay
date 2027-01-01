@@ -19,6 +19,11 @@ metadata:
 哪一步的数都救不了，才重新做那一件。为了以后改得动，自己写的脚本这样写：放在 `assets/<名字>/steps/` 里，一件一个函数，尺寸都做成有默认值的参数（`def hair(width=0.5, locks=12)`），做出来的物体写上 `obj["mrelay_part"] = "hair_front"`，用 `asset.step file=… function=… numbers=…` 跑。脚本只从跑 Python 的那个工具跑，别处调用不会跑，会把该交给它的整段文字放在 `gate` 里还给你。在自己的 Blender 里就 `from mrelay.asset import story_ops`，用 `story_ops.step("名字", "hair.py", hair, {"width": 0.8})`。
 同一件在一步里又跑命令又手改，就分不开、重放不了：手改完先 `asset.keep` 存一步。
 
+**一轮只改一处，改完看数。** 存一步（`asset.keep`）或看一次（`asset.walk`）时带 `aim`，写这次要改哪里（额头、眼睛、鼻子、嘴、下巴和脸颊、耳朵、脖子，或零件名）。回话里说每处实际动了头高的百分之几；几乎没动，或者别处动得更多，会当场说，先弄清为什么再往下改。
+- 交的是最好的一步，不是最后一步。回话里有 `better` 就是以前有一步更好：退回去，或者两个都给人看。
+- 有 `stop` 就停：把最好的那步给人看，问清楚再改。`rounds` 可以先说好最多做几轮。
+- 回话里有“人刚说”，下一次就照着做，并带 `reply` 说你怎么做；没回之前每次都会提醒。
+
 照图做角色时，先用 `character-assets` 把图整理成素材包，`vision.pack` 说 `ready` 再开始。
 
 ## 整个人先走一遍（默认这样做）

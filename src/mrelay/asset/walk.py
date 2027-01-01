@@ -599,22 +599,39 @@ def _walk(ctx, v):
             out |= {"near": str(beside), "near_parts": look}
             row |= {"near": look, "near_met": close_met}
         tries.add(home, row)
-        from . import moments_ops  # it draws with this module
+        from . import loop, moments, moments_ops  # it draws with this module
 
         ctx.scene[ASSET] = v["name"]
-        moments_ops.keep(
+        if v["rounds"]:
+            state["budget"] = {"rounds": v["rounds"], "from": len(tries.read(home))}
+        loop.reply(home, v["reply"])
+        aim = {"aim": v["aim"]} if v["aim"] else {}
+        kept = moments_ops.keep(
             home,
             state,
             state["seen"][-1]["seen"] if state.get("seen") else "",
+            **aim,
             **{"try": number, "checks": out.get("checks", {}), "kind": state.get("kind", "anime")},
         )
         out |= moments_ops.news(home, state)
+        at = moments.here(home, moments.read(home))["number"]
+        if kept is None and not moments.find(moments.read(home), at).get("checks") and out.get("checks"):
+            moments.measured(  # it was kept before it was looked at
+                home, at, out["checks"], **{"try": number, "kind": state.get("kind", "anime")}
+            )
+        left = moments_ops.measure_again(home, state, at)
+        went = (kept or moments.find(moments.read(home), at)).get(
+            "moved"
+        )  # kept just before the look: as it was
+        words, fields = loop.news(home, went, v["aim"], state.get("budget"), at)
+        out |= fields
         said = f"现在是{steps.told(state)}"
         said += f"。还缺 {'、'.join(missing)}" if missing else "。全身都在"
         said += f"。这一步还要换掉罩子：{'、'.join(rest)}" if rest else ""
         said += f"。布线不对：{'；'.join(out['wires'])}" if out.get("wires") else ""
         said += f"。比上次差了：{'；'.join(out['worse'])}" if out.get("worse") else ""
-        said += moments_ops.say(out)
+        said += moments_ops.say(out) + words
+        said += f"。检查换过，还有 {left} 步没重量完，下次接着量" if left else ""
         said += "。先看图，改掉最显眼的毛病，再带 seen 跑一次进下一步"
     path.write_text(json.dumps(state, ensure_ascii=False, indent=1), "utf-8")
     return Result(True, said, out | {"step": state["step"]})
@@ -705,6 +722,14 @@ for operation in (
             Param("made", "str", '做好的零件：{"hair_front": ["物体名"]}', default=""),
             Param("seen", "str", "看图后写看到了什么，才进下一步；空着只出图", default=""),
             Param("near", "str", "近景看哪几件，用逗号隔开；空着按这一步自己选", default=""),
+            Param(
+                "aim",
+                "str",
+                "这次要改哪里：额头、眼睛、鼻子、嘴、下巴和脸颊、耳朵、脖子，或零件名；没动到会说",
+                default="",
+            ),
+            Param("reply", "str", "人刚说的话，你怎么做", default=""),
+            Param("rounds", "int", "从现在起最多做几轮，到了会提醒停下给人看；0 是不变", default=0, min=0),
         ),
         run=_walk,
         effect="writes_files",

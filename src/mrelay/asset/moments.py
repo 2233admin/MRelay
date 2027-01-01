@@ -17,14 +17,28 @@ FOLDER = "moments"
 MOST = 3000  # operations the page lists
 ORANGE = 224, 138, 40  # what changed
 HERE = Path(FOLDER) / "here.json"  # only there when the work does not stand at the newest moment
+AGAIN = Path(FOLDER) / "checks.jsonl"  # moments that were measured again
+NOTES = Path(FOLDER) / "notes.jsonl"
 MAIN = "主线"
 KINDS = "own", "whole", "head"  # what is being worked on, all of it, the head close
 PAGE = Path(__file__).with_name("moments.html")
 
 
 def read(home):
-    path = home / FOLDER / "moments.jsonl"
-    return [json.loads(q) for q in path.read_text("utf-8").splitlines()] if path.is_file() else []
+    """All moments. Where one was measured again with a newer set of checks, that is what it says."""
+    path, newer = home / FOLDER / "moments.jsonl", home / AGAIN
+    rows = [json.loads(q) for q in path.read_text("utf-8").splitlines()] if path.is_file() else []
+    for line in newer.read_text("utf-8").splitlines() if newer.is_file() else ():
+        found = json.loads(line)
+        rows[found["number"] - 1] |= found
+    return rows
+
+
+def measured(home, number, found, **more):
+    """Remembers what the present set of checks says of an older moment; what was said then stays in its own row."""
+    with (home / AGAIN).open("a", encoding="utf-8", newline="\n") as file:
+        row = {"number": number, "set": checks.version(), "checks": found, **more}
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def add(home, row):
@@ -270,13 +284,13 @@ def lay(home, told):
 def stamp(home):
     """Changes when there is something new to show."""
     names = f"{FOLDER}/moments.jsonl", f"{FOLDER}/drawing.json", record.FILE, tries.FILE
-    files = [home / n for n in (*names, HERE)]
+    files = [home / n for n in (*names, HERE, AGAIN, NOTES)]
     return "-".join(f"{q.stat().st_mtime_ns:x}.{q.stat().st_size:x}" if q.is_file() else "0" for q in files)
 
 
 def told(home, name, pane):
     """Everything the page shows but the pictures, which are named only."""
-    from . import story  # it is made of moments
+    from . import loop, story  # they are made of moments
 
     rows, sheet, looks = read(home), drawing(home), tries.read(home)
     said = spoken(rows, looks)
@@ -310,6 +324,7 @@ def told(home, name, pane):
         "pane": pane,
         "moments": shown,
         "here": here(home, rows),
+        "notes": loop.notes(home)[-3:],
         "lines": [
             {
                 "name": n,

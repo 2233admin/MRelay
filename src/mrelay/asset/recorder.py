@@ -14,7 +14,7 @@ import numpy as np
 
 from ..blender import prefs
 from ..core.ops import REGISTRY
-from . import moments, record, story, walk
+from . import loop, moments, record, story, walk
 from .ops import _folder
 
 QUIET = {"asset.watch", "asset.unwatch", "asset.play", "asset.film"}  # only show what there is
@@ -184,6 +184,18 @@ def did(home, number, before, now):
     return steps
 
 
+def _steer(op, actor, result, home):
+    """What the person says goes into the next answer that an agent gets about the figure."""
+    if actor == "human":
+        if op.id == "asset.said" and result.ok:
+            loop.say(home, result.outputs["words"][: loop.LONGEST])
+        return
+    words, new = loop.remind(home)
+    result.message += words
+    if new:
+        result.outputs["person"] = new
+
+
 def _after(op, actor, values, result):
     ran = _open.pop() if _open and _open[-1]["values"] is values else None  # None: it was refused
     home = None if op.id in QUIET else _home(op, values)
@@ -206,6 +218,8 @@ def _after(op, actor, values, result):
         "deep": len(_open),
     }
     record.add(home, row, again)
+    if not _open:
+        _steer(op, actor, result, home)
     if now is not None:
         _left[home] = now
 
