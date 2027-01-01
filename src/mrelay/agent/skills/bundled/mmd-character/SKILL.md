@@ -17,7 +17,7 @@ metadata:
 
 检查真实动作时调用 `mmd.clip_check`，报告抽检范围、具体帧和部位。只做检查时不烘焙。用户明确要求为已有动作添加发束或裙摆回摆时，默认推荐 Kawaii 骨链。
 
-1. 先详细检查，使用返回的角色根对象 `name`。核对 `physics.kawaii`、`physics.secondary`、现有刚体和布料。已有 Kawaii 数据时保留轨道，不重复烘焙。遇到冲突时报告阻碍，不删除已有动画、物理或缓存。
+1. 先详细检查，使用返回的角色根对象 `name`。核对 `physics` [`kawaii`]、`physics` [`secondary`]、现有刚体和布料。已有 Kawaii 数据时保留轨道，不重复烘焙。遇到冲突时报告阻碍，不删除已有动画、物理或缓存。
 2. 确认预览范围（未启用时用场景范围）内已有动作，共 4–720 帧。调用 `mmd.kawaii`，`part` 可选 `BOTH`（默认）、`HAIR` 或 `SKIRT`，`level` 可选 `GENTLE`、`NORMAL`（默认）或 `STRONG`。仅处理用户指定部位。结果写入独立 NLA 轨道，保留原动作。自动绑定副本可能补建骨链并调整局部权重。 自动绑定蓬裙的 support 默认 AUTO，明确有裙撑时可用 HOOP，不需要支撑时用 BASIC。检查 metrics.virtual_support、rigid_plates 和 notes，报告实际生效的模式与残余交叠。分阶段约束不能保证逐帧无穿模。
 3. 核对 `counts`、`notes`、`influence` 和 `legacy`，报告跳过的部位、降幅与旧回摆暂停情况。对比 `baseline` 与 `check`，复查动作极值和剩余接触。身体胶囊碰撞未覆盖布料自碰撞，不能从抽样推断整片无穿模。
 
@@ -33,7 +33,7 @@ metadata:
 
 1. 用 `mmd.inspect` 传 `detailed=true`。空名称只用于检查当前选中对象。核对返回的 `name`、绑定模式、表情键、发骨、裙骨、物理及 `geometry`、`health`、`stress`、`issues`、`recommendations`。缺失的检查项注明未测。指出具体网格、关节和易出问题的动作。普通开口与 UV 接缝可以保留。
 2. 只有用户要求绑定且目标确为直立的未绑定人形网格，才用 `mmd.bind`，`name` 填网格名。原件会隐藏，后续使用返回的副本根对象。已有绑定不叠加骨架。
-3. 已授权整体整理时用 `mmd.finish`，必传已核对的 `name`。默认 `dynamics=false`、`mode=KEEP`。普通骨架保留这两个默认值。读取 `comparison.before`、`comparison.after`、`comparison.rollback`、`notes` 和 `incomplete`，对比漏绑、接缝分离、拉伸及试姿覆盖。复核未完成、出现退化或回退失败时停止依赖该结果的后续制作。权重回退不代表控制器或物理也已回退。
+3. 已授权整体整理时用 `mmd.finish`，必传已核对的 `name`。默认 `dynamics=false`、`mode=KEEP`。普通骨架保留这两个默认值。读取返回值中 `comparison` 的 `before`、`after`、`rollback` 字段、`notes` 和 `incomplete`，对比漏绑、接缝分离、拉伸及试姿覆盖。复核未完成、出现退化或回退失败时停止依赖该结果的后续制作。权重回退不代表控制器或物理也已回退。
 4. 局部修改用 `mmd.apply`，`name` 填已核实的角色根对象名，未指定项用 `KEEP`。控制器可选 `MMD`、`HYBRID`、`BLENDER`，后者使用 Rigify。修权重传 `repair=true`。修接缝传 `seams=true`，只协调可靠的轻微权重差，核对 `seam_repaired`，保留分层衣物、UV、法线和表情。禁止全局焊接和删点。
 5. 仅在用户要求重建物理且确认缓存可重置时操作。分片裙优先 `PROXY`，连通单层布料可选 `CLOTH`，头发可选 `SPRING`。修改后再次详细检查，对比实际修复数、模拟组件和剩余风险。数值试姿无法证明整段动画没有穿模。
 

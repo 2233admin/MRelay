@@ -30,6 +30,7 @@ EXPECTED = {
     "lookdev-turntable",
     "material-authoring",
     "mesh-editing",
+    "mmd-character",
     "mrelay-3d-rsi-modeling",
     "model-reveal",
     "node-graph-editing",
