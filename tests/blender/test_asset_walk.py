@@ -283,7 +283,7 @@ def test_history_goes_back_by_parts_and_keeps_everything(pack):
     assert cuts.ok and len(bpy.data.objects) == count and cuts.outputs["sizes"]["50% up"][0] > 0
 
 
-def test_the_live_page_goes_back_on_the_main_thread(pack):
+def test_the_live_page_goes_back_on_the_main_thread(pack, monkeypatch):
     import json
     import threading
     import time
@@ -298,8 +298,8 @@ def test_the_live_page_goes_back_on_the_main_thread(pack):
     head = next(o for o in bpy.data.objects if o["mrelay_part"] == "head")
     name, before = head.name, head.data.vertices[0].co.x
     head.data.vertices[0].co.x += 0.3
-    url = run("asset.watch", name="doll").outputs["url"]
-    assert run("asset.watch", name="doll").outputs["url"] == url  # the page that is open stays good
+    monkeypatch.setattr(prefs, "permission_tier", lambda: "自动执行")
+    url = REGISTRY.invoke("asset.watch", {"name": "doll"}, bpy.context, actor="human").outputs["url"]
     address, token = url.split("#")
     got = []
 
@@ -309,17 +309,26 @@ def test_the_live_page_goes_back_on_the_main_thread(pack):
         )
         got.append(json.loads(urllib.request.urlopen(call, timeout=30).read()))
 
-    asking = threading.Thread(target=page)
-    asking.start()
-    until = time.monotonic() + 20
-    while asking.is_alive() and time.monotonic() < until:
-        mcp_ops._runner.drain()
-        time.sleep(0.01)
-    assert got and got[0]["ok"], got
+    def asked():
+        asking = threading.Thread(target=page)
+        asking.start()
+        until = time.monotonic() + 20
+        while asking.is_alive() and time.monotonic() < until:
+            mcp_ops._runner.drain()
+            time.sleep(0.01)
+        return got.pop()
+
+    answer = asked()
+    assert answer["ok"], answer
     assert abs(bpy.data.objects[name].data.vertices[0].co.x - before) < 1e-6
+    assert run("asset.watch", name="doll").outputs["url"] == url  # the page that is open stays good
+    refused = asked()  # an agent has the key now: its own permissions hold
+    assert not refused["ok"] and "侧栏" in refused["message"], refused
+    again = REGISTRY.invoke("asset.watch", {"name": "doll"}, bpy.context, actor="human").outputs["url"]
+    assert again != url and live_ops._by == "human"  # opened by a person: a new key
     assert run("asset.unwatch").ok and live_ops._service is None
     with pytest.raises(OSError):
-        urllib.request.urlopen(address, timeout=2)
+        urllib.request.urlopen(again.split("#")[0], timeout=2)
     run("asset.watch", name="doll")
     bpy.ops.wm.read_homefile(use_factory_startup=True)
     assert live_ops._service is None  # another file, another figure

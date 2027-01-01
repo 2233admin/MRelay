@@ -12,6 +12,18 @@ from .ops import _folder
 
 _service = None
 _url = ""
+_by = "human"  # who holds the key of the page: once an agent has been given the address, no longer a person alone
+
+
+def _opening(op, actor, values):
+    if op.id == "asset.watch" and actor == "human" != _by:
+        stop()  # a new key, that only the person has
+
+
+def _opened(op, actor, values, result):
+    global _by
+    if op.id == "asset.watch" and actor != "human" and result.ok:
+        _by = actor
 
 
 def _back(name, home, number, parts):
@@ -25,9 +37,16 @@ def _back(name, home, number, parts):
             "asset.back",
             {"name": name, "number": number, "parts": parts},
             bpy.context,
-            actor="human",
+            actor=_by,
             log_path=prefs.log_dir() / "runs.jsonl",
+            project_root=prefs.project_root(),
+            tier=prefs.permission_tier(),
         )
+        if done.outputs.get("pending"):
+            return (
+                False,
+                "这一页是 AI 打开的，它还没有退回的权限。从 Blender 侧栏的“建模回放”打开，就能自己退",
+            )
         if done.ok:
             bpy.ops.ed.undo_push(message="回到时间轴上的一步")
         return done.ok, done.message
@@ -36,7 +55,8 @@ def _back(name, home, number, parts):
 
 
 def stop():
-    global _service, _url
+    global _service, _url, _by
+    _by = "human"
     service, _service, _url = _service, None, ""
     if service is not None:
         service.stop()
@@ -77,6 +97,8 @@ def unregister():
         bpy.app.handlers.load_pre.remove(_on_load)
 
 
+REGISTRY.add_before(_opening)
+REGISTRY.add_observer(_opened)
 for operation in (
     Operation(
         id="asset.watch",
