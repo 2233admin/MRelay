@@ -12,6 +12,7 @@ class AIStudioPanelType(str, Enum):
     AUDIO_GENERATION = GenerationType.AUDIO.value
     TEXT_GENERATION = GenerationType.TEXT.value
     AI_AGENT = "ai_agent"
+    MMD_CHARACTER = "mmd_character"
     THEME_GENERATION = "theme_generation"
     ENVIRONMENT_GENERATION = "environment_generation"
     MATERIAL_GENERATION = "material_generation"

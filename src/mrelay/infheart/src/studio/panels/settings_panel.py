@@ -201,6 +201,7 @@ _SETTINGS_ACCOUNT_RIGHT_INSET = 70.0
 _SETTINGS_DETAIL_LEFT_INSET = 40.0
 _SETTINGS_DETAIL_RIGHT_INSET = 40.0
 _SETTINGS_CATEGORY_ICONS = {
+    "mmd": "material_symbols/auto_fix_high",
     "account": "settings/categories/account",
     "home": "settings/categories/overview",
     "interface": "settings/categories/appearance",
@@ -313,6 +314,7 @@ _SETTINGS_CATEGORY_GROUPS = (
         (
             ("generation", "Models & Services", "Text, vision, generation models and connectivity"),
             ("agent", "Agent", "Conversation behavior, tools and web access"),
+            ("mmd", "MMD 角色", "模型预处理、绑定、物理、检查和进度动效"),
             ("recognition", "Smart recognition", "Recognition engine, focuses, and discovery"),
             ("tools", "Tools & Extensions", "Local tools, MCP, and external bridges"),
         ),
@@ -4931,6 +4933,10 @@ class SettingsPanel:
             "Clear permission audit",
             lambda: bpy.ops.bas.clear_agent_permission_audit("INVOKE_DEFAULT"),
         )
+
+    def _draw_settings_mmd(self) -> None:
+        from .....mmd.workbench import draw_settings
+        draw_settings(self)
 
     def _draw_settings_media(self) -> None:
         self._draw_settings_heading("Data & Storage", "Choose where generated files live and how account data is retained.")

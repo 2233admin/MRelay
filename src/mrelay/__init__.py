@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+from . import mmd as _mmd
 from . import ui
 from .agent import acp_ops as _acp_ops  # noqa: F401  registers operations
 from .agent import effects, mcp_ops, rust_host
@@ -121,6 +122,7 @@ def register():
     _groom_props.register()
     operators.register()
     _drop.register()
+    _mmd.register()
     _shelf.register()
     _library_ops.register_timers()
     ui.register()
@@ -135,6 +137,7 @@ def unregister():
     ui.unregister()
     _library_ops.unregister_timers()
     _shelf.unregister()
+    _mmd.unregister()
     _drop.unregister()
     operators.unregister()
     _groom_props.unregister()
