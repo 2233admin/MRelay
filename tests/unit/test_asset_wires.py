@@ -75,3 +75,12 @@ def test_a_hollow_is_told_from_a_brow():
     assert abs(wires.sunk(up, slope)) < 1e-9
     assert wires.sunk(up, slope + dent) > wires.SUNK
     assert wires.sunk(up, slope - dent) < 0
+
+
+def test_rings_inside_the_mouth_do_not_count():
+    turn = np.arange(8) * np.pi / 4
+    ring = np.stack([np.cos(turn), np.zeros(8), np.sin(turn)], 1)
+    points = np.concatenate([ring, ring * 0.5 + [0, 2, 0]])
+    runs = [(list(range(8)), True), (list(range(8, 16)), True)]
+    around = np.zeros(2), np.array([2, 2])
+    assert len(wires.rings(points, runs, *around)) == 2 and wires.rings(points, runs, *around, 1.0) == [1.0]

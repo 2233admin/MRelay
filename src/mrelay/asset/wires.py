@@ -76,15 +76,16 @@ def lines(faces):
     return out
 
 
-def rings(points, runs, middle, reach):
+def rings(points, runs, middle, reach, deep=np.inf):
     """The closed lines that go once round `middle` (x, z), seen from the front, no further out than `reach`
-    (x, z): [half their size to the side], from the inside out."""
+    (x, z): [half their size to the side], from the inside out. Lines that lie
+    further back than `deep` (y) are in the socket or the bag of the mouth, not round it."""
     out = []
     for chain, closed in runs:
         if not closed or len(chain) < 6:
             continue
         flat = points[chain][:, [0, 2]] - middle
-        if (np.abs(flat) > reach).any():
+        if (np.abs(flat) > reach).any() or points[chain][:, 1].mean() > deep:
             continue
         angle = np.arctan2(flat[:, 1], flat[:, 0])
         turn = np.diff(np.append(angle, angle[0]))
@@ -105,7 +106,15 @@ def read(points, faces, marks):
         ("eye_R", -wide, marks["eye"][2], (wide, 0.75 * far)),
         ("mouth", 0, marks["mouth"][2], (1.2 * wide, 0.6 * far)),
     ):
-        count[name] = len(rings(points, runs, np.array([x, z]), np.array(reach)))
+        count[name] = len(
+            rings(
+                points,
+                runs,
+                np.array([x, z]),
+                np.array(reach),
+                marks[name[:3] if name != "mouth" else name][1] + (0.15 if name == "mouth" else 0.3) * far,
+            )
+        )
     return {"faces": len(faces), "quads": round(quads(faces), 3)} | count
 
 
