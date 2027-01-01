@@ -155,3 +155,28 @@ def test_hands_are_counted_only_when_the_list_says_how_many_fingers():
     assert hands == {"body 左手": 0.0, "body 右手": 1.0}
     found, _ = whole.measured({"body": {"objects": ["body"]}}, {"body": mesh})
     assert not [f for f in found if f[0].startswith("HAND")]
+
+
+def test_boxes_in_a_drawing_become_moves_of_objects(tmp_path):
+    from mrelay.asset import place
+
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    at = {"a": (0, 0, 0), "b": (0.5, 0, 0.5), "c": (-0.5, 0, 0.8), "d": (0, 0, 1.2), "e": (0.4, 0, 1.5)}
+    parts = {n: ball(p, (0.1, 0.1, 0.1)) for n, p in at.items()}
+    for name, (p, t) in parts.items():
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(p.tolist(), [], t.tolist())
+        bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
+    parts["b"] = parts["b"][0] + (0.04, 0, -0.02), parts["b"][1]
+    boxes = {
+        n: {"0": [500 + b[0] * 400, 900 - b[3] * 400, 500 + b[2] * 400, 900 - b[1] * 400]}
+        for n, b in place.shown(parts, 0).items()
+    }
+    kept = tmp_path / "moves.json"
+    done = REGISTRY.invoke(
+        "asset.place", {"boxes": json.dumps(boxes), "path": str(kept)}, bpy.context, actor="test"
+    ).outputs
+    x, y, z = done["parts"]["b"]["move"]
+    assert y is None and abs(x - 0.04) < 0.005 and abs(z + 0.02) < 0.005
+    assert json.loads(kept.read_text(encoding="utf-8"))["parts"]["b"]["move"] == [x, y, z]
