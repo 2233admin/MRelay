@@ -165,3 +165,11 @@ def test_references_for_the_wires_are_shown_and_leave_nothing_behind(pack):
     lady = seen.outputs["references"]["lady"]
     assert lady["faces"] < 2500 and min(lady["eye_L"], lady["eye_R"], lady["mouth"]) >= 3
     assert (len(bpy.data.objects), len(bpy.data.meshes)) == before
+
+
+def test_a_part_that_is_not_there_yet_leaves_its_rows_empty():
+    nothing = np.empty((0, 3, 3)), np.empty((0, 3)), np.empty(0, int), np.empty((0, 3), bool)
+    seen = walk._seen(nothing, (0, 0, 0.5, 100, 80, 60))
+    assert all((q == 0.96).all() for q in seen["clay"]) and not any(
+        q.any() for q in seen["lines"] + seen["wires"]
+    )

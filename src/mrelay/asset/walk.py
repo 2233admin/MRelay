@@ -227,6 +227,9 @@ def _seen(figure, frame):
     top: which triangle is seen at each pixel}, each a list with one picture for a side."""
     shapes, paints, things, edges = figure
     _, _, level, k, high, wide = frame
+    if not len(shapes):  # nothing of it is there yet: one face far outside the picture
+        shapes, paints = np.array([[[9, 9, 9], [9, 9, 10], [10, 9, 9]]], float), np.ones((1, 3))
+        things, edges = np.zeros(1, int), np.zeros((1, 3), bool)
     out = {q: [] for q in ("colour", "clay", "lines", "wires", "top")}
     y, x = np.mgrid[:high, :wide]
     for _, angle in VIEWS:
