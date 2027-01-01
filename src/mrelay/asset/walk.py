@@ -172,6 +172,22 @@ def _cover(ctx, v):
     return Result(True, said, {"made": made, "lacks": lacks})
 
 
+def _own_edges(obj, mesh):
+    """Which edges of the smoothed mesh run along an edge that was modelled; all of them if that cannot be told.
+    Blender puts those first: every modelled edge in 2**levels pieces, then the ones inside the faces."""
+    every = np.ones(len(mesh.edges), bool)
+    at_work = [m for m in obj.modifiers if m.show_viewport]
+    if not at_work or at_work[-1].type != "SUBSURF" or at_work[-1].levels < 1:
+        return every
+    pieces = 2 ** at_work[-1].levels
+    sides = len(mesh.polygons) / (pieces / 2) ** 2 * pieces  # of the small faces, those along modelled edges
+    first = len(mesh.edges) - (4 * len(mesh.polygons) - sides) / 2
+    if 4 * len(mesh.polygons) != len(mesh.loops) or first <= 0 or first % pieces:
+        return every
+    every[int(first) :] = False
+    return every
+
+
 def _gathered(objects):
     """What the objects look like as triangles: (corners, plain colour, number of the object, which of the three
     edges are edges of a face)."""
@@ -206,7 +222,10 @@ def _gathered(objects):
         after[np.append(start[1:], len(mesh.loops)) - 1] = start
         a = loops.reshape(-1, 3)
         b = np.roll(a, -1, 1)
-        edges.append((after[a] == b) | (after[b] == a))
+        line = np.empty(len(mesh.loops), int)
+        mesh.loops.foreach_get("edge_index", line)
+        modelled = _own_edges(obj, mesh)[line]
+        edges.append(((after[a] == b) & modelled[a]) | ((after[b] == a) & modelled[b]))
         own.to_mesh_clear()
     return tuple(np.concatenate(q) for q in (shapes, paints, things, edges))
 
