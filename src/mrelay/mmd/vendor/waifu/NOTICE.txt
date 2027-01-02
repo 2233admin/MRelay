@@ -1,0 +1,10 @@
+Waifu Physics v1.0.0, Copyright 2026 MeatisOmalley
+https://github.com/MeatisOmalley/waifu-physics
+Source commit 4cfe8e67cb44be223fea27dc3d7cfa23be900458
+SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE).
+
+MRelay uses a source-only subset of the independent solver, including its
+NumPy step. No external native library or separate add-on is required.
+Credit for the underlying Kawaii Physics implementation and its MIT terms
+is in THIRD_PARTY_NOTICES.txt.
+The contribution uses the portable math fallback for trigonometric functions.

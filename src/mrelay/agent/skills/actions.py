@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 ACTIONS: dict[str, str] = {
+    "mmd-character": "mmd.inspect",
     "mesh-editing": "geometry.add_modifier",
     "product-rendering": "shots.still",
     "lighting-setup": "lighting.three_point",

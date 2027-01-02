@@ -52,6 +52,10 @@ if TYPE_CHECKING:
     from ..gui.app.themes.scheme import StateColor
 
 SIDE_BUTTON_CONFIG: dict[str, dict] = {
+    AIStudioPanelType.MMD_CHARACTER: {
+        "icon": "material_symbols/auto_fix_high",
+        "tooltip": "MMD 角色   /   导入、纠错、绑定与动画",
+    },
     AIStudioPanelType.IMAGE_GENERATION: {
         "icon": "generation/image",
         "tooltip": "Image Generator",
@@ -115,6 +119,7 @@ SIDE_BUTTON_CONFIG: dict[str, dict] = {
 }
 
 GENERATION_SIDE_PANELS = (
+    AIStudioPanelType.MMD_CHARACTER,
     AIStudioPanelType.IMAGE_GENERATION,
     AIStudioPanelType.VIDEO_GENERATION,
     AIStudioPanelType.MODEL_GENERATION,
@@ -128,6 +133,7 @@ GENERATION_SIDE_PANELS = (
 _NAV_HOVER_KEYS = {panel: f"studio_nav:{panel.value}" for panel in AIStudioPanelType}
 _NAV_BUTTON_IDS = {panel: f"##Btn{panel}" for panel in AIStudioPanelType}
 _TRAINING_NAV_KEYS = {
+    AIStudioPanelType.MMD_CHARACTER: "studio.mode.mmd",
     AIStudioPanelType.IMAGE_GENERATION: "studio.mode.image",
     AIStudioPanelType.VIDEO_GENERATION: "studio.mode.video",
     AIStudioPanelType.MODEL_GENERATION: "studio.mode.model",
@@ -556,7 +562,7 @@ class StudioShell:
             return workspace_navigation_fill(theme, "image")
         if key == AIStudioPanelType.VIDEO_GENERATION:
             return workspace_navigation_fill(theme, "video")
-        if key == AIStudioPanelType.MODEL_GENERATION:
+        if key in (AIStudioPanelType.MODEL_GENERATION, AIStudioPanelType.MMD_CHARACTER):
             return workspace_navigation_fill(theme, "model")
         if key == AIStudioPanelType.SPLAT_GENERATION:
             return workspace_navigation_fill(theme, "splat")
@@ -650,6 +656,8 @@ class StudioShell:
                     elif subpanel == AIStudioPanelType.AI_AGENT:
                         training_event(self.app, "genesis_mode_opened")
         lo, hi = imgui.get_item_rect_min(), imgui.get_item_rect_max()
+        if subpanel == AIStudioPanelType.MMD_CHARACTER:
+            self.mmd_nav_rect = (lo, hi)
         training_anchor(self.app, _TRAINING_NAV_KEYS[subpanel], (*lo, hi[0] - lo[0], hi[1] - lo[1]))
         if subpanel in _DROP_TARGET_PANELS:
             get_asset_drag(self.app).register_panel_target(
@@ -904,6 +912,11 @@ class StudioShell:
         scope_begin("agent_panel")
         self.app.agent_panel.draw()
         scope_end()
+        if self.app.active_panel == AIStudioPanelType.MMD_CHARACTER:
+            from .....mmd.studio_page import CharacterPage
+            if not hasattr(self, "mmd_page"):
+                self.mmd_page = CharacterPage(self.app)
+            self.mmd_page.draw()
         scope_begin("settings_panel")
         self.app.settings_panel.draw()
         scope_end()

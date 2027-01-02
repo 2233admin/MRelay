@@ -62,6 +62,7 @@ _BUTTON_ICONS = (
     "material_symbols/visibility",
     "material_symbols/hub",
     "material_symbols/dashboard_customize",
+    "material_symbols/auto_fix_high",
 )
 _SIDEBAR_ICON_RATIO = 0.56
 # Icons only: names live in the hover tooltips, so no translation wraps or
@@ -87,6 +88,7 @@ _TOOLTIP_KEYS = (
     "right_sidebar:layers",
     "right_sidebar:roles",
     "right_sidebar:workflows",
+    "right_sidebar:mmd",
 )
 # One tooltip title per button, in _BUTTON_ICONS order.
 _SIDEBAR_TEXT_KEYS = (
@@ -100,6 +102,7 @@ _SIDEBAR_TEXT_KEYS = (
     "Viewport display",
     "Heroes",
     "Cards",
+    "MMD 角色",
 )
 _SIDEBAR_TEXT_CACHE: dict[tuple[str, bool], tuple[str, ...]] = {}
 _WORKSHOP_TEXT_KEYS = ("Asset Workshop", "Model refinement", "Scene conversion", "Workshop", "Refine", "Scene")
@@ -257,6 +260,8 @@ class SidebarPanel:
             # Shading changes can free Blender's active framebuffer. Finish the
             # current draw before mutating viewport, scene or preference RNA.
             self.app.schedule_action(lambda context: self._apply_viewport_action(index, context))
+        elif index == 8:
+            self.app.settings_panel.open_unified("mmd")
         elif index == 4:
             self.app.settings_panel.toggle_history()
         elif index == 5:
@@ -494,6 +499,7 @@ class SidebarPanel:
                 bool(self.app.viewport_display.open),
                 bool(role_window.open and role_window.active_tab == "roles"),
                 bool(self.app.card_workspace.ui is not None and self.app.card_workspace.ui.visible),
+                bool(self.app.settings_panel._unified_open and self.app.settings_panel._unified_category == "mmd"),
             )
             clicked_index = -1
             hovered_tooltip = -1

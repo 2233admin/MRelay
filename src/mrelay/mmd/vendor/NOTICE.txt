@@ -1,0 +1,6 @@
+MMD Tools 4.5.14, GPL-3.0-or-later
+https://github.com/MMD-Blender/blender_mmd_tools
+b0ba6ae12fcf4e827f679f2a858875f0a0a4905a
+MRelay integration: scoped operators, selective registration, no menus/preferences/validation, PMX 2.1 compatibility reader. Strict handling of truncated PMD. Scoped Blender 5 action channel access and shared Toon path fallback. Changes made for MRelay on 2026-12-24.
+MRelay MMD Studio v2 changes include preserving QDEF data, Flip/Impulse events and extended joint IDs.
+Contribution changes include static module registration and skipping unavailable shared toon maps. No external toon maps are distributed.

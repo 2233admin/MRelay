@@ -134,7 +134,10 @@ def active_skill_identifiers(session: object) -> frozenset[str]:
 
 # 顺序即模型看到的顺序 (检查 → 截图 → 导航 → 预览/修改 → 渲染 → 文件摘要 → 关联场景);
 # 末尾是 Skill 门控的专业工具, 只在对应 Skill 激活后披露。
+from . import mmd_tools
+
 ALL_SPECS: tuple[ToolSpec, ...] = (
+    *mmd_tools.SPECS,
     *inspect_tools.SPECS,
     *semantic_tools.SPECS,
     *verification_tools.SPECS,
