@@ -59,3 +59,10 @@ def test_a_run_keeps_the_tools_it_began_with(tmp_path):
     (repo / "tools/look.py").write_text("new", "utf8")
     assert worker.frozen(folder, repo) == own
     assert (own / "tools/look.py").read_text("utf8") == "old"
+
+
+def test_finished_work_is_checked_and_the_answer_goes_back(monkeypatch, tmp_path):
+    said = {"good": (True, ""), "bad": (False, "头发还不匀")}
+    monkeypatch.setattr(worker, "inside", lambda folder, env, options, line: said[line])
+    assert worker.refused(tmp_path, {}, [], ["good"]) == []
+    assert "头发还不匀" in worker.refused(tmp_path, {}, [], ["good", "bad"])[0]

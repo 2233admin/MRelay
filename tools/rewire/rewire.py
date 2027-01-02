@@ -282,6 +282,24 @@ def lapped(top, under):
     )
 
 
+def check(path, names):
+    """这些件匀不匀。有一件不匀就不算过，说清是哪件、差多少。"""
+    bpy.ops.wm.open_mainfile(filepath=os.path.abspath(path), load_ui=False)
+    bad = 0
+    for o in bpy.context.scene.objects:
+        if o.type != "MESH" or o.hide_render or not any(k in o.name for k in names):
+            continue
+        sides = {len(f) for f in faces(o)}
+        now = even.read(points(o), np.array(faces(o))) if sides == {4} else None
+        if now is None or not now["even"]:
+            bad += 1
+            why = f"长宽比 {now['middle']:.1f}，长条占 {now['long']:.0%}" if now else "有不是四边的面"
+            rule = f"长宽比要在 {even.PASS['middle']:g} 以内，长条不超过 {even.PASS['long']:.0%}"
+            print(f"@ 还不匀 {o.name}：{why}。{rule}")
+    print(f"@ {'没过' if bad else '都匀'}，{bad} 件不匀")
+    return bad
+
+
 def main(path):
     with open(path, encoding="utf8") as file:
         plan = json.load(file)
@@ -300,4 +318,6 @@ def main(path):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "check":
+        sys.exit(bool(check(sys.argv[2], sys.argv[3].split(","))))
     main(sys.argv[1])

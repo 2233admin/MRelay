@@ -12,3 +12,5 @@ python tools/worker/worker.py how 文件夹
 - 谁 `import bpy` 谁自动排队，进程一结束位子自动让出来。
 - 中途断了会接着做一次，不从头来。交的东西没更新，不算做完。
 - 工具在开工时复制一份到 `.repo`，这一单从头到尾用它，命令里写 `$MRELAY_REPO/tools/…`。仓库这边照常改，碰不到正在跑的。
+- `--then "命令"` 是验收：交齐了还要这条命令过，没过就把它说的话交回去接着做。头发一律带上
+  `--then "python .repo/tools/rewire/rewire.py check 成品.blend 发,刘海"`。

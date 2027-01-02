@@ -2,6 +2,7 @@
 
 ```
 python tools/rewire/rewire.py 计划.json
+python tools/rewire/rewire.py check 成品.blend 发,刘海        有一件不匀就报错退出
 ```
 
 ```json

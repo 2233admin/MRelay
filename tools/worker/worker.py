@@ -150,6 +150,16 @@ def missing(folder, needs, started):
     return [n for n in needs if not (folder / n).exists() or (folder / n).stat().st_mtime < started]
 
 
+def refused(folder, env, options, checks):
+    """What the checks on the finished work say, each run the way the agent can run it itself."""
+    out = []
+    for line in checks:
+        ok, said = inside(folder, env, options, line)
+        if not ok:
+            out.append(f"这条检查要过：{line}，它说：{said}")
+    return out
+
+
 def run(folder, a):
     env, options = ready(folder, a.venv, a.tries)
     done, log = folder / "好了.ok", folder / "1.jsonl"
@@ -176,7 +186,7 @@ def run(folder, a):
                 ).returncode
             except subprocess.TimeoutExpired:
                 sys.exit(f"{a.minutes} 分钟到了还没做完，做到哪看 {log}")
-        lacks = missing(folder, a.needs, started)
+        lacks = missing(folder, a.needs, started) or refused(folder, env, options, a.then)
         if code == 0 and not lacks:
             done.touch()
             print("跑成了")
@@ -222,6 +232,7 @@ def main():
     p.add_argument("--image", dest="images", action="append", default=[])
     p.add_argument("--try", dest="tries", action="append", default=[], help="开工前在沙盒里试一遍的命令")
     p.add_argument("--needs", type=lambda s: s.split(","), default=[], help="做完必须交的文件")
+    p.add_argument("--then", action="append", default=[], help="交的东西要过的检查；没过就带着它说的话接着做")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--provider", default=PROVIDER)
     p.add_argument("--effort", default="high")
