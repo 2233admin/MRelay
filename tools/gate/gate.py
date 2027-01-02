@@ -4,14 +4,15 @@
 
 python gate.py 验收.json [这一版改了什么]    有一样不过就退出码 1
 python gate.py is 验收.json                  现在这个文件是不是验收合格的那一版
+python gate.py back 验收.json                退回最近合格的那一版，退下来的另存
 
 验收.json：
 {"model": "绑.blend", "folder": "验收",
  "checks": {"身体": {"run": "tools/rig/bare.py {model} 素体", "on": ["素体"]},
             "绑定": {"run": "tools/rig/check.py {model}"}}}
 
-`on` 写这条检查看哪些零件（名字里有这几个字），不写就是全部。那些零件没变、上次又是合格的，就沿用上次的结果；
-变了一件，看着它的检查全部重来。只用 Python 标准库，检查各自开进程，同时最多两个。
+`on` 写这条检查看哪些零件（名字里有这几个字），不写就是全部。那些零件没变、检查的脚本也没变、上次又是合格的，
+就沿用上次的结果；变了一件，看着它的检查全部重来。只用 Python 标准库，检查各自开进程，同时最多两个。
 """
 
 import hashlib
@@ -19,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -62,11 +64,71 @@ def watched(check, prints):
     return {k: v for k, v in prints.items() if not on or any(word in k for word in on)}
 
 
-def reusable(check, prints, before):
-    """上次合格，命令没改，看着的零件一件没变，才沿用。"""
+def rests_on(path, found):
+    """这个脚本和它用到的我们自己的文件，一路找下去。"""
+    path = os.path.normpath(path)
+    if path in found or not os.path.isfile(path):
+        return found
+    found.add(path)
+    if path.endswith(".py"):
+        with open(path, encoding="utf8") as file:
+            text = file.read()
+        here = os.path.dirname(path)
+        for name in re.findall(r"^import (\w+)", text, re.M):
+            rests_on(os.path.join(here, name + ".py"), found)
+        for package, names in re.findall(r"^from mrelay\.?([\w.]*) import ([^#\n]+)", text, re.M):
+            folder = os.path.join(ROOT, "src", "mrelay", *package.split("."))
+            for name in names.replace("(", "").split(","):
+                rests_on(os.path.join(folder, name.strip().split(" ")[0] + ".py"), found)
+            rests_on(folder + ".py", found)
+    return found
+
+
+def rule(words, model):
+    """这条检查本身的手印：脚本、它用到的文件、命令里点名的文件。检查变严了，旧的结论就不算数。"""
+    found = set()
+    for word in words:
+        path = os.path.join(ROOT, word)
+        if os.path.normpath(path) != os.path.normpath(model):
+            rests_on(path, found)
+    return hashlib.sha256("".join(sign(p) for p in sorted(found)).encode()).hexdigest()[:16]
+
+
+def reusable(check, prints, before, law=""):
+    """上次合格，检查没改，看着的零件一件没变，才沿用。"""
     return bool(
-        before and before["ok"] and before["run"] == check["run"] and before["saw"] == watched(check, prints)
+        before
+        and before["ok"]
+        and before["run"] == check["run"]
+        and before.get("law", "") == law
+        and before["saw"] == watched(check, prints)
     )
+
+
+def kept_in(plan):
+    """最近一次合格的那个文件存在哪。"""
+    return os.path.join(plan["folder"], "合格" + os.path.splitext(plan["model"])[1])
+
+
+def copy(a, b):
+    shutil.copyfile(a, b + ".新")
+    os.replace(b + ".新", b)
+
+
+def back(plan):
+    """退回最近合格的那一版；退下来的也留着，改得好的地方还能再捡回来。"""
+    good = kept_in(plan)
+    if not os.path.exists(good):
+        print("@ 还没有合格过的版本")
+        return False
+    if sign(good) == sign(plan["model"]):
+        print("@ 现在这个就是合格的那一版")
+        return True
+    aside = os.path.join(plan["folder"], "退下来的" + os.path.splitext(plan["model"])[1])
+    copy(plan["model"], aside)
+    copy(good, plan["model"])
+    print(f"@ 已退回合格的那一版，退下来的放在 {aside}")
+    return True
 
 
 def faults(lines):
@@ -147,24 +209,24 @@ def gate(plan, note=""):
         prints = json.load(file)
     last = history[-1]["checks"] if history else {}
     done, todo = {}, {}
+    words = {n: [w.format(**plan) for w in shlex.split(c["run"])] for n, c in plan["checks"].items()}
+    laws = {n: rule(w, plan["model"]) for n, w in words.items()}
     for name, check in plan["checks"].items():
-        if reusable(check, prints, last.get(name)):
+        if reusable(check, prints, last.get(name), laws[name]):
             done[name] = {**last[name], "kept": True}
         else:
             todo[name] = check
     shots = os.path.join(plan["folder"], f"版{len(history) + 1:03}")
     with ThreadPoolExecutor(2) as pool:
         film = pool.submit(run, [SHEET, "shoot", plan["model"], shots])
-        asked = {
-            name: pool.submit(run, [w.format(**plan) for w in shlex.split(check["run"])])
-            for name, check in todo.items()
-        }
+        asked = {name: pool.submit(run, words[name]) for name in todo}
         for name, answer in asked.items():
             ok, told = answer.result()
             done[name] = {
                 "ok": ok,
                 "said": told,
                 "run": todo[name]["run"],
+                "law": laws[name],
                 "saw": watched(todo[name], prints),
             }
         shot, told = film.result()
@@ -212,6 +274,11 @@ def gate(plan, note=""):
         print("@     别再照老办法调，先给工具补一个量法，或者一个能单独调的数")
     print(f"@ 第 {row['版']} 版{'合格' if good else '不合格'}，{time.time() - began:.0f} 秒")
     print(f"@ 检查片在 {shots}，合格了也要看图")
+    if good:
+        copy(plan["model"], kept_in(plan))
+    elif os.path.exists(kept_in(plan)):
+        was = next((r["版"] for r in reversed(history) if r["合格"]), "?")
+        print(f"@ 越改越坏就退回第 {was} 版：gate.py back 验收.json，这一版也会留着")
     return good
 
 
@@ -222,6 +289,8 @@ def main(words):
         good = [r for r in rows if r["合格"] and r["文件"] == sign(plan["model"])]
         print(f"@ 是第 {good[-1]['版']} 版，合格" if good else "@ 这个文件没有验收合格过")
         return bool(good)
+    if words[0] == "back":
+        return back(plan_of(words[1]))
     return gate(plan_of(words[0]), " ".join(words[1:]))
 
 

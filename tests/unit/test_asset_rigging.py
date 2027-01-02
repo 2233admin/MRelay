@@ -3,6 +3,8 @@
 """Bone chains and joints, on shapes built here, so where everything should be is known."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -149,3 +151,15 @@ def test_bind_poses_are_directions():
             assert np.isclose(np.linalg.norm(way), 1, atol=1e-3)
     assert poses["T"]["upperarm_l"] == [1, 0, 0]
     assert poses["A"]["upperarm_l"][2] < 0
+
+
+@pytest.mark.parametrize("first", ["home", "mrelay.asset.twist"])
+def test_the_rig_tools_reach_every_plain_package_without_the_plugin(first):
+    """Whichever comes first, the solvers are there by name: an empty stand-in once hid them."""
+    root = Path(__file__).parents[2]
+    code = (
+        f"import sys; sys.path[:0] = [{str(root / 'tools' / 'rig')!r}]; import home; import {first}; "
+        "from mrelay.asset import residual, twist; from mrelay.fitting import levenberg_marquardt"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr

@@ -6,8 +6,12 @@
 叫“原画姿势”，和原画对比时放它。"""
 
 import bpy
+import home  # noqa: F401
 import numpy as np
 from mathutils import Matrix, Vector
+
+# isort: split
+from mrelay.asset import twist
 
 OFF = "站直"  # body.py 给身体每个点存的：到标准姿势要挪多少
 ACTION = "原画姿势"
@@ -49,6 +53,21 @@ def turns(before, after, bones):
     return out
 
 
+def shared(move, rig, bones):
+    """扭转骨从原来的姿势到标准姿势：跟着自己那一段，再分到手转过去的几成。"""
+    ends, out = {n: (head, tail) for n, _, head, tail in bones}, {}
+    for name, (part, lead, share, along) in twist.table(rig.data.bones).items():
+        if part not in move:
+            continue
+        rest, above = np.array(rig.data.bones[lead].matrix_local), rig.data.bones[lead].parent.name
+        own = np.linalg.inv(rest) @ np.linalg.inv(move.get(above, np.eye(4))) @ move[lead] @ rest
+        a, b = (np.array(v, float) for v in ends[part])
+        spin = np.array(Matrix.Rotation(share * twist.about(own[:3, :3]), 4, Vector(b - a)))
+        spin[:3, 3] = (np.eye(3) - spin[:3, :3]) @ (a + along * (b - a))
+        out[name] = move[part] @ spin
+    return out
+
+
 def put(o, points):
     m = np.linalg.inv(np.array(o.matrix_world))
     o.data.vertices.foreach_set("co", (points @ m[:3, :3].T + m[:3, 3]).astype("f").ravel())
@@ -58,7 +77,7 @@ def put(o, points):
 def stand(rig, parts, body, before, after, bones):
     """`before`、`after` 是 {joints, bones}；`bones` 是骨架现在的骨头。返回衣服里最多的一点挪了多远。"""
     move = turns(before, after, bones)
-    most = 0.0
+    most, carried = 0.0, move | shared(move, rig, bones)
     for o in parts:
         m = np.array(o.matrix_world)
         p = np.empty(len(o.data.vertices) * 3, "f")
@@ -71,12 +90,12 @@ def stand(rig, parts, body, before, after, bones):
             o.data.attributes.remove(o.data.attributes[OFF])
             continue
         names = {g.index: g.name for g in o.vertex_groups}
-        if not any(n in move for n in names.values()):
+        if not any(n in carried for n in names.values()):
             continue
         q = p.copy()
         for v in o.data.vertices:
             for g in v.groups:
-                t = move.get(names[g.group])
+                t = carried.get(names[g.group])
                 if t is not None:
                     q[v.index] += g.weight * (t[:3, :3] @ p[v.index] + t[:3, 3] - p[v.index])
         most = max(most, float(np.linalg.norm(q - p, axis=1).max()))
@@ -90,6 +109,10 @@ def stand(rig, parts, body, before, after, bones):
         b.head, b.tail = Vector(head), Vector(tail)
         if name in move:
             b.align_roll(Matrix(move[name].tolist()).to_3x3() @ rest[name].to_3x3() @ Vector((0, 0, 1)))
+    for name, part, head, tail in twist.bones(after["bones"]):
+        if name in rig.data.edit_bones:
+            b = rig.data.edit_bones[name]
+            b.head, b.tail, b.roll = Vector(head), Vector(tail), rig.data.edit_bones[part].roll
     bpy.ops.object.mode_set(mode="POSE")
     for name, *_ in after["bones"]:  # parents come first
         if name in move:

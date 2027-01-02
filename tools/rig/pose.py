@@ -17,10 +17,12 @@ from mathutils import Euler, Matrix
 def put(rig, turns):
     for bone in rig.pose.bones:
         bone.matrix_basis = Matrix.Identity(4)
+        for tie in bone.constraints:  # the controls would hold every bone where they are
+            tie.mute = True
     bpy.context.view_layer.update()
     for bone in [b for b in rig.data.bones]:  # parents come before their children
         for want, turn in turns.items():
-            if fnmatch.fnmatch(bone.name, want):
+            if bone.name == want or (fnmatch.fnmatch(bone.name, want) and "_twist_" not in bone.name):
                 pose = rig.pose.bones[bone.name]
                 at = Matrix.Translation(pose.head)
                 spin = Euler([v * 3.14159265 / 180 for v in turn]).to_matrix().to_4x4()

@@ -26,6 +26,42 @@ def test_a_check_is_kept_only_while_what_it_looks_at_stays_the_same():
     assert not gate.reusable(check, {"后发": "1"}, None)
 
 
+def test_a_check_that_grew_stricter_is_asked_again(tmp_path):
+    (tmp_path / "ruler.py").write_text("LIMIT = 5\n", encoding="utf8")
+    script = tmp_path / "look.py"
+    script.write_text("import ruler\n", encoding="utf8")
+    model = tmp_path / "a.blend"
+    model.write_bytes(b"1")
+    words = [str(script), str(model)]
+    law = gate.rule(words, str(model))
+    model.write_bytes(b"2")  # the parts have their own prints
+    assert gate.rule(words, str(model)) == law
+    (tmp_path / "ruler.py").write_text("LIMIT = 4\n", encoding="utf8")
+    assert gate.rule(words, str(model)) != law
+    check, saw = {"run": "x"}, {"后发": "1"}
+    before = {"ok": True, "said": [], "run": "x", "saw": saw, "law": law}
+    assert gate.reusable(check, saw, before, law)
+    assert not gate.reusable(check, saw, before, gate.rule(words, str(model)))
+
+
+def test_the_rig_checks_rest_on_our_own_files():
+    found = {Path(p).name for p in gate.rests_on(str(SPOT.parents[1] / "rig" / "check.py"), set())}
+    assert {"check.py", "home.py", "twist.py"} <= found
+
+
+def test_a_version_that_went_wrong_goes_back_to_the_last_good_one(tmp_path):
+    model, folder = tmp_path / "a.blend", tmp_path / "验收"
+    folder.mkdir()
+    plan = {"model": str(model), "folder": str(folder)}
+    model.write_bytes(b"good")
+    assert not gate.back(plan)  # nothing has passed yet
+    gate.copy(plan["model"], gate.kept_in(plan))
+    model.write_bytes(b"spoilt")
+    assert gate.back(plan)
+    assert model.read_bytes() == b"good"
+    assert (folder / "退下来的.blend").read_bytes() == b"spoilt"
+
+
 def test_a_check_without_parts_looks_at_everything():
     assert gate.watched({"run": "x"}, {"a": "1", "b": "2"}) == {"a": "1", "b": "2"}
 

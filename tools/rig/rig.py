@@ -20,7 +20,7 @@ import home  # noqa: F401
 import stand
 
 # isort: split
-from mrelay.asset import chains, joints
+from mrelay.asset import chains, joints, twist
 
 ARM = "lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"
 MOST = 4  # 一个点最多跟几根骨头：手机和多数引擎的上限
@@ -64,6 +64,21 @@ def grow(rig, bones):
         if parent:
             b.parent = rig.data.edit_bones[parent]
     bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def follow_round(rig):
+    """扭转骨跟着手、脚、上臂、大腿自己转：只取绕骨头自己那一圈，抬起放下不算。"""
+    for name, (_, lead, share, _) in twist.table(rig.data.bones).items():
+        bone = rig.pose.bones[name]
+        bone.rotation_mode = "XYZ"
+        driver = bone.driver_add("rotation_euler", 1).driver
+        turn = driver.variables.new()
+        turn.name, turn.type = "turn", "TRANSFORMS"
+        target = turn.targets[0]
+        target.id, target.bone_target = rig, lead
+        target.transform_type, target.transform_space = "ROT_Y", "LOCAL_SPACE"
+        target.rotation_mode = "SWING_TWIST_Y"
+        driver.expression = f"turn * {share:.4f}"
 
 
 def heat(body, rig, skip):
@@ -314,13 +329,17 @@ def main(path):
             )
             told[o.name] = "跟身体"
         weigh_later[o.name] = table
+    grow(rig, twist.bones(bones))
+    every = [*names, *twist.table([b[0] for b in bones])]
     for o in parts:
-        if o == body:
-            tree = own(o)
-            full = borrowed(tree, p, f, w) if len(tree) != len(p) else w
-            weigh(o, rig, names, full)
-        else:
-            weigh(o, rig, names, weigh_later[o.name])
+        q = own(o)
+        full = weigh_later.get(o.name, w)
+        if o == body and len(q) != len(p):
+            full = borrowed(q, p, f, w)
+        if told.get(o.name) == "硬的":  # one place for the whole piece, or it would bend
+            for piece in [np.arange(len(q))] if o in called(plan.get("whole", ())) else islands(o):
+                q[piece] = q[piece].mean(0)
+        weigh(o, rig, every, twist.split(full, names, q, bones, MOST))
         done.add(o.name)
     print(
         "@ "
@@ -335,6 +354,7 @@ def main(path):
     if known:
         far = stand.stand(rig, parts, body, sets["现在"], sets["标准"], bones)
         print(f"@ 摆到标准姿势，衣服最多挪了 {far * 100:.1f} 厘米")
+    follow_round(rig)  # standing clears what drives the bones, so this comes after it
     print(f"@ Rigify 控制器 {len(control.add(rig).data.bones)} 根")
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(plan["out"]), compress=True)
 

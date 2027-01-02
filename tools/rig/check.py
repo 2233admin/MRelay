@@ -4,6 +4,7 @@
 
 python check.py 绑.blend [素体]      有一样不过就报错退出，说清哪件、哪个姿势、差多少"""
 
+import copy
 import json
 import math
 import os
@@ -13,6 +14,13 @@ import bpy
 import numpy as np
 from mathutils import Euler, Matrix, Vector
 from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import home  # noqa: F401
+
+# isort: split
+from mrelay.asset import twist
 
 LONG = 1.6  # 一条边被拉到这么多倍，算拉坏
 TORN = 0.02  # 一件里允许这么多边拉坏
@@ -31,7 +39,26 @@ BENDS = {  # 平常动作会到的角度，绕世界的 X、Y、Z
     "弯腰": {"spine_01": (10, 0, 0), "spine_02": (10, 0, 0)},
     "转头": {"head": (0, 0, 35)},
     "低头": {"head": (15, 0, 0)},
+    "翻手掌": {"hand_l": 80, "hand_r": -80},  # 一个数：绕骨头自己转多少度
+    "扭上臂": {"upperarm_l": 60, "upperarm_r": -60},
+    "脚尖朝外": {"thigh_l": 40, "thigh_r": -40},
+    "蹲下": {"thigh_l": (-80, 0, 0), "thigh_r": (-80, 0, 0), "calf_l": (90, 0, 0), "calf_r": (90, 0, 0)},
+    "肘弯到底": {"lowerarm_l": (-90, 0, 0), "lowerarm_r": (-90, 0, 0)},
 }  # fmt: skip
+STRONG = {"蹲下", "肘弯到底"}  # 弯到这么狠，布挤在关节窝里是对的，只看皮肤露没露出来
+CREASE = 8  # 关节窝最里面允许露这么几个点，从外面看不到
+PARTS = {"upperarm": "lowerarm", "lowerarm": "hand", "thigh": "calf", "calf": "foot"}
+THIN = 0.75  # 扭的时候，一圈皮肤至少剩这么多截面
+FOLD = 0.55  # 弯的时候：只靠权重，一个关节弯 90 度最好也只有 0.71
+
+
+def outward(p, faces):
+    """每个点的皮肤朝哪边。"""
+    a, b, c = p[np.array(faces).T]
+    flat, out = np.cross(b - a, c - a), np.zeros_like(p)
+    for corner in np.array(faces).T:
+        np.add.at(out, corner, flat)
+    return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
 
 
 class Skin:
@@ -45,23 +72,33 @@ class Skin:
         self.edges = np.array([e.vertices for e in o.data.edges])
         o.data.calc_loop_triangles()
         self.faces = [tuple(t.vertices) for t in o.data.loop_triangles]
-        a, b, c = self.p[np.array(self.faces).T]
-        flat = np.cross(b - a, c - a)
-        self.out = np.zeros_like(self.p)  # which way the skin faces
-        for corner in np.array(self.faces).T:
-            np.add.at(self.out, corner, flat)
-        self.out /= np.maximum(np.linalg.norm(self.out, axis=1, keepdims=True), 1e-12)
+        self.out = outward(self.p, self.faces)
         names = {g.index: bones[g.name] for g in o.vertex_groups if g.name in bones}
-        self.w = np.zeros((len(self.p), len(bones)))
+        held = sorted({names[g.group] for v in o.data.vertices for g in v.groups if g.group in names})
+        self.used = np.array(
+            held, int
+        )  # of hundreds of bones a part knows a few: the rest would fill the memory
+        column = {k: i for i, k in enumerate(held)}
+        self.w = np.zeros((len(self.p), len(held)))
         for v in o.data.vertices:
             for g in v.groups:
                 if g.group in names:
-                    self.w[v.index, names[g.group]] = g.weight
+                    self.w[v.index, column[names[g.group]]] = g.weight
+
+    def posed(self, moves):
+        """弯过以后的同一件。"""
+        other = copy.copy(self)
+        other.p = self.at(moves)
+        other.out = outward(other.p, self.faces)
+        return other
+
+    def held(self, these):
+        """每个点有多少权重在这几根骨头上。"""
+        return self.w[:, np.isin(self.used, these)].sum(1)
 
     def at(self, moves):
-        used = np.nonzero(self.w.any(0))[0]
         h = np.c_[self.p, np.ones(len(self.p))]
-        return np.einsum("nb,bij,nj->ni", self.w[:, used], moves[used], h)[:, :3]
+        return np.einsum("nb,bij,nj->ni", self.w, moves[self.used], h)[:, :3]
 
 
 def moves(rig, turns):
@@ -71,9 +108,22 @@ def moves(rig, turns):
         before = out[b.parent.name] if b.parent else Matrix.Identity(4)
         if b.name in turns:
             head = Matrix.Translation(before @ b.head_local)
-            spin = Euler([np.radians(v) for v in turns[b.name]]).to_matrix().to_4x4()
+            turn = turns[b.name]
+            if isinstance(turn, tuple):
+                spin = Euler([np.radians(v) for v in turn]).to_matrix().to_4x4()
+            else:
+                way = before.to_3x3() @ (b.tail_local - b.head_local)
+                spin = Matrix.Rotation(np.radians(turn), 4, way)
             before = head @ spin @ head.inverted() @ before
         out[b.name] = before
+    for name, (part, lead, share, _) in twist.table(out).items():
+        if name not in rig.data.bones:
+            continue
+        rest, above = rig.data.bones[lead].matrix_local, rig.data.bones[lead].parent
+        own = rest.inverted() @ (out[above.name].inverted() if above else Matrix()) @ out[lead] @ rest
+        b = rig.data.bones[name]
+        spin = Matrix.Rotation(share * twist.about(own.to_3x3()), 4, b.tail_local - b.head_local)
+        out[name] = out[part] @ Matrix.Translation(b.head_local) @ spin @ Matrix.Translation(-b.head_local)
     return np.array([np.array(out[b.name]) for b in rig.data.bones])
 
 
@@ -111,6 +161,21 @@ def shows(body, s, size):
     ]
 
 
+def naked(body, s, skins, move, size):
+    """弯过以后，真有几点皮肤从这件里露到外面：被别的衣服、被自己另一半胳膊挡住的不算。"""
+    skin = body.posed(move)
+    bare = shows(skin, s.posed(move), size)
+    if not bare:
+        return 0
+    over = [BVHTree.FromPolygons(c.at(move).tolist(), c.faces) for c in skins if c.faces]
+    out = 0
+    for k in bare:
+        way = Vector(skin.out[k])
+        at = Vector(skin.p[k]) + way * 0.002 * size
+        out += all(t.ray_cast(at, way, 0.1 * size)[0] is None for t in over)
+    return out
+
+
 def posture(rig):
     """初始姿势是不是标准的 A 姿或 T 姿：不是的话，引擎里成批套动作时每个角色都要单独修。"""
     with open(POSES, encoding="utf8") as file:
@@ -124,6 +189,20 @@ def posture(rig):
             off[name][bone] = math.degrees((b.tail_local - b.head_local).angle(way))
     name = min(off, key=lambda n: max(off[n].values()))
     return [f"初始姿势不标准：{k} 离 {name} 姿差 {v:.0f} 度" for k, v in off[name].items() if v > 4]
+
+
+def squeezed(s, move, rig, bones):
+    """弯了、扭了以后，哪一段肢体瘪得最厉害：(剩多少截面, 哪一段, 离根多远)。"""
+    now, worst = s.at(move), (1.0, "", 0.0)
+    for part, end in PARTS.items():
+        for side in "lr":
+            if f"{part}_{side}" not in bones or f"{end}_{side}" not in bones:
+                continue
+            a, b = (np.array(rig.data.bones[f"{n}_{side}"].head_local) for n in (part, end))
+            held = [i for n, i in bones.items() if n.endswith(f"_{side}") and n.startswith((part, end))]
+            for at, ring in twist.rings(s.p, s.held(held), a, b):
+                worst = min(worst, (twist.section(s.p[ring], now[ring], b - a), f"{part}_{side}", at))
+    return worst
 
 
 def driven(rig, size):
@@ -186,18 +265,22 @@ def main(path, name="素体"):
         if n == "head" or any(b.name == "head" for b in rig.data.bones[n].parent_recursive)
     ]
     for s in worn:
-        if s.w[:, hair].sum(1).mean() < 0.5:  # hair grows out of the skin, that is no fault
+        if s.held(hair).mean() < 0.5:  # hair grows out of the skin, that is no fault
             bare = shows(body, s, size)
             if len(bare) > 3:
                 at = "、".join(f"{x:.2f}" for x in body.p[bare].mean(0))
                 wrong.append(f"站着不动：皮肤从 {s.name} 里露出来 {len(bare)} 点，中心在 ({at})")
     start = {s.name: inside(s.p, tree, 0.03 * size) for s in worn}
     tied = {b.name for b in rig.pose.bones if b.constraints}
-    loose = [i for n, i in bones.items() if tied and n not in tied and n != "root"]
+    loose = [i for n, i in bones.items() if tied and n not in tied and n != "root" and "_twist_" not in n]
     table = {}
     for pose, turns in BENDS.items():
         move = moves(rig, {k: v for k, v in turns.items() if k in bones})
         now = BVHTree.FromPolygons(body.at(move).tolist(), body.faces)
+        left, part, at = squeezed(body, move, rig, bones)
+        table[f"{pose}/截面"] = round(left, 2)
+        if left < (FOLD if any(isinstance(v, tuple) for v in turns.values()) else THIN):
+            wrong.append(f"{pose}：{part} 离根 {at:.0%} 的地方瘪到只剩 {left:.0%} 的截面")
         for s in skins:
             p = s.at(move)
             if np.allclose(p, s.p, atol=1e-5):
@@ -212,7 +295,9 @@ def main(path, name="素体"):
                 wrong.append(
                     f"{pose}：{s.name} 有 {torn:.0%} 的边被拉长，最多 {worst:.1f} 倍；跟错了骨头，或缺过渡"
                 )
-            if sunk > DEEP and not s.w[:, loose].any():  # what hangs is kept out by the colliders
+            if pose in STRONG and sunk > DEEP:
+                sunk = sunk if naked(body, s, skins, move, size) > CREASE else 0.0
+            if sunk > DEEP and not s.held(loose).any():  # what hangs is kept out by the colliders
                 wrong.append(f"{pose}：{s.name} 有 {sunk:.0%} 的点新穿进身体")
     with open(os.path.splitext(os.path.abspath(path))[0] + "_检查.json", "w", encoding="utf8") as file:
         json.dump(table, file, ensure_ascii=False, indent=0)
