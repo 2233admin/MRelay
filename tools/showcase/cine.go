@@ -160,6 +160,7 @@ type Job struct {
 }
 
 const SS = 2
+const THROUGH = 30. // how far before the lashes hair may hang and still not hide them, in pixels of the drawing
 
 type W3 struct{ x, y, z, len float64 }
 
@@ -299,10 +300,10 @@ func shoot(jb Job, buf *Buf) {
 			}
 		})
 		raster(pos, W, H, o.tris, func(k int, z, i, j float64, id int, d W3) {
-			if z <= a[k].depth {
+			tri := o.tris[id]
+			if !front(z, tri.mat.cat, a[k].depth, a[k].mat.cat) {
 				return
 			}
-			tri := o.tris[id]
 			t, r, s := pos[tri.a], pos[tri.b], pos[tri.c]
 			n := t.N.times(1 - i - j).plus(r.N.times(i)).plus(s.N.times(j)).unit()
 			if flat > 0 {
@@ -400,6 +401,9 @@ func shoot(jb Job, buf *Buf) {
 						outer = 1
 						continue
 					}
+					if q.mat.cat == 11 && p.mat.cat == 3 {
+						continue // no outline round a brow that is drawn upon hair
+					}
 					dz := p.depth - q.depth
 					edge = max(edge, cl((dz-1.5)/6), .46*cl((1-p.n.dot(q.n)-.27)*2))
 					if p.owner != q.owner && dz >= 0 && !(p.mat.cat == 8 && q.mat.cat >= 9) {
@@ -440,7 +444,11 @@ func shoot(jb Job, buf *Buf) {
 					}
 				}
 				nl := n.dot(L)
-				lit := smooth((nl-.02)/.10) * smooth((open-.25)*2)
+				cast := smooth((open - .25) * 2)
+				if cat >= 8 {
+					cast = .62 + .38*cast // hair throws a light shadow on a face, or it cuts the look in two
+				}
+				lit := smooth((nl-.02)/.10) * cast
 				soft := lit*(.55+.45*cl(nl)) + .0
 				t, ok := tint[cat]
 				if !ok {
@@ -499,6 +507,19 @@ func shoot(jb Job, buf *Buf) {
 		down(C, W, H, jb.Out+"_c.png")
 	}
 }
+
+// front says whether a thing hides the one already there. Lashes and brows are drawn upon hair that hangs just before
+// them, as they are in drawings: an eye cut off by a lock has no look.
+func front(z float64, cat int, was float64, old int) bool {
+	if cat == 11 && old == 3 {
+		return z+THROUGH > was
+	}
+	if cat == 3 && old == 11 {
+		return z > was+THROUGH
+	}
+	return z > was
+}
+
 func main() {
 	readScene()
 	readGrow()
