@@ -79,8 +79,14 @@ def frozen(folder, repo=HERE.parents[1]):
     """The folder's own copy of the tools. A run that goes on goes on with the copy it began with."""
     own = folder / ".repo"
     if not own.exists():
-        for part in ("tools", "src/mrelay/asset"):
-            shutil.copytree(repo / part, own / part, ignore=shutil.ignore_patterns("__pycache__", ".camera"))
+        for part in ("tools", "src/mrelay"):
+            shutil.copytree(
+                repo / part,
+                own / part,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", ".camera", "infheart", "wheels", "bin", "native"
+                ),
+            )
     return own
 
 

@@ -1,6 +1,6 @@
 import numpy as np
 
-from mrelay.asset import even, lap
+from mrelay.asset import even, lap, tips
 
 
 def ring(around=8, along=6, big=1.0, small=0.25):
@@ -69,3 +69,23 @@ def test_what_lies_on_top_lies_on_top_along_its_whole_edge():
     rise = lap.lift(height, 0.002, faces)
     assert lap.read(height + rise)["clean"]
     assert rise[height > 0.005].max() < rise[0]  # and it swells there, it does not step
+
+
+def lock(widths, long=0.3):
+    """A flat closed lock that hangs down, as wide as told from its root to its tip."""
+    n, a = len(widths), np.arange(8) * 2 * np.pi / 8
+    down = np.linspace(0, -long, n)
+    rows = [
+        np.c_[w / 2 * np.cos(a), w / 10 * np.sin(a), np.full(8, z)] for w, z in zip(widths, down, strict=True)
+    ]
+    at = np.arange(8 * n).reshape(n, 8)
+    faces = np.stack([at[:-1], at[1:], np.roll(at, -1, 1)[1:], np.roll(at, -1, 1)[:-1]], -1).reshape(-1, 4)
+    return np.concatenate(rows), faces
+
+
+def test_a_finger_is_told_from_a_lock_that_narrows():
+    s = np.linspace(0, 1, 40)
+    drawn = tips.read(*lock(0.05 * np.minimum(1, 1.02 - s)))
+    finger = tips.read(*lock(0.05 * np.minimum(1, (1.005 - s) * 14)))
+    assert not tips.blunt(drawn) and drawn
+    assert tips.blunt(finger)

@@ -23,7 +23,7 @@ for name, folder in (
     module.__path__ = [folder]
     sys.modules.setdefault(name, module)
 
-from mrelay.asset import even, lap  # noqa: E402
+from mrelay.asset import even, lap, tips  # noqa: E402
 
 THIN = 0.008  # 格子小于 8 毫米的是细发丝：照着线插点就够，再去贴面反而起疙瘩
 
@@ -300,6 +300,24 @@ def check(path, names):
     return bad
 
 
+def check_tips(path, names, least=0.012):
+    """宽过 1.2 厘米的发缕，梢要慢慢收窄。有一缕太钝就不算过，说清在哪里。"""
+    bpy.ops.wm.open_mainfile(filepath=os.path.abspath(path), load_ui=False)
+    bad = many = 0
+    for o in bpy.context.scene.objects:
+        if o.type != "MESH" or o.hide_render or not any(k in o.name for k in names):
+            continue
+        found = [t for t in tips.read(points(o), np.array(faces(o))) if t["width"] >= least]
+        many += len(found)
+        for t in tips.blunt(found):
+            bad += 1
+            where = "、".join(f"{v:.2f}" for v in t["at"])
+            wide, slow = t["width"] * 1000, t["slow"]
+            print(f"@ 太钝 {o.name} 梢在 ({where})：宽 {wide:.0f} 毫米，只用 {slow:.1f} 倍宽就收完")
+    print(f"@ {'没过' if bad else '都收得慢'}，{many} 缕里 {bad} 缕太钝，要用 {tips.SLOW:g} 倍宽以上慢慢收")
+    return bad
+
+
 def main(path):
     with open(path, encoding="utf8") as file:
         plan = json.load(file)
@@ -318,6 +336,8 @@ def main(path):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "tips":
+        sys.exit(bool(check_tips(sys.argv[2], sys.argv[3].split(","))))
     if sys.argv[1] == "check":
         sys.exit(bool(check(sys.argv[2], sys.argv[3].split(","))))
     main(sys.argv[1])

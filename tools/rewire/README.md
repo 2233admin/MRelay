@@ -3,6 +3,7 @@
 ```
 python tools/rewire/rewire.py 计划.json
 python tools/rewire/rewire.py check 成品.blend 发,刘海        有一件不匀就报错退出
+python tools/rewire/rewire.py tips 成品.blend 后发            有一缕梢像手指、不是慢慢收窄的，就报错退出
 ```
 
 ```json
