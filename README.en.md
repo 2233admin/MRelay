@@ -169,7 +169,7 @@ Whether the tools help is tested, not claimed: the same job with them and withou
 
 ## 📄 License
 
-[GPL-3.0-only](LICENSE). See also the [third-party notices](src/mrelay/infheart/THIRD_PARTY_NOTICES.md).
+[GPL-3.0-only](LICENSE). Files marked `see NOTICE` ask you to [keep the attribution](NOTICE) when you pass them on, changed or not; the models you make are yours and need none. In a paper, please [cite it](CITATION.cff). See also the [third-party notices](src/mrelay/infheart/THIRD_PARTY_NOTICES.md).
 
 <div align="center">
 

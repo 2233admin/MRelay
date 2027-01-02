@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The asset pipeline: work in steps, pass the checks, publish a version, build the next step on it."""
 
 from __future__ import annotations

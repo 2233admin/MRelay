@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Parts of a step: where each one is on the mesh, what it measures, and a close-up of it. Works without a GPU."""
 
 from __future__ import annotations
