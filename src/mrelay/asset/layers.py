@@ -110,6 +110,8 @@ def warp(points, at, by):
     points, at, by = (np.asarray(q, float) for q in (points, at, by))
     if not np.abs(by).max(initial=0):
         return points.copy()
+    if len(at) == 1:
+        return points + by[0]
     mid, size = at.mean(0), max(np.ptp(at, axis=0).max(), 1e-9)
     at, here, n = (at - mid) / size, (points - mid) / size, len(at)
 
