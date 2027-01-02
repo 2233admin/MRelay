@@ -45,6 +45,7 @@ BENDS = {  # 平常动作会到的角度，绕世界的 X、Y、Z
     "蹲下": {"thigh_l": (-80, 0, 0), "thigh_r": (-80, 0, 0), "calf_l": (90, 0, 0), "calf_r": (90, 0, 0)},
     "肘弯到底": {"lowerarm_l": (-90, 0, 0), "lowerarm_r": (-90, 0, 0)},
 }  # fmt: skip
+LOST = 0.06  # 陷进去这么多，外面看不见也不行：是跟错了骨头，不是夹在关节窝里
 STRONG = {"蹲下", "肘弯到底"}  # 弯到这么狠，布挤在关节窝里是对的，只看皮肤露没露出来
 CREASE = 8  # 关节窝最里面允许露这么几个点，从外面看不到
 PARTS = {"upperarm": "lowerarm", "lowerarm": "hand", "thigh": "calf", "calf": "foot"}
@@ -295,8 +296,9 @@ def main(path, name="素体"):
                 wrong.append(
                     f"{pose}：{s.name} 有 {torn:.0%} 的边被拉长，最多 {worst:.1f} 倍；跟错了骨头，或缺过渡"
                 )
-            if pose in STRONG and sunk > DEEP:
-                sunk = sunk if naked(body, s, skins, move, size) > CREASE else 0.0
+            # cloth caught in the crease of a joint is right, as long as no skin comes out and it is not much
+            if sunk > DEEP and (pose in STRONG or sunk < LOST):
+                sunk = sunk if naked(body, s, skins, move, size) > (CREASE if pose in STRONG else 0) else 0.0
             if sunk > DEEP and not s.held(loose).any():  # what hangs is kept out by the colliders
                 wrong.append(f"{pose}：{s.name} 有 {sunk:.0%} 的点新穿进身体")
     with open(os.path.splitext(os.path.abspath(path))[0] + "_检查.json", "w", encoding="utf8") as file:

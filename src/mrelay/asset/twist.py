@@ -89,3 +89,14 @@ def rings(points, weights, a, b, many=10, fewest=8):
     cut = np.linspace(-0.05, 1.05, many + 1)
     got = [(float(x + y) / 2, np.nonzero(mine & (s >= x) & (s < y))[0]) for x, y in pairwise(cut)]
     return [(at, r) for at, r in got if len(r) >= fewest]
+
+
+def worn(points, a, b, sides=12, most=9):
+    """Is this put on the limb from a to b, as a sleeve or a bangle is, or does it only lie near it?
+    Worn, it is seen on most sides of the bone."""
+    way = (b - a) / np.linalg.norm(b - a)
+    s = (points - a) @ way / np.linalg.norm(b - a)
+    flat = (points - a - np.outer((points - a) @ way, way))[(s > 0) & (s < 1)]
+    u = np.cross(way, [0, 0, 1] if abs(way[2]) < 0.9 else [1, 0, 0])
+    angle = np.arctan2(flat @ np.cross(way, u), flat @ u)
+    return len(np.unique(np.floor((angle / (2 * np.pi) + 0.5) * sides).astype(int) % sides)) >= most

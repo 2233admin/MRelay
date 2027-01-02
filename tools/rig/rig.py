@@ -208,6 +208,12 @@ def main(path):
     neck = next(b for b in bones if b[0] == "head")[2]
     elbow, arm = (next(b for b in bones if b[0] == f"{k}_l")[2] for k in ("lowerarm", "upperarm"))
     armpit = arm[2] - 0.25 * (arm[2] - elbow[2])
+    head_of = {b[0]: np.array(b[2]) for b in bones}
+    arms = [
+        (head_of[f"{a}_{side}"], head_of[f"{b}_{side}"])
+        for side in "lr"
+        for a, b in (("upperarm", "lowerarm"), ("lowerarm", "hand"))
+    ]
     names = list(names)
     index = {n: i for i, n in enumerate(names)}
 
@@ -317,8 +323,8 @@ def main(path):
                 table = borrowed(q, p, f, w)
                 for piece in islands(o):
                     # what ends below the armpits goes around the waist, however close an arm hangs to it
-                    waist = q[piece, 2].max() < armpit
-                    for bones_of, least in ((("upperarm", *ARM), 0.5 if waist else 0.2), (ARM, 0.5)):
+                    waist = q[piece, 2].max() < armpit and not any(twist.worn(q[piece], *way) for way in arms)
+                    for bones_of, least in ((("upperarm", *ARM), 0.9 if waist else 0.2), (ARM, 0.5)):
                         held = [i for n, i in index.items() if n.startswith(bones_of)]
                         if 0 < table[np.ix_(piece, held)].sum(1).mean() < least:
                             table[piece] = made(q[piece], [i for i in range(len(names)) if i not in held])

@@ -89,3 +89,14 @@ def test_about_reads_the_turn_round_the_bone_only(angle):
     assert twist.about(spin) == pytest.approx(angle)
     assert twist.about(swing) == pytest.approx(0)
     assert twist.about(swing @ spin) == pytest.approx(angle)
+
+
+def test_a_bangle_is_worn_and_a_sash_lying_beside_the_arm_is_not():
+    a, b = np.zeros(3), np.array([0.0, 0.0, -1.0])
+    t = np.linspace(0, 2 * np.pi, 30, endpoint=False)
+    bangle = np.c_[0.1 * np.cos(t), 0.1 * np.sin(t), np.full(30, -0.6)]
+    s = np.linspace(-1, 1, 30)
+    sash = np.c_[np.full(30, 0.1), s, -0.5 + 0.2 * s]
+    assert twist.worn(bangle, a, b)
+    assert not twist.worn(sash, a, b)
+    assert not twist.worn(bangle - [0, 0, 2], a, b)  # round the line, but past its end
