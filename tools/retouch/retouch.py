@@ -26,7 +26,7 @@ for name, folder in (
 
 import grow  # noqa: E402
 
-from mrelay.asset import aims, closer  # noqa: E402
+from mrelay.asset import aims, closer, worlds  # noqa: E402
 
 CLOSE, CELL = 60, 620  # a close look: this many pixels of the drawing across, shown this large
 
@@ -153,7 +153,7 @@ class Camera:
 
 def sheet(rows, path):
     wide, high = rows[0][0].size
-    out = Image.new("RGB", (wide * 4, high * len(rows)), "white")
+    out = Image.new("RGB", (wide * len(rows[0]), high * len(rows)), "white")
     for y, row in enumerate(rows):
         for x, image in enumerate(row):
             out.paste(image, (x * wide, y * high))
@@ -177,15 +177,69 @@ def worst(camera, turns, box, scale, shots, count):
     return [(turn, place) for _, turn, place in sorted(found, key=lambda f: -f[0])[:count]]
 
 
-def main(line, name, frame, turns, tries=None):
-    plan = read("稿.json")
-    turns = [float(t) for t in turns.split(",")]
+def drawn_from(plan):
+    """The views of the drawing, with the point that the edits call the ground under the middle of her."""
     views = []
     for v in plan["views"]:
         a, b = np.radians(v["turn"]), np.radians(plan["tilt"])
         x = v["x"] + plan["back"] * np.sin(a)
         y = plan["level"] + plan["back"] * np.cos(a) * np.sin(b) + (plan["floor"] - plan["level"]) * np.cos(b)
         views.append(aims.View(v["turn"], x, y, plan["scale"], plan["tilt"]))
+    return views
+
+
+def put(plan, placed, edits, points, name):
+    """Saves the figure as these edits leave it, and gives the camera that stands before it."""
+    for part in {e["part"] for e in edits} | {w for e in edits for w in e.get("with", [])}:
+        w, mesh = placed[part], bpy.data.objects[part].data
+        local = (points[part] - w[:3, 3]) @ np.linalg.inv(w[:3, :3]).T
+        mesh.vertices.foreach_set("co", local.astype("f").ravel())
+        mesh.update()
+    os.makedirs("图", exist_ok=True)
+    saved = os.path.abspath(f"图/{name}.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=saved, compress=True)
+    grow.main(saved, "拍", plan["scale"], plan["back"], plan["floor"])
+    return Camera(plan, os.path.abspath("拍"))
+
+
+def beside(path, frame, turns, names):
+    """Several worlds next to each other, and where they part: there the drawing leaves a choice."""
+    plan, tree = read("稿.json"), read(path)
+    turns, names = [float(t) for t in turns.split(",")], names.split(",")
+    views, ends, columns = drawn_from(plan), [], []
+    box, scale = plan["frames"][frame]["box"], plan["frames"][frame]["scale"]
+    for name in names:
+        bpy.ops.wm.open_mainfile(filepath=os.path.abspath(plan["start"]), load_ui=False)
+        parts, placed = figure()
+        try:
+            edits = worlds.line(tree, name)
+            surfaces = {n: above(*parts[n]) for n in {e["on"] for e in edits if e.get("on")}}
+            ticks, notes, kept = aims.play(parts, edits, views, surfaces)
+        except (ValueError, KeyError) as wrong:
+            sys.exit(f"@ {name} 写错了：{wrong}")
+        print(f"@ —— {name}，{len(edits)} 步")
+        for told in aims.told(edits, notes, kept):
+            print("@", told)
+        camera = put(plan, placed, edits, ticks[-1], name)
+        ends.append(ticks[-1])
+        columns.append([colour for colour, _ in camera.shoot([(t, box, scale) for t in turns])])
+    rows = []
+    for y, turn in enumerate(turns):
+        size = columns[0][y].size
+        first = camera.drawn(turn, box, size) if turn in camera.middle else Image.new("RGB", size, "white")
+        rows.append([first, *(column[y] for column in columns)])
+    sheet(rows, "图/并排.png")
+    print(f"@ 图/并排.png 从左到右：原画、{'、'.join(names)}")
+    for part, off in sorted(worlds.apart(ends).items(), key=lambda p: -p[1].max()):
+        if off.max() > 0.001:
+            share = (off > 0.001).mean()
+            print(f"@ 分歧：{part} 离中间最远 {off.max() * 1000:.0f} 毫米，{share:.0%} 的点各说各的")
+
+
+def main(line, name, frame, turns, tries=None):
+    plan = read("稿.json")
+    turns = [float(t) for t in turns.split(",")]
+    views = drawn_from(plan)
     bpy.ops.wm.open_mainfile(filepath=os.path.abspath(plan["start"]), load_ui=False)
     parts, placed = figure()
     edits = read(line, [])
@@ -208,17 +262,7 @@ def main(line, name, frame, turns, tries=None):
     if edits:
         with open(line, "w", encoding="utf8") as file:
             json.dump(edits, file, ensure_ascii=False, indent=1)
-    for part in {e["part"] for e in edits} | {w for e in edits for w in e.get("with", [])}:
-        w, mesh = placed[part], bpy.data.objects[part].data
-        local = (ticks[-1][part] - w[:3, 3]) @ np.linalg.inv(w[:3, :3]).T
-        mesh.vertices.foreach_set("co", local.astype("f").ravel())
-        mesh.update()
-    os.makedirs("图", exist_ok=True)
-    saved = os.path.abspath(f"图/{name}.blend")
-    bpy.ops.wm.save_as_mainfile(filepath=saved, compress=True)
-    grow.main(saved, "拍", plan["scale"], plan["back"], plan["floor"])
-
-    camera = Camera(plan, os.path.abspath("拍"))
+    camera = put(plan, placed, edits, ticks[-1], name)
     box, scale = plan["frames"][frame]["box"], plan["frames"][frame]["scale"]
     shots = camera.shoot([(t, box, scale) for t in turns])
     sheet([camera.row(t, box, scale, s, 20) for t, s in zip(turns, shots, strict=True)], f"图/{name}.png")
@@ -250,4 +294,7 @@ if __name__ == "__main__":
         program, code = camera_program()
         subprocess.run(["go", "build", "-o", program, code], check=True)
         sys.exit()
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["worlds"]:
+        beside(*sys.argv[2:])
+    else:
+        main(*sys.argv[1:])
