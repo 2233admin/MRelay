@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import control
 import home  # noqa: F401
+import stand
 
 # isort: split
 from mrelay.asset import chains, joints
@@ -159,10 +160,27 @@ def main(path):
 
     body = next(o for o in parts if o.name == plan["body"])
     p, f = shape(body)
-    bones = joints.skeleton(joints.measure(p, f))
+    known = json.loads(body["关节"]) if "关节" in body else None
+    if known:  # a body from body.py brings its joints and its weights along: nothing to guess
+        sets = {}
+        for when in ("现在", "标准"):
+            at = {k: np.array(v) for k, v in known[when].items()}
+            at["head_top"] = np.array([0, at["head"][1], p[:, 2].max()])
+            sets[when] = {"joints": at, "bones": joints.skeleton(at)}
+        bones = sets["现在"]["bones"]
+    else:
+        bones = joints.skeleton(joints.measure(p, f))
     rig = armature(bones)
-    print(f"@ 关节 {len(bones)} 根", flush=True)
-    p, f, names, w, lost = heat(body, rig, {"root"})
+    print(f"@ 关节 {len(bones)} 根", "随身体带来" if known else "量出来", flush=True)
+    if known:
+        names, lost = [b[0] for b in bones], 0
+        w = np.zeros((len(p), len(names)))
+        column = {g.index: names.index(g.name) for g in body.vertex_groups}
+        for v in body.data.vertices:
+            for g in v.groups:
+                w[v.index, column[g.group]] = g.weight
+    else:
+        p, f, names, w, lost = heat(body, rig, {"root"})
     print(f"@ 身体 {len(p)} 点，没算出权重的 {lost} 点", flush=True)
     if lost:
         have = w.sum(1) > 1e-4
@@ -173,6 +191,8 @@ def main(path):
     up = ((p[:, 2] - top) / (0.02 * tall) + 0.5).clip(0, 1)[:, None]  # above the neck it is all skull
     w = w * (1 - up) + np.eye(len(names))[names.index("head")] * up
     neck = next(b for b in bones if b[0] == "head")[2]
+    elbow, arm = (next(b for b in bones if b[0] == f"{k}_l")[2] for k in ("lowerarm", "upperarm"))
+    armpit = arm[2] - 0.25 * (arm[2] - elbow[2])
     names = list(names)
     index = {n: i for i, n in enumerate(names)}
 
@@ -281,13 +301,17 @@ def main(path):
             else:  # lying near a forearm is not being worn on it
                 table = borrowed(q, p, f, w)
                 for piece in islands(o):
-                    for bones_of, least in ((("upperarm", *ARM), 0.2), (ARM, 0.5)):
+                    # what ends below the armpits goes around the waist, however close an arm hangs to it
+                    waist = q[piece, 2].max() < armpit
+                    for bones_of, least in ((("upperarm", *ARM), 0.5 if waist else 0.2), (ARM, 0.5)):
                         held = [i for n, i in index.items() if n.startswith(bones_of)]
                         if 0 < table[np.ix_(piece, held)].sum(1).mean() < least:
                             table[piece] = made(q[piece], [i for i in range(len(names)) if i not in held])
                             table[np.ix_(piece, held)] = 0
                             break
-            table = calm(table, np.array([e.vertices for e in o.data.edges]), plan.get("calm", 8))
+            table = calm(
+                table, np.array([e.vertices for e in o.data.edges]), plan.get("calm", 8) * (3 if limb else 1)
+            )
             told[o.name] = "跟身体"
         weigh_later[o.name] = table
     for o in parts:
@@ -308,6 +332,9 @@ def main(path):
     for m in (m for o in parts for m in o.modifiers if m.type == "ARMATURE"):
         m.use_deform_preserve_volume = False  # 引擎里都是线性的，在这里就看见真样子
     rig.matrix_world = Matrix.Identity(4)
+    if known:
+        far = stand.stand(rig, parts, body, sets["现在"], sets["标准"], bones)
+        print(f"@ 摆到标准姿势，衣服最多挪了 {far * 100:.1f} 厘米")
     print(f"@ Rigify 控制器 {len(control.add(rig).data.bones)} 根")
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(plan["out"]), compress=True)
 

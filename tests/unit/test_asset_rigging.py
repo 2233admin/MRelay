@@ -2,10 +2,13 @@
 # Additional terms: see NOTICE
 """Bone chains and joints, on shapes built here, so where everything should be is known."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from mrelay.asset import chains, joints
+from mrelay.asset import chains, joints, palm
 
 
 def bent_tube():
@@ -77,7 +80,7 @@ def doll():
         limb((61, 72), (-7, 7), (117, 123))  # palm
         for y, end in ((-7, 83), (-3, 84), (1, 83), (5, 81)):
             limb((72, end), (y, y + 2), (118, 120))  # fingers, the middle one the furthest out
-        limb((69, 80), (-10, -8), (118, 120))  # thumb, well short of the other tips
+        limb((69, 76), (-10, -8), (118, 120))  # thumb, two thirds of the hand as on people
         limb((69, 71), (-8, -7), (118, 120))
     box((-16, 16), (-8, 8), (76, 126))  # trunk
     box((-5, 5), (-5, 5), (126, 138))  # neck
@@ -112,3 +115,37 @@ def test_joints_of_a_doll_sit_where_its_parts_are():
     for name in left:
         for a, b in zip(bones[name], bones[name[:-2] + "_r"], strict=True):
             assert np.allclose(a * (-1, 1, 1), b)
+
+
+def test_fingers_are_named_from_the_thumb_across():
+    found = joints.measure(*doll())
+    across = [found[f"{f}_tip_l"][1] for f in ("thumb", "index", "middle", "ring", "pinky")]
+    assert across == sorted(across)
+
+
+def test_a_hand_is_measured_along_its_skin():
+    points, faces = doll()
+    hand = palm.read(points, faces)
+    assert hand["手指数"] == 5
+    for name in ("食指和中指", "中指和无名指", "无名指和小指"):
+        assert 0.45 < hand[f"{name}的指缝 / 手长"] < 0.65  # the palm is about half of the hand
+    bigger = palm.read(points * 3 + (0, 0, 1), faces)
+    assert all(np.isclose(hand[k], bigger[k]) for k in hand)
+
+
+def test_a_hand_nobody_has_is_told_with_what_it_should_be():
+    good = {k: (low + high) / 2 for k, (low, high) in palm.RANGES.items()}
+    assert palm.odd(good) == {}
+    webbed = {**good, "食指和中指的指缝 / 手长": 0.9, "手指数": 4.0}
+    told = palm.odd(webbed)
+    assert set(told) == {"食指和中指的指缝 / 手长", "手指数"}
+    assert told["手指数"] == (4.0, 5, 5)
+
+
+def test_bind_poses_are_directions():
+    poses = json.loads(Path(joints.__file__).with_name("bind_pose.json").read_text(encoding="utf8"))
+    for name in "AT":
+        for way in poses[name].values():
+            assert np.isclose(np.linalg.norm(way), 1, atol=1e-3)
+    assert poses["T"]["upperarm_l"] == [1, 0, 0]
+    assert poses["A"]["upperarm_l"][2] < 0

@@ -4,6 +4,8 @@
 
 眼皮圈：从正面看，没被皮肤挡住的那一块眼睛的边。嘴唇圈：口腔材质和皮肤的交界。"""
 
+import heapq
+
 import home  # noqa: F401  (before mrelay)
 import numpy as np
 from mathutils import Vector
@@ -11,10 +13,10 @@ from mathutils.bvhtree import BVHTree
 
 # isort: split
 from mrelay.character import expression
-from mrelay.character.head import _sphere
 
 ROLE = "face_role"  # 每个点是什么，合并和省面以后还留着
-ROLES = ("skin", "Lash", "LashLow", "Crease", "Eye", "TeethLower", "Brow")
+BELOW = "face_below"  # 嘴边的点归哪片嘴唇：1 下唇，-1 上唇，0 离得远，看高低
+ROLES = ("skin", "Lash", "LashLow", "Crease", "Eye", "TeethLower", "Brow", "Still")
 
 
 def points(o):
@@ -27,6 +29,55 @@ def points(o):
 def mark(o, role):
     layer = o.data.attributes.get(ROLE) or o.data.attributes.new(ROLE, "FLOAT", "POINT")
     layer.data.foreach_set("value", np.full(len(o.data.vertices), ROLES.index(role), "f"))
+
+
+def lips_apart(body, wet, dry, p):
+    """嘴边每个点归上唇还是下唇：从唇缝那一圈沿着布线往外走，先碰到哪片算哪片。
+
+    不能看高低：嘴唇的内侧卷进去，上唇的内侧比唇缝还低。"""
+    both = wet & dry
+    sides, near = {}, {}
+    for f in body.data.polygons:
+        inside = f.vertices[0] in wet and all(v in wet for v in f.vertices)
+        for a, b in f.edge_keys:
+            sides.setdefault((a, b), set()).add(inside)
+            near.setdefault(a, set()).add(b)
+            near.setdefault(b, set()).add(a)
+    seam = {}
+    for (a, b), kinds in sides.items():
+        if a in both and b in both and len(kinds) == 2:
+            seam.setdefault(a, []).append(b)
+            seam.setdefault(b, []).append(a)
+    ends = min(seam, key=lambda v: p[v, 0]), max(seam, key=lambda v: p[v, 0])
+    runs = []
+    for step in seam[ends[0]][:2]:
+        run, last = [step], ends[0]
+        while run[-1] not in ends and len(run) <= len(seam):
+            last, run = run[-1], [*run, next(v for v in seam[run[-1]] if v not in {last, run[-1]})]
+        runs.append(run[:-1])
+
+    def up(run):
+        return np.mean([p[w, 2] - p[v, 2] for v in run for w in near[v] if w not in wet])
+
+    label = np.zeros(len(p), "f")
+    wide = p[ends[1], 0] - p[ends[0], 0]
+    queue, done = (
+        [(0.0, v, 1.0 if up(run) < max(map(up, runs)) else -1.0) for run in runs for v in run],
+        set(ends),
+    )
+    heapq.heapify(queue)
+    while queue:
+        d, v, side = heapq.heappop(queue)
+        if v in done:
+            continue
+        done.add(v)
+        label[v] = side
+        for w in near[v] - done:
+            far = d + float(np.linalg.norm(p[w] - p[v]))
+            if far < 0.6 * wide:
+                heapq.heappush(queue, (far, w, side))
+    layer = body.data.attributes.get(BELOW) or body.data.attributes.new(BELOW, "FLOAT", "POINT")
+    layer.data.foreach_set("value", label)
 
 
 def rings(body, eyes, mouth, head, neck_ring):
@@ -55,6 +106,7 @@ def rings(body, eyes, mouth, head, neck_ring):
     for f in body.data.polygons:
         (wet if f.material_index in inner else dry).update(f.vertices)
     ids = list(wet & dry)
+    lips_apart(body, wet, dry, p)
     lips = p[ids]
     turn = np.arctan2(lips[:, 2] - lips[:, 2].mean(), lips[:, 0])
     face = p[p[:, 2] > head[2] + 0.1 * np.ptp(p[:, 2])]
@@ -71,26 +123,27 @@ def add(o, marks):
     role = np.rint(role).astype(int)
     p = points(o) / unit
     lid, lips, neck = lid / unit, lips / unit, neck / unit
-    size = 0.6 * np.ptp(lid[:, 0])
-    ball = _sphere(lid, size)
     flip = np.array([-1, 1, 1])
     found = {}
     for name, turn in (("eyeBlinkL", 1), ("eyeBlinkR", flip)):
         q, out = p * turn, p * turn
         for n, kind in enumerate(ROLES):
             mine = (role == n) & (q[:, 0] > 0)
-            if kind in {"Brow", "TeethLower"} or not mine.any():
+            if kind in {"Brow", "TeethLower", "Still"} or not mine.any():
                 continue
             out[mine] = (
-                shut(q[mine], lid) if kind == "Eye" else expression.blink(q[mine], lid, ball, size, kind)
+                shut(q[mine], lid) if kind == "Eye" else expression.blink(q[mine], lid, None, None, kind)
             )
         found[name] = out * turn
+    below = np.zeros(len(p), "f")
+    if o.data.attributes.get(BELOW):
+        o.data.attributes[BELOW].data.foreach_get("value", below)
     drop = expression.DROP * 0.6  # a small mouth opens less
     out = p.copy()
     for n, kind in enumerate(ROLES):
         mine = role == n
         if kind == "skin" and mine.any():
-            out[mine] = expression.jaw(p[mine], lips, neck, drop)
+            out[mine] = expression.jaw(p[mine], lips, neck, drop, below[mine])
         elif kind == "TeethLower":
             out[mine] -= np.array([0, 0, 0.8 * drop])
     found["jawOpen"] = out
@@ -102,6 +155,7 @@ def add(o, marks):
         if o.data.shape_keys is None:
             o.shape_key_add(name="Basis", from_mix=False)
         key = o.shape_key_add(name=name, from_mix=False)
+        key.value = 0  # Blender makes it 1, and she would come into the engine with her eyes shut
         world = q * unit
         key.data.foreach_set("co", (world @ back[:3, :3].T + back[:3, 3]).astype("f").ravel())
         made.append(name)
@@ -110,8 +164,7 @@ def add(o, marks):
 
 def shut(p, lid):
     """眼珠跟着眼皮收成一条缝，往里退一点，不会从闭上的眼皮里顶出来。"""
-    x, top, low = expression._halves(lid)
-    meet = low + 0.18 * (top - low)
+    x, _, _, meet, _, _ = expression.closed(lid)
     line = np.interp(np.clip(p[:, 0], x[0], x[-1]), x, meet)
     out = p.copy()
     out[:, 2] = line + 0.04 * (p[:, 2] - line)

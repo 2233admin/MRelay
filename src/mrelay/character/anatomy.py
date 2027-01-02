@@ -261,9 +261,11 @@ def build(p, faces, joints=None):
         way = np.eye(3)[2] if chain[0] == "hip" else basefit._unit(b - a)
         return _girth(_nearest(p, tri, at, way), way)[1:]
 
-    arm = {t: cut(basefit.ARM, t) for t in (0.55, 0.75, 1.0, 1.25, 1.95)}
-    leg = {t: cut(LEG, t) for t in (0.4, 0.7, 1.0, 1.3, 1.5, 2.0)}
     mean = lambda x: x[0]  # noqa: E731
+    arm = {t: cut(basefit.ARM, t) for t in (0.55, 0.75, 1.0, 1.25, 1.95)}
+    if mean(arm[0.55]) > 1.5 * mean(arm[0.75]):  # the arm hangs close, and that cut went through the chest
+        arm[0.55] = arm[0.75]
+    leg = {t: cut(LEG, t) for t in (0.4, 0.7, 1.0, 1.3, 1.5, 2.0)}
     fore, shin = gap("elbow", "wrist"), gap("knee", "ankle")
     calf = max(mean(leg[1.3]), mean(leg[1.5]))
     foot = p[(p[:, 0] > 0) & (p[:, 2] < 0.6 * j["ankle"][2])]

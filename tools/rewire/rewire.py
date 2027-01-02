@@ -198,7 +198,8 @@ def swapped(path, names):
         names = [n for n in there.objects if n in names]
         here.objects = list(names)
     for n, o in zip(names, here.objects, strict=True):
-        bpy.data.objects[n].data = o.data
+        mine = bpy.data.objects[n]
+        mine.data, mine.matrix_basis = o.data, o.matrix_basis.copy()
         bpy.data.objects.remove(o)
     print(f"@ 换了 {len(names)} 件")
 
@@ -335,7 +336,20 @@ def main(path):
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(plan["out"]), compress=True)
 
 
+def join(path):
+    """几份成品各拿做得最好的那几件，拼成一份，别的都不动。"""
+    with open(path, encoding="utf8") as file:
+        plan = json.load(file)
+    bpy.ops.wm.open_mainfile(filepath=os.path.abspath(plan["base"]), load_ui=False)
+    shown = [o.name for o in bpy.context.scene.objects if o.type == "MESH" and not o.hide_render]
+    for swap in plan["swap"]:
+        swapped(os.path.abspath(swap["from"]), [n for n in shown if any(k in n for k in swap["parts"])])
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(plan["out"]), compress=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "join":
+        sys.exit(join(sys.argv[2]))
     if sys.argv[1] == "tips":
         sys.exit(bool(check_tips(sys.argv[2], sys.argv[3].split(","))))
     if sys.argv[1] == "check":

@@ -20,3 +20,5 @@ python tools/rewire/rewire.py tips 成品.blend 后发            有一缕梢�
 
 每件报一行。`还不匀` 就是没过：长宽比中位数要在 2 以内，长条（长宽差四倍）不超过面积的 15%。误差两头都量，
 因为只从新网量到旧网的话，整件缩成一根线也报零。数字过了还要看图：灰模、上色、线框都要看。
+
+`python tools/rewire/rewire.py join 拼.json` 从几个成品里各挑最好的零件拼成一个：`{"base": "底.blend", "out": "合.blend", "swap": [{"from": "另一版.blend", "parts": ["刘海"]}]}`。

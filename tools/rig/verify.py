@@ -52,6 +52,13 @@ def read(path):
             wrong.append(f"{o.name} 有 {bare} 个点没有骨头带")
         if not any(n.type == "TEX_IMAGE" and n.image for m in o.data.materials for n in m.node_tree.nodes):
             wrong.append(f"{o.name} 没有贴图")
+        on = (
+            [k.name for k in o.data.shape_keys.key_blocks[1:] if abs(k.value) > 1e-3]
+            if o.data.shape_keys
+            else []
+        )
+        if on:
+            wrong.append(f"{o.name} 一导进去就带着表情：{'、'.join(on)}")
     still = spots(meshes)
     everything = np.concatenate(list(still.values()))
     told = {

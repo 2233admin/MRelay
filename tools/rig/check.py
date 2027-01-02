@@ -5,6 +5,7 @@
 python check.py 绑.blend [素体]      有一样不过就报错退出，说清哪件、哪个姿势、差多少"""
 
 import json
+import math
 import os
 import sys
 
@@ -18,7 +19,7 @@ TORN = 0.02  # 一件里允许这么多边拉坏
 DEEP = 0.02  # 一件里允许多出这么多点穿进身体
 MOST = 4
 INNER = {"upperarm_l", "lowerarm_l", "hand_l", "thigh_l", "calf_l", "foot_l", "neck_01", "spine_02"}
-INNER = {"upperarm_l", "lowerarm_l", "hand_l", "thigh_l", "calf_l", "foot_l", "neck_01", "spine_02"}
+POSES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../src/mrelay/asset/bind_pose.json")
 BENDS = {  # 平常动作会到的角度，绕世界的 X、Y、Z
     "抬左手": {"upperarm_l": (0, -45, 0)},
     "手往前": {"upperarm_l": (-50, 0, 0), "upperarm_r": (-50, 0, 0)},
@@ -44,6 +45,12 @@ class Skin:
         self.edges = np.array([e.vertices for e in o.data.edges])
         o.data.calc_loop_triangles()
         self.faces = [tuple(t.vertices) for t in o.data.loop_triangles]
+        a, b, c = self.p[np.array(self.faces).T]
+        flat = np.cross(b - a, c - a)
+        self.out = np.zeros_like(self.p)  # which way the skin faces
+        for corner in np.array(self.faces).T:
+            np.add.at(self.out, corner, flat)
+        self.out /= np.maximum(np.linalg.norm(self.out, axis=1, keepdims=True), 1e-12)
         names = {g.index: bones[g.name] for g in o.vertex_groups if g.name in bones}
         self.w = np.zeros((len(self.p), len(bones)))
         for v in o.data.vertices:
@@ -70,12 +77,81 @@ def moves(rig, turns):
     return np.array([np.array(out[b.name]) for b in rig.data.bones])
 
 
+WAYS = [Vector(w).normalized() for w in ((1, 0.31, 0.17), (-0.23, 1, 0.41), (0.13, -0.37, 1))]
+
+
+def under(p, tree):
+    """从这个点往外射，穿过单数层皮就是在里面。三个方向里两个说了算。"""
+    votes = 0
+    for way in WAYS:
+        at, through = p, 0
+        while (hit := tree.ray_cast(at, way))[0] is not None and through < 64:
+            at, through = hit[0] + way * 1e-5, through + 1
+        votes += through % 2
+    return votes >= 2
+
+
 def inside(points, tree, far):
+    """哪些点在皮下面，贴着皮的不算。离得最近的面在折角上时朝向靠不住，所以还要数穿过几层皮。"""
     out = np.zeros(len(points), bool)
     for n, p in enumerate(points):
-        spot, way, _, gap = tree.find_nearest(Vector(p), far)
-        out[n] = spot is not None and gap > 0.06 * far and (Vector(p) - spot).dot(way) < 0
+        p = Vector(p)
+        spot, way, _, gap = tree.find_nearest(p, far)
+        out[n] = spot is not None and gap > 0.06 * far and (p - spot).dot(way) < 0 and under(p, tree)
     return out
+
+
+def shows(body, s, size):
+    """皮肤刚好盖在这件衣服外面的点：从皮肤往里走一点点就碰到衣服。返回是哪些点。"""
+    tree = BVHTree.FromPolygons(s.p.tolist(), s.faces)
+    low, high = s.p.min(0) - 0.01 * size, s.p.max(0) + 0.01 * size
+    near = np.nonzero(((body.p > low) & (body.p < high)).all(1))[0]
+    return [
+        k for k in near if tree.ray_cast(Vector(body.p[k]), Vector(-body.out[k]), 0.006 * size)[0] is not None
+    ]
+
+
+def posture(rig):
+    """初始姿势是不是标准的 A 姿或 T 姿：不是的话，引擎里成批套动作时每个角色都要单独修。"""
+    with open(POSES, encoding="utf8") as file:
+        poses = json.load(file)
+    off = {}
+    for name in ("A", "T"):
+        off[name] = {}
+        for bone in ("upperarm_l", "lowerarm_l", "hand_l"):
+            b = rig.data.bones[bone]
+            way = Vector(poses[name][bone])
+            off[name][bone] = math.degrees((b.tail_local - b.head_local).angle(way))
+    name = min(off, key=lambda n: max(off[n].values()))
+    return [f"初始姿势不标准：{k} 离 {name} 姿差 {v:.0f} 度" for k, v in off[name].items() if v > 4]
+
+
+def driven(rig, size):
+    """转控制器，游戏骨头要跟着走同样多：不能少，也不能把转动算两遍。"""
+    ties = {b.name: c for b in rig.pose.bones for c in b.constraints if c.type == "COPY_TRANSFORMS"}
+    if not ties:
+        return []
+    control = next(iter(ties.values())).target
+    wrong = []
+    for name, turn in (("torso", (0.4, 0, 0)), ("chest", (0, 0.3, 0)), ("head", (0.3, 0, 0))):
+        handle = control.pose.bones.get(name)
+        if handle is None:
+            continue
+        handle.rotation_mode = "XYZ"
+        handle.rotation_euler = turn
+        bpy.context.view_layer.update()
+        worst, which = 0.0, None
+        for bone, tie in ties.items():
+            lead = control.pose.bones[tie.subtarget].parent
+            carried = lead.matrix @ lead.bone.matrix_local.inverted() @ rig.data.bones[bone].head_local
+            off = (carried - rig.pose.bones[bone].head).length
+            if off > worst:
+                worst, which = off, bone
+        if worst > 0.005 * size:
+            wrong.append(f"转控制器 {name}：{which} 走偏了 {worst * 100:.1f} 厘米")
+        handle.rotation_euler = (0, 0, 0)
+    bpy.context.view_layer.update()
+    return wrong
 
 
 def main(path, name="素体"):
@@ -102,7 +178,19 @@ def main(path, name="素体"):
             if (other - b.head_local).length > 0.004 * body.p[:, 2].max():
                 wrong.append(f"左右关节不对称：{b.name}")
     size = float(np.ptp(body.p[:, 2]))
+    wrong += posture(rig) + driven(rig, size)
     worn = [s for s in skins if s is not body and np.ptp(s.p, axis=0).max() > 0.02 * size]
+    hair = [
+        i
+        for n, i in bones.items()
+        if n == "head" or any(b.name == "head" for b in rig.data.bones[n].parent_recursive)
+    ]
+    for s in worn:
+        if s.w[:, hair].sum(1).mean() < 0.5:  # hair grows out of the skin, that is no fault
+            bare = shows(body, s, size)
+            if len(bare) > 3:
+                at = "、".join(f"{x:.2f}" for x in body.p[bare].mean(0))
+                wrong.append(f"站着不动：皮肤从 {s.name} 里露出来 {len(bare)} 点，中心在 ({at})")
     start = {s.name: inside(s.p, tree, 0.03 * size) for s in worn}
     tied = {b.name for b in rig.pose.bones if b.constraints}
     loose = [i for n, i in bones.items() if tied and n not in tied and n != "root"]

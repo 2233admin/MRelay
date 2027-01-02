@@ -6,6 +6,7 @@
 
 | 文件夹 | 做什么 | 怎么跑 |
 |---|---|---|
+| [gate/](gate/README.md) | 每一版走一次的验收：全部检查、同一套检查片、和上一版比 | `python tools/gate/gate.py 验收.json`（bpy） |
 | [rig/](rig/README.md) | 绑定：量关节、上权重、回检、导出游戏资产 | `python tools/rig/rig.py 计划.json`（bpy） |
 | [rewire/](rewire/README.md) | 重排布线，查布线匀不匀、发梢收没收窄 | `python tools/rewire/rewire.py 计划.json`（bpy） |
 | [retouch/](retouch/README.md) | 成品上按时间线修形 | `python tools/retouch/retouch.py 时间线.json 名字 头 0,71`（bpy） |

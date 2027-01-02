@@ -48,6 +48,34 @@ def _beside(a, b, most):
     return int(far[np.argmax(like[far])])
 
 
+def _laid(mask, parts, turn):
+    """The drawn figure and the made one on top of each other, at one height and on one floor: (drawn pixels, part in
+    front at every pixel or -1, made pixels, names, pixels a metre, metres at column 0)."""
+    names, part, left, _, scale = place.looked(parts, turn)
+    tall = place.TALL
+    a = _brought(np.asarray(mask, bool), tall)
+    most = int(ASIDE * tall)
+    wide = max(a.shape[1], part.shape[1]) + 2 * most
+    own = np.full((tall, wide), -1)
+    own[:, most : most + part.shape[1]] = part[:tall]
+    seen = np.zeros((tall, wide), bool)
+    seen[: len(a), most : most + a.shape[1]] = a[:tall]
+    thin = max(int(THIN * tall), 1)
+    seen, solid = _wide(seen, thin), _wide(own >= 0, thin)
+    aside = _beside(seen, solid, most + abs(a.shape[1] - part.shape[1]))
+    return seen, np.roll(own, aside, 1), np.roll(solid, aside, 1), names, scale, left - (most + aside) / scale
+
+
+def drawn_edges(mask, parts, turn):
+    """[[height, left, right]] of the drawn outline at every row, in metres of the model: height over its floor, and
+    across in the picture as `place` counts it."""
+    seen, _, _, _, scale, left = _laid(mask, parts, turn)
+    rows = [(r, np.flatnonzero(seen[r])) for r in range(len(seen))]
+    return np.array(
+        [[(len(seen) - r) / scale, left + p[0] / scale, left + p[-1] / scale] for r, p in rows if len(p)]
+    )
+
+
 def gaps(drawn, parts):
     """({turn: {"sides": [[height, left, right, part left, part right]], "top": [[across, up, part]]}}, {turn: mean}).
 
@@ -56,19 +84,8 @@ def gaps(drawn, parts):
     is counted from the middle of the head. Both figures are brought to one height and stand on one floor."""
     out, mean = {}, {}
     for turn, mask in drawn.items():
-        names, part, _, _, scale = place.looked(parts, turn)
-        tall = place.TALL
-        a = _brought(np.asarray(mask, bool), tall)
-        most = int(ASIDE * tall)
-        wide = max(a.shape[1], part.shape[1]) + 2 * most
-        own = np.full((tall, wide), -1)
-        own[:, most : most + part.shape[1]] = part[:tall]
-        seen = np.zeros((tall, wide), bool)
-        seen[: len(a), most : most + a.shape[1]] = a[:tall]
-        thin = max(int(THIN * tall), 1)
-        seen, solid = _wide(seen, thin), _wide(own >= 0, thin)
-        aside = _beside(seen, solid, most + abs(a.shape[1] - part.shape[1]))
-        own, solid = np.roll(own, aside, 1), np.roll(solid, aside, 1)
+        seen, own, solid, names, scale, _ = _laid(mask, parts, turn)
+        tall = len(seen)
         sides, top, every = [], [], []
         step = max(int(STEP * tall), 1)
         for r in range(step, tall, step):

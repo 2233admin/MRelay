@@ -91,6 +91,18 @@ def measure(points, faces):
         while alone < len(bands) and bands[alone, 4] < 1.5 * np.median(bands[: max(alone, 2), 4]):
             alone += 1
         lines[name] = p[e], bands[:, 1:4], alone
+    # a loose hand curls its fingers, so how far the tips are from the thumb tells nothing: the four stand in a row
+    mids = {n: line[max(alone // 2, 1)] for n, (_, line, alone) in lines.items()}
+    four = np.array([m for n, m in mids.items() if n != "thumb"])
+    straight = way / np.linalg.norm(way)
+    flat = four - four.mean(0)
+    flat = flat - np.outer(flat @ straight, straight)
+    row = np.linalg.svd(flat, full_matrices=False)[2][0]
+    row = row * (np.sign((mids["thumb"] - four.mean(0)) @ row) or 1)
+    order = sorted((n for n in lines if n != "thumb"), key=lambda n: -mids[n] @ row)
+    lines = {"thumb": lines["thumb"]} | {
+        new: lines[old] for new, old in zip([f for f in FINGERS if f != "thumb"], order, strict=False)
+    }
     same = int(np.median([n for name, (*_, n) in lines.items() if name != "thumb"] or [1]))
     for name, (tip, line, alone) in lines.items():
         root = line[min(max((alone if name == "thumb" else same) - 1, 1), len(line) - 1)]

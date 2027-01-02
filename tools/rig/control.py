@@ -13,6 +13,7 @@ from mathutils import Vector
 FINGERS = {"thumb": "thumb", "index": "f_index", "middle": "f_middle", "ring": "f_ring", "pinky": "f_pinky"}
 LIMBS = {"clavicle": "shoulder", "upperarm": "upper_arm", "lowerarm": "forearm", "hand": "hand"}
 LIMBS |= {"thigh": "thigh", "calf": "shin", "foot": "foot", "ball": "toe"}
+TWIN = "GAME-"  # 控制器里跟我们的骨头一模一样的那根
 PALMS = {"index": "palm.01", "middle": "palm.02", "ring": "palm.03", "pinky": "palm.04"}
 
 
@@ -105,12 +106,23 @@ def add(rig):
     meta.hide_render = True
     for shape in {b.custom_shape for b in control.pose.bones if b.custom_shape}:
         shape.hide_render = True
-    for ours, theirs in follow.items():
-        assert f"DEF-{theirs}" in control.data.bones, theirs
-        tie = rig.pose.bones[ours].constraints.new(
-            "ARMATURE"
-        )  # keeps the distance the two bones have at rest
+    ours = {n: (rig.data.bones[n].head_local.copy(), rig.data.bones[n].tail_local.copy()) for n in follow}
+    rolls = {n: rig.data.bones[n].matrix_local.to_3x3() @ Vector((0, 0, 1)) for n in follow}
+    bpy.context.view_layer.objects.active = control
+    bpy.ops.object.mode_set(mode="EDIT")
+    edit = control.data.edit_bones
+    for name, theirs in follow.items():  # a twin of our bone, carried by theirs: nothing is turned twice
+        assert f"DEF-{theirs}" in edit, theirs
+        twin = edit.new(TWIN + name)
+        twin.head, twin.tail = ours[name]
+        twin.align_roll(rolls[name])
+        twin.parent, twin.use_connect, twin.use_deform = edit[f"DEF-{theirs}"], False, False
+    bpy.ops.object.mode_set(mode="OBJECT")
+    hidden = control.data.collections.new("游戏骨头的替身")
+    hidden.is_visible = False
+    for name in follow:
+        hidden.assign(control.data.bones[TWIN + name])
+        tie = rig.pose.bones[name].constraints.new("COPY_TRANSFORMS")
         tie.name = "跟控制器"
-        target = tie.targets.new()
-        target.target, target.subtarget = control, f"DEF-{theirs}"
+        tie.target, tie.subtarget = control, TWIN + name
     return control
