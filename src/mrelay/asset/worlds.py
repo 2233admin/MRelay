@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Several futures of one figure, grown from any moment of its past. No bpy here.
 
 An edit is a choice, and at the moment it is made the other choices are as real. So they are all kept: a world is a

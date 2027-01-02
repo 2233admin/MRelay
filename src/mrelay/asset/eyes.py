@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Eyes as games build them: a few thin sheets one behind the other, and the drawing on them. No eyeball, no carved
 pupil. One layer of the drawing makes one sheet:
 

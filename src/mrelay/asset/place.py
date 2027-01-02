@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """How far every part of a figure has to go, in metres. Whoever models marks in the drawing where each part shows, a box
 a view; the program finds the same boxes on the model and turns the difference into a move. Comparing pixels does not
 do this: a drawing and a render of the same flower differ more than two flowers do. Telling that it is the same

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Bend a quad cage from two silhouettes, in units of the chin-to-eye distance."""
 
 import numpy as np

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Look at how finished heads are wired, beside one's own."""
 
 from __future__ import annotations

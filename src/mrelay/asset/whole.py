@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What a picture of a whole figure does not tell: a part or a layer that is not there, a ball that stands in for
 a bow, cloth that comes out through the cloth over it, a flower that hangs in the air. The list of parts says what
 has to be there; the meshes say what is. Needs mathutils and nothing else of Blender."""

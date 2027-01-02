@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """把做好的角色倒着拆成“几个大面、加线、弯、成品”的一串形状，给 show.py 拍。
 
 python grow.py 成品.blend 输出目录

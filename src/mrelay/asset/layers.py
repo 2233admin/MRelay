@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """A finished mesh taken apart by size, and a line of edits on top of it that can be changed anywhere. No bpy here.
 
 Every second line of the mesh is left out, three times over: what stays are the big planes, and between them come

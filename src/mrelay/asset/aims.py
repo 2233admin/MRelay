@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Edits of a figure that say where something should be in the drawing, not how far it goes. No bpy here.
 
 An edit takes hold of a point seen in one view and names the place in the drawing it belongs to; how far that is in

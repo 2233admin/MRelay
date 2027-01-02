@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What was done to a figure between its moments: one line for every operation, only ever added to.
 
 The log of the whole project (.mrelay/runs.jsonl) keeps paths and results as they are and mixes all work; this one

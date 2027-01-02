@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The history as steps that can be done again: each is a function and its numbers. An operation and a function of a
 script kept with the figure are run again; an edit made by hand is the difference that it made, put on top."""
 

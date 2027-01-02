@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """A hollow or a swelling on both cheeks taken away. Whoever looks says where it is, as a box on the face, and whether it
 goes in or out; how deep it is and what the cheek was like before is worked out here.
 

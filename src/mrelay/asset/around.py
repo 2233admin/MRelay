@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """A head looked at from all round, by measuring and not by eye: its polygons are cut height by height in eight
 directions, and from above and below, and the outlines are held against the cleaned views of `views.straight`.
 

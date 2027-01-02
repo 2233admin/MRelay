@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What someone who works on a figure round after round is told: what the last change moved and whether that was what
 was meant, which version is the best so far, what the person said meanwhile, and when to stop and show it."""
 

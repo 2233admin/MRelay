@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Where the outline of a figure lies outside or inside the drawn one, in metres, and which part makes it there. Five
 rounds of looking at pictures left the outline of a figure 15 mm off; one round with these numbers halved that.
 

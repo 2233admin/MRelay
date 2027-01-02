@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Python runs this by itself when its folder is on PYTHONPATH: whoever imports bpy first takes a seat.
 
 A seat is a lock on a file, which the system gives back when the process ends, however it ends. So there is

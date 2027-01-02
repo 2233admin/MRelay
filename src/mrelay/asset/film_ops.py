@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The history of a figure as a film: the pictures of its moments one after the other, what changed lit up, with the
 step and the note written below. Blender's own video editor writes it, in a scene that is gone afterwards."""
 

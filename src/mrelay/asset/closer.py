@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Where to look closer: the places of two pictures that differ most, each to be shown again at a higher resolution.
 
 One picture of a whole head spends as many pixels on a cheek as on an eye, and whoever judges by it sees both equally

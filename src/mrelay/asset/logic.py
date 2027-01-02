@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What an asset is made of, in which order, and what to do next. Pure Python.
 
 Each step owns its objects and is published as a numbered version that never changes. A step works on published

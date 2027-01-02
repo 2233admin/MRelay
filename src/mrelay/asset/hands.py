@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Counts the fingers of a body. Going from the trunk outwards every finger is a peak; where two peaks meet is
 where the fingers part. So a thumb that is a stump, or fingers that are one web, show as a number. numpy only."""
 

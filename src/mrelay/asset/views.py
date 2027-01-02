@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Are these drawings fit to model from? A head is made from fixed views (front, 45 degrees, side, back) without
 perspective, standing straight in a T or A pose. A picture of a turned or tilted head is a picture, not a view: depth
 cannot be had from it, and it pulls the shape askew. So a sheet is measured before anything is built on it:

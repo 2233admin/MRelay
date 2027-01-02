@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Opens and closes the live playback page; what the page asks for is done on Blender's main thread."""
 
 from __future__ import annotations

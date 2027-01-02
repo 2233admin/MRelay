@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The first step of a head: is the sheet fit to model from."""
 
 from __future__ import annotations

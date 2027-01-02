@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The head of a figure in the making, measured from all round."""
 
 from __future__ import annotations

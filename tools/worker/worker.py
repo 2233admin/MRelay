@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Starts a coding agent on a folder, once the folder is known to work inside the agent's own sandbox.
 
     python worker.py run FOLDER --needs out.blend,notes.md --try "bash look.sh" [--image a.png]

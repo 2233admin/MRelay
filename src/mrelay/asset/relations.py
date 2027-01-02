@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What a figure's parts are to each other, kept from round to round, so that work on one part does not lose another.
 
 `think` says which parts to look at while one is worked on, `lost` which parts are now worse than they have been, and

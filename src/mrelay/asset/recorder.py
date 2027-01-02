@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Listens where operations are run and writes down what each did to the figure in the scene. What changed between two
 operations was done without the tool; that is told at the next moment."""
 

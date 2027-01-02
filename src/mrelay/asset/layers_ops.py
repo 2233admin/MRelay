@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Mend a finished part on its big planes, with the edits kept in a file as on a cutting table."""
 
 from __future__ import annotations

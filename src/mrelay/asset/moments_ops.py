@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Keep every state of a figure, go back to any of them as a whole or part by part, and play it all."""
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """What of the tool is at hand. Everything is, unless MRELAY_WITHOUT names parts to leave out: research/ablation
 runs the same task with and without a part, to see whether the part earns its place."""
 

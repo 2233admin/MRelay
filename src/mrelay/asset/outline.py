@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The outline of a head against the outline it is drawn with, height by height. Both are given as
 (heights, low edge, high edge) in distances from eye to chin: height 0 is the chin, 1 the eyes."""
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The playback page of one figure on this computer: its history is read from the files at every request, and going
 back is handed to Blender. The address ends in the key of this session; without it nothing but the empty page is
 given out. It comes and goes by the same door as the MCP service."""

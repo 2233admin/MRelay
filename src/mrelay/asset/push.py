@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """One change of a head: a stretch of it, a way, and one number. Everything on the head is moved by where it is, so
 eyes, teeth and brows go along, and doing it again with another number is a matter of changing that number.
 

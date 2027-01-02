@@ -183,7 +183,7 @@ Linux 用 `bin/linux-x64/rust-blender-mcp`。别的 Agent 见 [MCP 说明](docs/
 
 ## 📄 许可
 
-[GPL-3.0-only](LICENSE)，另见 [第三方声明](src/mrelay/infheart/THIRD_PARTY_NOTICES.md)。
+[GPL-3.0-only](LICENSE)。标了 `see NOTICE` 的文件，转发或改了再发要[保留署名](NOTICE)；用它做出来的模型归你，不用署名。写论文请[这样引用](CITATION.cff)。另见 [第三方声明](src/mrelay/infheart/THIRD_PARTY_NOTICES.md)。
 
 <div align="center">
 

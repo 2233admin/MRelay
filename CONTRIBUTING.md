@@ -71,5 +71,5 @@ uvx ruff check . && uvx ruff format --check .
 - 一个 PR 只做一件事，写清改之前和改之后的图或数字。
 - 只管 Windows 和 Linux；macOS 的 PR 欢迎，由提的人自己验证。
 - `src/mrelay/fitting/` 和它的测试、金标受保护，规则见 [CLAUDE.md](CLAUDE.md)。不要放宽容差，不要跑 `tools/reseal_fitting_guard.py`。
-- 借了别人的代码或做法，写明出处和许可。本项目是 GPL-3.0-only。
+- 借了别人的代码或做法，写明出处和许可。本项目是 GPL-3.0-only；改到标了 `see NOTICE` 的文件，等于同意同样的[署名条款](NOTICE)。
 - 用 AI 写的代码一样收，提的人要自己跑过、看过。

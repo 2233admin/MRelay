@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """How a mesh is wired: which edges run on into each other, and how many of those lines close round an eye or
 the mouth. A face that moves well has rings there; a face cut out of slices or a net pulled over has none."""
 

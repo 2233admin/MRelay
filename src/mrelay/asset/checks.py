@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The table of everything that is measured on a model. A check has a code that never changes, a gate, and the
 values the gate was set from: finished models on one side of it, models somebody turned down on the other.
 A gate nobody has measured does not get in (tests/unit/test_asset_checks.py).

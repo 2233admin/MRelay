@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The way through a whole figure. The first step covers everything; each later one replaces some covers by the
 real thing, and the whole figure is looked at after every step. Until `surface` it is looked at in clay only:
 colour hides a shape that is wrong. No step locks another part away: what looks

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Ask a whole figure what no picture of it tells."""
 
 from __future__ import annotations

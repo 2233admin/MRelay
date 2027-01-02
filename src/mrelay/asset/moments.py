@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The history of a figure as a cutting table: every moment names, for each part, which version of it was there.
 Nothing is ever overwritten; going back is a new moment made of older versions."""
 

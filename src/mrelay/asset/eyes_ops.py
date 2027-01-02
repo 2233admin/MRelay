@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Eyes for a game, made from the layers of the drawing."""
 
 from __future__ import annotations

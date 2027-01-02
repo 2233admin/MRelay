@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """成果展示：近景扫光 → 一件件从大面长出来 → 转一圈（中间露一次布线）→ 和原画并排。
 
 python show.py 配置.json [--step 20]   # 带 --step 只抽几帧拼成一张样图

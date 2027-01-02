@@ -1,0 +1,24 @@
+MRelay
+Copyright (C) 2026-2027 2233admin and the MRelay contributors
+https://github.com/2233admin/MRelay
+
+MRelay is free software under the GNU General Public License, version 3 (see LICENSE).
+
+Additional terms under section 7 of that license
+
+These terms apply to the files that carry the line "Additional terms: see NOTICE", and to nothing else. Code by
+others that is included here keeps its own license and its own notices.
+
+1. Author attribution (section 7b). If you convey these files or a work based on them, keep this line, in the
+   source and, where the work has an interactive user interface that displays Appropriate Legal Notices, there too:
+
+       Based on MRelay by 2233admin and contributors, https://github.com/2233admin/MRelay
+
+2. Origin (section 7c). Do not misrepresent where these files come from. Mark modified versions as changed, so that
+   they are not taken for the original.
+
+Using MRelay to make a model does not put the model under this license and asks for no attribution. If you write
+about it in a paper, please cite it as CITATION.cff says. That is a request, not a term.
+
+中文说明（以英文为准）：带有 “Additional terms: see NOTICE” 这一行的文件，转发或改了再发，要保留上面的署名，不许冒充
+原版，改过的要写明改过。用 MRelay 做出来的模型归做的人，不用署名。写论文请按 CITATION.cff 引用，这是请求，不是条款。

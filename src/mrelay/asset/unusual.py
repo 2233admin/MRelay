@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Where a face is least like finished faces: the whole surface is compared, so a place nobody named is found.
 
 A face is a grid of how far back the skin is, in distances from eye to chin: rows from the chin up, columns from

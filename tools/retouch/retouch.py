@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """放一遍时间线，和原画并排出图，再把最不像的几处单独拍清楚。用法见 README.md。"""
 
 import hashlib

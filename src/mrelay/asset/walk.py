@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """A whole figure, step by step: cover all of it at once, then replace the covers, looking at all of it each time."""
 
 from __future__ import annotations

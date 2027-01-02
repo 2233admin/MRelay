@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Cut a model like a loaf: the true outline at chosen places, over other parts, references or an earlier moment."""
 
 from __future__ import annotations

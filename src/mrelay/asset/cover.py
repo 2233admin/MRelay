@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """The first step of a figure: every part as one closed, plain body that has the outline of the part in front
 and from the side. It stands where the part belongs, so the whole figure is there from the start, and each
 later step takes some of these covers away for the real thing.

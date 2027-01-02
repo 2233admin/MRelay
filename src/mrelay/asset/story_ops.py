@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """Goes into the middle of the history, changes a number there and does the later steps again on top. The line as it
 was stays; what comes out is a line of its own."""
 

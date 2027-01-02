@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """One clean row for every look at a figure: what was being made, how near it is to the drawing, how long it took,
 and what a person said of it. Few rows, all of one kind, to learn from which change was worth its time."""
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Additional terms: see NOTICE
 """One side of a head made again from the other. Which point answers to which is read off the wires and not off the
 places alone, so a side that was dented still finds its like.
 
