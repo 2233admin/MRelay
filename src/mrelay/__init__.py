@@ -18,6 +18,7 @@ from .agent.tidy import ops as _tidy_ops  # noqa: F401  registers operations
 from .asset import around_ops as _asset_around  # noqa: F401  registers operations
 from .asset import eyes_ops as _asset_eyes  # noqa: F401  registers operations
 from .asset import film_ops as _asset_film  # noqa: F401  registers operations
+from .asset import layers_ops as _asset_layers  # noqa: F401  registers operations
 from .asset import live_ops as _asset_live
 from .asset import moments_ops as _asset_moments  # noqa: F401  registers operations
 from .asset import ops as _asset_ops  # noqa: F401  registers operations

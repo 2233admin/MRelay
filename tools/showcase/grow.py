@@ -258,7 +258,8 @@ def srgb(c):
     return 255 * np.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
 
 
-def main(src, dst):
+def main(src, dst, size=None, back=0, floor=731):
+    """size、back、floor：一米画多大、转轴往后多少、地面在哪；对原画时才要写，不写就按身高算。"""
     began = time.time()
     os.makedirs(dst, exist_ok=True)
     bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
@@ -275,7 +276,9 @@ def main(src, dst):
         m.vertices.foreach_get("co", x)
         world[o.name] = x.reshape(-1, 3).astype(float) @ w[:3, :3].T + w[:3, 3]
     low = min(x[:, 2].min() for x in world.values())
-    size = 723 / (max(x[:, 2].max() for x in world.values()) - low)
+    if size is None:
+        size = 723 / (max(x[:, 2].max() for x in world.values()) - low)
+        floor += size * low
     table = []
     with open(dst + "/geo.bin", "wb") as geo, open(dst + "/grow.bin", "wb") as grow:
         glow = bpy.data.images.get("杏色碎光")
@@ -289,7 +292,7 @@ def main(src, dst):
             m, w = o.evaluated_get(graph).data, np.array(o.matrix_world)
             m.calc_loop_triangles()
             n, k = len(m.vertices), len(m.loop_triangles)
-            x = world[o.name] * [size, size, -size] + [0, 0, 731 + size * low]
+            x = world[o.name] * [size, size, -size] + [0, back, floor]
             nor = np.empty(n * 3, "f")
             m.vertices.foreach_get("normal", nor)
             nor = nor.reshape(-1, 3) @ w[:3, :3].T * [1, 1, -1]
