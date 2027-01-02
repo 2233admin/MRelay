@@ -50,8 +50,30 @@ type Obj struct {
 	pts       []Pt
 	tris      []Tri
 	uv        []float32
+	maps      []Map
+	which     []int32
+	at        []float32
 	keys      [][]float32
 	top, tall float64
+}
+
+// A painted texture; its first row is the lowest.
+type Map struct {
+	w, h int
+	rgb  []byte
+}
+
+func (t Map) pixel(x, y int) V {
+	k := 3 * (min(t.h-1, max(0, y))*t.w + min(t.w-1, max(0, x)))
+	return V{float64(t.rgb[k]), float64(t.rgb[k+1]), float64(t.rgb[k+2])}
+}
+
+func (t Map) look(uv []float32, i, j float64) V {
+	x := (float64(uv[0])*(1-i-j)+float64(uv[2])*i+float64(uv[4])*j)*float64(t.w) - .5
+	y := (float64(uv[1])*(1-i-j)+float64(uv[3])*i+float64(uv[5])*j)*float64(t.h) - .5
+	a, b := int(math.Floor(x)), int(math.Floor(y))
+	low, high := t.pixel(a, b).mix(t.pixel(a+1, b), x-float64(a)), t.pixel(a, b+1).mix(t.pixel(a+1, b+1), x-float64(a))
+	return low.mix(high, y-float64(b))
 }
 
 var scene []Obj
@@ -138,6 +160,19 @@ func readScene() {
 		}
 		ob.uv = make([]float32, int(h[1])*6)
 		binary.Read(b, binary.LittleEndian, ob.uv)
+		var maps int32
+		binary.Read(b, binary.LittleEndian, &maps)
+		for range maps {
+			binary.Read(b, binary.LittleEndian, &wh)
+			t := Map{int(wh[0]), int(wh[1]), make([]byte, 3*wh[0]*wh[1])}
+			io.ReadFull(b, t.rgb)
+			ob.maps = append(ob.maps, t)
+		}
+		if maps > 0 {
+			ob.which, ob.at = make([]int32, h[1]), make([]float32, h[1]*6)
+			binary.Read(b, binary.LittleEndian, ob.which)
+			binary.Read(b, binary.LittleEndian, ob.at)
+		}
 		lo, hi := 1e9, -1e9
 		for _, p := range ob.pts {
 			lo, hi = min(lo, p.P.z), max(hi, p.P.z)
@@ -329,6 +364,9 @@ func shoot(jb Job, buf *Buf) {
 			if mat.cat != 9 && mat.cat != 10 && t.C.x > 0 && !(mat.cat == 2 && mat.C.x < 90 && t.C.x > 190) {
 				mat.C = t.C.times(1 - i - j).plus(r.C.times(i)).plus(s.C.times(j))
 			}
+			if ob := &scene[index]; ob.which != nil && ob.which[id] > 0 {
+				mat.C = ob.maps[ob.which[id]-1].look(ob.at[id*6:], i, j)
+			}
 			wire, hot := 1e9, 0.
 			for q, dd := range [3]float64{d.y, d.z, d.x} {
 				lv := int(tri.lab[q])
@@ -447,6 +485,9 @@ func shoot(jb Job, buf *Buf) {
 					}
 				}
 				nl := n.dot(L)
+				if face {
+					nl += .35 // drawn faces stay light to the jaw line: a band of shadow under the chin makes them heavy
+				}
 				cast := smooth((open - .25) * 2)
 				if cat >= 8 {
 					cast = .62 + .38*cast // hair throws a light shadow on a face, or it cuts the look in two

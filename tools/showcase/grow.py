@@ -260,6 +260,31 @@ def srgb(c):
     return 255 * np.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
 
 
+def painted(m, glow, mat):
+    """贴图：有几张、每张的像素、每个三角用哪张、每个角在图上哪里。没有贴图的件只写一个 0。"""
+    of = {}
+    for n, d in enumerate(m.materials):
+        for node in d.node_tree.nodes if d and d.node_tree else ():
+            if node.type == "TEX_IMAGE" and node.image and node.image != glow and node.outputs[0].is_linked:
+                of[n] = node.image
+    layer = m.uv_layers.get("织色") or m.uv_layers.active
+    images = list(dict.fromkeys(of.values())) if layer else []
+    out = [struct.pack("<i", len(images))]
+    for image in images:
+        wide, high = image.size
+        px = np.empty((high, wide, 4), "f")
+        image.pixels.foreach_get(px.ravel())
+        rgb = srgb(px[:, :, :3]) if image.is_float else 255 * px[:, :, :3]
+        out.append(struct.pack("<ii", wide, high) + np.rint(rgb.clip(0, 255)).astype("u1").tobytes())
+    if images:
+        which = np.array([images.index(of[n]) + 1 if n in of else 0 for n in range(len(m.materials))], "i")
+        corner, at = np.empty(len(mat) * 3, "i"), np.empty(len(layer.data) * 2, "f")
+        m.loop_triangles.foreach_get("loops", corner)
+        layer.data.foreach_get("uv", at)
+        out += [which[mat].tobytes(), at.reshape(-1, 2)[corner].tobytes()]
+    return b"".join(out)
+
+
 def main(src, dst, size=None, back=0, floor=731):
     """size、back、floor：一米画多大、转轴往后多少、地面在哪；对原画时才要写，不写就按身高算。"""
     began = time.time()
@@ -325,6 +350,7 @@ def main(src, dst, size=None, back=0, floor=731):
             geo.write(struct.pack("iii", n, k, len(name)) + name)
             geo.write(np.column_stack([x, nor, col[:, :3]]).astype("f").tobytes())
             geo.write(np.column_stack([t, info]).astype("i").tobytes() + flat.tobytes())
+            geo.write(painted(m, glow, mat))
             shapes, E, el, patch, count = keys(m, x)
             e = np.sort(E, 1).astype("i8")
             code = e[:, 0] * n + e[:, 1]

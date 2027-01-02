@@ -47,3 +47,15 @@ def test_a_third_waits_until_a_seat_is_free(tmp_path):
     for p in (first, second, third):
         p.kill()
         p.communicate()
+
+
+def test_a_run_keeps_the_tools_it_began_with(tmp_path):
+    repo, folder = tmp_path / "repo", tmp_path / "run"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "src/mrelay/asset").mkdir(parents=True)
+    folder.mkdir()
+    (repo / "tools/look.py").write_text("old", "utf8")
+    own = worker.frozen(folder, repo)
+    (repo / "tools/look.py").write_text("new", "utf8")
+    assert worker.frozen(folder, repo) == own
+    assert (own / "tools/look.py").read_text("utf8") == "old"

@@ -5,6 +5,7 @@
     python worker.py run FOLDER --needs out.blend,notes.md --try "bash look.sh" [--image a.png]
     python worker.py how FOLDER        what it is doing, and which of its commands failed
     python worker.py check FOLDER      only the trial, no agent
+    python worker.py tools FOLDER      copies the tools there and says where
 
 What used to stop runs, and what is done about it here, once for all of them:
 - a venv's python.exe starts a second python from a place the sandbox may not open. A python that the sandbox
@@ -13,6 +14,8 @@ What used to stop runs, and what is done about it here, once for all of them:
 - the usual temp folder lies outside what may be written. The folder gets its own
 - two agents and a test each start a Blender and the computer runs out of memory. Whoever imports bpy waits
   for one of two seats (see seats/sitecustomize.py), which the system takes back when the process ends
+- the tools were mended while a run was using them: an old program read new data and took all the memory.
+  A run has its own copy of the tools, as they were when it began, in .repo (MRELAY_REPO in its commands)
 The agent stays in its sandbox: it writes in its folder and nowhere else."""
 
 from __future__ import annotations
@@ -72,6 +75,15 @@ def packages(venv):
     return next(iter([*venv.glob("Lib/site-packages"), *venv.glob("lib/python*/site-packages")]))
 
 
+def frozen(folder, repo=HERE.parents[1]):
+    """The folder's own copy of the tools. A run that goes on goes on with the copy it began with."""
+    own = folder / ".repo"
+    if not own.exists():
+        for part in ("tools", "src/mrelay/asset"):
+            shutil.copytree(repo / part, own / part, ignore=shutil.ignore_patterns("__pycache__", ".camera"))
+    return own
+
+
 def settings(folder, python, venv, seats=SEATS):
     """The environment and the limits of one run, as options of codex. The trial and the agent get the
     same ones."""
@@ -82,6 +94,7 @@ def settings(folder, python, venv, seats=SEATS):
         "PYTHONUTF8": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
         "MRELAY_SEATS": str(seats),
+        "MRELAY_REPO": (folder / ".repo").as_posix(),
         **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(own)),
     }
     table = "{" + ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in env.items()) + "}"
@@ -114,6 +127,7 @@ def ready(folder, venv, tries):
     """Looks for a python that works in there and runs every trial line. Returns (env, options) or stops."""
     (folder / ".tmp").mkdir(exist_ok=True)
     SEATS.mkdir(parents=True, exist_ok=True)
+    frozen(folder)
     said = ""
     for python in pythons(venv):
         env, options = settings(folder, python, venv)
@@ -201,7 +215,7 @@ def how(folder):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=("run", "check", "how"))
+    p.add_argument("what", choices=("run", "check", "how", "tools"))
     p.add_argument("folder", type=Path)
     p.add_argument("--venv", type=Path, default=os.environ.get("MRELAY_VENV"), help="有 bpy 的环境")
     p.add_argument("--task", default="任务.txt")
@@ -217,6 +231,8 @@ def main():
     folder = a.folder.resolve()
     if a.what == "how":
         return how(folder)
+    if a.what == "tools":
+        return print(frozen(folder).as_posix())
     if not a.venv:
         p.error("要用 --venv 或 MRELAY_VENV 说明有 bpy 的环境在哪")
     if a.what == "check":

@@ -78,12 +78,14 @@ def ruled(image, box, scale, every):
 
 
 def camera_program():
-    """Where the built camera lies, named by what its source says, so that a changed source is never shot
-    with the
-        old program. It is built before the agent starts: inside its sandbox there is no compiler."""
-    source = os.path.abspath(os.path.join(HERE, "..", "showcase", "cine.go"))
-    with open(source, "rb") as file:
-        mark = hashlib.sha256(file.read()).hexdigest()[:12]
+    """Where the built camera lies, named by its source and by what writes its data, so that neither
+    ever meets a stranger's. It is built before the agent starts: inside its sandbox there is no compiler."""
+    folder = os.path.abspath(os.path.join(HERE, "..", "showcase"))
+    mark = hashlib.sha256()
+    for part in ("cine.go", "grow.py"):
+        with open(os.path.join(folder, part), "rb") as file:
+            mark.update(file.read())
+    source, mark = os.path.join(folder, "cine.go"), mark.hexdigest()[:12]
     end = ".exe" if os.name == "nt" else ""
     return os.path.abspath(f".camera/{mark}{end}"), source
 
